@@ -24,21 +24,27 @@ For a first contribution, follow [Your first change](CONTRIBUTING.md).
 For production runs, `src/sosfuse2/jobs/run_storage.py` checks existing output, takes locks and writes the arrays. The
 [task table](AGENTS.md) pairs each area with the test to run after editing it.
 
-![Engine and MYSTIC radiance spectra at solar zenith angles 93°, 96°, 99°, 102° and 105°, each divided by the engine's mean, and the mean MYSTIC / engine ratio at each angle](docs/validation/mystic_vs_engine.png)
+![Engine, backward Monte Carlo and MYSTIC radiance spectra at solar zenith angles 93° to 108°, and the difference of each reference from the engine at each angle](docs/validation/mystic_vs_engine.png)
 
-The figure compares 1.9.0 engine radiance with MYSTIC Monte Carlo radiance for the same optical input at the sunward
-pixel (20.25° view elevation, 0.5° relative azimuth). Solar zenith angles (SZA) of 93°, 96°, 99°, 102° and 105°
-correspond to solar elevations of −3°, −6°, −9°, −12° and −15°, and radiance is divided by solar irradiance (L/E₀) at 30
-wavelengths. Over that range the mean radiance falls by a factor of about 3 × 10⁵, so each panel divides both spectra by
-the engine's 30-wavelength mean and compares their shape on a linear axis. Ratios span 0.966–1.068 up to SZA 99°, where
-each wavelength carries a MYSTIC standard error of at most 2.5 %. They span 0.884–1.098 at 102° and 0.956–1.100 at 105°,
-where the standard errors are 4–6 % and 3–4 %. The last panel gives the inverse-variance mean ratio at each angle: 1.0085 ±
-0.0088 at 102° and 1.0022 ± 0.0073 at 105°.
+The figure compares radiance from the 1.9.0 engine with two Monte Carlo references on the same optical input at the
+sunward pixel (20.25° view elevation, 0.5° relative azimuth): MYSTIC (libRadtran 2.0.6) and a backward Monte Carlo (MC)
+code written for these comparisons. The MC code shares no code with the engine. Solar zenith angles (SZA) from 93° to
+108° in steps of 3° correspond to solar elevations from −3° to −18°, and radiance is divided by solar irradiance (L/E₀)
+at 30 wavelengths. Panel (a) shows the absolute spectra, which span about seven orders of magnitude, and panels (b) to
+(g) show the difference of each reference from the engine, one angle per panel.
 
-At 105°, MYSTIC needed 212 runs of 25 million photons at each wavelength to reach that standard error. For deeper
-twilight, `docs/VALIDATION.md` turns to a direct quadrature of second-order scattering and to SASKTRAN2. The eight-state
-comparison at 93° and 96° (mean ratio minus 1 of +0.10 %, root mean square 0.63 % over 96 cases) appears as Figure 3 of
-`docs/VALIDATION.md`, and scripts in `docs/validation/mystic` repeat it.
+MYSTIC reaches SZA 105° and agrees with the MC at every angle it covers. Its per-wavelength standard error is at most
+1 % up to SZA 99°, 2.5 % at 102° and 3.3 % at 105°. Its inverse-variance mean ratio to the engine lies between 0.9988
+± 0.0003 (SZA 93°) and 1.0052 ± 0.0040 (SZA 102°). At 105°, MYSTIC took 416 or 417 runs of 25 million photons at each
+wavelength. Averaged over the 30 wavelengths with equal weight, the MC lies within 0.08 % of the engine at SZA 93° and
+96°, and 0.39 % to 0.85 % above it from 99° to 108°. At 93°, giving the observer level its own 0.1 km layer in the MC
+input moves the MC to within 0.03 % of the engine. For this state at 555.8 nm, a height grid of 117 nodes together
+with a 0.25° solar zenith angle step brings the engine within about one MC standard error from SZA 99° to 108°.
+
+Beyond SZA 105°, `docs/VALIDATION.md` relies on the MC and on two partial checks: a direct quadrature of second-order
+scattering, and SASKTRAN2 for a molecular atmosphere. The eight-state comparison at 93° and 96° (mean ratio minus 1 of
++0.10 %, root mean square 0.63 % over 96 cases) appears as Figure 3 of `docs/VALIDATION.md`, whose panel (d) adds the
+MC at SZA 99° to 108°. Scripts in `docs/validation/mystic` repeat the MYSTIC part.
 
 ## Install
 
@@ -119,13 +125,21 @@ Using the same optical input at 30 single wavelengths, we compared 1.9.0 tables 
 tests transport rather than input physics. At 93°, luminance agrees with MYSTIC within 0.8 % (−0.30 % to +0.77 %) across
 all 48 state–pixel combinations, with MYSTIC 0.18 % to 0.35 % brighter in the mean up to 20.25° elevation. At 96°, the
 95 % luminance-difference interval excludes 0 in 2 of 48 combinations, as expected by chance. The MYSTIC build
-reproduces the 120 cells of the spherical Rayleigh benchmark of Korkin et al. (2020) to 0.27 %.
+reproduces the 120 cells of the spherical Rayleigh benchmark of Korkin et al. (2020) to 0.27 %. At the two sunward
+pixels at 93°, our backward Monte Carlo reproduces the eight-state mean MYSTIC luminance to within 0.05 %.
+
+From SZA 99° to 108°, we compared the same states and pixels with the backward Monte Carlo. MC / engine − 1 averages
++0.25 % at 99° and +0.65 % to +0.98 % from 102° to 108°, so the engine's tables on the default grid are low at those angles, and
+the difference varies between states and pixels by more than the Monte Carlo noise. For one state at one pixel and
+wavelength, a 117-node height grid removes most of the difference; we have not solved the eight states on that
+grid. Outside that state and pixel, the MC values of the eight states are checked only by repeating
+them with a differently refined sampling guide.
 
 `docs/VALIDATION.md` documents the set-up, tables and 1.1.0 change sizes, sensitivity to the fixed choices under
 *Limitations* below, and a qualitative check of one state's stratospheric aerosol input against measured zenith
-polarisation (Ugolnikov et al. 2004). It also covers two deeper-twilight checks down to −18° solar elevation
-(second-order scattering against direct quadrature, and a Rayleigh atmosphere against SASKTRAN2), along with further
-MYSTIC comparisons and measured twilight brightness.
+polarisation (Ugolnikov et al. 2004). It also describes the backward Monte Carlo and how we checked it, two partial
+deeper-twilight checks down to −18° solar elevation (second-order scattering against direct quadrature, and a Rayleigh
+atmosphere against SASKTRAN2), further MYSTIC comparisons and measured twilight brightness.
 
 In IPRT spherical test case E1 at solar zenith angles 93° and 96°, the default quadrature of 1.2.3 misses our error
 limits, which we attribute to the case's layered profile. The numeric checks in `docs/CHECKS.md` show that changes
@@ -152,6 +166,8 @@ keep tables within tolerance of fixed references across refactors and other hard
   550 nm; these background choices do not track the observed stratospheric aerosol burden.
 - Tables store total radiance only: the solver tracks Rayleigh polarisation internally and treats aerosol scattering as
   depolarising, without writing Stokes parameters.
+- From −9° to −18° solar elevation, default-grid tables lie 0.25 % to 1 % below our backward Monte Carlo values on
+  average over eight states and six pixels, and the difference varies between states and pixels (`docs/VALIDATION.md`, Table 20).
 - Numeric tolerances bound differences from fixed references of the same model, while `docs/VALIDATION.md` measures how
   tables change with finer grids, more path nodes, a higher Legendre order and a tighter iteration tolerance; neither
   measures physical error.

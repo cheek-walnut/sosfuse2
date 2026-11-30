@@ -3,6 +3,32 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.10.4
+
+- **Backward Monte Carlo reference.** A backward Monte Carlo (MC) solver written for these comparisons, which shares no
+  code with the engine and reads the same per-layer MYSTIC input, joins Figure 1 at six solar zenith angles from 93° to
+  108° (solar elevations −3° to −18°). At the Figure 1 pixel, the MC / engine ratio averaged over the 30 wavelengths
+  lies within 0.08 % of 1 at SZA 93° and 96°, and 0.39 % to 0.85 % above 1 from 99° to 108°. For state A at 555.8 nm, a
+  height grid of 117 nodes with a 0.25° solar zenith angle step brings the engine within about one MC standard error
+  from SZA 99° to 108°. The
+  new section *Backward Monte Carlo reference (1.10.4)* of `docs/VALIDATION.md` describes the MC and its checks (Table 19), the
+  eight bundled states at SZA 99° to 108° (Table 20) and the engine grids (Table 21); the table of engine versions is
+  now Table 22. The data are in `docs/validation/backward_mc_spectra.csv`, `backward_mc_states.csv`,
+  `backward_mc_93_luminance.csv` and `engine_grid_mc_556nm.csv`.
+- **Bundled states in deeper twilight.** Panel (d) of Figure 3 compares the MC with the 1.9.0 `point` tables of the
+  eight states on the default grid at six pixels from SZA 99° to 108°. MC / engine − 1 averages +0.25 % at 99° and +0.65 % to +0.98 % from
+  102° to 108°, and the difference varies between states and pixels by more than the Monte Carlo noise.
+- **More MYSTIC runs in Figure 1.** New seeds on the same input files add 32 runs to each SZA 93° cell and 64 to each
+  SZA 99° cell, and raise the SZA 102° cells from 46 to 213 runs and the SZA 105° cells from 212 to 416 or 417. At SZA
+  93°, the inverse-variance mean MYSTIC / engine ratio is now 0.9988 ± 0.0003, 4.3 standard errors below 1 (0.9976 ±
+  0.0011 from the earlier runs alone). The MC agrees with MYSTIC at that angle, and giving the observer level its own 0.1 km layer in the
+  MC input moves the MC to within 0.03 % of the engine, so part of the offset lies in the layering of the shared input.
+  At SZA 102° and 105°, the means are now 1.0052 ± 0.0040 and 1.0049 ± 0.0051 (1.0085 ± 0.0088 and 1.0022 ± 0.0073
+  before). Tables 1 and 2, `mystic_compare.csv`, `mystic_compare_102.csv` and `mystic_compare_105.csv` are updated.
+- **Figure 1 layout.** Panel (a) shows the absolute spectra of the engine, the MC and MYSTIC at the six solar zenith
+  angles (MYSTIC up to 105°), and one panel per angle gives the difference of each reference from the engine. Apart from
+  the version number, the package code is unchanged.
+
 ## 1.10.3
 
 - **Figure 1 reaches solar zenith angle 105°.** MYSTIC runs at SZA 105° (solar elevation −15°) join the same-input

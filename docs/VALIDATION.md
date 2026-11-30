@@ -4,20 +4,22 @@ Comparison runs come from the upstream research repository. The first radiance c
 run with 1.0.0 physics, repeated with 1.7.0, and solved again on the engine side with 1.9.0—uses one atmospheric state
 (state A) at one sunward pixel (20.25° elevation, 0.5° relative azimuth) viewed from 0.1 km above the ground at solar
 zenith angles (SZA) of 93°, 96° and 99° (solar elevations −3°, −6° and −9°), from 1.9.3 also at 102° (−12°) and from
-1.10.3 at 105° (−15°), each with separate MYSTIC runs. State A combines tropospheric aerosol (aod550 0.0551, Ångström exponent 1.889, single-scattering
+1.10.3 at 105° (−15°), each with separate MYSTIC runs. Release 1.10.4 added MYSTIC runs at 93°, 99°, 102° and 105° and
+our own backward Monte Carlo reference at all six angles from 93° to 108° (−18°). State A combines tropospheric aerosol (aod550 0.0551, Ångström exponent 1.889, single-scattering
 albedo 0.898, Henyey–Greenstein asymmetry parameter 0.683, scale height 1.0 km) with a 224.75 DU ozone column, a
 Gaussian stratospheric sulfate layer (centre 19 km, σ 3 km, τ550 0.0037) and a Lambert surface of albedo 0.376.
 
-![Engine and MYSTIC radiance spectra at SZA 93°, 96°, 99°, 102° and 105°, each divided by the engine's mean, and the mean MYSTIC / engine ratio at each angle](validation/mystic_vs_engine.png)
+![Engine, backward Monte Carlo and MYSTIC radiance spectra at SZA 93° to 108°, and the difference of each reference from the engine at each angle](validation/mystic_vs_engine.png)
 
-Figure 1. State A at the sunward pixel (20.25° elevation, 0.5° relative azimuth). First five panels: radiance over solar
-irradiance, L/E₀, from the engine (lines) and MYSTIC (open markers with standard-error bars) at one SZA each, both divided
-by the engine's mean over the 30 wavelengths, which each panel prints. The means span a factor of about 3 × 10⁵, so the
-division lets one linear axis compare spectral shape at every angle. MYSTIC relative standard errors are 0.52 % to 2.46 %
-up to SZA 99°, 4.2 % to 6.2 % at SZA 102° and 3.4 % to 4.4 % at SZA 105°. Last panel: inverse-variance mean of the
-MYSTIC / engine ratio over the 30 wavelengths, with its standard error. Data: `docs/validation/mystic_compare.csv` (SZA
-93° to 99°), `docs/validation/mystic_compare_102.csv` and `docs/validation/mystic_compare_105.csv`. Script:
-`docs/validation/plot_validation.py`.
+Figure 1. State A at the sunward pixel (20.25° elevation, 0.5° relative azimuth). (a) Radiance over solar irradiance,
+L/E₀, from the engine (lines), the backward Monte Carlo (MC, filled markers) and MYSTIC (open markers) at SZA 93° to
+108°, which together span about seven orders of magnitude. (b)–(g) One panel per SZA showing the difference of each
+reference from the engine in per cent, with one-standard-error bars (MC in colour, MYSTIC in grey). MYSTIC values end
+at SZA 105°. MC relative standard errors are 0.04 % to 0.11 % at SZA 93° and 96° and 0.13 % to 0.79 % from 99° to
+108°. Those of MYSTIC are 0.13 % to 0.99 % up to SZA
+99°, 2.0 % to 2.5 % at SZA 102° and 2.5 % to 3.3 % at SZA 105°. Data: `docs/validation/backward_mc_spectra.csv`,
+`docs/validation/mystic_compare.csv` (SZA 93° to 99°), `docs/validation/mystic_compare_102.csv` and
+`docs/validation/mystic_compare_105.csv`. Script: `docs/validation/plot_validation.py`.
 
 Later sections extend beyond that pixel. *Stratospheric aerosol input and zenith polarisation (Ugolnikov et al.)* checks
 the stratospheric aerosol input against measured zenith polarisation. *NO₂ and O₄ in 1.1.0: engine against MYSTIC on the
@@ -26,15 +28,15 @@ same input* compares a 1.1.0 development build against MYSTIC for two states acr
 luminance changes from NO₂ and O₄ and reports the absorber-free comparison without a pass or fail threshold (neither
 state belongs to the 64 bundled states in `states_v2.json`, and both place the stratospheric layer at 19 km rather than
 21 km). *Bundled states against MYSTIC (1.9.0)* compares tables of eight bundled states with MYSTIC radiances at six
-pixels for SZA 93° and 96°.
+pixels for SZA 93° and 96°, and with the backward Monte Carlo at SZA 99° to 108°.
 
 Two numerical sections follow, covering convergence of two settings and IPRT test case E1. We make no comparison with
-MYSTIC below a solar elevation of −15°, where single MYSTIC runs carry little signal (Figure 2) and −15° alone took 6,360
-runs, and instead test parts
-of the deep-twilight problem down to −18° by comparing second-order scattering against direct quadrature and a Rayleigh
-atmosphere against SASKTRAN2. Two further sections compare with measured twilight-sky brightness and purple-light timing.
-Before the open checks, two final numerical sections examine the SZA and height grids and measure band-approximation
-error against the engine's `point` tables.
+MYSTIC below a solar elevation of −15°, where single MYSTIC runs carry little signal (Figure 2) and −15° alone took
+12,492 runs. Our backward Monte Carlo covers all scattering orders down to −18°, and two sections test parts of the
+deep-twilight problem by comparing second-order scattering against direct quadrature and a Rayleigh atmosphere against
+SASKTRAN2. Two further sections compare the engine with measured twilight-sky brightness and purple-light timing. Three
+later sections examine the SZA and height grids, measure band-approximation error against the engine's `point` tables,
+and describe and check the backward Monte Carlo reference.
 
 Every same-input MYSTIC comparison ran at single wavelengths rather than in the default band mode. For Figure 1 and all
 CUDA runs from *Bundled states against MYSTIC (1.9.0)* onwards, we ran the engine with `SOSFUSE2_DETERMINISTIC=1`, which
@@ -75,38 +77,40 @@ Up to 1.6.1, this section compared a 1.0.0-physics research build (legacy spectr
 O₄) against MYSTIC on that input with the same photon counts and seeds. Its MYSTIC / engine ratios spanned 0.984–1.010,
 0.989–1.022 and 0.958–1.063 at SZA 93°, 96° and 99° (`docs/validation/mystic_compare.csv` of release 1.6.1). Releases
 1.7.0 to 1.9.0 published the 1.7.0 engine column. The 1.9.0 column differs from it by at most 5.6e-7 relative, and the
-MYSTIC runs are the same, so Tables 1 and 2 are unchanged.
+MYSTIC runs are the same, so the 1.9.0 engine column left Tables 1 and 2 unchanged.
 
-Each of the 90 cells (3 solar zenith angles × 30 wavelengths) combines two or four differently seeded MYSTIC runs, totalling 260 runs and
-2,074,640,958 photons. Photon counts and seeds come from the 1.0.0 comparison, which added runs where its first pass was
-too noisy at SZA 99° and in 10 of 30 cells at SZA 96°. A cell value is the photon-weighted mean of its runs, with standard
-error (SE) from the photon-weighted combination of MYSTIC's `mc_std`, targeting a relative SE of 1 % at SZA 93° and 96°
-and 2.5 % at SZA 99°.
+The 90 cells (3 solar zenith angles × 30 wavelengths) first combined two or four differently seeded MYSTIC runs each
+(260 runs and 2,074,640,958 photons in all), with photon counts and seeds taken from the 1.0.0 comparison. That comparison added
+runs where its first pass was too noisy at SZA 99° and in 10 of 30 cells at SZA 96°, and targeted a relative standard
+error (SE) of 1 % at SZA 93° and 96° and 2.5 % at SZA 99°. For 1.10.4 we added 32 runs of 600,000 photons to each SZA 93°
+cell and 64 runs of 5,000,000 photons to each SZA 99° cell, with new seeds on the same input files, for 3,140 runs and
+12,250,640,958 photons in all. A cell value is the photon-weighted mean of its runs. For the 260 runs the SE is the
+photon-weighted combination of MYSTIC's `mc_std`, and for the added runs it is the larger of that combination and the
+scatter of their run values; the header of `docs/validation/mystic_compare.csv` gives the formula that combines the two.
 
 For 1.9.3 we added SZA 102° (solar elevation −12°). Its MYSTIC input files were written in the same way from the same
-state, and the engine value is the −12° row of the same 1.9.0 table. Each of its 30 cells combines 46 differently seeded
-runs of 5,000,000 photons (1,380 runs, 6.9 × 10⁹ photons, 19.3 CPU-hours of `uvspec` time). Because a single run at
-this solar elevation often collects only a few photon paths (Figure 2), each cell's SE is the larger of the combined
-`mc_std` and the scatter across its 46 runs. We set no SE target for it.
+state, and the engine value is the −12° row of the same 1.9.0 table. Each of its 30 cells combined 46 differently seeded
+runs of 5,000,000 photons, and 1.10.4 raised this to 213 (6,390 runs, 3.2 × 10¹⁰ photons). Because a single run at this solar elevation often collects only a few photon paths (Figure 2), each cell's SE is
+the larger of the combined `mc_std` and the scatter across its runs. We set no SE target at SZA 102°.
 
 For 1.10.3 we added SZA 105° (solar elevation −15°) in the same way, with the engine value from the −15° row of the same
-table. Each of its 30 cells combines 212 differently seeded runs of 25,000,000 photons (6,360 runs, 1.59 × 10¹¹ photons,
-808 CPU-hours of `uvspec` time), with SE defined as at SZA 102° and no SE target. Nineteen runs found no contributing
-photon path and count as zero in the mean of their cell. Small samples gave low means, because they had not yet caught
-the rare large contributions: the inverse-variance mean ratio was 0.9253 ± 0.0259 after 13 runs per wavelength and
-0.9641 ± 0.0195 after 26, and stayed within 0.7 SE of 1 from 53 runs on, while the per-cell SE fell as one over the
-square root of the number of runs.
+table. Each of its 30 cells combined 212 differently seeded runs of 25,000,000 photons, and 1.10.4 raised this to 416
+or 417 (12,492 runs, 3.1 × 10¹¹ photons), with SE defined as at SZA 102° and no SE target. Thirty-five runs found no contributing photon path and count as zero in the mean of their cell. Small samples
+gave low means because they had not yet sampled the rare large contributions: the inverse-variance mean ratio was
+0.9253 ± 0.0259 after 13 runs per wavelength and 0.9641 ± 0.0195 after 26, and stayed within 0.7 SE of 1 from 53 to 212
+runs, while the per-cell SE fell as one over the square root of the number of runs. The runs added in 1.10.4 give
+an inverse-variance mean ratio of 1.0050 ± 0.0074 on their own, and all runs together give 1.0049 ± 0.0051.
 
 Table 1 lists the MYSTIC / engine ratios, with blue and red denoting mean ratios below 450 nm and above 600 nm. The
 final column counts cells meeting the SE target, measuring MYSTIC precision rather than code agreement.
 
 | SZA | ratio min / median / max | blue / red mean ratio | MYSTIC relative SE | cells within target |
 |---:|---|---|---|---|
-| 93° | 0.9866 / 0.9979 / 1.0131 | 1.0002 / 0.9991 | 0.52–0.79 % | 30 of 30 (1 %) |
+| 93° | 0.9952 / 0.9988 / 1.0036 | 1.0003 / 0.9987 | 0.13–0.22 % | 30 of 30 (1 %) |
 | 96° | 0.9836 / 0.9998 / 1.0126 | 0.9992 / 1.0005 | 0.68–0.99 % | 30 of 30 (1 %) |
-| 99° | 0.9657 / 1.0009 / 1.0678 | 0.9990 / 1.0091 | 2.02–2.46 % | 30 of 30 (2.5 %) |
-| 102° | 0.8843 / 1.0155 / 1.0979 | 1.0003 / 1.0235 | 4.16–6.17 % | no target |
-| 105° | 0.9556 / 1.0061 / 1.0999 | 0.9904 / 1.0049 | 3.37–4.42 % | no target |
+| 99° | 0.9812 / 1.0034 / 1.0153 | 0.9983 / 1.0050 | 0.79–0.96 % | 30 of 30 (2.5 %) |
+| 102° | 0.9603 / 1.0079 / 1.0397 | 1.0069 / 1.0068 | 1.96–2.46 % | no target |
+| 105° | 0.9462 / 1.0048 / 1.0622 | 0.9900 / 1.0092 | 2.46–3.27 % | no target |
 
 Table 1. Radiance ratio MYSTIC / engine at the five solar zenith angles.
 
@@ -117,42 +121,43 @@ treating wavelengths as independent because each cell uses its own seeds.
 
 | SZA | engine u′, v′ | MYSTIC u′, v′ | Δu′ ± SE | Δv′ ± SE |
 |---:|---|---|---|---|
-| 93° | 0.198197, 0.472516 | 0.198224, 0.472311 | +0.000027 ± 0.000180 | −0.000205 ± 0.000243 |
+| 93° | 0.198197, 0.472516 | 0.198183, 0.472564 | −0.000014 ± 0.000046 | +0.000048 ± 0.000063 |
 | 96° | 0.184588, 0.442920 | 0.184600, 0.442590 | +0.000013 ± 0.000313 | −0.000331 ± 0.000485 |
-| 99° | 0.184929, 0.442375 | 0.186189, 0.441450 | +0.001261 ± 0.000742 | −0.000925 ± 0.001195 |
-| 102° | 0.180683, 0.431971 | 0.181640, 0.431693 | +0.000957 ± 0.001436 | −0.000278 ± 0.002758 |
-| 105° | 0.178416, 0.429220 | 0.177982, 0.430276 | −0.000433 ± 0.001181 | +0.001056 ± 0.002308 |
+| 99° | 0.184929, 0.442375 | 0.184941, 0.442685 | +0.000012 ± 0.000270 | +0.000311 ± 0.000453 |
+| 102° | 0.180683, 0.431971 | 0.179720, 0.431581 | −0.000963 ± 0.000698 | −0.000390 ± 0.001203 |
+| 105° | 0.178416, 0.429220 | 0.178119, 0.430336 | −0.000297 ± 0.000979 | +0.001116 ± 0.001642 |
 
 Table 2. Chromaticity of the sunward pixel in both codes.
 
-Every ratio at SZA 93° and 96° lies within 1.7 % of 1 with per-cell SE below 1 %, and SZA 99° ratios span 0.966–1.068 with
-2.0–2.5 % SE. The largest colour difference is Δu′ = +0.0013 ± 0.0007 (1.7 SE) at SZA 99°, while the other five Δu′ and
-Δv′ values lie within 1 SE, so we detect no systematic difference at this precision. The largest cell deviation,
-|ratio − 1| / ratio_se in the data file, is 2.66 at 743.83 nm and SZA 99°, and SZA 93° peaks at 2.61 at 587.17 nm, the
-same cell as in the 1.0.0 comparison. Across all 90 cells, four exceed 2 and none exceeds 3, against 4.1 and 0.24
-expected for independent normal deviates.
+Every ratio at SZA 93° lies within 0.5 % of 1 with per-cell SE of 0.13 % to 0.22 %, every ratio at SZA 96° within 1.7 %
+of 1 with SE below 1 %, and SZA 99° ratios span 0.981–1.015 with 0.8–1.0 % SE. All six colour differences at these three
+angles lie within 1 SE. The inverse-variance mean ratio is 0.9988 ± 0.0003 at SZA 93°, 4.3 SE below 1, with 0.9999 ±
+0.0007 below 450 nm and 0.9986 at longer wavelengths; it is 0.9999 ± 0.0015 at SZA 96° and 1.0025 ± 0.0016 at SZA 99°.
+The backward Monte Carlo agrees with MYSTIC at SZA 93°, and its runs with a finer layer at the observer trace part of
+that 0.12 % offset to the shared layered input (*Backward Monte Carlo reference (1.10.4)*). The largest cell deviation, |ratio − 1| / ratio_se in the data file, is 3.01
+at 461.83 nm and SZA 93°. Across all 90 cells, five exceed 2 and one exceeds 3, against 4.1 and 0.24 expected for
+independent normal deviates. The 2.5 % SE target at SZA 99° comes from the 1.0.0 comparison; with the runs added in
+1.10.4, every SZA 99° cell has an SE below 1 %.
 
-At SZA 102° the ratios span 0.884–1.098 with 4.2–6.2 % SE, and their inverse-variance mean is 1.0085 ± 0.0088. Two of
-the 30 cells exceed 2 SE (largest 2.37 at 571.50 nm) and none exceeds 3, and both colour differences lie within 1 SE.
-At SZA 105° the ratios span 0.956–1.100 with 3.4–4.4 % SE, and their inverse-variance mean is 1.0022 ± 0.0073. One cell
-exceeds 2 SE (2.42 at 743.83 nm), none exceeds 3, and both colour differences lie within 1 SE. Over all 150 cells, seven
-exceed 2 and none exceeds 3, against 6.8 and 0.41 expected.
-
-The 2.5 % target at SZA 99° comes from the 1.0.0 comparison, where reaching 2 % was estimated at 6.05 extra CPU-hours
-against 3.64 for 2.5 %. With those photon counts, no SZA 99° cell meets 2 % and all 30 meet 2.5 %.
+At SZA 102° the ratios span 0.960–1.040 with 2.0–2.5 % SE, and their inverse-variance mean is 1.0052 ± 0.0040. None of
+the 30 cells exceeds 2 SE, and the colour differences lie within 1.4 SE. At SZA 105° the ratios span 0.946–1.062 with
+2.5–3.3 % SE, and their inverse-variance mean is 1.0049 ± 0.0051. Three cells exceed 2 SE (largest 2.14 at 775.17 nm),
+none exceeds 3, and both colour differences lie within 1 SE. Over all 150 cells, eight exceed 2 and one exceeds 3,
+against 6.8 and 0.41 expected.
 
 These SEs reflect only MYSTIC Monte Carlo noise and exclude engine, layering and input uncertainty. Any error in shared
 inputs, such as the ozone cross section, Mie table, solar spectrum, colour-matching functions or Rayleigh optical-depth
 law, cancels in the ratio and goes undetected. This comparison covers one state and one pixel at five solar zenith angles, down to a
 solar elevation of −15°.
 
-Below −15° we use other references, because the signal of a single MYSTIC run fades and SZA 105° already took 6,360
+Below −15° we use other references, because the signal of a single MYSTIC run fades and SZA 105° already took 12,492
 runs. We ran two bundled states
 (`clear_43`, `clear_80`) at two pixels with 250,000 photons per run and the set-up of *Bundled states against MYSTIC
 (1.9.0)*. The median relative SE of one run grows from 6.7 % in the sunward direction and 10.5 % in the antisolar direction at SZA 96°
 to 31–32 % at SZA 99° and 82–99 % at SZA 102°. At SZA 105°, 82 % of the runs in the sunward direction and 88 % in the antisolar direction return no radiance (Figure 2). For
-solar elevations from −6° to −18° we therefore compare the second-order term against a direct quadrature and a molecular
-atmosphere against SASKTRAN2.
+solar elevations from −6° to −18° we therefore compare all orders against the backward Monte Carlo (*Backward Monte
+Carlo reference (1.10.4)*), the second-order term against a direct quadrature and a molecular atmosphere against
+SASKTRAN2.
 
 ![Relative standard error of single MYSTIC runs and the share of runs without signal at SZA 96° to 105°](validation/mystic_noise.png)
 
@@ -483,7 +488,7 @@ between −0.30 % and +0.77 %. Chromaticity differences (MYSTIC minus engine) sp
 to +0.00045 in v′ at SZA 93° (median standard errors 0.00015 and 0.00025), and −0.0024 to +0.0024 in u′ and −0.0054 to
 +0.0026 in v′ at SZA 96° (median standard errors 0.00086 and 0.0014).
 
-![Engine and MYSTIC radiance and luminance ratios for eight bundled states at SZA 93° and 96°](validation/mystic_states.png)
+![Engine and MYSTIC radiance and luminance ratios for eight bundled states at SZA 93° and 96°, and backward Monte Carlo luminance ratios at SZA 99° to 108°](validation/mystic_states.png)
 
 Figure 3. Engine 1.9.0 (12 source nodes per path segment, Legendre order 16, `SOSFUSE2_GROUND_SH_L=24`) and MYSTIC
 (libRadtran 2.0.6) at 30 wavelengths from 368 to 822 nm for eight of 64 bundled states at SZA 93° and 96° (solar
@@ -497,7 +502,11 @@ pixel of (a) and (b). Over the 96 cases, ratio minus 1 has mean +0.10 % and root
 cases lie between −0.30 % and +0.77 %, 15 of 48 intervals exclude 1 and the 1.35° / 0.5° mean is +0.35 %; at SZA 96°,
 the largest difference is −3.32 % (`clear_68`, 60.75° / 179.5°, standard error 1.53 %) and 2 of 48 intervals exclude 1,
 against 2.4 expected by chance. At 93° the mean is +0.13 % and the root mean square 0.26 %; at 96° the root mean square of 0.85 % is comparable to the
-Monte Carlo error.
+Monte Carlo error. (d) Backward Monte Carlo / engine luminance ratio at SZA 99°, 102°, 105° and 108° for the same states
+and pixels, with 95 % Student t intervals over eight runs, black equal-weight means
+and a grey band marking
+the Figure 1 pixel (*Backward Monte Carlo reference (1.10.4)*, Table 20). Data for (d):
+`docs/validation/backward_mc_states.csv`.
 
 At SZA 93°, mean MYSTIC luminance exceeds the engine's by 0.18 % to 0.35 % at the four pixels up to 20.25° elevation,
 and the interval excludes 0 in six of eight states at 1.35° / 0.5°. Averaged over the 48 SZA 93° cases, the
@@ -952,7 +961,8 @@ Against the 44-node tables, the 39-node tables differ by a Y RMS of 0.251 % in `
 and a 95th percentile of Δu′v′ of 1.8e-4 and 1.5e-4, with the largest row Y RMS at −16° in `clear_86` (0.54 %) and −18°
 in `clear_80` (0.53 %). The 20-node tables differ from the 44-node tables by a Y RMS of 0.438 % and 0.846 %. Refining
 from 39 to 44 nodes, which affects only heights above 13 km, changes the six pixels at SZA 93° by at most 0.03 % but
-shifts deep-twilight luminance at the 0.5 % level. We did not measure whether 44 nodes are converged in deep twilight.
+shifts deep-twilight luminance at the 0.5 % level. *Backward Monte Carlo reference (1.10.4)* compares the 44-node
+tables with the backward Monte Carlo in deep twilight.
 
 We also solved the other six states of *Bundled states against MYSTIC (1.9.0)* on the 0.25° grid and divided each
 pixel's MYSTIC ratio and Student t interval by the engine's change without rerunning MYSTIC, so the intervals still
@@ -976,7 +986,8 @@ angle grid accounts for about 45 % of the mean difference at 1.35° / 0.5° and 
 +0.13 % to +0.20 % remains at the two solar-azimuth pixels, 1.35° / 0.5° and 20.25° / 0.5°, where MYSTIC sampling error
 gives the eight-state mean a 0.04 % standard error. Because that version accepted no grid finer than 0.25°, we did not
 test whether finer grids remove this residual, nor did we run MYSTIC with layers thinner than those of that
-comparison.
+comparison. The backward Monte Carlo (*Backward Monte Carlo reference (1.10.4)*), run on the same layers, matches the
+eight-state mean offset of MYSTIC within 0.05 % at the two sunward pixels.
 
 ### Finer grids with the 1.4.0 grid rules
 
@@ -1039,6 +1050,127 @@ eight states (0.035 at 550 nm). Against the 233 K band tables, the 4 nm `point` 
 `clear_43`. The 0.5 nm table remains a point sample on a 0.1 nm cross-section grid. We did not bound its remaining
 error, and the 8.8e-5 step from 1 nm to 0.5 nm is not an upper bound.
 
+## Backward Monte Carlo reference (1.10.4)
+
+For 1.10.4 we compared the engine with a backward Monte Carlo (MC) code written for these comparisons. It shares no code
+with the engine, and for Figures 1 and 3 it uses none of the engine's output. It reads the per-layer MYSTIC input files
+of Figures 1 and 3, so, like MYSTIC, it tests the engine's transport on the same optical input. Its results are in
+Figure 1, panel (d) of Figure 3 and Tables 19 to 21. The code itself is not part of this package.
+
+Each path starts at the observer and runs backward through homogeneous spherical shells around a 6371 km Earth. It
+carries the Stokes components I, Q and U through Rayleigh scattering with a depolarisation factor of 0.03, while aerosol
+scattering uses the P₁₁ table of the input and depolarises, as in MYSTIC and the engine. Along every straight segment
+the code adds the sunlight scattered once more somewhere on the segment, integrated over stratified points along its
+whole length, and the sunlight that the Lambert surface reflects at its end. It then draws the next event and direction
+from a mixture of the physical laws and an approximate radiance field (the guide), divides the path weight by the
+probability it actually used, and ends paths by Russian roulette. The guide therefore changes the variance of the result
+while leaving its expected value unchanged.
+
+We build the guide from the code's own single-scattering radiance and refine it with the scattered light that the MC
+itself computes, in five passes for Figure 1 and ten for Figure 3. Runs with a guide refined in only one pass read low
+at short wavelengths in deep twilight, because they rarely draw the high-order paths that carry much of the light there, so we use
+the multi-pass guides throughout and check them against unguided runs, which draw from the physical laws alone.
+
+In Figure 1 the standard error of a cell is the code's own estimate from the scatter of its path scores, pooled over one
+to five independent runs. At SZA 105° and 108°, where several runs were made, the run values scatter roughly as these
+errors predict (χ² per degree of freedom 1.10 and 1.19). For Figure 3 (d) and the SZA 93° luminance comparison of Table
+19, each MC case combines eight independent runs whose lengths we fixed from a pilot run, and its standard error is the
+scatter of the eight run values divided by √8.
+
+| check | case | result |
+|---|---|---|
+| unguided MC against SMART-G | IPRT case E1, 342 grid directions below 90° viewing zenith angle at SZA 93° and 96° | MC / SMART-G − 1 = −0.002 ± 0.008 % and +0.025 ± 0.029 %, χ² per direction 0.99 and 0.96 |
+| MC with the five-pass guide against SMART-G | IPRT case E1, 15 directions at each SZA | MC / SMART-G − 1 = +0.033 ± 0.029 % and +0.023 ± 0.081 % |
+| unguided against five-pass guide | state A, Figure 1 pixel, 30 wavelengths, SZA 93° and 96° | difference −0.001 ± 0.012 % and +0.004 ± 0.045 % |
+| unguided against guided | state A, Figure 1 pixel, 555.8 nm, SZA 105° and 108° | unguided / guided − 1 = +1.5 ± 1.2 % and −1.7 ± 1.1 %; orders three and higher +5.7 ± 3.7 % and −3.9 ± 2.4 % |
+| atmospheric second order, without ground reflection, against a direct quadrature | state A, Figure 1 pixel, 555.8 nm, SZA 108° | within 0.2 %, close to the 0.27 % change of the quadrature's last refinement step |
+| five-pass against ten-pass guide | eight states, six pixels, SZA 99° to 108° | five-pass / ten-pass − 1 = −0.10 ± 0.08 % to +0.10 ± 0.10 % per SZA (Table 20) |
+| MC against MYSTIC, luminance | eight states, two sunward pixels, SZA 93° | MC / MYSTIC − 1 = −0.034 ± 0.044 % (1.35° / 0.5°) and −0.045 ± 0.038 % (20.25° / 0.5°), all 16 cases within 1.3 standard errors |
+| MC against MYSTIC, radiance | state A, Figure 1 pixel, 30 wavelengths, SZA 93° to 105° | inverse-variance mean MYSTIC / MC − 1 = −0.04 ± 0.03 %, −0.02 ± 0.15 %, −0.14 ± 0.16 %, −0.17 ± 0.40 % and −0.22 ± 0.51 % |
+
+Table 19. Checks of the backward MC, with one standard error. Each result names the ratio it reports; the last two rows
+give it in opposite directions (MC / MYSTIC and MYSTIC / MC). The direct quadrature shares the code's geometry and optics routines, so it tests the sampling
+only. The guided values at SZA 105° and 108° pool runs with several guides, one of them built from engine moments; a
+guide changes only the variance of a run.
+
+Against our 56-seed MYSTIC runs of case E1 (*IPRT spherical test case E1*), the unguided MC differs from MYSTIC by
++0.005 ± 0.009 % and +0.008 ± 0.036 % at SZA 93° and 96°, and the guided MC by +0.05 ± 0.03 % and +0.23 ± 0.10 %. On the same 15 directions
+at SZA 96°, MYSTIC itself lies 0.21 ± 0.13 % below SMART-G.
+
+At SZA 93° and 96°, every mean difference in Table 19 lies within 1.5 standard errors, which range from 0.008 %
+to 0.15 %. From SZA 99° to 105°, MYSTIC checks the MC only for state A at the Figure 1 pixel, where the inverse-variance
+mean over the 30 wavelengths has a standard error of 0.16 % to 0.51 %. Figure 1 has no MYSTIC reference at SZA 108°, so
+at that angle only the unguided runs check the guide independently, again for state A at that pixel and only at 555.8 nm. Their
+standard error is about 2.5 % for scattering orders three and higher and about 1.1 % for the total, of which those
+orders carry 44 %. In the cases of Figure 3 (d), these orders carry 7 % to 99 % of the luminance at SZA 99° and 33 % to
+100 % at 108°, and only the agreement between the five-pass and ten-pass guides checks the values of the eight states.
+Any conclusion about a difference of less than about 1 % between the MC and the engine at SZA 108°, or anywhere in
+Figure 3 (d), therefore rests on the MC statistics and on that agreement.
+
+At the Figure 1 pixel, the MC / engine ratio averaged over the 30 wavelengths lies within 0.08 % of 1 at SZA 93° and 96°, and from
+SZA 99° the engine mean falls below the MC. Averaged over the 30 wavelengths with equal weight, MC / engine − 1 is
+−0.076 ± 0.008 %, −0.015 ± 0.017 %, +0.392 ± 0.032 %, +0.685 ± 0.056 %, +0.713 ± 0.065 % and +0.852 ± 0.052 % from SZA
+93° to 108°, whereas single-wavelength values range from −0.26 % to +0.31 % at SZA 96°, and at one or two wavelengths
+at each of SZA 99°, 102° and 105° the MC remains below the engine. MYSTIC agrees with the MC at every angle it reaches (Table
+19).
+
+In the Figure 1 input, the lowest 0.5 km layer spreads the aerosol between 0 and 0.5 km evenly and so places more of it above
+the 0.1 km observer than the engine's continuous profile does. Giving the observer level its own 0.1 km layer raises the
+MC at SZA 93° by 0.10 % in the equal-weight mean, by 0.33 % at 368 nm and by about zero above 650 nm, bringing MC /
+engine − 1 to +0.024 ± 0.008 %. At 555.8 nm, 0.1 km layers throughout move the MC by +0.110 ± 0.028 % at SZA 93°, +0.06
+± 0.17 % at 105° and −0.14 ± 0.19 % at 108°.
+
+At SZA 93°, the MC reproduces the luminance offset that MYSTIC shows against the engine in Table 7. Over the eight
+states, MC / engine − 1 is +0.318 ± 0.013 % at 1.35° / 0.5° and +0.158 ± 0.011 % at 20.25° / 0.5°, against +0.352 ±
+0.042 % and +0.203 ± 0.036 % for MYSTIC. Against engine tables on the 0.25° solar zenith angle grid of Table 17, the MC offsets become +0.161
+± 0.013 % and +0.088 ± 0.011 %. An unguided run in `clear_86` at 1.35° / 0.5° agrees with the guided value to −0.02 ±
+0.22 %.
+
+In panel (d) of Figure 3 and Table 20 we compare the MC with the engine's 1.9.0 `point` tables on the default grid for the eight bundled
+states of *Bundled states against MYSTIC (1.9.0)* at its six pixels from SZA 99° to 108°. The MC read the MYSTIC input
+files of that section, written again from the 1.9.0 export, with 0.1 km layers below 3 km and 0.5 km layers above. The
+engine lies below the MC in 37 of 48 cases at SZA 99° and in 41 to 46 of 48 at the deeper angles. MC / engine − 1
+averages +0.25 % at SZA 99° and +0.65 % to +0.98 % from 102° to 108°. The difference varies from case to case. Around
+each mean, χ² per degree of freedom is 3.4 to 5.0, so the standard errors of the means in Table 20 describe only the Monte
+Carlo noise of the mean, and the difference between the MC and the engine varies between states and pixels by more than
+that noise. Among the state means, `clear_68` and `clear_80` stay at or below +0.50 % at every angle. Among the pixel
+means, the sunward pixel at 20.25° elevation reaches +1.60 % at SZA 105°, and the 60.75° / 179.5° pixel lies lowest from 99° to 105°.
+
+| SZA | MC / engine − 1, mean of 48 cases | χ² per degree of freedom | range of the 8 state means | range of the 6 pixel means | five-pass / ten-pass − 1 | case standard error, median and largest |
+|---:|---|---:|---|---|---|---|
+| 99° | +0.245 ± 0.039 % | 4.69 | +0.00 to +0.42 % | −0.32 to +0.67 % | −0.025 ± 0.054 % | 0.24 %, 0.47 % |
+| 102° | +0.651 ± 0.057 % | 3.75 | +0.32 to +0.94 % | +0.07 to +1.17 % | −0.098 ± 0.078 % | 0.34 %, 0.85 % |
+| 105° | +0.981 ± 0.071 % | 4.98 | +0.47 to +1.38 % | +0.37 to +1.60 % | +0.102 ± 0.104 % | 0.44 %, 1.14 % |
+| 108° | +0.971 ± 0.099 % | 3.44 | +0.31 to +1.71 % | +0.46 to +1.63 % | +0.075 ± 0.137 % | 0.54 %, 1.48 % |
+
+Table 20. Luminance Y of the backward MC against the engine's 1.9.0 `point` tables on the default grid over eight states and six pixels.
+Means give each case equal weight, and their standard errors combine the case errors (`ratio_se`) only. Data:
+`docs/validation/backward_mc_states.csv`.
+
+To see how much of the difference comes from the engine's grids, we solved state A at 555.8 nm with the 1.9.0 package on
+finer grids and compared each solution with the MC at the Figure 1 pixel (Table 21). All refined solves use an Anderson
+tolerance of 1e-5, which alone moves the engine by at most 0.017 %. Refining the height grid to 117 nodes (`h_refine`
+`b4a12`) raises the engine by 0.28 % to 0.73 % from SZA 99° to 108°, while refining the solar zenith angle grid (to
+0.25° or 0.125°) moves it by at most 0.13 %. At the same tolerance the effects of the two refinements add to within
+0.0005 percentage points, and together they bring MC / engine
+− 1 at SZA 99°, 102°, 105° and 108° from +0.35 %, +0.61 %, +0.81 % and +1.00 % to +0.09 %, +0.10 %, +0.02 % and +0.19 %,
+each within about one MC standard error. At SZA 93° and 96°, no refinement moves the engine by more than 0.07 %. Table
+20 uses the default tables of the eight states, and we have not solved them on the 117-node grid, so how much of the
+spread in Table 20 the height grid explains remains open.
+
+| SZA | MC standard error | default grid | 117 height nodes | χ step 0.25° | χ step 0.125° | 117 height nodes and χ step 0.25° |
+|---:|---:|---:|---:|---:|---:|---:|
+| 93° | 0.046 | −0.037 | −0.044 | −0.063 | −0.072 | −0.070 |
+| 96° | 0.087 | +0.105 | +0.044 | +0.128 | +0.134 | +0.066 |
+| 99° | 0.139 | +0.353 | +0.076 | +0.364 | +0.368 | +0.088 |
+| 102° | 0.173 | +0.613 | +0.127 | +0.585 | +0.580 | +0.102 |
+| 105° | 0.180 | +0.810 | +0.121 | +0.702 | +0.677 | +0.021 |
+| 108° | 0.189 | +1.005 | +0.274 | +0.900 | +0.870 | +0.188 |
+
+Table 21. MC / engine − 1 in per cent for state A at 555.8 nm and the Figure 1 pixel, with the engine on its default
+grid (44 height nodes, solar zenith angle step χ of 0.5°) and on refined grids; the MC value is the same in each row.
+Data: `docs/validation/engine_grid_mc_556nm.csv`.
+
 ## Versions behind the comparisons
 
 For 1.9.1 we solved the engine side of Figures 1 and 3 again with the installed 1.9.0 package and compared the
@@ -1046,20 +1178,23 @@ For 1.9.1 we solved the engine side of Figures 1 and 3 again with the installed 
 1.9.0 optical export gives the same MYSTIC input files. For 1.9.3 we added the MYSTIC runs at SZA 102° to Figure 1, with
 the engine value from the same 1.9.0 table, and solved the second-order comparison again with the installed 1.9.2
 package, whose engine is that of 1.9.0. For 1.10.3 we added the MYSTIC runs at SZA 105° to Figure 1 in the same way.
-The remaining sections report earlier versions.
+For 1.10.4 we added MYSTIC runs at SZA 93°, 99°, 102° and 105° and the backward Monte Carlo, which we compared with the
+same 1.9.0 tables and with single-wavelength solves of the 1.9.0 package. The remaining sections report earlier
+versions.
 
-| section | engine of the record | rerun for 1.9.0 or 1.9.3 | relation to the previous record |
+| section | engine of the record | rerun or added from 1.9.0 on | relation to the previous record |
 |---|---|---|---|
-| *Same-input comparison with MYSTIC (1.9.0)*, Figure 1 | 1.9.0 | engine | The MYSTIC runs are those of 1.7.0, and their 126 input files written from the 1.9.0 export are the same byte for byte. The 1.9.0 engine values differ from the 1.7.0 ones by at most 5.6e-7 relative, with the same numbers of source evaluations (7 and 5), all converged. The SZA 102° runs are new in 1.9.3 and the SZA 105° runs in 1.10.3; both read the same 1.9.0 table. |
+| *Same-input comparison with MYSTIC (1.9.0)*, Figure 1 | 1.9.0 | engine | The MYSTIC runs are those of 1.7.0, and their 126 input files written from the 1.9.0 export are the same byte for byte. The 1.9.0 engine values differ from the 1.7.0 values by at most 5.6e-7 relative, with the same numbers of source evaluations (7 and 5), all converged. The SZA 102° runs were added in 1.9.3 and the SZA 105° runs in 1.10.3; 1.10.4 added MYSTIC runs at SZA 93°, 99°, 102° and 105° together with the backward Monte Carlo values, all compared with the same 1.9.0 table. |
 | `clear_34` command of `docs/PERFORMANCE.md` | 1.6.1 | engine | Both runs started from an empty work root on one GPU with the same NumPy and CuPy versions. The 1.9.0 table equals the 1.6.1 table in every element within a relative tolerance of 1e-3, with a largest difference of 6.3e-6, and has the same axes, KSPLIT factor and numbers of source evaluations (8, 6 and 6), all converged. Of the recorded settings, only the memory figures recorded with the KSPLIT choice differ. |
 | *NO₂ and O₄ in 1.1.0: engine against MYSTIC on the same input* | 1.1.0 development build | no | The MYSTIC input written with 1.7.0 differs from the recorded one in at most four absorption optical depths per file, by at most 4.4e-16 relative, and the files of state A with both absorbers written from the 1.9.0 export equal the 1.7.0 ones. At the sunward pixel of that state, the engine values of Figure 1 match the 1.1.0 values to 5.6e-7 relative at SZA 93°, 96° and 99°. We compared no other variant, state or pixel. |
 | *Bundled states against MYSTIC (1.9.0)*, Figure 3 | 1.9.0 | engine, three settings | The MYSTIC runs are those of 1.2.3, and the sha256 hashes of the 1,976 MYSTIC input files written from the 1.9.0 export match those recorded with the runs. Over the 96 cases the 1.9.0 engine radiance equals the 1.2.3 radiance within 2.0e-6 relative with 12 source nodes and order 16, 1.8e-6 with 24 source nodes or order 24. |
 | *Second-order scattering against a direct quadrature*, Figures 4 and 5 | 1.9.2 | engine and reference | Replaces the 1.2.3 runs with the exp8 configuration, which the section summarises. The states now use `usstd76`/`usstd76`/`usstd`, so the two records differ in input as well as in engine version. |
 | *Timing of the purple light*, Figure 7 | 1.9.2 | engine | Figure 7 is new; the timing table and the chromaticity comparison use tables of 1.2.3 and of 1.6.0 to 1.9.2. |
+| *Backward Monte Carlo reference (1.10.4)*, Figure 3 (d), Tables 19 to 21 | 1.9.0 | new in 1.10.4 | The eight-state values use the 1.9.0 tables of Figure 3, and Table 21 uses single-wavelength solves of the 1.9.0 package. |
 | *MYSTIC build check*, *Stratospheric aerosol input and zenith polarisation (Ugolnikov et al.)* | none, MYSTIC only | no | |
 | all other sections | earlier versions | no | |
 
-Table 19. Engine version behind each comparison and what we reran for 1.9.0 and 1.9.3.
+Table 22. Engine version behind each comparison and what we reran or added from 1.9.0 on.
 
 For 1.7.0 we had repeated Figure 1 with the installed package in `point` mode and new MYSTIC runs on the 1.7.0 input, with NO₂ and O₄ in both inputs, and its `clear_34` table equalled the 1.6.1
 table with a largest difference of 0. For 1.8.0 we reran none of these comparisons and reused the 1.7.0 record. The CUDA checks of 1.8.0 (G-P, G-T, G-A, G-H
@@ -1099,17 +1234,28 @@ The tolerance for every comparison is the release rule, rtol 1e-3. The MLX trans
   default uses one 0.207 DU profile, any comparison must treat the column as unknown or take it from a measurement.
 - Remaining low-elevation difference from MYSTIC at SZA 93°. The 0.5° solar zenith angle grid explains part of the 0.18
   % to 0.35 % mean relative luminance difference across eight bundled states: refining to 0.25° lowers the 1.35° / 0.5°
-  mean from +0.352 % to +0.195 %, leaving a mean of +0.13 % to +0.20 % at the two sunward pixels. On the
-  default grid, adding source nodes or raising the Legendre order does not reduce the difference. The tested version
-  allowed no grid finer than 0.25°, and we did not run MYSTIC with layers thinner than those of that comparison.
+  mean from +0.352 % to +0.195 %, leaving a mean of +0.13 % to +0.20 % at the two sunward pixels. The backward Monte
+  Carlo, run on the same layered input, differs from MYSTIC in the eight-state mean by −0.034 % and −0.045 % at the two
+  pixels and exceeds the 0.25° engine tables by +0.16 % and +0.09 % (*Backward Monte Carlo reference (1.10.4)*). On the
+  default grid, adding source nodes or raising the Legendre order reduces any pixel's mean difference by at most 0.04
+  percentage points, and for state A at 555.8 nm a 0.125° grid, 117 height nodes, or 117 nodes with a 0.25° grid each
+  move the engine by less than 0.04 % at SZA 93° (Table 21). We have not solved the eight states on grids finer than 0.25° or run either Monte Carlo
+  code on these states with layers thinner than those of the Figure 3 comparison.
 - Height-grid convergence in deep twilight. In `clear_86` and `clear_80`, tables with 39 and 44 height nodes, built with
   a version capped at 44 nodes, differ by 0.22 % to 0.25 % Y RMS overall and by 0.54 % and 0.53 % in their worst rows at
   −16° and −18°. Under *Finer grids with the 1.4.0 grid rules*, a 59-node, 99-`χ`-node grid differs from a 117-node,
-  225-`χ`-node reference by 0.14–0.25 % in its worst rows at −16° or −17°. We did not measure whether the default 44
-  nodes are converged below −12°.
-- All-order radiance below −9° solar elevation. The second-order comparison covers one term. Against SASKTRAN2,
+  225-`χ`-node reference by 0.14–0.25 % in its worst rows at −16° or −17°. Against the backward Monte Carlo, the
+  default 44-node tables of eight bundled states give a mean MC / engine − 1 of +0.25 % at −9° and +0.65 % to
+  +0.98 % from −12° to −18°, with a spread between states and pixels larger than the Monte Carlo error (Table 20). At
+  the Figure 1 pixel, 117 height nodes with a 0.25° solar zenith angle grid bring the engine within about one Monte
+  Carlo standard error of the reference (Table 21). We have not solved the eight states on the 117-node grid. Below −9°
+  the backward Monte Carlo has an independent check only for state A at the Figure 1 pixel (next item).
+- All-order radiance below −9° solar elevation. The backward Monte Carlo gives all scattering orders down to −18° for state A at
+  the Figure 1 pixel and for eight bundled states at six pixels. Its independent check covers only state A at the Figure 1
+  pixel, with a standard error of 0.5 % at −15° and about 1 % at −18° (*Backward Monte Carlo reference (1.10.4)*). The second-order comparison covers one term. Against SASKTRAN2,
   differences reach 12 % at −9° and 10 % at −12° with three known calculation differences uncorrected, and at −15° and
-  −18° the reference still moves by 5 % to 37 % in its last refinement step.
+  −18° the reference still moves by 5 % to 37 % in its last refinement step. We did not run the backward Monte Carlo on the
+  Rayleigh atmosphere of the SASKTRAN2 comparison or on the states of the second-order comparison.
 - IPRT case E1 fixed beforehand. SZA 96° is undecided, we chose the setting that falls within the SZA 93° limits after
   seeing the results, and we ran no layered test case with layer-aligned quadrature.
 - Remaining difference from measured twilight brightness with `density_profile: usstd76`, `ozone_profile: usstd76` and
@@ -1157,15 +1303,18 @@ Rebuild Figure 1 from the CSVs with
 uv run --no-project --with matplotlib --with numpy python docs/validation/plot_validation.py
 ```
 
-This script reads `docs/validation/mystic_compare.csv`, `docs/validation/mystic_compare_102.csv` and
-`docs/validation/mystic_compare_105.csv` and writes `docs/validation/mystic_vs_engine.png` beside it. The
+This script reads `docs/validation/backward_mc_spectra.csv`, `docs/validation/mystic_compare.csv`,
+`docs/validation/mystic_compare_102.csv` and `docs/validation/mystic_compare_105.csv` and writes
+`docs/validation/mystic_vs_engine.png` in the same folder. The
 PNG omits dates and software versions, so repeated runs with one matplotlib version give identical bytes. The CSV header
 defines the columns and ratio, lists the MYSTIC settings and gives the sha256 of the source records.
 
 `mystic_compare.csv` records the MYSTIC runs and cannot be regenerated from this repository. Doing so needs libRadtran
 2.0.6 built with MYSTIC, the 1.9.0 state A table solved on a CUDA machine for the engine column, and research scripts
 not in this repository: the per-layer input and aerosol species library writers, the job runner and the comparison
-script. The full MYSTIC set took 19,466 CPU-seconds of `uvspec` time. The Korkin check needs the same libRadtran build,
+script. The 260 runs with the photon counts and seeds of the 1.0.0 comparison took 19,466 CPU-seconds of `uvspec`
+time. `mystic_compare_102.csv` and `mystic_compare_105.csv` record 6,390 and 12,492 MYSTIC runs on optical input
+written in the same way as for `mystic_compare.csv`. The Korkin check needs the same libRadtran build,
 the benchmark values of the paper and research scripts that are not distributed here, but no engine table.
 
 Rebuild Figures 3 and 6 with
@@ -1175,9 +1324,9 @@ uv run --no-project --with matplotlib --with numpy python docs/validation/plot_m
 uv run --no-project --with matplotlib --with numpy python docs/validation/plot_paranal_twilight.py
 ```
 
-Both scripts import `docs/validation/figure_style.py`. Each reads its own CSV (`mystic_states.csv`,
-`paranal_twilight.csv`) next to it and writes its PNG (`mystic_states.png`, `paranal_twilight.png`) there without a date
-or software version, so repeated runs with one matplotlib version give the same bytes. `mystic_states.csv` holds
+Both scripts import `docs/validation/figure_style.py`. The first reads `mystic_states.csv` and `backward_mc_states.csv`
+and the second `paranal_twilight.csv`, all in `docs/validation/`, and each writes its PNG (`mystic_states.png`,
+`paranal_twilight.png`) to the same folder without a date or software version, so repeated runs with one matplotlib version give the same bytes. `mystic_states.csv` holds
 radiances read from 1.9.0 engine tables. `paranal_twilight.csv`, whose header gives the fit, conversion, floor and
 columns, records runs with installed 1.2.3 and cannot be regenerated from this repository because it needs the two states' 1.2.3 band-mode engine tables solved on a CUDA machine
 and a comparison script not in this repository.
@@ -1192,8 +1341,11 @@ The script imports `figure_style.py` and reads `mystic_noise.csv`, `second_order
 `scattering_orders.csv` and `light_height.csv` next to it; each CSV header defines its columns and names the runs it
 records. These CSVs cannot be regenerated from this repository: the MYSTIC runs need the libRadtran build above, and the
 engine values come from the 1.9.2 package on a CUDA machine through research scripts not in this repository, which
-also hold the direct-quadrature code. `mystic_compare_102.csv` and `mystic_compare_105.csv` (Figure 1) record
-1,380 and 6,360 MYSTIC runs on input written in the same way as that of `mystic_compare.csv`.
+also hold the direct-quadrature code.
+
+`backward_mc_spectra.csv`, `backward_mc_states.csv`, `backward_mc_93_luminance.csv` and `engine_grid_mc_556nm.csv`
+record the backward Monte Carlo runs and the engine values they are compared with, and their headers define the
+columns. They cannot be regenerated from this repository, because the backward Monte Carlo code is not part of it.
 
 The scripts in `docs/validation/mystic` produce `mystic_states.csv` with the installed package, and its `README.md`
 gives the commands, requirements and a small configuration. They export the shared optical input, build libRadtran
