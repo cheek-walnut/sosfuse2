@@ -1,0 +1,36 @@
+# Paranal zenith twilight luminance for two atmosphere tops. Do not edit by hand.
+#
+# Rows
+#   One row per integer solar elevation from -5 through -15 degrees, for bundled state clear_89.
+# Columns
+#   solar_elevation_deg   Solar elevation at the observer (degrees).
+#   top80_cd_m2, top200_cd_m2   Total luminance in cd/m^2 for top_km = 80 (default) and 200.
+#   top80_first_order_cd_m2, top200_first_order_cd_m2   Corresponding first-order scattering luminance in cd/m^2.
+# Origin
+#   Engine 1.9.0, band mode (45 bands), observer_km = 2.635, export_first_order = true.
+#   Both settings use h_refine = b2a6, chi_refine_deg = [[88, 104.5], [104, 104.25]], L = 24 and
+#   anderson_tol = 2e-4. There are 109 solar zenith nodes and 59 or 71 height nodes for 80 or 200 km,
+#   respectively. The extension to 200 km uses upper_air = us76_neff.
+#   At view elevation 89.55 degrees, average the band radiance over azimuth. For each band multiply by 683
+#   times the integral over its bin edges (nm) of the linearly interpolated CIE 1931 2-degree y-bar function.
+#   Sum the bands to obtain photopic luminance in cd/m^2, without a night-sky floor.
+# Source records (SHA-256)
+#   CIE colour matching functions  720affc4db1989af1429ace2ced556f4fb68491ec3ab36f58de9f6800bc4ae2e
+#   80 km run metadata (meta.json)  d1e5f911a257dbe7c297d7407fc8a1acf46abb0d704a08aef63e50cc86a8cc7b
+#   80 km table  dd9f10f86bb3e1de56aad7dada6ffd4f160ec74fa3c8facd3c0ff4ca6668d660
+#   80 km first order  35f52b1dd9e6b10e57f77a63c89623a927ed1850d7b3bcfb78e21156aec87c77
+#   200 km run metadata (meta.json)  ee35f7a6c44b9f0ca18a1d89f1e167726a28f186abd00cf1a2bedc55912136ec
+#   200 km table  7b6490a3a3d30d3b167cd757aeadd859391f6bdb65fbefbf2cb71d28d43ad067
+#   200 km first order  00aa3873a2146d52243744f2735990f4597c5a0356c9203f5d9d1cd5f6068c19
+solar_elevation_deg,top80_cd_m2,top80_first_order_cd_m2,top200_cd_m2,top200_first_order_cd_m2
+-5,1.6229106683392673,1.0791529421008554,1.631615884464373,1.0867091982543733
+-6,0.45526048100349154,0.2489828814431063,0.46379119646708755,0.2564659972186088
+-7,0.12034461678923093,0.03983431673596978,0.1276537432514473,0.04629878117639848
+-8,0.03431649848727826,0.00235004558289734,0.03750190777153486,0.005008209533355204
+-9,0.012881728195117894,1.581286354685498e-07,0.01344702393199567,0.00029392057273214245
+-10,0.005226158971410954,0.0,0.005388141113331986,1.8196312001698206e-05
+-11,0.002121014623513666,0.0,0.002206491222634071,3.4998422589080694e-06
+-12,0.0008552212922042646,0.0,0.0009042542496141919,9.318423338211728e-07
+-13,0.0003383665398326327,0.0,0.0003665284779557533,1.33118237337696e-07
+-14,0.00012923374330968534,0.0,0.00014504882760488227,1.5462681092582228e-10
+-15,4.692355733220283e-05,0.0,5.54074946590095e-05,0.0

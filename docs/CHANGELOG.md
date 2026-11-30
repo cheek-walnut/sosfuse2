@@ -3,6 +3,22 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.10.5
+
+- **Eight states on a finer grid.** The eight bundled states of Table 20 were solved again at three wavelengths with the
+  1.9.0 package, on a grid of 117 height nodes and a 0.25° solar zenith angle step with an Anderson tolerance of 1e-5.
+  Against the backward Monte Carlo (MC), the mean MC / engine − 1 for luminance becomes −0.003 % at SZA 99° and
+  +0.003 % at 108°, with +0.21 % at 102° and +0.22 % at 105° remaining (the default grid gives +0.25 % to +0.98 % from
+  99° to 108°). Table 22 of `docs/VALIDATION.md` is new; the table of engine versions is now Table 23. The data are in
+  `docs/validation/backward_mc_states_grid.csv`.
+- **Paranal slope step.** Solving `clear_89` at Paranal with 80 km and 200 km tops, with first-order scattering exported,
+  shows that the change of slope of the zenith luminance at −8° solar elevation comes almost entirely from the handover
+  from first-order to multiple scattering. It appears with both tops and is larger with the default 80 km top. A 200 km
+  top raises the zenith luminance by 9.3 % at −8° and 18 % at −15°. The data are in `docs/validation/paranal_top_km.csv`.
+- **Packaging and links.** The sdist now includes `tools/`. Two old entries now point to *Experimental MLX transport
+  (Apple silicon)* in `docs/ENVIRONMENT.md` and to `docs/TESTED.md`. Apart from the version number, the package code is
+  unchanged.
+
 ## 1.10.4
 
 - **Backward Monte Carlo reference.** A backward Monte Carlo (MC) solver written for these comparisons, which shares no
@@ -194,8 +210,8 @@ MLX (experimental)
   table. Other configurations use the NumPy reference path. Without the variable nothing changes.
 - With `SOSFUSE2_MLX=1` and no `mlx` package, a run stops with `E_MLX_UNAVAILABLE`.
 - On macOS the command line reaches the reduced grid only, and no bundled state is in the covered configuration; the
-  full-grid transport passes run with MLX only from Python through `TransientGeometry` (README, *Experimental MLX
-  transport*).
+  full-grid transport passes run with MLX only from Python through `TransientGeometry` (*Experimental MLX
+  transport (Apple silicon)* in `docs/ENVIRONMENT.md`).
 - The MLX modules are part of the code identity: editing them changes `code_hashes` and the output signature.
 
 ## 1.8.0
@@ -778,5 +794,5 @@ the CLI has no `--stratosphere off` option.
 1.2.0 replaced the source-text adapters of the engine loader with keyword-only hooks, moved the packaged tests into
 `sosfuse2/tests`, reformatted the Python sources to one statement per line and rewrote the documents. Up to 1.2.2 the
 physics is that of 1.1.0: the tables carry new `code_hashes` since 1.2.0, and a comparison of 1.2.0 with 1.1.1 found no
-difference in the prepared arrays or the final tables. That comparison does not extend to 1.2.3. It is recorded under
-*Tested configurations* in the README.
+difference in the prepared arrays or the final tables. That comparison does not extend to 1.2.3. It is recorded in
+`docs/TESTED.md` (*Tested configurations*).

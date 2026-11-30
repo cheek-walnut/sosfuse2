@@ -130,10 +130,11 @@ pixels at 93°, our backward Monte Carlo reproduces the eight-state mean MYSTIC 
 
 From SZA 99° to 108°, we compared the same states and pixels with the backward Monte Carlo. MC / engine − 1 averages
 +0.25 % at 99° and +0.65 % to +0.98 % from 102° to 108°, so the engine's tables on the default grid are low at those angles, and
-the difference varies between states and pixels by more than the Monte Carlo noise. For one state at one pixel and
-wavelength, a 117-node height grid removes most of the difference; we have not solved the eight states on that
-grid. Outside that state and pixel, the MC values of the eight states are checked only by repeating
-them with a differently refined sampling guide.
+the difference varies between states and pixels by more than the Monte Carlo noise. When we solve the eight states
+again at three wavelengths with 117 height nodes, a 0.25° solar zenith angle step and a tighter iteration tolerance, the
+means become −0.003 % and +0.003 % at 99° and 108°, +0.21 % at 102° and +0.22 % at 105°, so these settings explain most
+of the mean difference. The MC has an independent check for one state at one pixel; the other MC values are checked
+only by repeating them with a differently refined sampling guide.
 
 `docs/VALIDATION.md` documents the set-up, tables and 1.1.0 change sizes, sensitivity to the fixed choices under
 *Limitations* below, and a qualitative check of one state's stratospheric aerosol input against measured zenith
@@ -168,6 +169,11 @@ keep tables within tolerance of fixed references across refactors and other hard
   depolarising, without writing Stokes parameters.
 - From −9° to −18° solar elevation, default-grid tables lie 0.25 % to 1 % below our backward Monte Carlo values on
   average over eight states and six pixels, and the difference varies between states and pixels (`docs/VALIDATION.md`, Table 20).
+  A grid of 117 height nodes with a 0.25° solar zenith angle step and a tighter iteration tolerance removes most of the
+  mean difference (`docs/VALIDATION.md`, Table 22). That grid is not the default.
+- The default atmosphere ends at 80 km and leaves out scattering above it. At Paranal in `clear_89`, a 200 km top raises
+  the zenith luminance by 9 % at −8° and 18 % at −15° solar elevation and makes the change of slope of the zenith
+  luminance at −8° smaller (*Measured twilight brightness* in `docs/VALIDATION.md`).
 - Numeric tolerances bound differences from fixed references of the same model, while `docs/VALIDATION.md` measures how
   tables change with finer grids, more path nodes, a higher Legendre order and a tighter iteration tolerance; neither
   measures physical error.

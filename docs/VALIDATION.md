@@ -860,7 +860,23 @@ In both states, with or without `ozone_profile: usstd76` and `rayleigh_column: u
 luminance falls by 0.54–0.59 per degree from −5° to −8° and by 0.39–0.45 per degree from −8° to −15°. As a second-order
 polynomial in magnitude, the Patat fit changes slope linearly by construction from 0.58 to 0.17 per degree, includes
 the night sky that flattens it towards −15°, and deviates from its data by 0.18 mag RMS. The fit can neither
-confirm nor exclude a step at −8°. The cause of the engine step remains an open question (*Open checks*).
+confirm nor exclude a step at −8°.
+
+For 1.10.5 we solved `clear_89` with the 1.9.0 package at the Paranal observer height twice, once with the default 80 km
+top and once with `top_km` 200 and the default `upper_air` `us76_neff`, on otherwise equal grids (`h_refine` `b2a6`,
+giving 59 and 71 height nodes, 109 `χ` nodes, `L` 24 and Anderson tolerance 2e-4), with first-order scattering exported
+separately (`docs/validation/paranal_top_km.csv`). Both runs show the step. From −5° to −8°, log₁₀ of the zenith
+luminance falls by 0.560 per degree with the 80 km top and 0.548 with the 200 km top; from −8° to −15° it falls by
+0.405 and 0.399 per degree.
+
+In the luminance without first-order scattering, the slopes of the two intervals differ by at most 0.015 per degree in
+each run. The change of the 1° slope across −8°, the log₁₀ ratio of the zenith luminance at −7° and −8° minus that at
+−8° and −9°, drops from 0.119 (80 km) and 0.087 (200 km) to 0.006 in both runs, a reduction of 93 % to 95 %. Almost all
+of the step therefore comes from the handover from first-order to multiple scattering. With the 200 km top, first-order
+scattering gives 13 % of the zenith luminance at −8° and 2 % at −9°. With the 80 km top, which leaves out scattering
+above 80 km, it gives 7 % at −8° and less than 0.01 % at −9°, and the step is larger with that top.
+
+The 200 km top also raises the zenith luminance by 0.5 % at −5°, 9.3 % at −8°, 5.7 % at −12° and 18 % at −15°.
 
 ## Timing of the purple light (Lee and Hernández-Andrés 2003)
 
@@ -1055,7 +1071,7 @@ error, and the 8.8e-5 step from 1 nm to 0.5 nm is not an upper bound.
 For 1.10.4 we compared the engine with a backward Monte Carlo (MC) code written for these comparisons. It shares no code
 with the engine, and for Figures 1 and 3 it uses none of the engine's output. It reads the per-layer MYSTIC input files
 of Figures 1 and 3, so, like MYSTIC, it tests the engine's transport on the same optical input. Its results are in
-Figure 1, panel (d) of Figure 3 and Tables 19 to 21. The code itself is not part of this package.
+Figure 1, panel (d) of Figure 3 and Tables 19 to 22. The code itself is not part of this package.
 
 Each path starts at the observer and runs backward through homogeneous spherical shells around a 6371 km Earth. It
 carries the Stokes components I, Q and U through Rayleigh scattering with a depolarisation factor of 0.03, while aerosol
@@ -1155,8 +1171,8 @@ tolerance of 1e-5, which alone moves the engine by at most 0.017 %. Refining the
 0.0005 percentage points, and together they bring MC / engine
 − 1 at SZA 99°, 102°, 105° and 108° from +0.35 %, +0.61 %, +0.81 % and +1.00 % to +0.09 %, +0.10 %, +0.02 % and +0.19 %,
 each within about one MC standard error. At SZA 93° and 96°, no refinement moves the engine by more than 0.07 %. Table
-20 uses the default tables of the eight states, and we have not solved them on the 117-node grid, so how much of the
-spread in Table 20 the height grid explains remains open.
+20 uses the default tables of the eight states; Table 22 repeats the comparison for them on the grid that combines
+both refinements (the last column of Table 21).
 
 | SZA | MC standard error | default grid | 117 height nodes | χ step 0.25° | χ step 0.125° | 117 height nodes and χ step 0.25° |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -1171,6 +1187,30 @@ Table 21. MC / engine − 1 in per cent for state A at 555.8 nm and the Figure 1
 grid (44 height nodes, solar zenith angle step χ of 0.5°) and on refined grids; the MC value is the same in each row.
 Data: `docs/validation/engine_grid_mc_556nm.csv`.
 
+For 1.10.5 we solved the eight states of Table 20 again with the 1.9.0 package on this combined grid (117 height
+nodes, χ step 0.25°, Anderson tolerance 1e-5) at 493.2, 555.8 and 618.5 nm. At each of the 30 wavelengths we took the
+ratio of combined-grid to default-grid radiance from the three solves, interpolating linearly in wavelength and holding
+the end values outside 493.2 to 618.5 nm. For each case we multiplied the default-grid radiances by this ratio and formed
+Y from the product. On the combined grid, MC / engine − 1 falls to −0.003 % at SZA 99° and +0.003 % at 108°, while
++0.208 % and +0.217 % remain at 102° and 105° (3.7 and 3.1 standard errors of the mean; Table 22). χ² per degree of
+freedom is 1.67 to 2.16 from 102° to 108° and 3.95 at 99°, against 3.44 to 4.98 on the default grid. The finer grid and
+tolerance therefore explain most of the mean difference of Table 20 and part of its spread between cases. The engine
+lies below the MC in 27 to 33 of the 48 cases at each angle, against 37 to 46 on the default grid. Extrapolating the
+ratio from the two nearest solves instead of holding the end values changes each combined-grid mean by less than 0.0025
+percentage points.
+
+| SZA | MC / engine − 1, default grid | χ² per d.o.f., default grid | MC / engine − 1, combined grid | χ² per d.o.f., combined grid | range of the 8 state means | range of the 6 pixel means | MC / engine − 1, five-pass guide, combined grid |
+|---:|---|---:|---|---:|---|---|---:|
+| 99° | +0.245 ± 0.039 % | 4.69 | −0.003 ± 0.039 % | 3.95 | −0.23 to +0.17 % | −0.49 to +0.25 % | −0.03 % |
+| 102° | +0.651 ± 0.057 % | 3.75 | +0.208 ± 0.056 % | 1.87 | +0.02 to +0.36 % | −0.21 to +0.41 % | +0.11 % |
+| 105° | +0.981 ± 0.071 % | 4.98 | +0.217 ± 0.071 % | 2.16 | −0.03 to +0.53 % | −0.17 to +0.48 % | +0.32 % |
+| 108° | +0.971 ± 0.099 % | 3.44 | +0.003 ± 0.099 % | 1.67 | −0.28 to +0.25 % | −0.27 to +0.39 % | +0.07 % |
+
+Table 22. MC / engine − 1 for luminance Y, mean of the 48 cases (8 states × 6 pixels), with the eight states' 1.9.0
+tables on the default grid (as in Table 20) and on the combined grid of Table 21, built from the three-wavelength solves
+described above. ± values are standard errors of the mean that combine the case errors only. Ranges refer to the
+combined grid, and the last column uses the MC of the five-pass guide. Data: `docs/validation/backward_mc_states_grid.csv`.
+
 ## Versions behind the comparisons
 
 For 1.9.1 we solved the engine side of Figures 1 and 3 again with the installed 1.9.0 package and compared the
@@ -1179,8 +1219,9 @@ For 1.9.1 we solved the engine side of Figures 1 and 3 again with the installed 
 the engine value from the same 1.9.0 table, and solved the second-order comparison again with the installed 1.9.2
 package, whose engine is that of 1.9.0. For 1.10.3 we added the MYSTIC runs at SZA 105° to Figure 1 in the same way.
 For 1.10.4 we added MYSTIC runs at SZA 93°, 99°, 102° and 105° and the backward Monte Carlo, which we compared with the
-same 1.9.0 tables and with single-wavelength solves of the 1.9.0 package. The remaining sections report earlier
-versions.
+same 1.9.0 tables and with single-wavelength solves of the 1.9.0 package. For 1.10.5 we added single-wavelength solves
+of the eight states on the combined grid (Table 22) and two solves of `clear_89` at Paranal with 80 km and 200 km tops
+(*Measured twilight brightness*), all with the 1.9.0 package. The remaining sections report earlier versions.
 
 | section | engine of the record | rerun or added from 1.9.0 on | relation to the previous record |
 |---|---|---|---|
@@ -1190,11 +1231,12 @@ versions.
 | *Bundled states against MYSTIC (1.9.0)*, Figure 3 | 1.9.0 | engine, three settings | The MYSTIC runs are those of 1.2.3, and the sha256 hashes of the 1,976 MYSTIC input files written from the 1.9.0 export match those recorded with the runs. Over the 96 cases the 1.9.0 engine radiance equals the 1.2.3 radiance within 2.0e-6 relative with 12 source nodes and order 16, 1.8e-6 with 24 source nodes or order 24. |
 | *Second-order scattering against a direct quadrature*, Figures 4 and 5 | 1.9.2 | engine and reference | Replaces the 1.2.3 runs with the exp8 configuration, which the section summarises. The states now use `usstd76`/`usstd76`/`usstd`, so the two records differ in input as well as in engine version. |
 | *Timing of the purple light*, Figure 7 | 1.9.2 | engine | Figure 7 is new; the timing table and the chromaticity comparison use tables of 1.2.3 and of 1.6.0 to 1.9.2. |
-| *Backward Monte Carlo reference (1.10.4)*, Figure 3 (d), Tables 19 to 21 | 1.9.0 | new in 1.10.4 | The eight-state values use the 1.9.0 tables of Figure 3, and Table 21 uses single-wavelength solves of the 1.9.0 package. |
+| *Backward Monte Carlo reference (1.10.4)*, Figure 3 (d), Tables 19 to 22 | 1.9.0 | new in 1.10.4, Table 22 in 1.10.5 | The eight-state values use the 1.9.0 tables of Figure 3, and Tables 21 and 22 use single-wavelength solves of the 1.9.0 package. |
+| *Measured twilight brightness*, 80 km and 200 km tops at Paranal | 1.9.0 | new in 1.10.5 | Two solves of `clear_89` that differ in the top, with the height grid extended to 200 km in one of them; Tables 13 and 14 and Figure 6 keep their 1.2.3 tables. |
 | *MYSTIC build check*, *Stratospheric aerosol input and zenith polarisation (Ugolnikov et al.)* | none, MYSTIC only | no | |
 | all other sections | earlier versions | no | |
 
-Table 22. Engine version behind each comparison and what we reran or added from 1.9.0 on.
+Table 23. Engine version behind each comparison and what we reran or added from 1.9.0 on.
 
 For 1.7.0 we had repeated Figure 1 with the installed package in `point` mode and new MYSTIC runs on the 1.7.0 input, with NO₂ and O₄ in both inputs, and its `clear_34` table equalled the 1.6.1
 table with a largest difference of 0. For 1.8.0 we reran none of these comparisons and reused the 1.7.0 record. The CUDA checks of 1.8.0 (G-P, G-T, G-A, G-H
@@ -1248,7 +1290,9 @@ The tolerance for every comparison is the release rule, rtol 1e-3. The MLX trans
   default 44-node tables of eight bundled states give a mean MC / engine − 1 of +0.25 % at −9° and +0.65 % to
   +0.98 % from −12° to −18°, with a spread between states and pixels larger than the Monte Carlo error (Table 20). At
   the Figure 1 pixel, 117 height nodes with a 0.25° solar zenith angle grid bring the engine within about one Monte
-  Carlo standard error of the reference (Table 21). We have not solved the eight states on the 117-node grid. Below −9°
+  Carlo standard error of the reference (Table 21). On that grid, solved at three wavelengths, the eight-state means
+  become −0.003 % to +0.217 % (Table 22). We have not found what leaves +0.208 % and +0.217 % at SZA 102° and 105°. We
+  have also not solved the eight states at all 30 wavelengths on that grid or refined it further. Below −9°
   the backward Monte Carlo has an independent check only for state A at the Figure 1 pixel (next item).
 - All-order radiance below −9° solar elevation. The backward Monte Carlo gives all scattering orders down to −18° for state A at
   the Figure 1 pixel and for eight bundled states at six pixels. Its independent check covers only state A at the Figure 1
@@ -1267,17 +1311,13 @@ The tolerance for every comparison is the release rule, rtol 1e-3. The MLX trans
   fit and ±0.20 mag shifts the ratio by 7 % to 17 %. We did not fit the bundled states to the sites, the mountain sites
   sit over a sea-level spherical ground, and `clear_89` and `clear_92` also differ in albedo, aerosol scale height,
   single-scattering albedo, asymmetry parameter, Ångström exponent, ozone column and stratospheric τ550, so their
-  difference cannot be attributed to aerosol optical depth alone.
-- The slope step at −8° solar elevation in the engine's Paranal zenith luminance. Its log₁₀ falls by 0.54–0.59 per
-  degree from −5° to −8° and by 0.39–0.45 per degree from −8° to −15°. The fit of Patat et al. (2006) cannot show
-  whether the sky has this step because its slope is linear by construction and includes the night sky. The step matches
-  across `clear_89` and `clear_92` and with or without `ozone_profile: usstd76` and `rayleigh_column: usstd`, where both
-  ozone settings include ozone and differ only in profile shape. Research tables of `clear_86` and `clear_80` show the
-  same zenith-row step, with slopes agreeing within 0.001 per degree between 39 and 89 height nodes and between
-  solar zenith angle grids of 0.5°, 0.25° and, for `clear_86`, 0.125°. The cause remains open in this comparison: we
-  have not separated first-order from higher-order scattering along the zenith row, and the model omits refraction.
-  These runs share the default 80 km top (`docs/MODEL.md`) with the MYSTIC and SASKTRAN2 comparisons, and the README
-  puts the Earth's shadow over the observer at about 79 km at −9° solar elevation.
+  difference cannot be attributed to aerosol optical depth alone. All ratios above use the default 80 km top; at Paranal a
+  200 km top raises the zenith luminance of `clear_89` by 0.5 % at −5°, 9.3 % at −8° and 18 % at −15°.
+- The slope step at −8° solar elevation in the engine's Paranal zenith luminance. In `clear_89` it is the handover from
+  first-order to multiple scattering, present with both the default 80 km top and a 200 km top and larger with the
+  80 km top; removing first-order scattering reduces it by 93 % to 95 % (*Measured twilight brightness*). The fit of
+  Patat et al. (2006) cannot show whether the sky has this step, because its slope is linear by construction and
+  includes the night sky. The model also omits refraction. We separated first-order scattering in `clear_89` only.
 - Quantitative polarisation comparison against measurements: absolute DoLP, dip depth and stratospheric optical-depth
   inversion, and a MYSTIC run with the Mie phase matrix of the stratospheric layer in place of P₁₁ alone. Because MYSTIC
   computes the Stokes vector from the engine's input, such a comparison tests the input rather than the engine.
