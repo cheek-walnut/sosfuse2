@@ -40,6 +40,7 @@ import shlex
 import sys
 import tempfile
 import time
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from sosfuse2.foundation import paths
@@ -129,7 +130,8 @@ def resources(a, n_states):
         from sosfuse2.foundation import available_cpus
 
         cores = min(pipeline.cpu_budget(), available_cpus.cores()[0])
-    except Exception:  # available_cpus reads Linux sources; the pipeline's own budget is the check it applies
+    except Exception as exc:  # noqa: BLE001 - Use the pipeline budget if the optional host probe fails.
+        warnings.warn(f'W_PLAN_CPU_PROBE: {type(exc).__name__}', RuntimeWarning, stacklevel=2)
         cores = pipeline.cpu_budget()
     per_gpu = -(-n_states // a.gpus)
     if a.workers_per_gpu is not None:
@@ -430,7 +432,7 @@ def collect(a, cfg, states, columns, attach_root):
                 items=[],
             )
             if not g['complete']:
-                it = item(
+                item(
                     'geometry:' + g['signature'],
                     kind='geometry',
                     key=g['signature'],
@@ -482,7 +484,7 @@ def collect(a, cfg, states, columns, attach_root):
                 key = _geometry_key(s, p.scope, profile)
                 path = attach_root / f'attach_geometry_{key}.npz' if attach_root is not None else None
                 iid = 'attach:' + key if path is not None else 'attach:off:' + state['id']
-                it = item(
+                item(
                     iid,
                     kind='attach',
                     key=key,
@@ -612,6 +614,8 @@ def order(rows, items, costs, gpus, workers, column_speedup):
 
 
 def commands(a, lists, columns, attach_root, out, res):
+    from sosfuse2.jobs import pipeline
+
     work = (a.work_root or out.parent / 'work').resolve()
     base = [
         *paths.module_command('jobs.pipeline'),
@@ -645,7 +649,7 @@ def commands(a, lists, columns, attach_root, out, res):
         ]
         extra = dict(env)
         if len(lists) > 1:
-            cmd += ['--gpu-lock', str(Path(tempfile.gettempdir()) / f'sosfuse2_gpu{g["gpu"]}.lock')]
+            cmd += ['--gpu-lock', str(pipeline.default_gpu_lock(g['gpu']))]
             extra['CUDA_VISIBLE_DEVICES'] = str(g['gpu'])
         g['command'] = ' '.join([f'{k}={shlex.quote(v)}' for k, v in extra.items()] + [shlex.quote(x) for x in cmd])
 

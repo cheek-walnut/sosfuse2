@@ -507,14 +507,14 @@ def _prepare_fast_transport(kernel, launch, bundle, phase, allow_table):
         4 * nodes * (n_owners * nodes * layout.stride + kernel.K + kernel.L + 1)
         + 8 * cells + 4 * n_owners
     )
-    # Query cells partition the output rays. Use direct contraction for sparse
-    # directions and amortize a full angular grid only on the larger bundles.
-    modes = (launch.nr >= max(cells, nodes**2),) if phase == 2 else (True, False)
+    # Radiance tables interpolate directions. Observer monitors contract them directly.
+    # The same direction can therefore differ between the two uses.
+    modes = (launch.table_query,) if phase == 2 else (True, False)
     for angular in modes:
         zero = False
         resident = 0
         if angular:
-            if not allow_table or kernel.deterministic or launch.nr < cells:
+            if not allow_table or kernel.deterministic or (phase != 2 and launch.nr < cells):
                 continue
             # Test the smallest workspace before launching even the zero-source reduction.
             limits = _transport_limits(kernel, launch, bundle, True, 0)
@@ -529,7 +529,7 @@ def _prepare_fast_transport(kernel, launch, bundle, phase, allow_table):
                     continue
                 # A table covers every live cell, including cells the bundle never visits.
                 dots = nodes * (kernel.K + nodes * (layout.L + 1))
-                if (n_owners * dots > 4 * int(pcum[-1] - pcum[0]) * kernel.K
+                if ((phase != 2 and n_owners * dots > 4 * int(pcum[-1] - pcum[0]) * kernel.K)
                         or dots * layout.stride > TABLE_WORK_RATE * _work_seconds(profile)):
                     continue
                 resident = table_bytes
@@ -726,7 +726,7 @@ def _select_transport_kernels(kernel, launch, bundle, first, phase, boundary, _k
         if launch.mode == 'single':
             launch.mode, launch.step = 'fixed', launch.ncell
     if (layout.hg and not kernel.deterministic and abs(launch.c['g']) <= 0.8
-            and (phase != 2 or (bundle.nq >= layout.BATCH and launch.nr >= len(launch.c['goff'])))):
+            and (phase != 2 or (launch.table_query and bundle.nq >= layout.BATCH))):
         try:
             if phase == 2:
                 kernel.prepare_hg_table(launch, layout, bundle)
@@ -2425,8 +2425,10 @@ class Kernel(KsplitMixin):
                 bundle.density_columns[key] = self.xp.asarray(np.ascontiguousarray(out, 'f4'))
         return bundle.density_columns[key]
 
-    def launch(self, bundle, s, field, first=False, phase=0, boundary=None, timed=False, _ksplit=None):
+    def launch(self, bundle, s, field, first=False, phase=0, boundary=None, timed=False, _ksplit=None, *,
+               table_query=False):
         launch = _TransportLaunch()
+        launch.table_query = table_query
         launch.section_dir = _section_clock_directory(self)
         _prepare_transport_constants(self, launch, bundle, s, field, first, phase, boundary, _ksplit)
         _allocate_transport_outputs(self, launch, s, field, first, phase, boundary)
@@ -2477,7 +2479,7 @@ class Kernel(KsplitMixin):
             from .ray_geometry import Bundle
 
             bundle = Bundle([geometry], self.xp)
-            _, _, value = self.launch(bundle, s, self.xp.asarray(packed), first, 2)
+            _, _, value = self.launch(bundle, s, self.xp.asarray(packed), first, 2, table_query=False)
             value = self.host(value)
         out = np.zeros((len(value), s.W, 2, 4), 'f8')
         out[:, :, 0] = value

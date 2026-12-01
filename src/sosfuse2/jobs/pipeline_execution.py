@@ -270,11 +270,12 @@ def evaluate_tables(s, field, prepared, *, paired=False):
             # Keep each order separate until after the FP64 solar multiplication.
             pair = np.empty((bundle.rays, s.W, 2), dtype='f8')
             for lane, first in enumerate((True, False)):
-                _evaluate(s, b['flat'], device_field, first, prepared['group'], bundle, intensity_out=pair[..., lane])
+                _evaluate(s, b['flat'], device_field, first, prepared['group'], bundle,
+                          table_query=True, intensity_out=pair[..., lane])
             results.append(pair)
         else:
-            one = _evaluate(s, b['flat'], device_field, True, prepared['group'], bundle)
-            multiple = _evaluate(s, b['flat'], device_field, False, prepared['group'], bundle)
+            one = _evaluate(s, b['flat'], device_field, True, prepared['group'], bundle, table_query=True)
+            multiple = _evaluate(s, b['flat'], device_field, False, prepared['group'], bundle, table_query=True)
             results.append((one, multiple))
         s.kernel.sync()
         del bundle
@@ -786,7 +787,7 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
         name = 'UNKNOWN'
         admitted = False
         s = geometry = solver = field = None
-        observer_bundle = bundle = values = kernel = None
+        observer_bundle = kernel = None
         start = time.monotonic()
         cpu_start = time.thread_time()
         wait_seconds = 0.0
@@ -984,7 +985,7 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                     nonlocal wait_seconds
                     end()
                     begin('observer_transport')
-                    values = _evaluate(s, rays, field, False, 32, observer_bundle)
+                    values = _evaluate(s, rays, field, False, 32, observer_bundle, table_query=False)
                     end()
                     conn.send('observer')
                     # Other state threads can perform first-light/apply/table here.
@@ -1031,7 +1032,7 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                 with wire_send(conn, result, root, emit, name):
                     conn.recv()
                 del observer_bundle, result
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 - Report any state-thread exit to its client before cleanup.
             if trace is not None:
                 trace.report_oom(exc)
             # The traceback names the failing call (str(exc) alone hid the KSPLIT=3 default CUDA profile c0+None).
@@ -1056,13 +1057,13 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                             # First-light caches also own state-private device arrays.
                             s.kernel.__dict__.pop('_fl_gtab', None)
                             s.kernel.__dict__.pop('_fl_segoff', None)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - Record device cleanup failures and release reservations.
                         emit(
                             name, 'persistent_cleanup_error', reason='E_PERSISTENT_CLEANUP',
                             detail=f'{type(exc).__name__}: {exc}',
                         )
                     finally:
-                        observer_bundle = bundle = values = kernel = None
+                        observer_bundle = kernel = None
                         s = geometry = None
                         if admitted:
                             reservations.pop(name, None)

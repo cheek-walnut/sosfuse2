@@ -119,8 +119,11 @@ def host(out):
     c = s.aerosol_profile['config']
     z, hw = c['bl_top_km'], c['bl_transition_km'] / 2
     x, w = np.polynomial.legendre.leggauss(200)
-    quad = lambda a, b: float(np.sum(old.profiles((a + b) / 2 + (b - a) / 2 * x)[:, 1] * w) * (b - a) / 2)
-    patched = aer * sum(quad(a, b) for a, b in ((0, z - hw), (z - hw, z + hw), (z + hw, 10), (10, 80)))
+
+    def profile_quad(a, b):
+        return float(np.sum(old.profiles((a + b) / 2 + (b - a) / 2 * x)[:, 1] * w) * (b - a) / 2)
+
+    patched = aer * sum(profile_quad(a, b) for a, b in ((0, z - hw), (z - hw, z + hw), (z + hw, 10), (10, 80)))
 
     def columns(old, aer):
         rows = []

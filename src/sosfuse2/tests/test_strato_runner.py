@@ -105,7 +105,7 @@ def run(out):
     disabled = copy.deepcopy(state)
     disabled['stratosphere']['status'] = 'unsupported'
     states.write_text(json.dumps(dict(version=2, states=[disabled]), indent=2) + '\n')
-    override = command('override', ['--out-name', 'override', '--stratosphere', 'on'])
+    command('override', ['--out-name', 'override', '--stratosphere', 'on'])
     with np.load(out / 'work/out/enabled/table.npz') as a, np.load(out / 'work/out/override/table.npz') as b:
         assert within_tol(a['radiance'], b['radiance'])
     report = dict(

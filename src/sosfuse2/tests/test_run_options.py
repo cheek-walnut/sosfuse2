@@ -307,6 +307,36 @@ def test_pipeline_validate_with_only_ids(monkeypatch, tmp_path):
     assert a.work_root == (tmp_path / 'work').resolve()
 
 
+def test_pipeline_default_gpu_lock_is_per_user_and_host_local(tmp_path, monkeypatch):
+    import os
+    import tempfile
+    from pathlib import Path
+    from sosfuse2.jobs import pipeline
+
+    parser = pipeline.parser()
+    options = ['--ids', 'clear_34', '--workers', '1', '--backend', 'numpy']
+
+    def locks():
+        return [
+            pipeline.validate(parser.parse_args([*options, '--work-root', str(tmp_path / run)])).gpu_lock
+            for run in ('first', 'second')
+        ]
+
+    # The session runtime folder must not change the lock: cron and login shells of one user share it.
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir()
+    monkeypatch.setenv('XDG_RUNTIME_DIR', str(runtime))
+    with_runtime = locks()
+    monkeypatch.delenv('XDG_RUNTIME_DIR')
+    without_runtime = locks()
+    assert with_runtime[0] == with_runtime[1] == without_runtime[0] == without_runtime[1]
+    lock = without_runtime[0]
+    assert lock.parent == Path(tempfile.gettempdir()).resolve()
+    if hasattr(os, 'getuid'):
+        assert lock.name == f'sosfuse2_gpu-{os.getuid()}.lock'
+        assert pipeline.default_gpu_lock(1).name == f'sosfuse2_gpu-{os.getuid()}-gpu1.lock'
+
+
 @pytest.mark.parametrize('separator', ['/', '\\'])
 def test_config_name_cannot_contain_path_separators(tmp_path, monkeypatch, separator):
     folder = tmp_path / 'configs'

@@ -5134,23 +5134,39 @@ struct ShSpline {
     }
 };
 
-// One geometry lane resolves the four source rows before the wavelength
-// lanes contract them. Both rows at a given height share its live mask.
+// One geometry lane resolves the four source rows before the wavelength lanes contract them.
 struct __align__(16) ShFootprint {
     const float *row[4];
     float phi_w[4];
 };
+
+#if K_PHASE == 2
+// A missing corner in a partially visited pair contributes zero at every wavelength.
+static __device__ const float sh_zero_stencil[((SH_SPLINE_TAPS - 1) * SH_NODES + SH_SPLINE_TAPS) * FAST_WAVE_STRIDE] = {};
+#endif
 
 __device__ __forceinline__ void sh_footprint(ShFootprint &out, const SlimPoint &pt, float node_h,
                                              const float *const *cells, int theta_knot, float angle) {
     const ShSpline phi(angle);
     const int offset = (theta_knot * SH_NODES + phi.knot) * FAST_WAVE_STRIDE;
     const bool out_sup = outside_support(node_h, false);
+#if K_PHASE == 2
+    // Only queries filter individual cells. Keep empty pairs null so the consumer skips them.
+#pragma unroll
+    for (int c = 0; c < 4; c += 2) {
+        const float *a = out_sup ? nullptr : cells[pt.cell[c]];
+        const float *b = out_sup ? nullptr : cells[pt.cell[c + 1]];
+        const float *missing = (a || b) ? sh_zero_stencil : nullptr;
+        out.row[c] = a ? a + offset : missing;
+        out.row[c + 1] = b ? b + offset : missing;
+    }
+#else
 #pragma unroll
     for (int c = 0; c < 4; ++c) {
         const float *table = out_sup ? nullptr : cells[pt.cell[c]];
         out.row[c] = table ? table + offset : nullptr;
     }
+#endif
     out.phi_w[0] = phi.w[0];
     out.phi_w[1] = phi.w[1];
     out.phi_w[2] = phi.w[2];

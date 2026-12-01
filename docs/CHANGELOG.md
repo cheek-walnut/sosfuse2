@@ -3,6 +3,31 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.10.6
+
+- **Phase 2 queries choose their arithmetic by use.** Radiance-table rays read the angular direction table, and
+  observer monitor rays contract the coefficients directly, however many rays a launch carries. Before, a launch switched
+  between the two at a ray-count threshold, so the persistent service, which groups rays differently from a sequential
+  run, could use a different arithmetic for the same ray. Table first-order scattering follows the same rule. A table
+  and an observer query of the same direction can still differ by the interpolation error of the table. Memory and
+  launch-time limits can still move a launch to another kernel, as before.
+- **Partial corner pairs in the angular table query.** The query reads two table rows at each of two heights. When only
+  one row of a pair has a table, the missing row now contributes zero; before, the query skipped the pair when its first
+  row was missing and read through a null row pointer when its second row was missing. This can happen only if the
+  kernel that marks visited cells and the query round a cell boundary differently, which we have not observed. With both
+  rows present, the query reads the same rows as before. A new CUDA test makes one row of each pair missing and compares
+  the table query with direct contraction.
+- **Default GPU lock and silent fallbacks.** Without `--gpu-lock`, the pipeline now locks a file in the temporary
+  folder with the user id in its name, instead of one `sosfuse2_gpu.lock` shared by all users of that folder; the
+  commands written by the plan queue for several GPUs use the same per-user names. Users who share one GPU pass the
+  same `--gpu-lock` file to all of their runs. Two fallbacks that dropped the reason now warn with the exception type:
+  `W_PACKAGE_METADATA` when the installed package record cannot be read, and `W_PLAN_CPU_PROBE` when the CPU probe of
+  the plan queue fails. Unused names were removed and the remaining broad exception handlers are documented.
+- **Paranal top by scattering order.** In the two Paranal solves of 1.10.5, the first-order term gives
+  83 % of the zenith luminance rise at −8° with the 200 km top and 96.5 % to 98.3 % of its reduction of the slope step,
+  while multiple scattering gives most of the rise from −10° on. *Measured twilight brightness* in `docs/VALIDATION.md`
+  gives the split, computed from `docs/validation/paranal_top_km.csv` without new solves.
+
 ## 1.10.5
 
 - **Eight states on a finer grid.** The eight bundled states of Table 20 were solved again at three wavelengths with the

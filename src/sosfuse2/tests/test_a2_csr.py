@@ -73,9 +73,7 @@ def compare(groups, label):
     t = time.perf_counter()
     old = OldBundle(groups, np)
     t_old = time.perf_counter() - t
-    t = time.perf_counter()
     loop = Bundle(groups, np, loop=True)
-    t_loop = time.perf_counter() - t
     t = time.perf_counter()
     new = Bundle(groups, np)
     t_new = time.perf_counter() - t
@@ -126,7 +124,7 @@ def overflow_case():
         try:
             cls([g], np)
             out[name] = 'no error'
-        except OverflowError as e:
+        except OverflowError:
             out[name] = 'OverflowError'
     # 17 kept intervals whose high bits are zero still fit uint16 in the loop.
     g2 = dict(g, lower=np.r_[np.ones(16, bool), np.zeros(2, bool)][None])

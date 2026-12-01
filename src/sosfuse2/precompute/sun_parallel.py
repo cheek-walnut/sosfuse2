@@ -160,7 +160,7 @@ def rows(old, h, x, radius, n, base=None, optics=None, method=None):
                 tasks = ((i, None if base is None else base[i]) for i in range(len(h)))
                 for i, value in pool.map(_run, tasks):
                     out[i] = value
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Rebuild the table serially after any pool or worker failure.
             result = 'fallback'
             reason = str(exc).split(':')[0] if str(exc).startswith('E_') else type(exc).__name__
         print(

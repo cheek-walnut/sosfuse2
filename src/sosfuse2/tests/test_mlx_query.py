@@ -142,7 +142,6 @@ def test_strato_query_and_unsupported_fallbacks():
     pytest.importorskip('mlx.core')
     from types import SimpleNamespace as NS
     from sosfuse2.backends.sh_layout import count
-    from sosfuse2.foundation.top import Domain
 
     g, c, field = _strato_case(W=15, L=16, combine=True, skip_thin=True, albedo=0.24, ng=20)
     rng = np.random.default_rng(123)

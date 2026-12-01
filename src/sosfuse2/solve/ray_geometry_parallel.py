@@ -164,7 +164,7 @@ def build_cells(write, setting, ncell, cell_arrays, progress):
             finally:
                 for _, future in pending:
                     future.cancel()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - Resume the serial writer after any parallel build failure.
         reason = (
             'E_COLUMN_WORKER_SOURCE_DRIFT'
             if str(exc).startswith('E_COLUMN_WORKER_SOURCE_DRIFT:')

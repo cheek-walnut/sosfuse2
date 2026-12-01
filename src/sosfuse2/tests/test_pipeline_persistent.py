@@ -75,6 +75,50 @@ def convergence(stats):
     return [(chunk['tolerance'], chunk['converged']) for chunk in chunks]
 
 
+def test_cuda_single_ray_and_service_bundle(tmp_path):
+    import pytest
+
+    cp = pytest.importorskip('cupy', reason='CuPy is unavailable')
+    if not cp.is_available():
+        pytest.skip('CUDA device is unavailable')
+
+    from sosfuse2.backends.sh_layout import source_size
+    from sosfuse2.jobs import pipeline_execution as pe
+    from sosfuse2.outputs import radiance_table as rt
+    from sosfuse2.solve.source_solver import Kernel
+    from sosfuse2.tests.test_extended_top import small_solver
+
+    s, _ = small_solver(tmp_path, wavelengths=np.linspace(450., 650., 15))
+    # One direction per solar elevation makes batch=1 a sequence of single-ray launches.
+    hs = np.linspace(-6., 2., len(s.goff))
+    el, az = [32.], [47.]
+    prepared = pe.prepare_tables(s, hs, el, az, group=32, batch=len(hs))
+    host = s.kernel
+    s.kernel = Kernel(1, host.height, host.g, 'cupy', flags=host.flags, L=host.L, domain=host.domain)
+    pe.install_constants(s.kernel, s, {nq: c for (_, nq), c in host.constants.items()})
+    source = np.zeros((s.geo.ns, source_size(s), s.W), 'f4')
+    source[:, :3] = .01
+    source[:, 10] = .03
+    source[:, 10 + s.kernel.K - 1] = .001
+    field = cp.asarray(source)
+    s.export_first_order = True
+    single, _ = rt.make_table(s, source, hs, el, az, group=1, batch=1, log=lambda _: None)
+    first = s.first_order_table.copy()
+    service = pe.replay_tables(s, prepared, pe.evaluate_tables(s, field, prepared, paired=True))
+    assert np.any(first > 0) and np.any(single > first)
+    assert_equivalent(s.first_order_table, first, rtol=1e-5)
+    assert_equivalent(service, single, rtol=1e-5)
+
+    batch, = prepared['batches']
+    bundle = pe.promote_bundle(batch['bundle'], cp)
+    monitor = rt._evaluate(s, batch['flat'], field, False, 32, bundle, table_query=False)
+    interleaved = np.zeros((*source.shape[:2], 2 * s.W), 'f4')
+    interleaved[..., ::2] = source
+    for raw, values in zip(batch['flat'], monitor, strict=True):
+        reference = s.kernel.transport(raw, s, interleaved)[:, :, 0].astype('f4')
+        assert_equivalent(values, reference, rtol=1e-5)
+
+
 def test_field_reserve_reaches_chunk_metadata(tmp_path):
     from sosfuse2.atmosphere import density
 
@@ -153,6 +197,7 @@ class PersistentTests(unittest.TestCase):
             '--gpu-lock',
             str(cls.root / 'gpu.lock'),
             *settings_args(cls.root),
+            *(['--group', '1', '--batch', '1'] if BACKEND == 'cupy' and not persistent else []),
             *(['--persistent', '--gpu-active', '2'] if persistent else []),
         ]
 

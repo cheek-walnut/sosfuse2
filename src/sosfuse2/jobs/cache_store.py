@@ -698,7 +698,7 @@ def stream_tar(remote, key, dst):
         try:
             m = extract_tar(p.stdout, key, dst)
             p.stdout.read()  # drain (tar end blocks)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - Preserve extraction failures until the download status is known.
             failure = e
         finally:
             try:
@@ -1226,7 +1226,7 @@ def main(argv=None):
         return 1 if row.get('codes') else 0
     except CacheStoreError as exc:
         code, detail = exc.code, clean(exc.detail)
-    except Exception as exc:  # anything else still leaves a stable code
+    except Exception as exc:  # noqa: BLE001 - Give unexpected CLI failures a stable code.
         code, detail = 'E_CACHE_INTERNAL', clean(f'{type(exc).__name__}: {exc}')
     say(event='error', cmd=a.cmd, code=code, detail=detail)
     print(f'{code}: {detail}', file=sys.stderr, flush=True)

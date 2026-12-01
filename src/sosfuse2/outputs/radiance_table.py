@@ -127,7 +127,7 @@ def _bundle(s, raws, group):
     return bundle
 
 
-def _evaluate(s, raws, field, first, group, bundle=None, *, intensity_out=None):
+def _evaluate(s, raws, field, first, group, bundle=None, *, table_query=False, intensity_out=None):
     """Per-chunk phase-2 values (n,W,4) float32 for every captured raw pack."""
     from sosfuse2.backends import numpy_reference
     from sosfuse2.foundation.timers import stage
@@ -152,7 +152,7 @@ def _evaluate(s, raws, field, first, group, bundle=None, *, intensity_out=None):
         bundle = _bundle(s, raws, group)
     sizes = bundle.sizes
     with stage('table_launch', device=True):
-        _, _, query = kernel.launch(bundle, s, field, first, 2)
+        _, _, query = kernel.launch(bundle, s, field, first, 2, table_query=table_query)
     with stage('table_d2h', device=True):
         value = kernel.host(query)
     if value.shape != (sum(sizes), s.W, 4):
@@ -197,7 +197,7 @@ def make_table(s, source, hs, el, az, group=32, batch=25, log=print):
         results = {}
         bundle = _bundle(s, flat, group)
         for first in (True, False):
-            results[first] = _evaluate(s, flat, field, first, group, bundle)
+            results[first] = _evaluate(s, flat, field, first, group, bundle, table_query=True)
         kernel.sync()
         del bundle
         offset = 0

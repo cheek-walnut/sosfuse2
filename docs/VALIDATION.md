@@ -877,6 +877,13 @@ scattering gives 13 % of the zenith luminance at −8° and 2 % at −9°. With 
 above 80 km, it gives 7 % at −8° and less than 0.01 % at −9°, and the step is larger with that top.
 
 The 200 km top also raises the zenith luminance by 0.5 % at −5°, 9.3 % at −8°, 5.7 % at −12° and 18 % at −15°.
+Split by scattering order, these two effects of the higher top come from different terms. The first-order term gives 83
+% of the 9.3 % rise at −8°. From −10° to −13°, where the 200 km run still has a first-order term, multiple scattering
+gives 89 % to more than 99 % of the rise. At −15° the zenith above Paranal lies in the geometric shadow of the solid
+Earth up to about 225 km above sea level, so the first-order term is zero in both runs. Exchanging the first-order
+luminance of the two runs while keeping their luminance without first-order scattering accounts for 96.5 % to 98.3 % of
+the drop of the slope change across −8° from 0.119 to 0.087, depending on the order of the exchange. The higher top
+therefore reduces the step through first-order scattering and brightens deeper twilight through multiple scattering.
 
 ## Timing of the purple light (Lee and Hernández-Andrés 2003)
 
@@ -1312,7 +1319,8 @@ The tolerance for every comparison is the release rule, rtol 1e-3. The MLX trans
   sit over a sea-level spherical ground, and `clear_89` and `clear_92` also differ in albedo, aerosol scale height,
   single-scattering albedo, asymmetry parameter, Ångström exponent, ozone column and stratospheric τ550, so their
   difference cannot be attributed to aerosol optical depth alone. All ratios above use the default 80 km top; at Paranal a
-  200 km top raises the zenith luminance of `clear_89` by 0.5 % at −5°, 9.3 % at −8° and 18 % at −15°.
+  200 km top raises the zenith luminance of `clear_89` by 0.5 % at −5°, 9.3 % at −8° and 18 % at −15°, mostly
+  through multiple scattering from −10° on.
 - The slope step at −8° solar elevation in the engine's Paranal zenith luminance. In `clear_89` it is the handover from
   first-order to multiple scattering, present with both the default 80 km top and a 200 km top and larger with the
   80 km top; removing first-order scattering reduces it by 93 % to 95 % (*Measured twilight brightness*). The fit of

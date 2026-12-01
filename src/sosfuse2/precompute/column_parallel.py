@@ -244,7 +244,7 @@ def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count=No
                         a = lo + k * CHUNK
                         out[a : a + len(value)] = value
                     submit()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - Retry the rows serially after any pool or worker failure.
         # The serial loop follows and rewrites every row.  Density rows written by completed tasks keep the
         # unselected end_col columns unchanged and the selected ones equal to what the loop recomputes.
         reason = str(exc).split(':')[0] if str(exc).startswith('E_') else type(exc).__name__

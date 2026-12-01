@@ -201,7 +201,7 @@ def parser():
     p.add_argument(
         '--rss-gb', type=float, help='Per state process; default from the host RAM and --workers ([default_rss_gb])'
     )
-    p.add_argument('--gpu-lock', type=Path)
+    p.add_argument('--gpu-lock', type=Path, help='GPU lock file (default: a per-user file in the temporary folder)')
     p.add_argument('--persistent', action='store_true', help='Resident service with interleaved state solves')
     p.add_argument(
         '--gpu-active',
@@ -252,6 +252,17 @@ def fill_backend(a):
     for note in notes:
         print('pipeline: ' + note, file=sys.stderr, flush=True)
     return a
+
+
+def default_gpu_lock(gpu=None):
+    """Lock file shared by one user's pipelines on this host: the temporary folder with the user id in the name.
+
+    It depends only on the user id and the temporary folder, so pipelines started from different sessions of one user
+    agree on it. A home folder is not used because it can be shared between hosts that each have their own GPU.
+    """
+    user = f'-{os.getuid()}' if hasattr(os, 'getuid') else ''
+    device = '' if gpu is None else f'-gpu{gpu}'
+    return Path(tempfile.gettempdir()) / f'sosfuse2_gpu{user}{device}.lock'
 
 
 def validate(a):
@@ -331,7 +342,10 @@ def validate(a):
         a.runner = a.runner.resolve()
     if a.settings_json is not None:
         a.settings_json = a.settings_json.resolve()
-    a.gpu_lock = None if a.legacy else (a.gpu_lock or Path(tempfile.gettempdir()) / 'sosfuse2_gpu.lock').resolve()
+    if not a.legacy and a.gpu_lock is None:
+        a.gpu_lock = default_gpu_lock()
+    if a.gpu_lock is not None:
+        a.gpu_lock = a.gpu_lock.resolve()
     return a
 
 
@@ -564,7 +578,7 @@ def run_queue(a):
             samples.flush()
             if active and interrupted is None:
                 time.sleep(SAMPLE_INTERVAL)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - Record controller failure before cleaning up the children.
         controller_error = str(exc) if str(exc).startswith('E_PERSISTENT_') else 'E_PIPELINE_CONTROLLER'
         controller_detail = (
             f'{type(exc).__name__}: {exc}'  # the code alone hides the cause; the traceback goes to stderr

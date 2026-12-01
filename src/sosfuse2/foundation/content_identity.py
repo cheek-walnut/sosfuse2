@@ -43,6 +43,7 @@ import math
 import os
 import subprocess
 import tokenize
+import warnings
 from pathlib import Path
 
 from . import dependencies, paths
@@ -546,9 +547,7 @@ def package_info():
             ver = __version__
     except PackageNotFoundError:
         pass
-    except Exception as exc:
-        import warnings
-
+    except Exception as exc:  # noqa: BLE001 - Installed metadata is optional, including provider-specific failures.
         warnings.warn(f'W_PACKAGE_METADATA: {type(exc).__name__}', RuntimeWarning, stacklevel=2)
     commit = os.environ.get('SOSFUSE2_PACKAGE_COMMIT') or None
     if commit is None and dist is not None:
@@ -558,7 +557,8 @@ def package_info():
             if Path(dist.locate_file('sosfuse2/__init__.py')).resolve() == (Path(paths.PKG) / '__init__.py').resolve():
                 du = dist.read_text('direct_url.json')
                 commit = ((json.loads(du).get('vcs_info') or {}).get('commit_id') or None) if du else None
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - Fall back to Git if the metadata provider or its VCS record fails.
+            warnings.warn(f'W_PACKAGE_METADATA: direct_url.json: {type(exc).__name__}', RuntimeWarning, stacklevel=2)
             commit = None
     if commit is None:
         try:

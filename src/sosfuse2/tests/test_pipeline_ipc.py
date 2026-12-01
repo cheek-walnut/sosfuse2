@@ -80,7 +80,11 @@ def test_paired_replay_preserves_both_orders_and_checks_directions(monkeypatch):
     bundle = SimpleNamespace(sizes=sizes, rays=sum(sizes))
     rng = np.random.default_rng(21)
     rays = rng.random((2, bundle.rays, s.W, 4), dtype='f4')
-    s.kernel.launch = lambda bundle, s, field, first, phase: (None, None, rays[int(first)])
+    def launch(bundle, s, field, first, phase, *, table_query):
+        assert phase == 2 and table_query
+        return None, None, rays[int(first)]
+
+    s.kernel.launch = launch
     monkeypatch.setattr(pe, 'promote_bundle', lambda host, xp: host)
     prepared = dict(group=32, shape=(len(hs), *ee.shape, s.W), hs=hs, ee=ee, aa=aa,
                     batches=[dict(bundle=bundle, flat=None, part=range(len(hs)), captured=captured)])

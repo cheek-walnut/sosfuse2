@@ -240,7 +240,7 @@ class Delta(unittest.TestCase):
         for W in (1, 15):
             wl = [550.0] if W == 1 else 360 + (np.arange(15) + 0.5) * 470 / 15
             s, scope = create_configured(OUT / f'init_{W}', cfg, wl, 'numpy', state())
-            solver = Solver(s, TransientGeometry(s, scope))
+            Solver(s, TransientGeometry(s, scope))
             c = s.kernel.setup(s, 4)
             self.assertEqual(c['strato_ext'].shape, (W,))
             expected_width = 10 + 2 * sh_count(s.kernel.L)  # kernel.cu SRC_ROWS_ST

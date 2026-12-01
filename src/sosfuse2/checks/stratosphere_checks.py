@@ -113,7 +113,7 @@ def thin_case(out):
     s.ext[:] = 0
     s.asca[:] = 0
     s.solar[:] = 1.0
-    solver = Solver(s, TransientGeometry(s, scope))
+    Solver(s, TransientGeometry(s, scope))
     g = query_geometry(s, 2.0, 20.0, 0.0)
     c = s.kernel.setup(s, g['nq'])
     field = np.zeros((s.geo.ns, 1132, 1), 'f4')

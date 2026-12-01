@@ -250,7 +250,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
     k.source_is_zero = lambda src: False
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     bundle = SimpleNamespace(nq=24, _fast_vprod_meta=(np.array([0, 10000]), np.array([0, 1000000])))
-    launch = SimpleNamespace(ks=False, mode='fixed', W=15, fast_vprod=True, nr=10000, flux_only=False,
+    launch = SimpleNamespace(ks=False, mode='fixed', W=15, fast_vprod=True, table_query=True, nr=10000, flux_only=False,
                              src=np.ones((1, 4, 15), 'f4'), c=dict(h=[0], chi=[0]))
     bases = {}
     programs = []
@@ -280,7 +280,7 @@ def test_runtime_choices():
     co, pc = np.arange(5, dtype='i8') * bins, np.arange(5, dtype='i8') * 5000
     bundle = SimpleNamespace(_fast_vprod_meta=(co, pc), nq=24)
     launch = SimpleNamespace(c=dict(h=np.arange(2), chi=np.arange(2)), W=15, nr=int(co[-1]), mode='fixed',
-                             step=1, flux_only=False, xp=np, src=np.ones((4, 4, 15), 'f4'))
+                             table_query=False, step=1, flux_only=False, xp=np, src=np.ones((4, 4, 15), 'f4'))
     for w in (1, 15):
         assert solver._use_fast_vprod(k, False, 0, w, False)
         assert solver._use_fast_vprod(k, False, 2, w, False) == (w == 15)
@@ -334,6 +334,33 @@ def test_runtime_choices():
     assert not solver._prepare_fast_transport(k, launch, bundle, 0, True)
     k.backend = 'numpy'
     assert not solver._use_fast_vprod(k, False, 0, 1, False)
+
+
+@pytest.mark.parametrize('table_query', [False, True], ids=['monitor', 'table'])
+@pytest.mark.parametrize('nq', [FastTransport.BATCH - 1, FastTransport.BATCH])
+def test_query_policy_across_bundle_sizes(table_query, nq):
+    k = solver.Kernel(L=16, flags=())
+    k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
+    k.ksplit_memory = lambda: 1 << 30
+    k.raw_kernel = lambda *args, **kwargs: None
+    hg_bundles = []
+    k.prepare_hg_table = lambda launch, layout, bundle: hg_bundles.append(bundle)
+    c = dict(h=[0, 1], chi=[0, 1], goff=np.arange(5), g=0.7)
+    threshold = FastTransport.select(k.L, k.config(15), False, 2).sh_nodes**2
+    # Repack identical one-panel rays across the former HG and SH thresholds.
+    for nr in (1, len(c['goff']) - 1, len(c['goff']), threshold - 1, threshold):
+        offsets = np.arange(nr + 1, dtype='i8')
+        bundle = SimpleNamespace(nq=nq, _fast_vprod_meta=(offsets, offsets * nq))
+        launch = SimpleNamespace(c=c, W=15, nr=nr, ncell=nr, table_query=table_query,
+                                 src=np.ones((4, 4, 15), 'f4'), mode='single', flux_only=False,
+                                 ks=False, fast_vprod=False, ground_sh_l=0)
+        fast = solver._prepare_fast_transport(k, launch, bundle, 2, True)
+        assert fast == (nq >= FastTransport.BATCH)
+        if fast:
+            assert launch.angular == table_query
+        hg_bundles.clear()
+        solver._select_transport_kernels(k, launch, bundle, True, 2, None, None)
+        assert hg_bundles == ([bundle] if table_query and nq >= FastTransport.BATCH else [])
 
 
 def test_direct_packed_source_budget():

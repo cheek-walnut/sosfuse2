@@ -158,7 +158,7 @@ def finish(out, report, args):
                     flags=fastrow['flags'],
                     stage1=fastrow['stage1'],
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Record each backend failure and continue with the next case.
             report['exact'][name] = dict(
                 error=f'{type(exc).__name__}: {exc}', code='E_GATE_EXCEPTION', **{'pass': False}
             )

@@ -117,7 +117,7 @@ def _map(f, data, kind, tasks):
                 initargs=(frozen, data, kind, cp.SOURCE_HASHES),
             ) as pool:
                 out = list(pool.map(_run, tasks))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Fall back to serial ground preparation if any worker fails.
             result = 'fallback'
             reason = str(exc).split(':')[0] if str(exc).startswith('E_') else type(exc).__name__
         print(
