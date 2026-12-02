@@ -32,7 +32,7 @@
     "raise CacheStoreError('E_CACHE_STAGED_INCOMPLETE', f'unexpected member {rel[:80]}')": 1,
     "raise CacheStoreError('E_CACHE_STAGED_INCOMPLETE', f'sha256 {rel[:80]}')": 1
   },
-  "rays/column_table.py": {
+  "atmosphere/slant_columns.py": {
     "from ..foundation.top import TOP_KM, COLUMN_TOP_MARGIN_KM, Domain": 1,
     "R, Z = 6371.0, TOP_KM": 1,
     "if domain.top_km > TOP_KM:": 1
@@ -71,7 +71,7 @@
     "# ②b: PROFILE node count (records from before ②b carry none: 161)": 1,
     "cfg = v3.settings_for(NS(reduced=fixture_settings(F, fx).get('top_km', 80) == 80, settings_json=out / 'settings.json'))": 1
   },
-  "asset_tools/generate_density_profile.py": {
+  "atmosphere/usstd76.py": {
     "z = [D(i) / 2 for i in range(161)]  # 0..80 km, 0.5 km": 1,
     "tau550 = sum((t for zz, t in ray if zz < 80), D(0)) * (D(450) / D(550)) ** 4": 1
   },

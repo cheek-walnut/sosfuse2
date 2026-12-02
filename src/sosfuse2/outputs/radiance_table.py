@@ -26,6 +26,8 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 from sosfuse2.foundation import paths, content_identity
 from sosfuse2.backends import vram_trace
+from ..solve.bundle_queries import _bundle, _evaluate, _groups as _groups
+from ..atmosphere.components import check_external_optics, optics_table_hashes
 import numpy as np
 
 UNITS = 'W m^-2 sr^-1 nm^-1'
@@ -96,72 +98,6 @@ def _replay(s, h, ee, aa, dummy, raws, values, first, *, paired=False):
     if next(index, None) is not None:
         raise RuntimeError('E_REPLAY_COUNT')
     return result
-
-
-def _groups(raws, group):
-    """Block partition: consecutive `group`-ray slices of every captured pack."""
-    from sosfuse2.solve.ray_geometry import subset
-
-    groups = []
-    sizes = []
-    for g in raws:
-        n = len(g['d'])
-        sizes.append(n)
-        for k in range(0, n, group):
-            groups.append(subset(g, slice(k, min(k + group, n))))
-    return groups, sizes
-
-
-def _bundle(s, raws, group):
-    """One Bundle per captured batch, shared by the first and multiple launches
-    (the ray set/order is identical; only the source field and FIRST differ)."""
-    from sosfuse2.solve.ray_geometry import Bundle
-    from sosfuse2.foundation.timers import stage
-
-    if s.kernel.xp is np:
-        return None
-    with stage('table_bundle'):
-        groups, sizes = _groups(raws, group)
-        bundle = Bundle(groups, s.kernel.xp)
-        bundle.sizes = sizes
-    return bundle
-
-
-def _evaluate(s, raws, field, first, group, bundle=None, *, table_query=False, intensity_out=None):
-    """Per-chunk phase-2 values (n,W,4) float32 for every captured raw pack."""
-    from sosfuse2.backends import numpy_reference
-    from sosfuse2.foundation.timers import stage
-
-    kernel = s.kernel
-    xp = kernel.xp
-    if xp is np:
-        if intensity_out is not None:
-            raise ValueError('E_EVALUATE_INTENSITY_OUT: intensity_out requires the CuPy backend')
-        # NumPy has no block partition: `group` cannot change these values.
-        packed = np.ascontiguousarray(field, 'f4')
-        with stage('table_launch'):
-            constants = [kernel.setup(s, g['nq']) for g in raws]
-            from sosfuse2.backends import mlx_backend
-
-            if mlx_backend.enabled():
-                values = mlx_backend.query(raws, constants, packed, first)
-                if values is not None:
-                    return values
-            return [numpy_reference.transport(g, c, packed, first, statistics=kernel.metrics) for g, c in zip(raws, constants)]
-    if bundle is None:
-        bundle = _bundle(s, raws, group)
-    sizes = bundle.sizes
-    with stage('table_launch', device=True):
-        _, _, query = kernel.launch(bundle, s, field, first, 2, table_query=table_query)
-    with stage('table_d2h', device=True):
-        value = kernel.host(query)
-    if value.shape != (sum(sizes), s.W, 4):
-        raise RuntimeError('E_QUERY_SHAPE')
-    if intensity_out is not None:
-        np.add(value[..., 0], value[..., 1], dtype=np.float64, out=intensity_out)
-        np.add(intensity_out, value[..., 2], out=intensity_out)
-        return intensity_out
-    return np.split(value, np.cumsum(sizes)[:-1])
 
 
 def make_table(s, source, hs, el, az, group=32, batch=25, log=print):
@@ -357,7 +293,7 @@ def check_source_density(contract, state):
 
 
 def check_source_tol(contract, requested):
-    from ..jobs.run_state import effective_tol
+    from ..solve.configuration import effective_tol
 
     if not isinstance(contract, dict):
         raise ValueError('E_SOURCE_TOL: source contract must be an object')
@@ -391,6 +327,8 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     if not (isinstance(contract, dict) and isinstance(contract.get('state'), dict)):
         raise ValueError('E_SOURCE_CONTRACT: source contract has no state')
     check_source_density(contract, s.fuse_state)
+    check_external_optics(contract.get('external_optics_sha256', {}),
+                          optics_table_hashes(s.fuse_state, external_only=True, solver=s))
     try:
         amounts = json.loads(str(data['optics_state'])) if 'optics_state' in data else None
     except ValueError as exc:
@@ -403,7 +341,7 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     if not (np.array_equal(data['h'], s.geo.h) and np.array_equal(data['chi'], s.geo.chi)):
         raise ValueError('E_SOURCE_GRID')
     from ..atmosphere.components import canonical_state
-    from ..jobs.run_state import kernel_settings
+    from ..solve.configuration import kernel_settings
 
     try:
         contract = json.loads(str(data['source_contract']))
@@ -448,11 +386,11 @@ def recorded_block(settings):
     return block
 
 
-def restored_settings(path, state, reduced, backend):
+def restored_settings(path, state, reduced, backend, external_optics=None):
     """Require a matching recorded solve tolerance before restoring settings or selecting the legacy grid."""
     from types import SimpleNamespace
     from ..atmosphere.components import canonical_state
-    from ..jobs.run_state import effective_tol, kernel_settings, resolve_settings, settings_for
+    from ..solve.configuration import effective_tol, kernel_settings, resolve_settings, settings_for
 
     try:
         with np.load(path) as data:
@@ -469,6 +407,9 @@ def restored_settings(path, state, reduced, backend):
     except (EOFError, zipfile.BadZipFile) as exc:
         raise ValueError(f'E_SOURCE_CONTRACT: unreadable source archive ({type(exc).__name__})') from exc
     check_source_density(contract, state)
+    if external_optics is None:
+        external_optics = optics_table_hashes(state, external_only=True)
+    check_external_optics(contract.get('external_optics_sha256', {}), external_optics)
     check_source_tol(contract, cfg)
     try:
         # The legacy grid is rebuilt with the kernel of the environment, so it serves only a source recorded with that
@@ -479,7 +420,8 @@ def restored_settings(path, state, reduced, backend):
     legacy_wl, legacy_hs, el, az = axes(reduced)
     recorded = np.asarray(cfg.get('wavelengths_nm', legacy_wl))
     if (
-        cfg.get('spectral') is None
+        not external_optics  # Rebuild the configured solver that loaded these optical tables.
+        and cfg.get('spectral') is None
         and cfg.get('kernel') == current_kernel
         and not any(k in cfg for k in ('top_km', 'export_first_order'))
         and effective_tol(cfg) == effective_tol({})
@@ -540,43 +482,58 @@ def restored_axes(cfg):
     return wl, hs, 90 - (np.arange(nr) + 0.5) * 90 / nr, (np.arange(nc) + 0.5) * 180 / nc
 
 
+def source_chunks(path, state, cfg, prepare, source_backend, query_backend, create):
+    """Restore and check a configured source once, yielding padded fields and their unpadded wavelength axes.
+
+    The last item of each tuple is the external optics table hashes of the first chunk: every later chunk is checked
+    against that same dictionary, and callers record it rather than looking the tables up again."""
+    wl = np.asarray(cfg['wavelengths_nm'])
+    block_size = (cfg.get('kernel') or {}).get('block_size', 128)
+    for start in range(0, len(wl), 15):
+        chunk = wl[start:start + 15]
+        waves = np.pad(chunk, (0, 15 - len(chunk)), mode='edge') if len(wl) > 1 and len(chunk) < 15 else chunk
+        t = time.monotonic()
+        s, _ = create(prepare / f'prepare_{start // 15}', cfg, waves, query_backend, state, block_size)
+        seconds = time.monotonic() - t
+        loaded_optics = optics_table_hashes(state, external_only=True, solver=s)
+        if start == 0:
+            full = load_source(path, s, wl, settings=cfg, backend=source_backend, full_settings=True)
+            first_optics = loaded_optics
+            expected = (s.geo.ns, 10 + s.kernel.K * (2 if getattr(s, 'strato', None) is not None else 1), len(wl))
+            if full.shape != expected:
+                raise ValueError(f'E_SOURCE_SHAPE: {full.shape}')
+        else:
+            check_external_optics(first_optics, loaded_optics)  # each chunk must load the tables the source was solved with
+        field = full[..., start:start + len(chunk)]
+        if len(chunk) < s.W:
+            field = np.concatenate([field, np.repeat(field[..., -1:], s.W - len(chunk), -1)], -1)
+        yield s, field, chunk, seconds, first_optics
+        if len(wl) > 15:
+            s.kernel.constants.clear()
+            s.kernel.device_constants.clear()
+
+
 def restored_table(path, state, cfg, prepare, backend, group, batch, log, *, first_order_out=None, first_order_name='first_order.npz', table_path=None):
     """Replay the production source in the same FW=15 chunks as run_extra()."""
-    from ..jobs.run_state import create_configured
+    from ..solve.build import create_configured
 
     if cfg.get('export_first_order') and first_order_out is None:
         raise ValueError('E_FIRST_ORDER_MISSING: restored output requires first_order_out')
-
     wl, hs, el, az = restored_axes(cfg)
-    chunks = [wl] if len(wl) in (1, 15) else [wl[i : i + 15] for i in range(0, len(wl), 15)]
-    pad = lambda c: c if len(c) == 15 or (len(c) == 1 and len(chunks) == 1) else np.r_[c, np.repeat(c[-1], 15 - len(c))]
-    block_size = (cfg.get('kernel') or {}).get('block_size', 128)
-    t = time.monotonic()
-    s, scope = create_configured(prepare / 'prepare_0', cfg, pad(chunks[0]), backend, state, block_size)
-    create_seconds = time.monotonic() - t
-    full = load_source(path, s, wl, settings=cfg, backend=backend, full_settings=True)
-    expected = (s.geo.ns, 10 + s.kernel.K * (2 if getattr(s, 'strato', None) is not None else 1), len(wl))
-    if full.shape != expected:
-        raise ValueError(f'E_SOURCE_SHAPE: {full.shape}')
     tables = []
     first_tables = []
     seconds = []
-    start = 0
+    create_seconds = 0.0
     table_seconds = 0.0
     from ..atmosphere.density import chunk_metadata
 
     table_density = None
-    for index, chunk in enumerate(chunks):
+    external_optics = None
+    for s, field, chunk, elapsed, external_optics in source_chunks(path, state, cfg, prepare, backend, backend,
+                                                                   create_configured):
         count = len(chunk)
-        if index:
-            t = time.monotonic()
-            s, scope = create_configured(prepare / f'prepare_{index}', cfg, pad(chunk), backend, state, block_size)
-            create_seconds += time.monotonic() - t
+        create_seconds += elapsed
         table_density = chunk_metadata(s, chunk, table_density)
-        field = full[..., start : start + count]
-        start += count
-        if count < s.W:
-            field = np.concatenate([field, np.repeat(field[..., -1:], s.W - count, -1)], -1)
         s.ms = np.zeros((*field.shape[:2], 2 * s.W), 'f4')
         s.ms[..., ::2] = field
         t = time.monotonic()
@@ -586,9 +543,6 @@ def restored_table(path, state, cfg, prepare, backend, group, batch, log, *, fir
         if cfg.get('export_first_order'):
             first_tables.append(s.first_order_table[..., :count])
         seconds.extend(times)
-        if len(chunks) > 1:
-            s.kernel.constants.clear()
-            s.kernel.device_constants.clear()
     from ..atmosphere.stratosphere import computed_metadata
 
     if table_path is not None and cfg.get('export_first_order'):
@@ -600,7 +554,8 @@ def restored_table(path, state, cfg, prepare, backend, group, batch, log, *, fir
         seconds,
         create_seconds,
         table_seconds,
-        dict(computed_metadata(state, getattr(s, 'strato', None)), density=table_density, **first_meta),
+        dict(computed_metadata(state, getattr(s, 'strato', None)), density=table_density,
+             external_optics_sha256=external_optics, **first_meta),
     )
 
 
@@ -633,12 +588,13 @@ def main():
         p.error('E_TABLE_GROUP: group must be positive')
     if a.batch < 1:
         p.error('E_TABLE_BATCH: batch must be positive')
-    from ..jobs.run_state import read_states
+    from ..solve.configuration import numerical_environment, read_states
 
     state = next((s for s in read_states(a.states, True) if s['id'] == a.id), None)
     if state is None:
         p.error(f'E_STATE_ID: no state {a.id!r} in {a.states}')
     settings = restored_settings(a.source, state, a.reduced, a.backend)
+    query_environment = numerical_environment('query')
     first_order_name = 'first_order.npz'
     meta_path = table_meta_path(a.out)
     if a.out.name != 'table.npz':
@@ -672,7 +628,7 @@ def main():
         mark_incomplete(a.out)
     save_table(a.out, table, wl, hs, el, az)
     from ..atmosphere.components import physics, optics_state
-    from ..jobs.run_state import CONTRACT_VERSION, effective_tol
+    from ..solve.configuration import CONTRACT_VERSION, effective_tol
 
     meta = dict(
         complete=True,
@@ -680,6 +636,7 @@ def main():
         physics=physics(),
         optics_state=optics_state(state),
         id=a.id,
+        numerical_environment=query_environment,
         settings=settings,
         anderson_tol=effective_tol(settings),
         backend=a.backend,

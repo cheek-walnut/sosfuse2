@@ -22,6 +22,25 @@ UNITS = {
 }
 
 
+def fine_grid():
+    fine = json.loads((paths.ASSETS / 'spectra_fine.json').read_text())
+    grid = np.asarray(fine['wavelength_nm'], float)
+    if grid.shape != (4801,) or grid[0] != 360.0 or grid[-1] != 840.0:
+        raise SystemExit('E_FINE_GRID: spectra_fine.json must hold 360.0-840.0 nm at 0.1 nm')
+    return fine, grid
+
+
+def asset_fields(fine, generator_file):
+    gen = generator_file.read_bytes()
+    return dict(wavelength_reference=fine['wavelength_reference'], wavelength_nm=fine['wavelength_nm'],
+                definition=('0.1 nm cell means [x-0.05, x+0.05] of the source linear interpolant on the spectra_fine.json grid, '
+                            '7 significant digits; band means integrate this grid with the trapezoid rule (spectral.py), '
+                            'point values interpolate it (a filtered spectrum, like the solar column).'),
+                # Historical value: part of the O4 physics identity.
+                generator=dict(module='sosfuse2.generate_minor_absorbers', rules_version=RULES_VERSION,
+                               sha256=hashlib.sha256(gen).hexdigest(), identity_sha256=source_identity.file_sha(generator_file)))
+
+
 def o4_path():
     """Where the prepared O4 asset lives. Locating it never creates the work root: a reader only needs to know
     whether the file is there, and prepare() creates the directory before writing."""

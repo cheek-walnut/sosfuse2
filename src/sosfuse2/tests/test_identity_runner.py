@@ -62,6 +62,46 @@ def test_state_labels_and_parameters(state):
     assert runner.signed_contract(changed, cfg, 'numpy', True, 'depolarizing')[0] != before
 
 
+@pytest.mark.parametrize('layer', ['stratosphere', 'troposphere'])
+def test_optics_digest_identifies_bytes_parsed_during_replacement(tmp_path, monkeypatch, state, layer):
+    import hashlib
+    from sosfuse2.atmosphere import stratosphere, tropo_mie
+
+    table = tmp_path / 'optics.json'
+    raw = (stratosphere.DEFAULT if layer == 'stratosphere' else tropo_mie.DEFAULT).read_bytes()
+    table.write_bytes(raw)
+    parse = json.loads
+
+    def replace_after_read(data):
+        table.write_bytes(raw + b'\n')
+        return parse(data)
+
+    monkeypatch.setattr(json, 'loads', replace_after_read)
+    if layer == 'stratosphere':
+        state['stratosphere'] = dict(status='enabled', optics_table=str(table))
+        state['parameters']['stratosphere_tau550'] = 0.004
+        optics = stratosphere.build_optics(state, np.array([0., 20., 40., 80.]), [550.])
+    else:
+        state['troposphere_phase'] = dict(status='enabled', model='mie', optics_table=str(table))
+        optics = tropo_mie.build_optics(state, [550.])
+    assert table.read_bytes() != raw
+    assert optics['meta']['optics_sha256'] == hashlib.sha256(raw).hexdigest()
+
+
+def test_external_table_link_to_bundled_data_keeps_its_digest(tmp_path, state):
+    import hashlib
+    from sosfuse2.atmosphere import stratosphere
+    from sosfuse2.atmosphere.components import optics_table_hashes
+
+    link = tmp_path / 'optics.json'
+    link.symlink_to(stratosphere.DEFAULT)
+    state['stratosphere'] = dict(status='enabled', optics_table=str(link))
+    state['parameters']['stratosphere_tau550'] = 0.004
+    assert optics_table_hashes(state, external_only=True) == {
+        'external/stratosphere/optics.json': hashlib.sha256(stratosphere.DEFAULT.read_bytes()).hexdigest()
+    }
+
+
 def source(path, state, cfg, version):
     solver = SimpleNamespace(fuse_state=state, geo=SimpleNamespace(h=np.array([0.0]), chi=np.array([0.0])))
     contract = dict(contract=version, state=dict(canonical_state(state), description='Stored description', group='stored'),
@@ -155,7 +195,10 @@ def test_cli_states_default_and_parent(tmp_path, state, monkeypatch, module):
         return rows
 
     monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', parse_args)
-    monkeypatch.setattr(runner, 'read_states', read_states)
+    from sosfuse2.solve import configuration
+
+    owner = configuration if module is radiance_table else runner
+    monkeypatch.setattr(owner, 'read_states', read_states)
     if module is radiance_table:
         class ReadComplete(Exception):
             pass
@@ -555,7 +598,7 @@ def test_query_cache_uses_source_identity(tmp_path, monkeypatch):
         pipeline_execution.captured_queries(solver, [-3.0], [0], np.array([1.0]), np.array([2.0]), None)
     assert observed[0]['sources'] == {
         'sosfuse2/' + name: content_identity.file_sha(paths.PKG / name)
-        for name in ('outputs/radiance_table.py', 'solve/ray_geometry.py', 'jobs/pipeline_execution.py')
+        for name in ('outputs/radiance_table.py', 'solve/ray_geometry.py', 'jobs/pipeline_execution.py', 'solve/bundle_queries.py')
     }
 
 

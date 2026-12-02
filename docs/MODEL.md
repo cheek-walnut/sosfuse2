@@ -22,8 +22,10 @@ Because the field is symmetric about the solar plane, only one half of the sky i
 at a row and column centre rather than an average over the pixel. The observer stands 0.1 km above the ground.
 See [angle notation](ARCHITECTURE.md#angle-notation) for the reference directions.
 
-The table holds total radiance. Polarisation acts inside the calculation, as described under *Rayleigh scattering and
-polarisation*, but the code writes no Stokes parameters, degree of polarisation or polarisation angle.
+The table holds total radiance. The optional `stokes` command reads the stored source and evaluates selected sightlines
+with the NumPy observer. Its archive contains `I`, `Q`, `U`, `DoLP` and `AoLP_deg` on the axes (solar elevation,
+paired view, wavelength). I, Q and U have the same spectral radiance units as the table. The JSON `meta` member
+records the model and reference frame. Repeat the source run's kernel settings when querying the source.
 
 ## Geometry
 
@@ -224,6 +226,14 @@ the depolarisation factor δ, so polarisation changes the intensity at every ord
 `--polarization-model` accepts `preserving`, but only the `depolarizing` model is implemented, and the other value stops
 the run with `E_UNSUPPORTED_POL_MODEL`.
 
+For Stokes output let **d** point from observer to sky, **x** point toward increasing view elevation at the supplied
+azimuth, and **z** = **x** × **d**. At the zenith the supplied azimuth selects the limiting meridian.
+The observer projects the direct and multiple scattering terms into this basis before summing them.
+I = Jxx + Jzz, Q = Jxx − Jzz (positive along the meridian), and U = 2 Jxz (positive for a linear analyser
+at +45° from **x** toward **z**). DoLP = hypot(Q, U)/I. AoLP is half atan2(U, Q) in degrees, modulo 180°.
+Both are NaN at zero intensity, and AoLP is also NaN for zero linear polarisation. The solver carries no circular
+polarisation. Reflection at the Lambertian ground and scattering by either aerosol population are unpolarised.
+
 ### Aerosol scattering
 
 Tropospheric aerosol and stratospheric sulfate scatter with scalar phase functions and depolarise completely: the
@@ -240,6 +250,18 @@ degree 32. In the multiple-scattering source, the phase function of each aerosol
 32. The coefficients are `χ_l = (2l+1) g^l` for Henyey–Greenstein and the tabulated moments for Mie. Because there is no
 delta-M or other renormalisation of the forward peak, the truncated terms are simply dropped. Rayleigh scattering needs no
 expansion: its phase function is a quadratic polynomial in direction, and the four-component tensor holds it exactly.
+
+The truncated Henyey–Greenstein phase function becomes negative near the backward direction (167°–173°) once the
+asymmetry parameter `g` exceeds about 0.762 for `L = 16`, 0.810 for `L = 24` and 0.841 for `L = 32`. The bundled
+states span `g` from 0.65 to 0.80, so a state with `g > 0.762` needs `L = 24` or higher for a phase function that is
+positive at every scattering angle. A positive truncated phase function still differs from the full one. For
+`clear_37` (`g = 0.797`), all-order tables from release 1.6.1 on the default grid with an 80 km top and an iteration
+tolerance of 2e-4 gave 2.198 % less radiance with `L = 16` than with `L = 24` at solar elevation −7°, view elevation
+10.35° and relative azimuth 179.5° in the 824.125 nm band, relative to the `L = 24` value. A separate test of one
+height cell of the same state (2 km altitude, 555.833 nm, solar elevation −9°, a black surface and an incident field
+of singly scattered light) compared the tropospheric second-order source in that viewing direction with the result
+for the untruncated phase function. The differences were −13.280 %, +3.996 % and −0.00155 % for `L = 16`, `24`
+and `32`.
 
 ## Solving the transport
 
@@ -274,8 +296,21 @@ shadow boundary and directions tangent to the shells at 0, 1.2, 8, 25, 40 and 80
 
 ### Iteration
 
-The source field is the fixed point of this operator. One application adds one order of scattering, so plain iteration
-from zero is the successive-orders method. The production runner instead accelerates the iteration with Anderson mixing
+The source field is the fixed point of this operator. In linear transport, each application to the preceding order
+produces the next order, and plain fixed-point iteration from zero accumulates these orders. Here the log-blended source
+interpolation makes the discrete operator nonlinear. Applying it to a sum of sources generally differs from summing
+the separate applications, so differences between successive iterates do not in general isolate individual orders.
+
+A standalone test outside the solver shows the size of this effect for second-order radiance. For state S described
+below, here with an 80 km top, the last molecular source and the combined tropospheric and stratospheric aerosol
+source were integrated independently at the height × `χ` grid corners from the same singly scattered incident field
+and extinction. Their sum and each part were then interpolated along the line of sight and integrated with six
+points in each crossed cell. In the 553.875 nm band at solar elevation −12°, for a sunward view at 2° elevation and an
+observer at 0.1 km, log-blended interpolation of the sum gave 1.217 % more radiance than the sum of the two separately
+interpolated parts on a 44 × 75 grid, 0.337 % more on 87 × 125 and 0.088 % more on 173 × 225. With linear
+interpolation the two agreed within 10⁻¹² %.
+
+The production runner accelerates fixed-point iteration with Anderson mixing
 (Anderson 1965) of depth 4, applied to each wavelength separately. A wavelength has converged when, from the second
 evaluation onward, both the change of the source field and the change of the observer radiance between successive
 iterates are at most `anderson_tol` in relative terms. This setting defaults to 1e-3 and accepts numbers from 1e-6 to
@@ -293,7 +328,8 @@ field.
 
 The observer radiance is the single-scattering term plus the line-of-sight integral of the converged source field.
 Applying the transport operator once to a zero source gives the field of first scattering events, and its
-line-of-sight integral is the second-order radiance; the remainder is third and higher orders. Figures 1 to 3 split the
+line-of-sight integral gives the model's second-order estimate. The remaining contribution is computed by subtraction
+from the converged result, with the nonlinear interpolation described above. Figures 1 to 3 split the
 1.9.2 solution this way for three states derived from `clear_33` with a black surface and `usstd76`/`usstd76`/`usstd`:
 R (molecules only), T (plus tropospheric aerosol) and S (plus the stratospheric layer), solved in band mode with the
 200 km top settings of *Finer and taller grids together*. They are engine values that describe the solution, not an
@@ -373,6 +409,10 @@ pair or a nonempty list of pairs and, in list order, inserts the midpoint of eve
 endpoints must be distinct, ordered nodes of the grid as refined so far, with 85 ≤ lo < hi ≤ 110 (for example, `chi_refine_deg` `[88, 100]`
 on the 0.5° grid gives 99 `χ` nodes). The counts `nr` and `nchi` are filled from the rules when omitted and must match
 them when given. The reduced grid stays fixed.
+
+A direct Python call to `Solver.solve()` defaults to `max_eval=16` and `tolerance=0.005`. The state runner passes
+`--max-eval` (default 64) and the resolved `anderson_tol` (default 0.001). Use the same values in Python, for
+example `solver.solve(max_eval=64, tolerance=settings['anderson_tol'])` with the default evaluation limit.
 
 The runner's reduced option uses 4 heights, 10 angles and one wavelength (550 nm). It is a software check, and its grid is
 too coarse for physical use.
@@ -498,7 +538,6 @@ reference bands. A preview of a table with one wavelength is monochrome.
   absorption in the A and B bands; that absorption reaches vertical optical depths of about 2.2e-3 (A) and 1.7e-4 (B) in the reference profile.
 - Temperature dependence of the NO₂ and O₄ cross sections, NO₂ photochemistry and its change through twilight. The
   shape of the NO₂ profile is fixed, and only its column is a parameter.
-- Stokes output. Polarisation is carried internally but not written.
 - Polarisation by aerosol. Mie scattering matrices enter only through their scalar phase function.
 - Refraction, and any effect of a finite solar disc.
 - A wavelength dependence of the Rayleigh depolarisation factor of the phase function. The cross section includes it

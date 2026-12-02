@@ -1,12 +1,4 @@
-"""Layer rule: a module imports from its own layer or from a lower one.
-
-The layers are the ten package folders in LAYERS, lowest first; modules at the package root sit above all of them.
-Every import statement is read from the source, imports inside functions included, so a lazy import is a dependency
-like any other (dynamic imports by name are not covered). The upward imports that remain are listed in UPWARD_IMPORTS
-with the functions that hold them and the reason. The tests fail on an upward import that is not listed, on a listed
-one that is gone, and on any upward import that runs when its module is imported. They check named modules and names
-imported from packages, but do not check attributes imported from ordinary modules or execute the import statements.
-"""
+"""Check imports between the ten package layers, including imports nested in functions and classes."""
 
 import ast
 import importlib
@@ -16,59 +8,6 @@ from sosfuse2.foundation import paths
 LAYERS = (
     'foundation', 'atmosphere', 'rays', 'precompute', 'backends', 'solve', 'outputs', 'jobs', 'checks', 'asset_tools',
 )
-
-# (importing module, imported module): (functions that hold the import, reason). A method is 'Class.method'.
-UPWARD_IMPORTS = {
-    ('sosfuse2.atmosphere.density', 'sosfuse2.rays.column_table'): (
-        ('column_identity', 'exact_profile_columns'),
-        'exact molecular column integrals and their cache identity come from the column table code',
-    ),
-    ('sosfuse2.atmosphere.density', 'sosfuse2.rays.ray_columns'): (
-        ('attach',),
-        'the exact solar-column correction replaces the per-component columns of a ray',
-    ),
-    ('sosfuse2.atmosphere.density', 'sosfuse2.precompute.host_cache'): (
-        ('attach',),
-        'attaching a profile reuses the cached corrected sun table and ground rays',
-    ),
-    ('sosfuse2.atmosphere.density', 'sosfuse2.asset_tools.generate_density_profile'): (
-        ('asset_path',),
-        'the density asset is generated into the work root when it is not there yet',
-    ),
-    ('sosfuse2.atmosphere.stratosphere', 'sosfuse2.precompute.ground_parallel'): (
-        ('_ground_geometry',),
-        'the stratospheric layer prepares its ground-cell geometry with the shared ground preparation',
-    ),
-    ('sosfuse2.atmosphere.stratosphere', 'sosfuse2.backends.sh_layout'): (
-        ('attach', 'source_size', 'eigen_by_sh'),
-        'spherical-harmonic array sizes',
-    ),
-    ('sosfuse2.atmosphere.tropo_mie', 'sosfuse2.backends.sh_layout'): (
-        ('eigen_by_sh',),
-        'spherical-harmonic array sizes',
-    ),
-    ('sosfuse2.rays.column_table', 'sosfuse2.precompute.host_cache'): (
-        ('tables',),
-        'column tables are stored under the CPU preparation cache keys',
-    ),
-    ('sosfuse2.solve.source_iteration', 'sosfuse2.jobs.pipeline_execution'): (
-        ('Solver.initialize',),
-        'ray bundles are prepared for the kernel with the same code as in the persistent service',
-    ),
-    ('sosfuse2.solve.source_iteration', 'sosfuse2.outputs.radiance_table'): (
-        ('Solver.boxes_fixed',),
-        'fixed observer boxes reuse the bundle and evaluation code of the radiance table',
-    ),
-    ('sosfuse2.outputs.radiance_table', 'sosfuse2.jobs.run_state'): (
-        ('load_source', 'check_source_tol', 'restored_settings', 'restored_table', 'main'),
-        "source validation and restoration use the runner's tolerance, settings, contract version and state reader",
-    ),
-    ('sosfuse2.checks.testkit', 'sosfuse2.asset_tools.generate_minor_absorbers'): (
-        ('synthetic_o4',),
-        "the synthetic O4 test asset uses the generator's grid and record fields",
-    ),
-}
-
 
 def modules(root):
     """Dotted name -> source path of every module outside tests/."""
@@ -165,23 +104,32 @@ def test_source_iteration_does_not_import_source_solver():
     assert not reverse, where(found, paths.PKG, reverse)
 
 
-def test_upward_imports_are_the_listed_ones():
+def test_import_graph_has_no_upward_edges():
     found, rows = upward(paths.PKG)
-    listed = {(a, b, f) for (a, b), (functions, _) in UPWARD_IMPORTS.items() for f in functions}
-    unlisted = [row for row in rows if row[:3] not in listed]
-    assert not unlisted, 'upward imports missing from UPWARD_IMPORTS: ' + '; '.join(where(found, paths.PKG, unlisted))
-    gone = sorted(listed - {row[:3] for row in rows})
-    assert not gone, f'UPWARD_IMPORTS entries with no such import left: {gone}'
+    assert not rows, where(found, paths.PKG, rows)
 
 
-def test_no_upward_import_at_module_level():
-    found, rows = upward(paths.PKG)
-    top = [row for row in rows if not row[2]]
-    assert not top, where(found, paths.PKG, top)
+def test_import_graph_finds_nested_and_package_imports(tmp_path):
+    for layer_name in ('jobs', 'solve'):
+        folder = tmp_path / layer_name
+        folder.mkdir()
+        (folder / '__init__.py').touch()
+    (tmp_path / 'solve' / 'example.py').write_text(
+        'def nested():\n    from ..jobs import run_state\n'
+        'class Example:\n    import sosfuse2.jobs.run_state\n'
+    )
+    (tmp_path / 'jobs' / 'run_state.py').touch()
+    _, rows = upward(tmp_path)
+    assert rows == [
+        ('sosfuse2.solve.example', 'sosfuse2.jobs.run_state', 'nested', 2),
+        ('sosfuse2.solve.example', 'sosfuse2.jobs.run_state', '', 4),
+    ]
 
 
-def test_listed_entries_point_upward_and_give_a_reason():
-    for (a, b), (functions, reason) in UPWARD_IMPORTS.items():
-        assert layer(a) < layer(b) < len(LAYERS), (a, b)
-        assert functions and '' not in functions and len(set(functions)) == len(functions), (a, b)
-        assert reason.strip(), (a, b)
+def test_legacy_column_table_and_input_reader_share_their_implementations():
+    from sosfuse2.asset_tools import iprt as legacy_iprt
+    from sosfuse2.atmosphere import iprt, slant_columns
+    from sosfuse2.rays import column_table
+
+    assert column_table is slant_columns
+    assert legacy_iprt is iprt

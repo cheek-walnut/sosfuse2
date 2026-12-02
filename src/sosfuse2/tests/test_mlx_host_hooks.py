@@ -768,7 +768,7 @@ def test_exact_component_last_shell(monkeypatch, limit, step, linear_end, square
 
 def test_sun_identity_tracks_column_table_source(monkeypatch):
     baseline = json.loads(shell.SunGeometry.identity(1, 1.2, None))
-    target = shell.paths.PKG / 'rays/column_table.py'
+    target = shell.paths.PKG / 'atmosphere/slant_columns.py'
     file_sha = identity.file_sha
     changed_sha = '0' * 64
     monkeypatch.setattr(identity, 'file_sha', lambda path: changed_sha if path == target else file_sha(path))

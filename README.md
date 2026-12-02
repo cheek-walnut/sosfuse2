@@ -1,9 +1,11 @@
 # sosfuse2
 
-Radiance tables of the clear twilight sky for a spherical-shell atmosphere. The solver iterates successive orders of
-scattering to convergence on a height and angle grid with Anderson mixing. It models polarised Rayleigh scattering, a
-tropospheric aerosol layer, a stratospheric sulfate layer (enabled in the bundled v2 states), absorption by ozone, NO₂
-and O₄, and a Lambertian ground. A single solve covers every solar elevation of a table, by default +6° to −18°.
+sosfuse2 computes clear-sky radiance through deep twilight in a simplified spherical-shell atmosphere. It models
+polarised Rayleigh scattering, a tropospheric aerosol layer, a stratospheric sulfate layer (enabled in the bundled v2
+states), absorption by ozone, NO₂ and O₄, and a Lambertian ground. The solver uses Anderson mixing to converge the
+scattering source on a height and angle grid. A single solve covers every solar elevation of a table, by default
++6° to −18°. Published comparisons with independent transport calculations cover selected states, viewing directions,
+wavelengths and solar elevations. [Validation scope](docs/VALIDATION.md)
 
 The package ships a NumPy reference implementation and an optional CUDA kernel compiled at run time through CuPy and
 NVRTC. It also includes numeric checks against fixed references within tolerances, and a provenance record that labels
@@ -28,7 +30,7 @@ For production runs, `src/sosfuse2/jobs/run_storage.py` checks existing output, 
 
 The figure compares radiance from the 1.9.0 engine with two Monte Carlo references on the same optical input at the
 sunward pixel (20.25° view elevation, 0.5° relative azimuth): MYSTIC (libRadtran 2.0.6) and a backward Monte Carlo (MC)
-code written for these comparisons. The MC code shares no code with the engine. Solar zenith angles (SZA) from 93° to
+code written for these comparisons ([spherical-backward-mc](https://github.com/cheek-walnut/spherical-backward-mc/tree/v0.1.0)). The MC code shares no code with the engine. Solar zenith angles (SZA) from 93° to
 108° in steps of 3° correspond to solar elevations from −3° to −18°, and radiance is divided by solar irradiance (L/E₀)
 at 30 wavelengths. Panel (a) shows the absolute spectra, which span about seven orders of magnitude, and panels (b) to
 (g) show the difference of each reference from the engine, one angle per panel.
@@ -81,7 +83,10 @@ python -m sosfuse2 run_state --backend numpy
 
 All arguments to `run_state` are optional. The last line is shorthand for `python -B -m sosfuse2.jobs.run_state --id
 clear_34 --reduced --backend numpy --work-root ./work`: the state is `clear_34`, the work root is `./work`, and the
-NumPy backend always solves the reduced grid. Adding `--threads 2` sets the size of each preparation pool whose
+NumPy backend always solves the reduced grid. If `--backend auto` selects NumPy or you select NumPy yourself,
+omitting `--reduced` prints `W_REDUCED_GRID` on standard error. The final `pack_done` record and the table's
+`meta.json` identify the grid as `mode="reduced-validation"` and record whether the runner enabled it.
+Adding `--threads 2` sets the size of each preparation pool whose
 variable is unset or blank. Because O₄ data are neither bundled (`THIRD_PARTY.md`) nor downloaded by a solve, a missing
 or stale cache stops the run with `E_O4_ASSET_MISSING` or `E_O4_ASSET_STALE`.
 
@@ -98,6 +103,16 @@ t = np.load('work/out/clear_34/table.npz')
 radiance = t['radiance']  # W m^-2 sr^-1 nm^-1; axes: solar elevation, view elevation, relative azimuth, wavelength
 print(t['solar_elevation_deg'], t['view_elevation_deg'], t['relative_azimuth_deg'], t['wavelength_nm'])
 ```
+
+For linear polarisation at the zenith and a second sightline, query the saved source on the CPU.
+
+```bash
+python -m sosfuse2 stokes --source work/tmp/clear_34/source.npz --prepare work/stokes-prep \
+    --sun -3 -6 --view 90 0 --view 35 50 --out sky-stokes.npz
+```
+
+Each `--view` gives elevation and relative azimuth in degrees. The archive contains I, Q, U, degree of linear
+polarisation and polarisation angle. Its `meta` field records the axes, reference frame and scattering assumptions.
 
 Full-resolution tables require CUDA and the `gpu` extra: `python -m sosfuse2 run_state --backend cupy --work-root
 ./work-cuda` solves `clear_34` on the full grid. It uses its own work root because the signature in the NumPy run's
@@ -130,11 +145,14 @@ pixels at 93°, our backward Monte Carlo reproduces the eight-state mean MYSTIC 
 
 From SZA 99° to 108°, we compared the same states and pixels with the backward Monte Carlo. MC / engine − 1 averages
 +0.25 % at 99° and +0.65 % to +0.98 % from 102° to 108°, so the engine's tables on the default grid are low at those angles, and
-the difference varies between states and pixels by more than the Monte Carlo noise. When we solve the eight states
-again at three wavelengths with 117 height nodes, a 0.25° solar zenith angle step and a tighter iteration tolerance, the
-means become −0.003 % and +0.003 % at 99° and 108°, +0.21 % at 102° and +0.22 % at 105°, so these settings explain most
-of the mean difference. The MC has an independent check for one state at one pixel; the other MC values are checked
-only by repeating them with a differently refined sampling guide.
+the difference varies between states and pixels by more than the Monte Carlo noise. A combined refinement uses
+117 height nodes, a 0.25° solar zenith angle step and a tighter iteration tolerance. The refinement was solved at
+493.2, 555.8 and 618.5 nm. The refined-to-default radiance ratios were interpolated between those wavelengths and held
+constant outside them to estimate luminance from the 30 default-grid wavelengths. The resulting mean differences are
+−0.003 % at 99°, +0.003 % at 108°, +0.21 % at 102° and +0.22 % at 105°. These averages estimate the effect of the
+refinement under the three-wavelength correction and do not establish per-direction, per-wavelength or physical
+accuracy. The MC has an independent check for one state at one pixel. The other MC values were checked by repeating
+them with a differently refined sampling guide. [Table 22 and method](docs/VALIDATION.md#backward-monte-carlo-reference-1104)
 
 `docs/VALIDATION.md` documents the set-up, tables and 1.1.0 change sizes, sensitivity to the fixed choices under
 *Limitations* below, and a qualitative check of one state's stratospheric aerosol input against measured zenith
@@ -152,8 +170,8 @@ keep tables within tolerance of fixed references across refactors and other hard
   `rayleigh_column` in a state's `density` block, or `--density-profile`, `--ozone-profile` and `--rayleigh-column`)
   still differs from measured twilight brightness. At solar elevations −6° / −9° / −12°, model-to-measurement ratios for
   `clear_89` are 1.00 / 1.05 / 0.87 in Maryland, 1.67 / 1.45 / 1.23 at Sacramento Peak, and 0.88 / 0.75 / 0.59 at
-  Paranal (`docs/VALIDATION.md`, Table 13, last column). Specify all three options when choosing a configuration: CLI
-  choices merge over the state's `density` block, and a result that lacks any of the three stops with
+  Paranal without a night-sky floor (`docs/VALIDATION.md`, Table 13, last column). Specify all three options when
+  choosing a configuration. CLI choices merge over the state's `density` block, and a result that lacks any stops with
   `E_DENSITY_PARTIAL`.
 - NO₂ uses a fixed AFGL profile shape, 220 K cross sections, and a default column of 0.207 DU (`parameters.no2_du`).
   Real columns vary by location, season and time of day, and the model omits photochemistry.
@@ -165,12 +183,20 @@ keep tables within tolerance of fixed references across refactors and other hard
   anchor. Phase depolarisation stays fixed at 0.03. NO₂ and O₄ contribute extinction only.
 - Default states use a fixed Gaussian sulfate layer centred at 21 km with σ = 3 km and optical depths of 0.002–0.006 at
   550 nm; these background choices do not track the observed stratospheric aerosol burden.
-- Tables store total radiance only: the solver tracks Rayleigh polarisation internally and treats aerosol scattering as
-  depolarising, without writing Stokes parameters.
+- The default table stores total radiance. Optional Stokes spectra include Rayleigh polarisation at every scattering
+  order and assume fully depolarising aerosols.
+- The model uses straight rays and omits atmospheric refraction. We have estimated this omission for direct single
+  scattering only, with a point Sun, molecular scattering and extinction in the US Standard Atmosphere, dry
+  standard-air dispersion, a 200 km top and an observer at 0.1 km. Bending both the solar and viewing rays raised
+  the direct single-scattering radiance at 1.35° view elevation and 0.5° relative azimuth by 12.2 % at 550 nm and
+  solar elevation −8°. From −6° to −18°, the change in that direction was +8 % to +73 % at 550 nm, −6 % to +36 % at
+  450 nm and +21 % to +137 % at 700 nm. Near the zenith (89.55° view elevation) at −8° and 550 nm, the same term
+  rose by 49 %, from about 0.06 % of its value in the near-horizon direction. We have not calculated the effect of
+  refraction on multiple scattering or total radiance.
 - From −9° to −18° solar elevation, default-grid tables lie 0.25 % to 1 % below our backward Monte Carlo values on
   average over eight states and six pixels, and the difference varies between states and pixels (`docs/VALIDATION.md`, Table 20).
-  A grid of 117 height nodes with a 0.25° solar zenith angle step and a tighter iteration tolerance removes most of the
-  mean difference (`docs/VALIDATION.md`, Table 22). That grid is not the default.
+  The three-wavelength correction described above estimates a smaller mean difference on the refined grid
+  (`docs/VALIDATION.md`, Table 22).
 - The default atmosphere ends at 80 km and leaves out scattering above it. At Paranal in `clear_89`, a 200 km top raises
   the zenith luminance by 9 % at −8° and 18 % at −15° solar elevation and makes the change of slope of the zenith
   luminance at −8° smaller (*Measured twilight brightness* in `docs/VALIDATION.md`).
@@ -178,9 +204,9 @@ keep tables within tolerance of fixed references across refactors and other hard
   tables change with finer grids, more path nodes, a higher Legendre order and a tighter iteration tolerance; neither
   measures physical error.
 - We have not compared the colours with measured twilight colours (Lee and Hernández-Andrés 2003; Lee 2026).
-- A stored source records only the path of an optics table outside the package (`stratosphere.optics_table` or
-  `troposphere_phase.optics_table`), not its content. Give a changed table a new path, or solve the source again
-  (*Optics tables outside the package* in `docs/PROVENANCE_V3.md`).
+- A stored source records the SHA-256 digest of each active external optics table. On source reuse, a changed
+  table or a missing required digest raises `E_SOURCE_OPTICS`. Solve the source again with the intended tables.
+  [Optics tables outside the package](docs/PROVENANCE_V3.md#optics-tables-outside-the-package)
 - MLX is experimental; its [accuracy checks](docs/TESTED.md) compare against the NumPy reference.
 - On CUDA, a warm launch that cannot use the angular direction table (for example with `SOSFUSE2_DETERMINISTIC=1`)
   contracts the coefficients directly or uses the fused kernel, and a solve that falls back to the fused kernel can take
@@ -195,7 +221,7 @@ For an edit, run the check for the changed area and the required offline CPU che
 |---|---|
 | CPU and the installed package | [Packaged tests and public CI](docs/CHECKS.md#1-any-machine-no-gpu-no-upstream-research-checkout-public-ci) |
 | CUDA GPU and prepared O₄ data | [Reference fixtures and repeat checks](docs/CHECKS.md#2-cuda-machine-cupy-cuda-12-no-upstream-research-checkout) |
-| CUDA GPU, research checkout and reference table | [Full-grid table comparison](docs/CHECKS.md#3-cuda-machine-with-the-upstream-research-checkout) |
+| CUDA GPU, research checkout and reference table | [Full-grid table comparison](docs/CHECKS.md#3-full-grid-cuda-comparison-and-optional-research-tests) |
 
 See [environment-dependent outcomes](docs/KNOWN_FAILURES.md) for skips and host limits.
 
@@ -233,7 +259,7 @@ spherical-shell atmospheres and polarisation. twilight (Mahdi 2026) computes dee
 backward Monte Carlo in a spherical refracting atmosphere and models human visual detection at dawn and dusk.
 
 sosfuse2 is narrower: it handles one spherical configuration, iterates a source field rather than sampling photons, and
-outputs only radiance tables. See `docs/REFERENCES.md` for full references.
+outputs radiance tables and optional linear Stokes spectra. See `docs/REFERENCES.md` for full references.
 
 ## Maintenance
 

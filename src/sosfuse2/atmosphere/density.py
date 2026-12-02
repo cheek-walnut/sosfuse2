@@ -68,9 +68,9 @@ def asset_path(offline=None):
     target = paths.work_root() / 'assets' / 'usstd76_profile.json'
     if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == ASSET_SHA256:
         return target
-    from ..asset_tools import generate_density_profile
+    from . import usstd76
 
-    text = generate_density_profile.text(offline)
+    text = usstd76.text(offline)
     digest = hashlib.sha256(text.encode()).hexdigest()
     if digest != ASSET_SHA256:
         raise RuntimeError(
@@ -609,7 +609,7 @@ def profile_identity(optics):
 
 def column_identity(optics):
     """Only integrated shapes/grid/normalization, without optical coefficients."""
-    from ..rays.column_table import molecular
+    from .slant_columns import molecular
 
     fields = dict(components=[molecular(optics, k) for k in range(4)])
     return dict(fields, sha256=hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest())
@@ -771,7 +771,7 @@ def exact_profile_columns(p, d, end, optics, selected=(0, 1, 2, 3)):
     two partition the path consistently. The path is the caller's: unchanged ray (x=0 mu=mg+1e-9) and
     end=probe.boundaries(p,d)[:,-1] (ground end, zero length at the top). Base/unselected columns, strato columns and the
     Rayleigh scale are not touched here."""
-    from ..rays.column_table import R as RADIUS, exact_columns, molecular
+    from .slant_columns import R as RADIUS, exact_columns, molecular
 
     domain = domain_of(optics)
     TOP = domain.top_km
@@ -793,9 +793,9 @@ def exact_profile_columns(p, d, end, optics, selected=(0, 1, 2, 3)):
     t = molecular_profiles(np.array([0.0, TOP]), optics)
     if (type(selected) is tuple and len(selected) == 2 and all(type(k) is int for k in selected)
             and selected == (2, 3) and type(optics) is dict and optics['mask'] & 1):
-        from ..rays import column_table
+        from . import slant_columns
 
-        pair = column_table._minor_pair(optics, rho, sa, sb, molecular, exact_columns)
+        pair = slant_columns._minor_pair(optics, rho, sa, sb, molecular, exact_columns)
         if pair is not None:
             out[:, 2] = pair[1] + t[0, 2] * below + t[-1, 2] * above
             out[:, 3] = pair[0] + t[0, 3] * below + t[-1, 3] * above
@@ -831,6 +831,15 @@ def correct_columns(p, d, base, old, optics, n=24, *, end=None):
     return out
 
 
+def replace(base, corrected, optics):
+    out = np.array(base, copy=True)
+    if corrected is not None:
+        for k, col in enumerate(MOLECULAR_COLUMNS):
+            if k >= 2 or optics['mask'] & (1 << k):
+                out[:, col] = corrected[:, k]
+    return out
+
+
 def attach(s, scope, defer_ground=False):
     if hasattr(s, 'density_optics'):
         return s.density_optics
@@ -843,18 +852,9 @@ def attach(s, scope, defer_ground=False):
         s.hr = profiles(s.geo.h, optics)[:, 0]
     method = sun_method()  # once for the sun table and the first-ground rays, cached or not
     s.density_sun_method = method  # run record (run_state meta.json profile.sun_method); not part of optics
-    from ..precompute import host_cache
-
-    if host_cache.enabled():
-        try:
-            sun.col = host_cache.corrected_sun(s, optics, method=method)
-            if not defer_ground:
-                host_cache.prepare_ground(s, scope, optics, method=method)
-        except host_cache.CacheUnavailable:
-            pass  # Reuse the accepted uncached sun/ground path below.
-        else:
-            s.density_optics = optics
-            return optics
+    if scope.prepare_cached_profile(s, optics, method, defer_ground):
+        s.density_optics = optics
+        return optics
     grid = sun.col.copy()
     for i, h in enumerate(sun.h):
         r = 6371.0 + h
@@ -864,16 +864,12 @@ def attach(s, scope, defer_ground=False):
         p = np.column_stack([np.zeros(len(mu)), np.zeros(len(mu)), np.full(len(mu), r)])
         d = np.column_stack([np.sqrt(np.maximum(1 - mu * mu, 0)), np.zeros(len(mu)), mu])
         if method == 'exact':
-            from ..rays.ray_columns import replace
-
             grid[i] = replace(grid[i], exact_profile_columns(p, d, old.probe.boundaries(p, d)[:, -1], optics), optics)
         else:
             grid[i] = correct_columns(p, d, grid[i], old, optics, 32)
     sun.col = grid  # In-memory only: saved legacy sun_columns.npz is untouched.
     original = old.total_columns
     if method == 'exact':
-        from ..rays.ray_columns import replace
-
         old.total_columns = lambda p, d, n: replace(
             original(p, d, n), exact_profile_columns(p, d, old.probe.boundaries(p, d)[:, -1], optics), optics
         )

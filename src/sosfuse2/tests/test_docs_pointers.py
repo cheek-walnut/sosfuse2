@@ -89,18 +89,21 @@ def test_layer_table_modules_exist(texts):
     assert not missing, f'layer table names modules that are not there: {missing}'
 
 
-def test_import_exception_table_names_real_functions(texts):
-    section = texts['docs/ARCHITECTURE.md'].split('## 6.', 1)[1].split('\n## ', 1)[0]
-    rows = [ln.split('|')[1:5] for ln in section.splitlines() if re.match(r'\| `[a-z_/]+\.py` \|', ln)]
-    assert len(rows) == 12, 'section 6 lists twelve module pairs'
-    bad = []
-    for importer, imported, funcs, _ in rows:
-        source, target = locate(importer.strip(' `')), locate(imported.strip(' `'))
-        if source is None or target is None:
-            bad.append(f'{importer.strip()} -> {imported.strip()}')
-            continue
-        bad += [f'{source.name}: {f}' for f in re.findall(r'`([^`]+)`', funcs) if not defined(source, f)]
-    assert not bad, f'section 6 rows that do not match the code: {bad}'
+def test_documented_python_api_exists(texts):
+    from importlib import import_module
+
+    section = texts['docs/ARCHITECTURE.md'].split('### Public Python API', 1)[1].split('\n## ', 1)[0]
+    rows = re.findall(r'^\| `(sosfuse2[.\w]*)` \| ([^|]+)\|', section, re.M)
+    assert rows
+    for module, symbols in rows:
+        owner = import_module(module)
+        names = re.findall(r'`([.\w]+)`', symbols)
+        assert names, module
+        for name in names:
+            value = owner
+            for part in name.split('.'):
+                value = getattr(value, part)
+            assert value is not None, (module, name)
 
 
 def test_links_point_at_headings(texts):

@@ -26,7 +26,8 @@ On an Apple silicon GPU with experimental MLX, the small-grid stratospheric fixt
 ## Earlier GPU measurements
 
 GPU A, GPU B and GPU C denote three NVIDIA GPUs spanning multiple generations in the kernel measurements. Their power limits were
-180–200 W, 72 W and 450 W, respectively. A separate survey of GPU A and two other GPUs supplied the cross-card scaling law.
+180–200 W, 72 W and 450 W, respectively. The release timings for 1.6.1, 1.9.0 and 1.10.0 above and below ran GPU A with a
+320 W power limit. A separate survey of GPU A and two other GPUs supplied the cross-card scaling law.
 The 1.2.0 stall probe in *Stall reasons* measured its `KSPLIT=0` path.
 Values marked *estimate* were derived from those measurements.
 

@@ -146,6 +146,15 @@ def test_invalid_anderson_storage(monkeypatch):
         solver.solve()
 
 
+def test_documented_direct_and_runner_solve_defaults():
+    from inspect import signature
+    from sosfuse2.jobs import run_state
+
+    defaults = signature(Solver.solve).parameters
+    assert (defaults['max_eval'].default, defaults['tolerance'].default) == (16, 0.005)
+    assert (run_state.build_parser().parse_args([]).max_eval, run_state.effective_tol({})) == (64, 0.001)
+
+
 def test_ground_sh_order_reads_this_state_only():
     s = SimpleNamespace(W=1, geo=SimpleNamespace(ns=1))
     other = SimpleNamespace()

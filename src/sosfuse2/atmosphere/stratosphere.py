@@ -123,9 +123,10 @@ def computed_metadata(state, optics):
     )
 
 
-def load_table(path):
+def load_table(path, *, with_digest=False):
     try:
-        d = json.loads(Path(path).read_text())
+        raw = Path(path).read_bytes()
+        d = json.loads(raw)
     except (OSError, ValueError) as e:
         raise ValueError('E_STRATO_TABLE_READ') from e
     try:
@@ -167,7 +168,8 @@ def load_table(path):
         raise ValueError('E_STRATO_TABLE_SCHEMA') from e
     ssa = np.where(abs(ssa - 1) < 1e-10, 1.0, ssa)
     chi[:, 0] = 1.0
-    return wl, ext, ssa, chi
+    arrays = wl, ext, ssa, chi
+    return (*arrays, hashlib.sha256(raw).hexdigest()) if with_digest else arrays
 
 
 def build_optics(state, h_km, wavelengths_nm, domain=None):
@@ -179,7 +181,7 @@ def build_optics(state, h_km, wavelengths_nm, domain=None):
         profile.update(end_km=domain.lower_end, domain=domain.identity())
     path = table_path(state)
     source_den, cell_edges = cell_density(h_km, profile)
-    wl, ce, ssa, chi = load_table(path)
+    wl, ce, ssa, chi, digest = load_table(path, with_digest=True)
     wanted = np.asarray(wavelengths_nm, float)
     if wanted.ndim != 1 or not np.isfinite(wanted).all() or np.any(wanted < wl[0]) or np.any(wanted > wl[-1]):
         raise ValueError('E_STRATO_WAVELENGTH_RANGE')
@@ -209,7 +211,7 @@ def build_optics(state, h_km, wavelengths_nm, domain=None):
             status='enabled',
             source_density='column-conserving r-cell average; first/extinction analytic',
             optics_table=path_label(path),
-            optics_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            optics_sha256=digest,
             phase='Mie scalar Legendre L32; no HG fallback',
             polarization='fully depolarizing',
             particle_model='single lognormal sulfate population',
@@ -389,10 +391,8 @@ def _ground_geometry(s, scope, old, profile):
         geom = [tuple(cat[f][off[i] : off[i + 1]] for f in GEOM_FIELDS) for i in range(len(off) - 1)]
         _GEOM_MEMO[key] = (suncol, geom)
         return suncol, geom
-    from ..precompute.ground_parallel import cells
-
     suncol = solar_grid(s, old, profile)
-    geom = cells(s, scope, 'strato', getattr(s, 'density_optics', None), profile, suncol, method=_sun_method(s))
+    geom = scope.strato_ground_cells(s, profile, suncol, _sun_method(s))
     _GEOM_MEMO[key] = (suncol, geom)
     if path is not None:
         off = np.r_[0, np.cumsum([len(g[0]) for g in geom])].astype('i8')
@@ -419,7 +419,7 @@ def attach(s, scope):
     optics = build_optics(s.fuse_state, s.geo.h, s.wl, getattr(scope, 'domain', None))
     if optics is None:
         return None
-    from ..backends.sh_layout import count
+    from ..foundation.harmonics import count
 
     optics['meta']['source_stride'] = 10 + 2 * count(getattr(s.kernel, 'L', 32))
     old = scope.b.sh.old
@@ -463,13 +463,13 @@ def attach(s, scope):
 
 
 def source_size(s):
-    from ..backends.sh_layout import source_size as size
+    from ..foundation.harmonics import source_size as size
 
     return size(s)
 
 
 def eigen_by_sh(optics, L=32):
-    from ..backends.sh_layout import count
+    from ..foundation.harmonics import count
 
     count(L)
     levels = np.array([l for l in range(L + 1) for m in range(l + 1)])

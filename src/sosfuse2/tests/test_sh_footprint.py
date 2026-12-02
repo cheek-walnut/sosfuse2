@@ -26,6 +26,11 @@ float clip(float x, float lo, float hi) { return min(hi, max(lo, x)); }
 bool outside_support(float h, bool) { return h > 80.f; }
 '''
     check = '''
+// The last cubic read uses the fourth theta row, fourth phi tap and last wavelength.
+constexpr int last_read = (3 * SH_NODES + 3) * FAST_WAVE_STRIDE + (FAST_WAVE_STRIDE - 1);
+static_assert(sizeof(sh_zero_stencil) / sizeof(float) == last_read + 1,
+              "zero stencil must cover exactly the cubic read span");
+
 int main() {
     const SlimPoint pt{{3, 0, 2, 1}};
     const ShSpline theta(7.5f), phi(6.25f);
@@ -46,11 +51,14 @@ int main() {
             if (cells[pt.cell[c]]) {
                 if (fp.row[c] != tables[c] + offset) return 1;
             } else if (cells[pt.cell[c ^ 1]]) {
-                if (!fp.row[c]) return 2;
+                if (fp.row[c] != sh_zero_stencil) return 2;
                 for (int w = 0; w < FAST_WAVE_STRIDE; ++w)
                     if (sh_spline_row(fp.row[c], w, th, pw) != 0.f) return 3;
             } else if (fp.row[c]) return 4;
         }
+        sh_footprint(fp, pt, 81.f, cells, theta.knot, 6.25f);
+        for (const float *row : fp.row)
+            if (row) return 5;
     }
 }
 '''

@@ -157,7 +157,8 @@ def resolve_backend(backend, reduced, *, full_numpy=False, cuda=None):
         notes.append(f'--backend auto: {backend} ' + ('(CUDA device found)' if backend == 'cupy' else '(no CUDA device)'))
     if backend == 'numpy' and not reduced and not full_numpy:
         reduced = True
-        notes.append('--backend numpy solves the reduced grid: --reduced is on (full resolution needs CUDA)')
+        notes.append('W_REDUCED_GRID: NumPy enabled --reduced for software validation only. '
+                     'Use --backend cupy for the full grid.')
     return backend, reduced, notes
 
 

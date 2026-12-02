@@ -241,7 +241,10 @@ class KsplitMixin:
             )
             if peak > budget:
                 if flag == '0' or previous is not None:
-                    raise MemoryError(f'E_KSPLIT_MEMORY: state minimum peak {peak} exceeds solo budget {budget}')
+                    message = f'E_KSPLIT_MEMORY: state minimum peak {peak} exceeds solo budget {budget}'
+                    if previous is None:
+                        message += '; set SOSFUSE2_KSPLIT_FALLBACK=1 to allow mode 0'
+                    raise MemoryError(message)
                 decision.update(effective=0, reason='state_minimum_exceeds_solo_budget')
                 self.ksplit_mode = 0
                 self.ksplit = False

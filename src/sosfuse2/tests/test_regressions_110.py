@@ -464,6 +464,36 @@ def _multispectral_source(tmp_path, monkeypatch, count, block_size=128, strato=F
     return state, cfg, arrays, contract, path
 
 
+def test_replay_refuses_optics_replaced_between_wavelength_chunks(tmp_path, monkeypatch):
+    import hashlib
+    from sosfuse2.solve import build
+
+    state, cfg, arrays, record, source = _multispectral_source(tmp_path, monkeypatch, 31, strato=True)
+    table = tmp_path / 'optics.json'
+    table.write_bytes(b'original')
+    state['stratosphere']['optics_table'] = str(table)
+    key = 'external/stratosphere/optics.json'
+    record.update(state=canonical_state(state), external_optics_sha256={key: hashlib.sha256(b'original').hexdigest()})
+    np.savez(source, **arrays, source_contract=json.dumps(record))
+
+    def create(output, settings, waves, backend, state, block):
+        return SimpleNamespace(W=len(waves), fuse_state=state,
+                               geo=SimpleNamespace(h=arrays['h'], chi=arrays['chi'], ns=1),
+                               kernel=SimpleNamespace(K=1, constants={}, device_constants={}),
+                               strato=dict(meta=dict(optics_sha256=hashlib.sha256(table.read_bytes()).hexdigest()))), None
+
+    def query(s, field, hs, el, az, *args):
+        assert table.read_bytes() == b'original'
+        table.write_bytes(b'replacement')
+        return np.zeros((len(hs), len(el), len(az), s.W), 'f4'), []
+
+    monkeypatch.setattr(build, 'create_configured', create)
+    monkeypatch.setattr(radiance_table, 'make_table', query)
+    with pytest.raises(ValueError, match='E_SOURCE_OPTICS'):
+        radiance_table.restored_table(source, state, cfg, tmp_path, 'cupy', 1, 1, lambda message: None)
+    assert table.read_bytes() == b'replacement'
+
+
 def test_restored_source_rejects_changed_settings_and_shape(tmp_path, monkeypatch):
     state, cfg, arrays, contract, path = _multispectral_source(tmp_path, monkeypatch, 45)
     assert radiance_table.restored_settings(path, state, False, 'cupy') == cfg
@@ -481,7 +511,7 @@ def test_restored_source_rejects_changed_settings_and_shape(tmp_path, monkeypatc
 
 
 def test_restored_source_rejects_field_shape_before_slicing(tmp_path, monkeypatch):
-    from sosfuse2.jobs import run_state as run
+    from sosfuse2.solve import build
 
     state, cfg, arrays, contract, path = _multispectral_source(tmp_path, monkeypatch, 45)
     arrays['source'] = arrays['source'][..., :-1]
@@ -495,7 +525,7 @@ def test_restored_source_rejects_field_shape_before_slicing(tmp_path, monkeypatc
             fuse_state=state,
         ), {}
 
-    monkeypatch.setattr(run, 'create_configured', create)
+    monkeypatch.setattr(build, 'create_configured', create)
     with pytest.raises(ValueError, match='E_SOURCE_SHAPE'):
         radiance_table.restored_table(path, state, cfg, tmp_path / 'prepare', 'cupy', 1, 1, lambda message: None)
 
@@ -505,6 +535,7 @@ def test_restored_source_rejects_field_shape_before_slicing(tmp_path, monkeypatc
 )
 def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, count, block_size, strato):
     from sosfuse2.jobs import run_state as run, tables_from_sources as batch
+    from sosfuse2.solve import build
     from sosfuse2.outputs import pack_state as pm
 
     state, cfg, arrays, _, source = _multispectral_source(tmp_path, monkeypatch, count, block_size, strato)
@@ -530,7 +561,7 @@ def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, c
         assert np.all(solver.ms[..., 1::2] == 0)
         return np.broadcast_to(field[0, 0], (len(hs), len(el), len(az), solver.W)).copy(), []
 
-    monkeypatch.setattr(run, 'create_configured', create)
+    monkeypatch.setattr(build, 'create_configured', create)
     monkeypatch.setattr(radiance_table, 'make_table', make)
     rendered = []
 
@@ -1002,7 +1033,7 @@ def test_rclone_exe_without_home_is_rclone_missing(monkeypatch):
 
 @pytest.mark.parametrize('count', [31, 45])
 def test_replay_first_order_outputs_and_connection_lanes(tmp_path, monkeypatch, count):
-    from sosfuse2.jobs import run_state
+    from sosfuse2.solve import build
 
     state, cfg, arrays, _, source = _multispectral_source(tmp_path, monkeypatch, count, export_first_order=True)
     states = tmp_path / 'states.json'
@@ -1023,7 +1054,7 @@ def test_replay_first_order_outputs_and_connection_lanes(tmp_path, monkeypatch, 
         return dict(upper_air_connection=dict(wavelength_nm=s.wl.tolist(),
                     beta_rayleigh_80_minus_per_km=(2 * s.wl).tolist(), absolute_us76_ratio=(3 * s.wl).tolist()))
 
-    monkeypatch.setattr(run_state, 'create_configured', create)
+    monkeypatch.setattr(build, 'create_configured', create)
     monkeypatch.setattr(density, 'metadata', connection)
     monkeypatch.setattr(radiance_table, 'make_table', make)
     argv = ['radiance_table', '--id', state['id'], '--states', str(states), '--source', str(source),

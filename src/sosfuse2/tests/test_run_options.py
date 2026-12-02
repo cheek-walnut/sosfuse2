@@ -254,11 +254,13 @@ def test_run_state_without_arguments_is_the_quick_start_command(monkeypatch, tmp
     full = resolved_run_state(monkeypatch, tmp_path, *FULL)
     assert capsys.readouterr().err == ''
     bare = resolved_run_state(monkeypatch, tmp_path)
+    assert bare.pop('reduced_by_backend') is True
+    assert full.pop('reduced_by_backend') is False
     assert bare == full
     assert (bare['id'], bare['backend'], bare['reduced']) == ('clear_34', 'numpy', True)
     assert bare['work_root'] == (tmp_path / 'work').resolve()
     err = capsys.readouterr().err
-    assert '--backend auto: numpy' in err and '--reduced is on' in err
+    assert '--backend auto: numpy' in err and 'W_REDUCED_GRID' in err and 'software validation only' in err
 
 
 @pytest.mark.parametrize(
@@ -272,7 +274,9 @@ def test_run_state_without_arguments_is_the_quick_start_command(monkeypatch, tmp
     ],
 )
 def test_run_state_with_some_arguments_equals_the_full_command(monkeypatch, tmp_path, argv):
-    assert resolved_run_state(monkeypatch, tmp_path, *argv) == resolved_run_state(monkeypatch, tmp_path, *FULL)
+    args = resolved_run_state(monkeypatch, tmp_path, *argv)
+    full = resolved_run_state(monkeypatch, tmp_path, *FULL)
+    assert args == dict(full, reduced_by_backend='--reduced' not in argv)
 
 
 def test_run_state_typed_values_are_kept(monkeypatch, tmp_path):

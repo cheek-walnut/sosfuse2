@@ -23,7 +23,10 @@ coverage = {}
 
 
 def enabled():
-    return os.environ.get(ENV, '').strip() == '1'
+    value = os.environ.get(ENV, '').strip()
+    if value not in ('', '0', '1'):
+        raise ValueError(f'E_MLX: {ENV} must be 0 or 1')
+    return value == '1'
 
 
 def tile_samples():

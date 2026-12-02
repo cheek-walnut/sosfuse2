@@ -1,0 +1,46 @@
+name: CUDA reference checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cuda:
+    if: github.ref == 'refs/heads/main' && github.ref_protected && vars.CUDA_CHECKS_ENABLED == 'true'
+    environment: cuda-checks
+    runs-on: cuda-validation
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the CUDA build
+        run: python -m pip install '.[gpu,test]'
+      - name: Prepare inputs and exercise both CUDA widths
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          export SOSFUSE2_WORK_ROOT="$RUNNER_TEMP/optical-inputs"
+          python -B -c 'from sosfuse2.asset_tools import iprt; iprt.inputs()'
+          python -B -c 'import cupy; cupy.cuda.Device().synchronize()'
+          export SOSFUSE2_OFFLINE=1
+          python -B -m pytest -q --pyargs sosfuse2.tests.test_upper_air -k test_cuda_upper_reference --junitxml=cuda.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+          cases = ElementTree.parse("cuda.xml").findall(".//testcase")
+          expected = {"test_cuda_upper_reference[1]", "test_cuda_upper_reference[15]"}
+          if len(cases) != 2 or {c.get("name") for c in cases} != expected or any(
+              c.find(tag) is not None for c in cases for tag in ("skipped", "failure", "error")
+          ):
+              raise SystemExit("Both CUDA reference widths must pass")
+          PY

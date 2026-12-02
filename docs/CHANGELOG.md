@@ -3,6 +3,35 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.10.7
+
+- **Default radiance and convergence.** The default full-grid CUDA check reproduced the 1.10.6 result.
+  The maximum relative radiance difference from the fixed G-F table was 7.944e-6, with 8, 7 and 7 source
+  evaluations across the three wavelength chunks. [Release test results](TESTED.md#release-1107)
+- **Linear polarisation from a saved source.** The new `stokes` command uses NumPy to write I, Q, U, degree of linear
+  polarisation and polarisation angle at selected solar elevations and sightlines. The archive records the viewing
+  axes and the meridian used to define Q and U. The default table still stores total radiance.
+- **Reusing external optics.** Saved sources record SHA-256 digests for active external tropospheric and stratospheric
+  optics tables. Both table commands check those digests when reusing a source. If a file changed in place or an old
+  source lacks a required digest, `E_SOURCE_OPTICS` asks for a new solve. Sources using only bundled optics still work.
+- **Grid and numerical settings.** When the state runner selects the reduced NumPy grid automatically, it prints
+  `W_REDUCED_GRID`. The table metadata and completion record identify that grid. New table metadata records the column
+  methods and explicit environment settings for the solve or query. Invalid MLX and KSPLIT settings now raise errors.
+  The default CUDA memory fallback still permits unsplit transport. The strict-mode error explains how to enable it.
+- **Python API and tests.** The architecture guide lists the proposed 1.x API and the stopping settings for a direct
+  `Solver.solve()` call and the state runner. Shared atmosphere, cache and observer routines now follow the package's
+  layer order. Tests check the import paths, Stokes output, source reuse, grid reporting and numerical settings.
+- **Reproducing the checks.** A tool assembles and verifies a G-F bundle around the separate fixed reference table.
+  A second tool compares CUDA arithmetic settings on two devices. An optional, manually triggered CI workflow checks
+  CUDA against NumPy at widths of 1 and 15 wavelengths. The guides cover building a wheel, proposed platform support,
+  inputs for the validation tables and the conditions behind the published performance measurements.
+- **Scope of the model comparisons.** The validation guide identifies the engine version used for each comparison.
+  The refined-grid luminance estimate uses corrections at three wavelengths. The model notes explain how log
+  interpolation affects scattering-order estimates and when a truncated aerosol phase function becomes negative.
+  The README quantifies refraction for direct single scattering and identifies the night-sky floor omitted at Paranal.
+- **Backward Monte Carlo reference.** The README and validation guide now link to the separately published solver
+  used for the reference spectra and luminance comparisons. [spherical-backward-mc v0.1.0](https://github.com/cheek-walnut/spherical-backward-mc/tree/v0.1.0)
+
 ## 1.10.6
 
 - **Phase 2 queries choose their arithmetic by use.** Radiance-table rays read the angular direction table, and

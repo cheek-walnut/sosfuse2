@@ -27,7 +27,7 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.atmosphere.air_wavelength import standard_n
-from sosfuse2.atmosphere.minor_absorbers import CIA_SHA, RULES_VERSION  # defined by the loader, which checks them
+from sosfuse2.atmosphere.minor_absorbers import CIA_SHA, RULES_VERSION as RULES_VERSION, asset_fields, fine_grid  # defined by the loader, which checks them
 from sosfuse2.foundation import paths
 
 ASSETS = paths.ASSETS
@@ -160,14 +160,6 @@ def band_check(grid, cells, pieces, edges):
     return float(np.max(np.abs(rel[big, 0]/rel[big, 1]-1))), int(big.sum())
 
 
-def fine_grid():
-    fine = json.loads((ASSETS/'spectra_fine.json').read_text())
-    grid = np.asarray(fine['wavelength_nm'], float)
-    if grid.shape != (4801,) or grid[0] != 360.0 or grid[-1] != 840.0:
-        raise SystemExit('E_FINE_GRID: spectra_fine.json must hold 360.0-840.0 nm at 0.1 nm')
-    return fine, grid
-
-
 def finish(grid, pieces, scale):
     """Cell means, negative cells set to 0 (counted), BM45 self-check, and the stored 7-digit SI values."""
     from sosfuse2.atmosphere.spectral import PRODUCT_EDGES
@@ -178,16 +170,7 @@ def finish(grid, pieces, scale):
 
 
 def common(fine):
-    from ..foundation.content_identity import file_sha
-
-    gen = Path(__file__).read_bytes()
-    return dict(wavelength_reference=fine['wavelength_reference'], wavelength_nm=fine['wavelength_nm'],
-                definition=('0.1 nm cell means [x-0.05, x+0.05] of the source linear interpolant on the spectra_fine.json grid, '
-                            '7 significant digits; band means integrate this grid with the trapezoid rule (spectral.py), '
-                            'point values interpolate it (a filtered spectrum, like the solar column).'),
-                # Historical value: part of the O4 physics identity.
-                generator=dict(module='sosfuse2.generate_minor_absorbers', rules_version=RULES_VERSION,
-                               sha256=hashlib.sha256(gen).hexdigest(), identity_sha256=file_sha(Path(__file__))))
+    return asset_fields(fine, Path(__file__))
 
 
 def build_no2(bira_dir):

@@ -23,7 +23,7 @@ the repeat check compares runs of one build with each other.
 | G-H | reduced selftest vs its recorded values | per case |
 | G-PS | three persistent-service tests on the CUDA backend (parity, no state mixing, interleaving) | pass or fail |
 | repeat (`--stage`) | same build, fresh runs in separate folders (two by default); also runs G-H and G-PS | rtol 1e-5, max difference recorded |
-| G-F | full-grid fixed table, solved cold and then warm (needs the research checkout) | cold radiance vs the fixed radiance rtol 1e-3; cold vs warm radiance and source rtol 1e-5 (atol 0 for both) |
+| G-F | full-grid fixed table, solved cold and then warm (needs the fixed reference and pipeline arguments) | cold radiance vs the fixed radiance rtol 1e-3; cold vs warm radiance and source rtol 1e-5 (atol 0 for both) |
 
 Accumulation order, lane mapping, record layout and the transport path may change between versions and are judged
 against these fixed references and tolerances. `src/sosfuse2/checks/gate_data/baselines/` holds the baseline log and
@@ -157,20 +157,26 @@ Every top-level run writes its report to `<out>/gate.json`, while other executio
 `gate.code_identity()` hashes the generated `usstd76` density asset, the first run on a host downloads the IPRT inputs
 against the pinned sha256 unless they are already cached in the work root.
 
-## 3. CUDA machine with the upstream research checkout
+See [Reproducing CUDA results](CUDA_REPRODUCTION.md) for manual CI setup and a two-device comparison.
+For the calculations behind the validation tables, see the [proposed bundle layout](VALIDATION_BUNDLE.md).
+The [distribution guide](DISTRIBUTION.md) covers local builds and proposed platform support.
+
+## 3. Full-grid CUDA comparison and optional research tests
+
+To stage and check a standalone reference bundle, see [the G-F bundle guide](../tools/gf/README.md).
+The bundle supplies the pipeline arguments expected by the 1.10.7 checker.
+The original NPZ is a separate input. Its radiance hash is pinned in
+`checks/gate_data/baselines/manifest.json`. The wheel and sdist omit the reference NPZ.
+
+An upstream checkout can also supply the pipeline template:
 
 ```sh
 SOSFUSE2_SKY_SOS_ROOT=/path/to/research-checkout python -B -m sosfuse2.checks.gate --gf --reference <table.npz> --out <dir>
 ```
 
-The G-F check compares against a full-grid fixed table by reusing the upstream bake template via `SOSFUSE2_SKY_SOS_ROOT`,
-a research-side dependency; it stops with `E_GATE_CONFIG` without that dependency and with `E_GATE_TEMPLATE` if loading
-the template fails (for example, from importing a renamed module). The fixed table itself is excluded from the package.
-`checks/gate_data/baselines/manifest.json` records only the file name under `gf.reference`
-(`gf_L19s3_tau0p01_aod0p4_g0p65_e2620f6f90c39dcb.npz`) alongside its radiance SHA-256, and `BASELINE_LOG.md` reduces
-historical paths to bare file or directory names. `gate --gf` requires `--reference <table.npz>` and stops with
-`E_GATE_BASELINE_MISSING` when the file is absent (`checks/gate.py` `gf`); the SHA check `E_GATE_MANIFEST_SHA` still
-applies.
+A missing table raises `E_GATE_BASELINE_MISSING`, a missing template raises `E_GATE_CONFIG`,
+a template import failure raises `E_GATE_TEMPLATE`, and a mismatched radiance hash raises
+`E_GATE_MANIFEST_SHA`.
 
 Research tests (`test_cache_store`, `test_v14_runner`, section clock checks and others) run in this tier as well.
 `gate --gf` and cases loading the bake template (`test_cache_store` and the G-F cases of `test_gate`) require a research

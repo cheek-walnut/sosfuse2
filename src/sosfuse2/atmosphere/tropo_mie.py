@@ -73,9 +73,10 @@ def path_label(path):
     return paths.rel(path) if Path(path).resolve().is_relative_to(ROOT) else Path(path).name
 
 
-def load_table(path):
+def load_table(path, *, with_digest=False):
     try:
-        d = json.loads(Path(path).read_text())
+        raw = Path(path).read_bytes()
+        d = json.loads(raw)
     except (OSError, ValueError) as e:
         raise ValueError('E_TROPO_TABLE_READ') from e
     try:
@@ -124,7 +125,8 @@ def load_table(path):
     if diff > EIGEN_TOL:
         raise ValueError(f'E_TROPO_CHI_LUT: eigenvalue from LUT vs table {diff:.2e} > {EIGEN_TOL}')
     chi[:, 0] = 1.0
-    return wl, th, chi, P
+    arrays = wl, th, chi, P
+    return (*arrays, hashlib.sha256(raw).hexdigest()) if with_digest else arrays
 
 
 def lut_nodes(bins=LUT_BINS):
@@ -143,7 +145,7 @@ def build_optics(state, wavelengths_nm, bins=LUT_BINS):
     if block is None:
         return None
     path = table_path(block)
-    wl, th, chi, P = load_table(path)
+    wl, th, chi, P, digest = load_table(path, with_digest=True)
     wanted = np.asarray(wavelengths_nm, float)
     if wanted.ndim != 1 or not np.isfinite(wanted).all() or np.any(wanted < wl[0]) or np.any(wanted > wl[-1]):
         raise ValueError('E_TROPO_WAVELENGTH_RANGE')
@@ -168,7 +170,7 @@ def build_optics(state, wavelengths_nm, bins=LUT_BINS):
         meta=dict(
             model='mie',
             optics_table=path_label(path),
-            optics_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            optics_sha256=digest,
             single_scattering='full Mie phase, per-wavelength LUT linear in u, bins %d' % bins,
             multiple_scattering='SH eigenvalues chi_l/(2l+1), l<=32, plain truncation (no delta-M)',
             extinction_ssa_angstrom='state scalars (unchanged from HG path)',
@@ -178,7 +180,7 @@ def build_optics(state, wavelengths_nm, bins=LUT_BINS):
 
 
 def eigen_by_sh(optics, L=32):
-    from ..backends.sh_layout import count
+    from ..foundation.harmonics import count
 
     count(L)
     levels = np.array([l for l in range(L + 1) for m in range(l + 1)])

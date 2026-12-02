@@ -383,7 +383,7 @@ def test_probe_and_shell_domains_are_independent(monkeypatch):
 
 def test_table_buffer_dimensions_checked_before_call(monkeypatch):
     lib = Mock()
-    monkeypatch.setattr(rays, '_host_loops', lambda: lib)
+    monkeypatch.setattr(density, '_host_native', lambda: lib)
     a = np.linspace(0, 1, 4)
     u, w = shell.gl(8)
     for x in (np.empty((4, 0)), np.empty(4, 'f4'), np.empty(8)[::2]):

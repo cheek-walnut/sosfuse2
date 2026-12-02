@@ -48,7 +48,9 @@ def check_pack(out, pack, meta, restore=None):
 
 def check_identity(meta, stream, state, args, restored, source_sha):
     import numpy as np
-    from ..atmosphere.components import canonical_state, check_same_state, optics_state, physics
+    from ..atmosphere.components import (
+        canonical_state, check_external_optics, check_same_state, external_optics_manifest, optics_state, physics,
+    )
     from ..atmosphere.spectral import same_settings
     from ..foundation.content_identity import state_identity
     from ..outputs import radiance_table as tf
@@ -71,16 +73,17 @@ def check_identity(meta, stream, state, args, restored, source_sha):
     method = meta.get('table_method')
     producer = method.get('runner') if isinstance(method, dict) else None
     if producer == 'run_gpu_state_v3':
-        signature, _ = signed_contract(state, cfg, args.backend, args.reduced, 'depolarizing', meta.get('derived'))
+        signature, hashes = signed_contract(state, cfg, args.backend, args.reduced, 'depolarizing', meta.get('derived'))
         if meta.get('polarization_model') != 'depolarizing':
             raise ValueError('polarization differs')
     elif producer == 'tables_from_sources':
         if meta.get('source_sha256') != source_sha:
             raise ValueError('source digest differs or is missing')
         wl, hs, el, az = tf.axes(args.reduced) if restored is None else tf.restored_axes(restored)
-        signature, _ = signature_of(state, args.backend, args.reduced, wl, hs, len(el), len(az), restored)
+        signature, hashes = signature_of(state, args.backend, args.reduced, wl, hs, len(el), len(az), restored)
     else:
         raise ValueError('unknown table producer')
+    check_external_optics(contract.get('external_optics_sha256', {}), external_optics_manifest(hashes))
     if meta.get('signature') != signature or not isinstance(meta.get('settings'), dict) or not same_settings(meta['settings'], cfg):
         raise ValueError('signature or settings differ')
 
@@ -200,13 +203,14 @@ def live_workers():
     return owned
 
 
-def signature_of(state, backend, reduced, wl, hs, nr, nc, settings=None):
+def signature_of(state, backend, reduced, wl, hs, nr, nc, settings=None, external_optics=None):
     """Signature of a batch table: this module's own `contract` dict hashed with the package code hashes."""
     from sosfuse2.jobs.run_state import package_hashes
     from sosfuse2.jobs.run_state import effective_tol
-    from sosfuse2.atmosphere.components import physics, optics_state, canonical_state
+    from sosfuse2.atmosphere.components import physics, optics_state, canonical_state, optics_table_hashes
 
     hashes = package_hashes()
+    hashes.update(optics_table_hashes(state, external_only=True) if external_optics is None else external_optics)
     contract = dict(
         physics=physics(),
         optics_state=optics_state(state),
@@ -255,7 +259,8 @@ def process_source(root, ident, source, stream, state, a, log):
     from sosfuse2.outputs import radiance_table as tf
     from sosfuse2.outputs.pack_state import pack_state
     from sosfuse2.jobs.run_state import CONTRACT_VERSION, effective_tol, output_identity_message
-    from sosfuse2.atmosphere.components import physics, optics_state, production_only
+    from sosfuse2.atmosphere.components import physics, optics_state, optics_table_hashes, production_only
+    from sosfuse2.solve.configuration import numerical_environment
 
     production_only()
     out = root / 'out' / ident
@@ -265,14 +270,15 @@ def process_source(root, ident, source, stream, state, a, log):
     stream.seek(0)
     meta_path = out / 'meta.json'
     try:
-        settings = tf.restored_settings(stream, state, a.reduced, a.backend)
+        external_optics = optics_table_hashes(state, external_only=True)
+        settings = tf.restored_settings(stream, state, a.reduced, a.backend, external_optics)
     except ValueError as exc:
         if meta_path.exists() and not str(exc).startswith('E_SOURCE_CONTRACT: unreadable source archive'):
             raise ValueError(output_identity_message(out, str(exc))) from exc
         raise
     optical_meta = None
     wl, hs, el, az = tf.axes(a.reduced) if settings is None else tf.restored_axes(settings)
-    signature, hashes = signature_of(state, a.backend, a.reduced, wl, hs, len(el), len(az), settings)
+    signature, hashes = signature_of(state, a.backend, a.reduced, wl, hs, len(el), len(az), settings, external_optics)
     if meta_path.exists():
         try:
             old = json.loads(meta_path.read_text())
@@ -320,6 +326,7 @@ def process_source(root, ident, source, stream, state, a, log):
     elif any(p.exists() for p in (out / 'table.npz', out / 'first_order.npz', root / 'pack' / f'{ident}.tar.zst')):
         raise ValueError(output_identity_message(out, 'existing output has no metadata'))
     stream.seek(0)
+    query_environment = numerical_environment('query')
     if settings is None:
         t = time.monotonic()
         s, scope, settings = tf.build_solver(state, root / 'tmp' / ident / 'prepare', a.reduced, a.backend)
@@ -353,6 +360,7 @@ def process_source(root, ident, source, stream, state, a, log):
         id=state['id'],
         parameters=state['parameters'],
         stratosphere=state.get('stratosphere'),
+        numerical_environment=query_environment,
         mode='reduced-validation' if a.reduced else 'full',
         shape=list(table.shape),
         dtype='float32',

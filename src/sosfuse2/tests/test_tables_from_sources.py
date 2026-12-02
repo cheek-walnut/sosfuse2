@@ -1,8 +1,10 @@
 """Live-worker detection for old and current state runner commands."""
 
+from functools import partial
 from pathlib import Path
 
 from sosfuse2.jobs import tables_from_sources
+from sosfuse2.solve import build
 
 
 def test_live_workers_accepts_old_and_current_runner_paths(tmp_path, monkeypatch):
@@ -38,6 +40,86 @@ def test_live_workers_accepts_old_and_current_runner_paths(tmp_path, monkeypatch
     assert tables_from_sources.live_workers() == {
         (str(tmp_path.resolve()), str(index)) for index, (_, matches) in enumerate(commands) if matches
     }
+
+
+def test_numerical_environment_in_solve_and_stored_source_tables(tmp_path, monkeypatch):
+    import json
+    import os
+    import shutil
+    import sys
+    from unittest.mock import patch
+
+    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs.walkthrough import example_state
+    from sosfuse2.outputs import radiance_table
+
+    # One wavelength, small solar table, and a weakly scattering state for a short CPU solve.
+    state = example_state()
+    state.update(id='sample', runnable=True)
+    state['parameters'].update(aod550=0.02, ssa=0.05, albedo=0.01)
+    states = tmp_path / 'states.json'
+    states.write_text(json.dumps(dict(states=[state])))
+    settings = tmp_path / 'settings.json'
+    settings.write_text(json.dumps(dict(nphi=1, path_n=1, view_shape=[2, 2], wavelengths_nm=[800.], anderson_tol=0.01)))
+    for key in run_state.POOL_WORKER_ENV:
+        monkeypatch.setenv(key, '1')
+    monkeypatch.setattr(run_state, 'SUN_SCALE', 1)
+    # The replay builds through solve.build, whose default solar column resolution does not follow run_state.
+    monkeypatch.setattr(build, 'create_configured', partial(build.create_configured, sun_scale=1))
+    monkeypatch.setenv('SOSFUSE2_MLX', '0')
+    monkeypatch.delenv('SOSFUSE2_SUN_METHOD', raising=False)
+    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', ' gl24 ')
+
+    common = ['--states', states, '--backend', 'numpy', '--reduced']
+    solve = ['--id', 'sample', '--settings-json', settings, '--fixed-boxes', '--threads', '1', '--work-root', tmp_path]
+
+    def run(module, *args):
+        with patch.dict(os.environ), patch.object(sys, 'argv', [module.__name__, *map(str, [*common, *args])]):
+            assert module.main() in (0, None)
+
+    def record(path):
+        return json.loads(path.read_text())['numerical_environment']
+
+    run(run_state, *solve)
+    origin = record(tmp_path / 'out/sample/meta.json')
+    assert (origin['scope'], origin['sun_method'], origin['column_method']) == ('solve-and-query', 'gl', 'gl24')
+    assert origin['overrides']['SOSFUSE2_COLUMN_METHOD'] == ' gl24 '
+    assert 'SOSFUSE2_SUN_METHOD' not in origin['overrides']
+
+    # The replay process can have different settings from the producer of source.npz.
+    monkeypatch.setenv('SOSFUSE2_SUN_METHOD', ' exact ')
+    run(run_state, *solve, '--out-name', 'extra', '--source-out-name', 'sample', '--extra-elevations=-4')
+    source = tmp_path / 'tmp/sample/source.npz'
+    batch = tmp_path / 'batch'
+    (batch / 'tmp/sample').mkdir(parents=True)
+    shutil.copyfile(source, batch / 'tmp/sample/source.npz')
+    run(tables_from_sources, '--work-roots', batch, '--threads', '1')
+    run(radiance_table, '--id', 'sample', '--prepare', tmp_path / 'prepare', '--source', source,
+        '--out', tmp_path / 'single.npz')
+    for path in (tmp_path / 'out/extra/meta.json', batch / 'out/sample/meta.json', tmp_path / 'single.npz.meta.json'):
+        current = record(path)
+        assert (current['scope'], current['sun_method'], current['column_method']) == ('query', 'exact', 'gl24')
+        assert current['overrides']['SOSFUSE2_SUN_METHOD'] == ' exact '
+        assert 'SOSFUSE2_WORK_ROOT' not in current['overrides']
+
+
+def test_numerical_environment_defaults_and_invalid_methods(monkeypatch):
+    import pytest
+    from sosfuse2.solve.configuration import numerical_environment
+
+    for key in ('SOSFUSE2_SUN_METHOD', 'SOSFUSE2_COLUMN_METHOD'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('SOSFUSE2_STRATO_HOST_NOPREFIX', '')
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '0')
+    record = numerical_environment('query')
+    assert (record['sun_method'], record['column_method']) == ('gl', 'table-v1')
+    assert record['overrides']['SOSFUSE2_STRATO_HOST_NOPREFIX'] == ''
+    assert 'CUDA_VISIBLE_DEVICES' not in record['overrides']
+    for key in ('SUN_METHOD', 'COLUMN_METHOD'):
+        with monkeypatch.context() as changed:
+            changed.setenv('SOSFUSE2_' + key, 'unknown')
+            with pytest.raises(ValueError, match='E_' + key):
+                numerical_environment('query')
 
 
 def test_default_source_round_trip_and_density_records(tmp_path, monkeypatch):
@@ -154,6 +236,122 @@ def test_block_size_option_alone_source_is_restored_by_both_table_commands(tmp_p
     # The environment may still name a block size, but not another one than the source records.
     other = dict(paths.child_env(), SOSFUSE2_BLOCK_SIZE='128')
     assert 'E_KERNEL_BLOCK_SIZE' in run('sosfuse2.outputs.radiance_table', *single_args, code=1, env=other)
+
+
+def test_external_optics_reuse_through_both_table_commands(tmp_path, monkeypatch, capsys):
+    import hashlib
+    import json
+    import os
+    import shutil
+    import sys
+    from unittest.mock import patch
+
+    import numpy as np
+    import pytest
+
+    from sosfuse2.atmosphere import density, stratosphere, tropo_mie
+    from sosfuse2.foundation import paths
+    from sosfuse2.jobs import run_state
+    from sosfuse2.outputs import pack_state, preview_functions, radiance_table
+    from sosfuse2.solve.source_iteration import Solver
+
+    state = next(s for s in run_state.read_states(paths.ASSETS / 'states_v2.json', True) if s['id'] == 'clear_34')
+    state['density'] = dict(density.LEGACY)
+    state['parameters'].update(o4=False, stratosphere_tau550=0.004, aod550=0.02, albedo=0.01, ssa=0.05)
+    tables = {}
+    expected = {}
+    for layer, asset in [('stratosphere', stratosphere.DEFAULT), ('troposphere', tropo_mie.DEFAULT)]:
+        path = tmp_path / layer / 'optics.json'
+        path.parent.mkdir()
+        shutil.copyfile(asset, path)
+        tables[layer] = path
+        expected[f'external/{layer}/optics.json'] = hashlib.sha256(asset.read_bytes()).hexdigest()
+    state['stratosphere'] = dict(status='enabled', optics_table=str(tables['stratosphere']))
+    state['troposphere_phase'] = dict(status='enabled', model='mie', optics_table=str(tables['troposphere']))
+    states = tmp_path / 'states.json'
+    states.write_text(json.dumps(dict(states=[state])))
+    settings = tmp_path / 'settings.json'
+    settings.write_text(json.dumps(dict(L=32, nphi=1, path_n=1)))
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '')
+    for name in run_state.POOL_WORKER_ENV:
+        monkeypatch.setenv(name, '1')
+    monkeypatch.setattr(run_state, 'SUN_SCALE', 1)
+    # The replay builds through solve.build, whose default solar column resolution does not follow run_state.
+    monkeypatch.setattr(build, 'create_configured', partial(build.create_configured, sun_scale=1))
+    monkeypatch.setattr(stratosphere, '_GEOM_MEMO', {})
+    projection = preview_functions.projection
+    monkeypatch.setattr(preview_functions, 'projection', lambda w, h, fov, tilt: projection(32, 18, fov, tilt))
+
+    # A fixed isotropic source keeps this file-identity test independent of transport convergence.
+    def constant_source(solver, field):
+        result = np.zeros_like(field)
+        result[:, :3] = 1e-6
+        return result
+
+    monkeypatch.setattr(Solver, 'apply', constant_source)
+    monkeypatch.setattr(Solver, 'boxes', lambda solver, field: np.broadcast_to(field[0, 0], (5, 7, solver.s.W)))
+
+    def run(module, *args):
+        monkeypatch.setattr(sys, 'argv', [module.__name__, '--states', str(states), *map(str, args)])
+        with patch.dict(os.environ), patch.object(pack_state, 'previews', pack_state.previews):
+            return module.main()
+
+    run(run_state, '--backend', 'auto', '--threads', '1', '--settings-json', settings, '--id', state['id'],
+        '--work-root', tmp_path / 'solve')
+    captured = capsys.readouterr()
+    assert 'W_REDUCED_GRID' in captured.err
+    packed = next(json.loads(line) for line in captured.out.splitlines() if '"phase": "pack_done"' in line)
+    primary = tmp_path / 'solve/out' / state['id']
+    for record in (packed, json.loads((primary / 'meta.json').read_text())):
+        assert record['mode'] == 'reduced-validation' and record['reduced_by_backend'] is True
+        assert record['grid_purpose'] == 'software validation only'
+    source = tmp_path / 'batch/tmp' / state['id'] / 'source.npz'
+    source.parent.mkdir(parents=True)
+    shutil.copyfile(tmp_path / 'solve/tmp' / state['id'] / 'source.npz', source)
+    with np.load(source) as archive:
+        arrays = dict(archive)
+    record = json.loads(str(arrays['source_contract']))
+    assert record['external_optics_sha256'] == expected
+
+    single = tmp_path / 'single/table.npz'
+    single.parent.mkdir()
+    one = (radiance_table, '--id', state['id'], '--source', source, '--prepare', tmp_path / 'prepare',
+           '--out', single, '--reduced', '--backend', 'numpy')
+    batch = (tables_from_sources, '--work-roots', tmp_path / 'batch', '--reduced', '--backend', 'numpy', '--threads', '1')
+
+    def rejected():
+        with pytest.raises(ValueError, match='E_SOURCE_OPTICS'):
+            run(*one)
+        assert run(*batch) == 1
+        assert 'E_SOURCE_OPTICS' in capsys.readouterr().out
+
+    run(*one)
+    assert run(*batch) == 0
+    out = tmp_path / 'batch/out' / state['id']
+    batch_meta = json.loads((out / 'meta.json').read_text())
+    assert {k: batch_meta['code_hashes'][k] for k in expected} == expected
+    assert json.loads(single.with_name('meta.json').read_text())['external_optics_sha256'] == expected
+    for replay in (single, out / 'table.npz'):
+        np.testing.assert_allclose(radiance_table.read_table(replay)[1],
+                                   radiance_table.read_table(primary / 'table.npz')[1], rtol=1e-3, atol=0)
+    wl, hs, el, az = radiance_table.axes(True)
+
+    def batch_signature():
+        signature, _ = tables_from_sources.signature_of(state, 'numpy', True, wl, hs, len(el), len(az), record['settings'])
+        return signature
+
+    assert batch_signature() == batch_meta['signature']
+    for path in tables.values():
+        original = path.read_bytes()
+        path.write_bytes(original + b'\n')
+        assert batch_signature() != batch_meta['signature']
+        rejected()
+        path.write_bytes(original)
+
+    del record['external_optics_sha256']
+    np.savez(source, **dict(arrays, source_contract=json.dumps(record)))
+    rejected()
+    assert json.loads((out / 'meta.json').read_text()) == batch_meta
 
 
 def test_live_workers_resolve_defaults_and_relative_roots_from_process_cwd(tmp_path, monkeypatch):

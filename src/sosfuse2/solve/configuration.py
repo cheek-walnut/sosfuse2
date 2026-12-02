@@ -18,6 +18,7 @@ SH_L = 16
 # .005 left up to 0.75 % iteration error at -9 deg, .001 -> .0002
 # changes <= 0.16 %); was .005. The persistent service (pipeline_execution.py) uses the same validated setting.
 ANDERSON_TOLERANCE = 0.001
+CONTRACT_VERSION = 'v5'  # Readers also accept v3 and v4 tables.
 
 
 def effective_tol(settings):
@@ -28,6 +29,29 @@ def effective_tol(settings):
 
 
 AUTO_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L')
+
+
+def numerical_environment(scope):
+    """Settings of the invocation that generated a table. A query can reuse an older source."""
+    from sosfuse2.atmosphere.density import sun_method
+    from sosfuse2.rays.column_table import method as column_method
+
+    # Include explicit overrides only. Unset values may depend on the device, geometry or memory.
+    # Preserve whitespace because some switches distinguish an empty value from an unset one.
+    names = (
+        'DETERMINISTIC', 'MLX', 'MLX_TILE_SAMPLES', 'SUN_METHOD', 'COLUMN_METHOD',
+        'COLUMN_WORKERS', 'SUN_WORKERS', 'GROUND_WORKERS', 'GEOMETRY_WORKERS', 'HOST_CACHE',
+        'KERNEL_FLAGS', 'BLOCK_SIZE', 'FMAD', 'FASTMATH', 'DEVICE_PROFILE',
+        'LAUNCH_BUDGET_SECONDS', 'LAUNCH_TARGET_SECONDS', 'LAUNCH_CELLS', 'LAUNCH_PAUSE_MS',
+        'POOL_LIMIT_GIB', 'FIELD_RESERVE', 'FIELD_RESERVE_MIN', 'ANDERSON_HISTORY', 'GROUND_SH_L',
+        'KSPLIT', 'KSPLIT_FALLBACK', 'KSPLIT_AERO_MB', 'KSPLIT_VERIFY', 'FL_PROJECT',
+        'STRATO_HOST_COMPONENT_RADIUS', 'STRATO_HOST_NOPREFIX',
+    )
+    keys = ['SOSFUSE2_' + name for name in names]
+    keys.extend(('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
+                 'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS', 'BLIS_NUM_THREADS'))
+    return dict(scope=scope, sun_method=sun_method(), column_method=column_method(),
+                overrides={key: os.environ[key] for key in keys if key in os.environ})
 
 
 def kernel_settings(block_size=None):

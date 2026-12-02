@@ -54,9 +54,9 @@ def test_missing_production_files_report_package_paths(monkeypatch, tmp_path):
 
 
 def test_o4_generator_module_is_historical_literal():
-    source = paths.PKG / 'asset_tools/generate_minor_absorbers.py'
+    source = paths.PKG / 'atmosphere/minor_absorbers.py'
     tree = ast.parse(source.read_bytes())
-    common = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'common')
+    common = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'asset_fields')
     keywords = [node for node in ast.walk(common) if isinstance(node, ast.keyword) and node.arg == 'module']
     assert len(keywords) == 1
     assert isinstance(keywords[0].value, ast.Constant)

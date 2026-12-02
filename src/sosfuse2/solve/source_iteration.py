@@ -148,7 +148,7 @@ class Solver:
 
                 self.geometry.ground_bundle = Bundle([self.geometry.cell(i) for i in range(len(s.geo.chi))], xp)
             bundles = [(self.geometry.ground_bundle, 1), (self.geometry.bundle, 0)]
-            from ..jobs.pipeline_execution import prepare_bundle
+            from .bundle_queries import prepare_bundle
 
             for bundle, _ in bundles:
                 prepare_bundle(self.kernel, s, bundle)
@@ -229,7 +229,7 @@ class Solver:
         s.boxes, packed into one fixed Bundle, and every call launches phase 2 on
         the device field (no host round trip of the source), then replays the
         accepted reshape/quadrature/solar factor with the returned ray values."""
-        from ..outputs.radiance_table import _bundle, _evaluate
+        from .bundle_queries import _bundle, _evaluate
 
         s = self.s
         kernel = self.kernel
@@ -307,7 +307,11 @@ class Solver:
         return table_bytes + src_rm_bytes + 3 * x.nbytes + (512 << 20)
 
     def solve(self, max_eval=16, tolerance=0.005):
-        """Same Anderson4 normalization, regularization and candidate guard."""
+        """Iterate with Anderson acceleration, allowing up to 16 evaluations at relative tolerance 0.005 by default.
+
+        run_state passes its own evaluation limit (default 64) and resolved anderson_tol (default 0.001).
+        Pass both arguments to reproduce that runner's stopping criteria in a direct call.
+        """
         s = self.s
         xp = self.xp
         history_storage = os.environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device')

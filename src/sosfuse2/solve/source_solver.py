@@ -207,9 +207,11 @@ def ksplit_setting(backend, flags, L, W=15):
 
 
 def _ksplit_request(backend, config, L):
+    text = os.environ.get('SOSFUSE2_KSPLIT', '').strip()
+    if text not in ('', '0', '1', '2', '3'):
+        raise ValueError(f'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3 (got {text!r})')
     if config.instrumented:
         return '0', 'instrumented'
-    text = os.environ.get('SOSFUSE2_KSPLIT', '').strip()
     if text:
         return text, 'explicit_zero' if text == '0' else None
     if backend != 'cupy':
@@ -1134,8 +1136,6 @@ class Kernel(KsplitMixin):
         # and the unsplit kernel elsewhere; SOSFUSE2_KSPLIT=0 forces the unsplit kernel, and an
         # explicit 1-3 still fails loudly on an unsupported configuration.
         ks_text, self._ksplit_zero_reason = _ksplit_request(backend, self.config(15), L)
-        if ks_text not in ('0', '1', '2', '3'):
-            raise ValueError(f'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3 (got {ks_text!r})')
         self.ksplit = ks_text in ('1', '2', '3')
         self.ksplit_mode = (
             int(ks_text) if self.ksplit else 0
@@ -1218,7 +1218,7 @@ class Kernel(KsplitMixin):
         if self.ground_sh_l and not cfg.ground_sh_supported:
             raise ValueError('E_GROUND_SH_FLAGS: requires fused strato ground, split first light and HG')
         ks, self._ksplit_zero_reason = _ksplit_request(self.backend, cfg, self.L)
-        if ks not in ('0', '1', '2', '3') or (ks != '0' and not cfg.ksplit_supported):
+        if ks != '0' and not cfg.ksplit_supported:
             raise ValueError('E_KSPLIT_FLAGS: needs STRATO, FW15 and an uninstrumented transport role')
         decision = getattr(s, 'ksplit_decision', None)
         mode = decision['effective'] if decision is not None else int(ks)

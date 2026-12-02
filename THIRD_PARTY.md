@@ -216,6 +216,7 @@ Humidity Variations on Their Optical Properties.* AFGL-TR-79-0214.
 ## 8. U.S. Standard Atmosphere 1976 — formulas
 
 `temperature_usstd76.json` tabulates temperatures from the standard's geopotential-altitude lapse-rate formulas.
+`atmosphere/usstd76.py` builds the profile. The CLI under the compatibility name
 `asset_tools/generate_density_profile.py` writes `usstd76_profile.json` to the work root.
 The standard is a U.S. Government publication (NOAA/NASA/USAF 1976) and is not subject to copyright in the United States.
 
@@ -226,10 +227,11 @@ from Bates (1984) and Schwerdtfeger & Nagle (2019), then divides by the effectiv
 ## 9. Not bundled: IPRT ozone profile shape
 
 The first time a state without an external profile (`density.external_profile`) uses a density configuration other
-than `exp8`/`triangle`/`keep` (which includes the default `usstd76`/`usstd76`/`usstd`), `asset_tools/iprt.py` and `asset_tools/generate_density_profile.py` download two
+than `exp8`/`triangle`/`keep` (which includes the default `usstd76`/`usstd76`/`usstd`), `atmosphere/usstd76.py`
+uses `atmosphere/iprt.py` (compatibility name `asset_tools/iprt.py`) to download two
 files, `tau_rayleigh_450nm_usstd.dat` and `tau_absorption_320nm_usstd.dat`, from the phase E page
 (`intercomparisons:phase_e`) of the IPRT (International Polarized Radiative Transfer) intercomparison pages hosted by
-libRadtran (https://www.libradtran.org/), verify their SHA-256 and derive the `usstd76` density asset in the user's work
+libRadtran (https://www.libradtran.org/) and verify their SHA-256. It derives the `usstd76` density asset in the user's work
 root. Setting all three density options to `exp8`/`triangle`/`keep` avoids the download. The wiki footer states CC BY-SA
 3.0 for wiki content without saying whether attachments are covered, so the files are not redistributed with this
 package. With `SOSFUSE2_OFFLINE=1` set, the download is refused and the URL to fetch by hand is printed.

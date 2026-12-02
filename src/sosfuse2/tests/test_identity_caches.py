@@ -156,7 +156,7 @@ def test_geometry_contract_own_source():
             assert (endpoint_contract.identity(solver())[1] != baseline) is different
 
 
-@pytest.mark.parametrize('name', ['rays/column_table.py', 'atmosphere/tropo_profile.py'])
+@pytest.mark.parametrize('name', ['atmosphere/slant_columns.py', 'atmosphere/tropo_profile.py'])
 def test_column_table_sources(monkeypatch, name):
     target = paths.PKG / name
     column_table.source_hash.cache_clear()
@@ -292,10 +292,10 @@ def test_registered_source_order():
             'solve/ray_geometry_parallel.py precompute/column_parallel.py jobs/run_state.py solve/configuration.py solve/build.py'
         ),
         'endpoint_contract': 'precompute/endpoint_contract.py',
-        'column_integral': 'rays/column_table.py atmosphere/tropo_profile.py foundation/top.py',
+        'column_integral': 'atmosphere/slant_columns.py atmosphere/tropo_profile.py foundation/top.py',
         'strato_geometry': (
             'foundation/top.py atmosphere/stratosphere.py precompute/ground_parallel.py rays/ray_columns.py '
-            'atmosphere/density.py rays/column_table.py precompute/column_parallel.py rays/incoming_quadrature.py '
+            'atmosphere/density.py atmosphere/slant_columns.py precompute/column_parallel.py rays/incoming_quadrature.py '
             'rays/shell_segments.py'
         ),
         'shared_sun': (
@@ -305,12 +305,12 @@ def test_registered_source_order():
         ),
         'sun_table': (
             'rays/shell_segments.py foundation/top.py atmosphere/density.py atmosphere/tropo_profile.py '
-            'rays/ray_columns.py rays/column_table.py precompute/sun_parallel.py precompute/column_parallel.py'
+            'rays/ray_columns.py atmosphere/slant_columns.py precompute/sun_parallel.py precompute/column_parallel.py'
         ),
         'host_aerosol': 'precompute/ground_parallel.py atmosphere/tropo_profile.py',
         'host_context': (
             'precompute/host_cache.py atmosphere/density.py rays/ray_columns.py rays/incoming_quadrature.py '
-            'precompute/sun_parallel.py precompute/ground_parallel.py rays/column_table.py '
+            'precompute/sun_parallel.py precompute/ground_parallel.py atmosphere/slant_columns.py '
             'precompute/column_parallel.py'
         ),
         'worker': (
@@ -331,7 +331,7 @@ def test_registered_source_order():
         'backends/__init__ solve/__init__ outputs/__init__ jobs/__init__ checks/__init__ asset_tools/__init__ '
         'foundation/available_cpus foundation/top atmosphere/upper_air asset_tools/generate_upper_air '
         'backends/flags_env solve/engine outputs/pack_state atmosphere/air_wavelength backends/arithmetic '
-        'jobs/cache_store precompute/column_cache precompute/column_parallel rays/column_table '
+        'jobs/cache_store precompute/column_cache precompute/column_parallel atmosphere/slant_columns '
         'backends/compile_cache atmosphere/components atmosphere/density backends/device_profile '
         'backends/vram_budget backends/vram_trace solve/source_solver solve/source_iteration checks/gate '
         'checks/kernel_diagnostics asset_tools/generate_density_profile asset_tools/generate_minor_absorbers '
@@ -401,7 +401,7 @@ def test_cache_scope_matrix(tmp_path, monkeypatch):
     try:
         for name, changed in (
             ('jobs/run_state.py', {'endpoint', 'gate'}),
-            ('rays/column_table.py', {'endpoint', 'integral', 'density_columns', 'strato_columns', 'sun', 'gate'}),
+            ('atmosphere/slant_columns.py', {'endpoint', 'integral', 'density_columns', 'strato_columns', 'sun', 'gate'}),
             ('atmosphere/stratosphere.py', {'strato_columns', 'gate'}),
             ('precompute/sun_parallel.py', {'sun', 'shared_sun', 'gate'}),
             ('outputs/preview_functions.py', {'cell', 'gate'}),
@@ -509,7 +509,7 @@ def test_attach_disk_cache_temporary_name_is_per_process(monkeypatch, tmp_path):
         replace(source, destination)
 
     monkeypatch.setattr(os, 'replace', record)
-    stratosphere._ground_geometry(SimpleNamespace(), None, None, None)
+    stratosphere._ground_geometry(SimpleNamespace(), engine.EngineContext.__new__(engine.EngineContext), None, None)
     assert moves == [(f'attach_geometry_k.{os.getpid()}.tmp.npz', 'attach_geometry_k.npz')]
 
 

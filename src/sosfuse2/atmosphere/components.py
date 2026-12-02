@@ -20,7 +20,8 @@ import re
 
 import numpy as np
 
-from ..foundation.content_identity import state_identity
+from ..foundation import paths
+from ..foundation.content_identity import raw_sha, state_identity
 
 COMPONENTS = ('air', 'tropo_aerosol', 'o3', 'no2', 'o4')
 NCOMP = len(COMPONENTS)
@@ -161,6 +162,50 @@ def optics_state(state, optics=None):
 
         optics = build(state)
     return dict(no2_du=no2_du(state), o4=o4_enabled(state), n0=optics['meta']['o4']['n0'])
+
+
+def optics_table_hashes(state, *, external_only=False, solver=None):
+    """File digests of active optical tables, optionally from the bytes a solver loaded."""
+    from . import stratosphere, tropo_mie
+
+    tables = []
+    if stratosphere.tau_of(state) > 0:
+        tables.append(('stratosphere', 'strato', stratosphere.table_path(state)))
+    block = tropo_mie.config(state)
+    if block is not None:
+        tables.append(('troposphere', 'tropo', tropo_mie.table_path(block)))
+    hashes = {}
+    for layer, attr, path in tables:
+        if path.is_relative_to(paths.PKG) and path.resolve().is_relative_to(paths.PKG):
+            if external_only:
+                continue
+            key = paths.rel(path)
+        else:
+            key = f'external/{layer}/{path.name}'
+        if solver is None:
+            try:
+                hashes[key] = raw_sha(path)
+            except OSError as exc:
+                raise ValueError(f'E_SOURCE_OPTICS: cannot read {key} ({type(exc).__name__})') from exc
+        else:
+            optics = getattr(solver, attr, None)
+            if optics is None:
+                raise ValueError(f'E_SOURCE_OPTICS: solver has no optics for {key}')
+            hashes[key] = optics['meta']['optics_sha256']
+    return hashes
+
+
+def external_optics_manifest(hashes):
+    prefixes = ('external/stratosphere/', 'external/troposphere/')
+    return {key: digest for key, digest in hashes.items() if key.startswith(prefixes)}
+
+
+def check_external_optics(recorded, current):
+    if not isinstance(recorded, dict) or recorded.keys() != current.keys():
+        raise ValueError('E_SOURCE_OPTICS: external optics digest list missing or different. Solve the source again.')
+    for key, digest in current.items():
+        if recorded[key] != digest:
+            raise ValueError(f'E_SOURCE_OPTICS: digest differs for {key}. Solve the source again.')
 
 
 def canonical_state(state):

@@ -18,8 +18,7 @@ relative azimuth, wavelength), as `docs/MODEL.md` describes. Between the state a
 source field on a grid of heights and angles to convergence once and then reads every table row from that field.
 
 For a first pass, start with the three functions in section 4, then read from `foundation` through the layer you need.
-Apart from the function-level upward imports listed in section 6, each layer depends only on earlier layers in the
-dependency order.
+Each layer imports only its peers and earlier layers in the order below.
 
 ### Angle notation
 
@@ -36,13 +35,13 @@ A module may import only from its own layer and from the layers listed in the `M
 
 | Layer | Role | Modules | May import from |
 |---|---|---|---|
-| `foundation` | where resources are, what identifies a file's content, machine limits, time | `paths`, `dependencies`, `content_identity`, `host_limits`, `available_cpus`, `timers`, `top`, `version` | nothing |
-| `atmosphere` | turn a state and a wavelength into densities and optical coefficients | `components`, `density`, `upper_air`, `spectral`, `ozone_temperature`, `minor_absorbers`, `rayleigh`, `air_wavelength`, `tropo_profile`, `tropo_mie`, `stratosphere`, `extinction` | foundation |
+| `foundation` | where resources are, what identifies a file's content, machine limits, time | `paths`, `dependencies`, `array_cache`, `harmonics`, `numpy_primitives`, `content_identity`, `host_limits`, `available_cpus`, `timers`, `top`, `version` | nothing |
+| `atmosphere` | turn a state and a wavelength into densities and optical coefficients | `components`, `density`, `slant_columns`, `iprt`, `usstd76`, `upper_air`, `spectral`, `ozone_temperature`, `minor_absorbers`, `rayleigh`, `air_wavelength`, `tropo_profile`, `tropo_mie`, `stratosphere`, `extinction` | foundation |
 | `rays` | spherical ray segments, quadrature points for incoming directions and column amounts | `shell_segments`, `incoming_quadrature`, `incoming_rings`, `zenith_interpolation`, `ray_columns`, `column_table` | foundation, atmosphere |
 | `precompute` | reusable CPU-prepared arrays and their caches | `host_cache`, `column_cache`, `column_parallel`, `sun_parallel`, `ground_parallel`, `endpoint_contract` | foundation through rays |
 | `backends` | transport and observation queries, arithmetic, spherical-harmonic (SH) layout, compile rules | `numpy_reference`, `arithmetic`, `sh_layout`, `flags`, `flags_env`, `device_profile`, `compile_cache`, `vram_budget`, `vram_trace`, `mlx_backend`, `mlx_ops`, `mlx_transport`, `mlx_warm`, `mlx_warm_kernels`, `mlx_query`, `mlx_query_kernel`, `kernel.cu`, `native/`, `configs/` | foundation through precompute |
-| `solve` | build the per-state solver objects and iterate the source field | `configuration`, `build`, `engine`, `engine_core`, `ray_geometry`, `ray_geometry_cpu`, `ray_geometry_parallel`, `source_solver`, `source_iteration`, `ksplit`, `ksplit_tolerance`, `ground_sh`, `strato_sh_aux` | foundation through backends |
-| `outputs` | turn the converged field into a table, previews and a pack | `radiance_table`, `quantized_table`, `pack_state`, `preview_functions` | foundation through solve |
+| `solve` | build the per-state solver objects and iterate the source field | `configuration`, `build`, `bundle_queries`, `engine`, `engine_core`, `ray_geometry`, `ray_geometry_cpu`, `ray_geometry_parallel`, `source_solver`, `source_iteration`, `ksplit`, `ksplit_tolerance`, `ground_sh`, `strato_sh_aux` | foundation through backends |
+| `outputs` | turn the converged field into a table, Stokes spectra, previews and a pack | `radiance_table`, `stokes`, `quantized_table`, `pack_state`, `preview_functions` | foundation through solve |
 | `jobs` | run one state or many, with caches, queues and records | `run_state`, `run_storage`, `pipeline`, `pipeline_execution`, `plan_queue`, `tables_from_sources`, `precompile`, `cache_store`, `walkthrough` | foundation through outputs |
 | `checks` | check calculations, records and test inputs | `gate`, `validate`, `validation_evidence`, `numerical_checks`, `solver_diagnostics`, `kernel_diagnostics`, `stratosphere_checks`, `testkit`, `gate_data/`, `fixtures/` | foundation through jobs |
 | `asset_tools` | build data assets from source data | `generate_density_profile`, `generate_upper_air`, `generate_minor_absorbers`, `generate_strato_optics`, `generate_tropo_optics`, `mie`, `iprt`, `prepare_minor_absorbers`, `strato_states` | all of them |
@@ -109,7 +108,7 @@ without rewriting source text.
 |---|---|
 | Ray geometry | segments and grids in `rays/shell_segments.py`, columns in `rays/ray_columns.py`, endpoint arrays in `solve/ray_geometry.py`, the CPU build in `solve/ray_geometry_cpu.py`, the process pool in `solve/ray_geometry_parallel.py`, and shared build rules in `precompute/endpoint_contract.py` |
 | Stratosphere | optical layer in `atmosphere/stratosphere.py`, single-precision sidecar in `solve/strato_sh_aux.py`, checks in `checks/stratosphere_checks.py`, and assets in `asset_tools/generate_strato_optics.py` and `asset_tools/strato_states.py` |
-| Caches | prepared arrays in `precompute/host_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `rays/column_table.py`, compiled kernels in `backends/compile_cache.py`, and the shared bake store in `jobs/cache_store.py` |
+| Caches | prepared arrays in `precompute/host_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, and the shared bake store in `jobs/cache_store.py` |
 | Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/gate.py::code_identity` |
 | Split transport (KSPLIT) | host side in `solve/ksplit.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel.cu` |
 | Device memory | named estimates in `backends/vram_budget.py`, CuPy allocation diagnostics in `backends/vram_trace.py`, and persistent admission in `jobs/pipeline_execution.py` |
@@ -119,7 +118,7 @@ without rewriting source text.
 Section 8 explains how to register the files that enter cache keys; `backends/compile_cache.py::cache_key` and
 `jobs/cache_store.py` define their own keys.
 
-The process-local memo in `rays/column_table.py::tables` holds up to nine profiles, each with a ground and a tangent
+The process-local memo in `atmosphere/slant_columns.py::tables` holds up to nine profiles, each with a ground and a tangent
 table, covering the four legacy profiles, four corrected profiles and one stratospheric profile that a cell can use.
 
 Four connections are hard to find by name:
@@ -143,27 +142,36 @@ Four connections are hard to find by name:
 
 ## 6. Known upward imports
 
-Twelve module pairs import from a higher layer inside a function across twenty-one places, with all module-level imports
-following the layer order. `tests/test_layers.py` lists each pair with its function and reason and fails when the code
-and the list differ in either direction, without comparing the number of occurrences.
+The ten layers have no upward import exceptions. The solver context supplies ground-cell preparation and the host
+cache to atmospheric setup. Density profiles and ray preparation share the slant-column routines. The older
+`rays.column_table` import refers to the same module and the same process-local table cache.
+Fixed observer boxes, table generation and the persistent service use the bundle operations in `solve/bundle_queries.py`.
+The table reader gets solver settings and assembly directly from the solve layer.
 
-| Importing module | Imported module | Function | Reason |
-|---|---|---|---|
-| `atmosphere/density.py` | `rays/column_table.py` | `column_identity`, `exact_profile_columns` | exact column integrals and their identity |
-| `atmosphere/density.py` | `rays/ray_columns.py` | `attach` | sun-column correction |
-| `atmosphere/density.py` | `precompute/host_cache.py` | `attach` | prepared-array cache |
-| `atmosphere/density.py` | `asset_tools/generate_density_profile.py` | `asset_path` | build a missing asset |
-| `atmosphere/stratosphere.py` | `precompute/ground_parallel.py` | `_ground_geometry` | ground preparation |
-| `atmosphere/stratosphere.py` | `backends/sh_layout.py` | `attach`, `source_size`, `eigen_by_sh` | SH layout sizes |
-| `atmosphere/tropo_mie.py` | `backends/sh_layout.py` | `eigen_by_sh` | SH layout sizes |
-| `rays/column_table.py` | `precompute/host_cache.py` | `tables` | store the profile tables |
-| `solve/source_iteration.py` | `outputs/radiance_table.py` | `Solver.boxes_fixed` | fixed-ray observation |
-| `solve/source_iteration.py` | `jobs/pipeline_execution.py` | `Solver.initialize` | prepare GPU bundles |
-| `outputs/radiance_table.py` | `jobs/run_state.py` | `load_source`, `check_source_tol`, `restored_settings`, `restored_table`, `main` | restore the settings of a saved source |
-| `checks/testkit.py` | `asset_tools/generate_minor_absorbers.py` | `synthetic_o4` | grid constants of the O₄ generator |
+### Public Python API
 
-To add one, write the function-level import and add the row with its reason to `tests/test_layers.py` and to the table
-in section 6.
+The following compatibility policy is proposed for 1.x releases. Each row gives the complete import path and the
+supported names for that operation. A caller can follow the reduced example in [the walkthrough](WALKTHROUGH.md).
+
+| Import path | Names | Operation |
+|---|---|---|
+| `sosfuse2` | `__version__` | Read the installed version string. |
+| `sosfuse2.solve.configuration` | `settings_for`, `resolve_settings` | Select grid settings and resolve them for a state. |
+| `sosfuse2.atmosphere.density` | `with_profile` | Return a state with an external density profile. |
+| `sosfuse2.solve.build` | `create_configured` | Build the per-state solver and its context for the supplied wavelength sequence. |
+| `sosfuse2.solve.source_iteration` | `Solver`, `Solver.solve` | Wrap the assembled solver and its geometry. Return a source field and iteration statistics. |
+| `sosfuse2.solve.source_solver` | `Solver` | Compatibility import of the same iteration class. |
+| `sosfuse2.outputs.radiance_table` | `make_table`, `read_table`, `save_table` | Evaluate a field on observer axes and read or write the radiance arrays. |
+
+Under this proposal, 1.x updates preserve these import paths, existing positional and keyword calls, return tuple
+order, and the documented units and axis order. New optional keywords, settings and statistics fields may be added.
+A planned removal or incompatible change gets a deprecation notice and a replacement in the changelog before a
+major release. Numerical fixes, defaults and backend arithmetic can change between releases. Direct
+`Solver.solve()` defaults to 16 evaluations and tolerance 0.005. The runner supplies its own controls.
+
+The command table in section 7 identifies supported commands and the internal service command.
+[Provenance formats](PROVENANCE_V3.md) specify which saved records a reader accepts. Cache keys, temporary files,
+private helpers, backend layouts, and unlisted Python implementation details may change within 1.x.
 
 ## 7. Commands and settings
 

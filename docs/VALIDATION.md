@@ -1,11 +1,15 @@
 # Validation
 
-Comparison runs come from the upstream research repository. The first radiance comparison with MYSTIC (Figure 1)—originally
-run with 1.0.0 physics, repeated with 1.7.0, and solved again on the engine side with 1.9.0—uses one atmospheric state
+sosfuse2 computes clear-sky radiance through deep twilight in a simplified spherical-shell atmosphere. The independent
+transport comparisons reported here cover selected conditions. Comparisons on shared optical inputs test transport
+for those inputs. The observation comparisons below address selected aspects of the model. [Model assumptions](MODEL.md)
+
+The first radiance comparison with MYSTIC (Figure 1) was originally run with 1.0.0 physics, repeated with 1.7.0 and
+solved again on the engine side with 1.9.0. It uses one atmospheric state
 (state A) at one sunward pixel (20.25° elevation, 0.5° relative azimuth) viewed from 0.1 km above the ground at solar
 zenith angles (SZA) of 93°, 96° and 99° (solar elevations −3°, −6° and −9°), from 1.9.3 also at 102° (−12°) and from
 1.10.3 at 105° (−15°), each with separate MYSTIC runs. Release 1.10.4 added MYSTIC runs at 93°, 99°, 102° and 105° and
-our own backward Monte Carlo reference at all six angles from 93° to 108° (−18°). State A combines tropospheric aerosol (aod550 0.0551, Ångström exponent 1.889, single-scattering
+our own backward Monte Carlo reference ([spherical-backward-mc](https://github.com/cheek-walnut/spherical-backward-mc/tree/v0.1.0)) at all six angles from 93° to 108° (−18°). State A combines tropospheric aerosol (aod550 0.0551, Ångström exponent 1.889, single-scattering
 albedo 0.898, Henyey–Greenstein asymmetry parameter 0.683, scale height 1.0 km) with a 224.75 DU ozone column, a
 Gaussian stratospheric sulfate layer (centre 19 km, σ 3 km, τ550 0.0037) and a Lambert surface of albedo 0.376.
 
@@ -43,9 +47,9 @@ CUDA runs from *Bundled states against MYSTIC (1.9.0)* onwards, we ran the engin
 is off by default (except for the one repeat in that section that turns it off). In the earlier releases used here this flag fixed
 only the accumulation order; from 1.9.0 it also disables the CUDA angular direction table, the tabulated first-light
 ground phase and GPU arithmetic for Anderson history staged in host memory. Engine tables in Figures 1 and 3 come from
-1.9.0, those in Figures 4, 5 and 7 from 1.9.2, and those in the other comparison sections from earlier releases
-(*Versions behind the comparisons*). The 1.9.0 MLX section compares the 1.9.0 MLX transport with NumPy references; the MLX
-transport does not read this setting.
+1.9.0, those in Figures 4, 5 and 7 from 1.9.2, and those in the other comparison sections from earlier releases.
+The comparisons apply to the recorded versions and settings. The 1.9.0 MLX section compares the 1.9.0 MLX transport
+with NumPy references. MLX transport does not read this setting. [Versions behind the comparisons](#versions-behind-the-comparisons)
 
 ## Same-input comparison with MYSTIC (1.9.0)
 
@@ -192,9 +196,8 @@ Finally, it uses top-of-atmosphere viewing geometry rather than a ground-based s
 ## Stratospheric aerosol input and zenith polarisation (Ugolnikov et al.)
 
 We ran this calculation in MYSTIC rather than the engine, passing MYSTIC the 1.0.0 state A optical input (the Figure 1
-input up to 1.6.1, including its stratospheric sulfate layer) and reading the returned Stokes vector. Because the engine
-stores a single radiance per direction and wavelength with no Stokes output, this serves as a qualitative check of the
-stratospheric sulfate input and does not test engine transport.
+input up to 1.6.1, including its stratospheric sulfate layer) and reading the returned Stokes vector. The polarisation
+values below come from MYSTIC and provide a qualitative check of the stratospheric sulfate input.
 
 Viewing the zenith at SZA 90°–99° and 30 wavelengths, we compute the degree of linear polarisation, DoLP = √(Q² + U²)/I.
 Additional runs at SZA 93°–96° and 5 wavelengths reduced the standard error where the twilight features appear. The DoLP
@@ -1078,7 +1081,8 @@ error, and the 8.8e-5 step from 1 nm to 0.5 nm is not an upper bound.
 For 1.10.4 we compared the engine with a backward Monte Carlo (MC) code written for these comparisons. It shares no code
 with the engine, and for Figures 1 and 3 it uses none of the engine's output. It reads the per-layer MYSTIC input files
 of Figures 1 and 3, so, like MYSTIC, it tests the engine's transport on the same optical input. Its results are in
-Figure 1, panel (d) of Figure 3 and Tables 19 to 22. The code itself is not part of this package.
+Figure 1, panel (d) of Figure 3 and Tables 19 to 22. The code is not part of this package; it is published separately as
+[spherical-backward-mc v0.1.0](https://github.com/cheek-walnut/spherical-backward-mc/tree/v0.1.0).
 
 Each path starts at the observer and runs backward through homogeneous spherical shells around a 6371 km Earth. It
 carries the Stokes components I, Q and U through Rayleigh scattering with a depolarisation factor of 0.03, while aerosol
@@ -1219,6 +1223,15 @@ described above. ± values are standard errors of the mean that combine the case
 combined grid, and the last column uses the MC of the five-pass guide. Data: `docs/validation/backward_mc_states_grid.csv`.
 
 ## Versions behind the comparisons
+
+| Engine version used | What was compared | Evidence carried forward to 1.10.7 |
+|---|---|---|
+| 1.1.0 development build | NO₂ and O₄ effects against MYSTIC in two states | The absorber tests remain tied to this build. Later engine values were checked against it for state A with both absorbers at one pixel and SZA 93°, 96° and 99° (maximum relative difference 5.6e-7). |
+| 1.2.3 | Eight bundled states against MYSTIC, IPRT E1 and twilight brightness comparisons | The MYSTIC runs for the eight states were reused on matching optical inputs. Across the 96 matched cases at 12 source nodes and Legendre order 16, the 1.9.0 engine radiances differ from the 1.2.3 values by at most 2.0e-6 relative. IPRT E1 and the brightness ratios in Tables 13 and 14 remain tied to the earlier engine. |
+| 1.7.0 | State A against new MYSTIC runs on matching input for Figure 1 | The optical export used by those MYSTIC runs matches the 1.9.0 export byte for byte. The 1.9.0 engine values differ by at most 5.6e-7 relative. |
+| 1.9.0 and the same engine in 1.9.2 | Engine side of Figures 1 and 3, backward Monte Carlo comparisons, and later grid and atmosphere-top comparisons | Later releases added reference runs or cases using these engine versions. The 1.10.6 Paranal scattering-order analysis uses the two existing 1.9.0 solves. |
+| 1.10.6 | Release regression checks on fixed fixtures, a reference table and the `clear_34` reproduction | The `clear_34` table differs from its 1.9.3 counterpart by at most 7.3e-6 relative. The independent transport comparisons above retain their recorded versions and settings. [Release checks](TESTED.md#release-1106) |
+| 1.10.7 | Full-grid CUDA regression against the fixed reference table | The maximum relative radiance difference was 7.944e-6, with 8, 7 and 7 source evaluations across the three chunks. [Release checks](TESTED.md#release-1107) |
 
 For 1.9.1 we solved the engine side of Figures 1 and 3 again with the installed 1.9.0 package and compared the
 `clear_34` command of `docs/PERFORMANCE.md` with its 1.6.1 table. We did not repeat the MYSTIC runs, because the

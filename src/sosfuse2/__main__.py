@@ -16,6 +16,7 @@ GROUPS = (
     ('Solve and tables', (
         ('jobs.run_state', 'solve one state and write its table and meta.json'),
         ('outputs.radiance_table', 'table from a stored source field'),
+        ('outputs.stokes', 'linear Stokes spectra for selected sightlines from a stored source'),
         ('jobs.tables_from_sources', 'tables for the stored source fields of a work root'),
     )),
     ('Queues and preparation', (

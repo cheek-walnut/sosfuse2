@@ -57,7 +57,7 @@ from sosfuse2.solve import build, configuration
 from sosfuse2.solve.build import SUN_SCALE
 # Names that moved to solve/configuration.py stay importable from run_state for existing callers.
 from sosfuse2.solve.configuration import (  # noqa: F401
-    ANDERSON_TOLERANCE, AUTO_FLAGS, CHI_STEPS_DEG, H_REFINE_ALIASES, SH_L,
+    CONTRACT_VERSION, ANDERSON_TOLERANCE, AUTO_FLAGS, CHI_STEPS_DEG, H_REFINE_ALIASES, SH_L,
     _H_RULE, _chi_window, effective_state, effective_tol, execution_domain, extra_contract,
     grid_metadata, height_rule, kernel_settings, parse_elevations, read_states,
     refined_chi, refined_heights, resolve_settings, settings_for,
@@ -303,9 +303,9 @@ from ..foundation.content_identity import package_hashes, package_info
 from ..foundation.content_identity import ACCEPTED_SOURCES as ACCEPTED_SOURCES, HOST_MODULES as HOST_MODULES, DATA_ASSETS as DATA_ASSETS
 
 
-from ..atmosphere.components import physics, optics_state, canonical_state
-
-CONTRACT_VERSION = 'v5'  # Readers also accept v3 and v4 tables.
+from ..atmosphere.components import (
+    physics, optics_state, canonical_state, optics_table_hashes, check_external_optics, external_optics_manifest,
+)
 
 
 def signed_contract(state, cfg, backend, reduced, polarization_model, derived=None):
@@ -318,22 +318,11 @@ def signed_contract(state, cfg, backend, reduced, polarization_model, derived=No
 
         load('o4')
     hashes = package_hashes()
-    from sosfuse2.atmosphere.stratosphere import tau_of, table_path, path_label
-
-    if tau_of(state) > 0:
-        path = table_path(state)
-        key = path_label(path) if path.resolve().is_relative_to(paths.PKG) else f'external/stratosphere/{path.name}'
-        hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+    hashes.update(optics_table_hashes(state))
     from sosfuse2.atmosphere import density
 
     if density.build(state)['meta'].get('asset_sha256') is not None:
         hashes[density.ASSET_KEY] = hashlib.sha256(density.asset_path().read_bytes()).hexdigest()  # logical key
-    from sosfuse2.atmosphere.tropo_mie import config as tropo_config, table_path as tropo_path, path_label as tropo_label
-
-    if tropo_config(state) is not None:
-        path = tropo_path(tropo_config(state))
-        key = tropo_label(path) if path.resolve().is_relative_to(paths.PKG) else f'external/troposphere/{path.name}'
-        hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
     if cfg.get('spectral') is not None:
         from sosfuse2.atmosphere import spectral
         from sosfuse2.atmosphere.components import check_current  # a legacy block (copied from an old meta) never signs a new run
@@ -612,6 +601,7 @@ def _build_chunk_inputs(job, a, np, index, chunk, *, prepare_table=False):
             )
         )
     s, scope = made[0]
+    check_external_optics(job.external_optics, optics_table_hashes(job.state, external_only=True, solver=s))
     table = None
     if prepare_table:
         from .pipeline_execution import prepare_tables
@@ -890,6 +880,13 @@ def _finish_chunk_tables(job, np):
         raise RuntimeError('E_TABLE_FINITE')
 
 
+def _table_grid(a):
+    if not a.reduced:
+        return dict(mode='full')
+    return dict(mode='reduced-validation', grid_purpose='software validation only',
+                reduced_by_backend=getattr(a, 'reduced_by_backend', False))
+
+
 def _run_metadata(job, a, peak, first_meta, optics):
     """Snapshot the live solver and geometry before their leases are released."""
     from sosfuse2.atmosphere.stratosphere import computed_metadata
@@ -906,10 +903,12 @@ def _run_metadata(job, a, peak, first_meta, optics):
         sun_method=getattr(job.s, 'density_sun_method', None),
     )  # ③ 0(b): gl/exact PROFILE columns of sun table+ground, None = no PROFILE
     meta = dict(
+        **_table_grid(a),
         **first_meta,
         **vram_trace.metadata(job.service_traces),
         density=job.table_density,
         profile=profile_meta,
+        numerical_environment=job.numerical_environment,
         complete=True,
         contract=CONTRACT_VERSION,
         physics=physics(),
@@ -925,7 +924,6 @@ def _run_metadata(job, a, peak, first_meta, optics):
         stratosphere_computed=optical_meta['stratosphere_computed'],
         settings=job.cfg,
         grid=grid_metadata(job.cfg, job.s.geo.h),
-        mode='reduced-validation' if a.reduced else 'full',
         shape=list(job.table.shape),
         dtype='float32',
         code_hashes=job.hashes,
@@ -982,7 +980,7 @@ def _pack_verified_output(job, a):
     # This attempt's first pack and verification completed; its previews are ready.
     pack = storage.pack_output(job.out, a.work_root / 'pack', job.started, job.signature,
                                verify=verify_pack, reuse_previews=True)
-    phase(job.name, 'pack_done', bytes=pack.stat().st_size, **result)
+    phase(job.name, 'pack_done', bytes=pack.stat().st_size, **_table_grid(a), **result)
     if job.pipeline_lock:
         phase(job.name, 'cpu_finalize_done')
 
@@ -1014,10 +1012,12 @@ def run(a):
     _set_run_threads(a)
     job = _StateRun()
     job.state, job.cfg = configuration.state_settings(a, resolve=resolve_settings)
+    job.numerical_environment = configuration.numerical_environment('solve-and-query')
     job.name = a.out_name or a.id
     if a.backend == 'cupy':
         _preflight_device(job.state)
     job.signature, job.hashes = signed_contract(job.state, job.cfg, a.backend, a.reduced, a.polarization_model)
+    job.external_optics = external_optics_manifest(job.hashes)
     job.out = a.work_root / 'out' / job.name
     job.prepare = a.work_root / 'tmp' / job.name
     job.meta_path = job.out / 'meta.json'
@@ -1037,6 +1037,7 @@ def run(a):
             _finish_chunk_tables(job, np)
             contract = dict(
                 state=canonical_state(job.state), anderson_tol=job.stats_all[0]['tolerance'],
+                external_optics_sha256=job.external_optics,
                 settings=job.cfg, backend=a.backend, polarization_model=a.polarization_model,
             )
             first_meta = storage.write_run_arrays(
@@ -1070,7 +1071,9 @@ def run_extra(a):
     state, cfg = configuration.state_settings(a, resolve=resolve_settings)
     name = a.out_name or a.id
     derived = extra_contract(cfg, a.extra_elevations, a.source_out_name)
+    query_environment = configuration.numerical_environment('query')
     signature, hashes = signed_contract(state, cfg, a.backend, a.reduced, a.polarization_model, derived)
+    external_optics = external_optics_manifest(hashes)
     src_out = a.work_root / 'out' / a.source_out_name
     src = a.work_root / 'tmp' / a.source_out_name / 'source.npz'
     out = a.work_root / 'out' / name
@@ -1156,6 +1159,7 @@ def run_extra(a):
                     geometry_cache=a.geometry_cache,
                 )
                 create_seconds += time.monotonic() - t
+            check_external_optics(external_optics, optics_table_hashes(state, external_only=True, solver=s))
             table_density = chunk_metadata(s, chunk, table_density)
             if index == len(chunks) - 1 and source_meta.get('density') != table_density:
                 raise RuntimeError('E_EXTRA_SOURCE: density profile differs')
@@ -1185,9 +1189,11 @@ def run_extra(a):
                                          first_tables=first_tables if cfg.get('export_first_order') else None)
 
         meta = dict(
+            **_table_grid(a),
             **first_meta,
             **vram_trace.metadata(),
             density=table_density,
+            numerical_environment=query_environment,
             complete=True,
             contract=CONTRACT_VERSION,
             physics=physics(),
@@ -1201,7 +1207,6 @@ def run_extra(a):
             **optical_meta,
             settings=cfg,
             grid=grid_metadata(cfg, s.geo.h),
-            mode='reduced-validation' if a.reduced else 'full',
             shape=list(table.shape),
             dtype='float32',
             code_hashes=hashes,
@@ -1245,7 +1250,7 @@ def run_extra(a):
             meta['troposphere_profile_computed'] = s.aerosol_profile['meta']
         atomic_json(out / 'meta.json', meta)
         pack = storage.pack_output(out, a.work_root / 'pack', started, signature, verify=verify_pack)
-        phase(name, 'pack_done', bytes=pack.stat().st_size, geometry_cache_removed=False, reason='no_geometry')
+        phase(name, 'pack_done', bytes=pack.stat().st_size, **_table_grid(a), geometry_cache_removed=False, reason='no_geometry')
 
 
 DEFAULT_ID = 'clear_34'  # the state of the README quick start
@@ -1370,10 +1375,12 @@ def main():
         a.backend = 'numpy'
     from sosfuse2.backends.flags_env import resolve_backend
 
+    requested_reduced = a.reduced
     try:
         a.backend, a.reduced, notes = resolve_backend(a.backend, a.reduced, full_numpy=a.geometry_only)
     except ValueError as e:
         p.error(str(e))
+    a.reduced_by_backend = a.reduced and not requested_reduced
     for note in notes:
         print('run_state: ' + note, file=sys.stderr, flush=True)
     if a.backend == 'numpy' and not a.reduced and not a.geometry_only:

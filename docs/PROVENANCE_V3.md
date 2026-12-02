@@ -143,7 +143,8 @@ State identity leaves out `description`, `note`, `notes`, `note_*`, `*_note`, `g
 other top-level key of the state file counts as well, `REPORT`, `sampling` and `supported_physics` among them. Numeric
 assets record a computation identity apart from the sha256 of the file bytes: a spectral block is checked against the
 computation identity, so whitespace, indentation and description changes pass and changed numbers are refused. The
-density profile in `atmosphere/density.py` and the external source files in `asset_tools/iprt.py` and
+density profile in `atmosphere/density.py` and the external source files in `atmosphere/iprt.py`
+(compatibility name `asset_tools/iprt.py`) and
 `asset_tools/generate_minor_absorbers.py` keep their byte pins, and the earlier hashes are registered so older records
 still match. `SOSFUSE2_POOL_LIMIT_GIB` and `SOSFUSE2_FIELD_RESERVE` are not part of any identity.
 
@@ -178,8 +179,9 @@ contributed to table and baseline hashes only. That release could read old v4 ta
 
 ## Optics tables outside the package
 
-A stored source does not record the content of an optics table outside the package (`stratosphere.optics_table` or
-`troposphere_phase.optics_table`), only its path. `outputs/radiance_table` and `jobs/tables_from_sources` therefore
-accept a stored source after that file has changed under the same path, and the signature of `tables_from_sources`
-does not change either. `run_state` and `--extra-elevations` hash the file and stop. Give a changed table a new path,
-or solve the source again.
+`source_contract.external_optics_sha256` in `source.npz` records the SHA-256 of the file bytes for each active
+optics table outside the package. The keys are `external/stratosphere/<file name>` and
+`external/troposphere/<file name>`. Both table commands check these digests before reusing the source.
+`tables_from_sources` also includes them in its signed `code_hashes`, including when checking existing output.
+If a file changed at the same path or an older source lacks a required digest, solve the source again
+(`E_SOURCE_OPTICS`). Older sources using only bundled tables or disabled layers need no external digest.

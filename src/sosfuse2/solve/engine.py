@@ -206,6 +206,25 @@ class EngineContext(Mapping):
     R = R
     basis_at = staticmethod(engine_core.basis_at)
 
+    def prepare_cached_profile(self, solver, optics, method, defer_ground):
+        """Install the cached solar and ground columns when host preparation succeeds."""
+        from ..precompute import host_cache
+
+        if not host_cache.enabled():
+            return False
+        try:
+            solver.geo.sun.col = host_cache.corrected_sun(solver, optics, method=method)
+            if not defer_ground:
+                host_cache.prepare_ground(solver, self, optics, method=method)
+        except host_cache.CacheUnavailable:
+            return False
+        return True
+
+    def strato_ground_cells(self, solver, profile, suncol, method):
+        from ..precompute.ground_parallel import cells
+
+        return cells(solver, self, 'strato', getattr(solver, 'density_optics', None), profile, suncol, method=method)
+
     def __init__(self, b, height, g, profile, prepare_ground, domain=None):
         self.domain = domain or Domain()
         self.Z = self.domain.top_km

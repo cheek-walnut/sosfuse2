@@ -6,12 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from sosfuse2.backends import vram_trace
-
-
-def count(L=32):
-    if type(L) is not int or L not in (16, 24, 32):
-        raise ValueError('E_SH_L: expected 16,24,32')
-    return (L + 1) * (L + 2) // 2
+from sosfuse2.foundation.harmonics import count, source_size as source_size
 
 
 def padded(L=32):
@@ -115,12 +110,6 @@ class FastTransport:
             per_warp = self.BATCH * 176 + (self.BATCH + 1) * fmp_floats * 4 + (ground_floats + 15 + 12) * 4
             return self.W * 8 + 16 + warps * per_warp
         return 0
-
-
-def source_size(s):
-    return 10 + count(getattr(getattr(s, 'kernel', None), 'L', 32)) * (
-        2 if getattr(s, 'strato', None) is not None else 1
-    )
 
 
 def kernel_source(L=32, combine=False):

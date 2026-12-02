@@ -12,6 +12,7 @@ import time
 import tempfile
 import traceback
 from pathlib import Path
+from ..solve.bundle_queries import prepare_bundle
 from ..backends import vram_trace
 from ..backends.vram_budget import admission_items
 from ..foundation import content_identity, dependencies, paths
@@ -48,23 +49,6 @@ class GpuToken:
 
     def __exit__(self, *_):
         self.release()
-
-
-def prepare_bundle(kernel, s, bundle):
-    """Compute the same lazy optical sidecars while every array is on the CPU."""
-    c = kernel.setup(s, bundle.nq)
-    if 'density_optics' in c:
-        kernel.density_end_columns(bundle, c)
-    if 'strato_ext' in c:
-        prepared = bundle.__dict__.pop('prepared_strato', None)
-        if prepared is not None:
-            from ..precompute.column_cache import cached_columns
-
-            key = tuple(c['strato_profile'][k] for k in ('center', 'sigma', 'norm'))
-            value = cached_columns(kernel, bundle, c, 'strato', lambda: prepared)
-            bundle.strato_columns[key] = kernel.xp.asarray(value)
-        kernel.strato_end_columns(bundle, c)
-    return bundle
 
 
 def prepare_geometry(s, geometry, reduced):

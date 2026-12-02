@@ -207,14 +207,13 @@ def synthetic_o4(root):
     """Test-only, visibly synthetic positive spectrum; no HITRAN source or data."""
     import json
     import numpy as np
-    from ..asset_tools import generate_minor_absorbers as gen
-    from ..atmosphere.minor_absorbers import CIA_SHA, O4_NAME, UNITS
+    from ..atmosphere.minor_absorbers import CIA_SHA, O4_NAME, UNITS, asset_fields, fine_grid
 
-    fine, grid = gen.fine_grid()
+    fine, grid = fine_grid()
     values = np.where(grid <= 653.842, 1e-56 * (1 + np.exp(-(((grid - 577) / 12) ** 2))), 0.0)
     doc = dict(
         format='o4-fine-v1',
-        **gen.common(fine),
+        **asset_fields(fine, paths.PKG / 'asset_tools' / 'generate_minor_absorbers.py'),
         o4=values.tolist(),
         units=dict(wavelength_nm='nm (air)', o4=UNITS['o4']),
         source=dict(sha256=CIA_SHA, note='SYNTHETIC TEST FIXTURE; not HITRAN measurements'),

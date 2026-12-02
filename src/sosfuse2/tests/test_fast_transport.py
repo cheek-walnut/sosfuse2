@@ -562,7 +562,7 @@ def test_partial_spectral_chunk_keeps_last_lane_and_uses_same_layout(physical, g
     from sosfuse2.atmosphere import density
 
     waves = np.linspace(400, 700, physical, dtype='f4')
-    job = SimpleNamespace(trace=None, chunk=waves, chunks=[None] * groups, name='chunk', state={}, index=groups-1,
+    job = SimpleNamespace(trace=None, chunk=waves, chunks=[None] * groups, name='chunk', state={}, external_optics={}, index=groups-1,
                           pipeline_lock=False, prepare=tmp_path, cfg={}, table_density=None, ksplit_decision=None)
     args = SimpleNamespace(backend='numpy', block_size=128, geometry_cache=None)
     created = []

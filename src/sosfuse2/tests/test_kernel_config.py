@@ -195,6 +195,17 @@ def test_ksplit_request_reason(monkeypatch, backend, flags, L, W, env, expected)
     assert _ksplit_request(backend, resolve_config(flags, W=W), L) == expected
 
 
+@pytest.mark.parametrize('flags', [('STRATO',), ('STRATO', 'EXP_SECTION_CLOCKS')])
+def test_invalid_ksplit_rejected_by_planning_and_transport(monkeypatch, flags):
+    from sosfuse2.solve.source_solver import ksplit_setting
+
+    monkeypatch.setenv('SOSFUSE2_KSPLIT', 'auto')
+    with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
+        ksplit_setting('cupy', flags, 16)
+    with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
+        Kernel(backend='numpy', flags=flags, L=16)
+
+
 def test_ksplit_zero_records_reason_without_fallback(monkeypatch, capsys, recwarn):
     from sosfuse2.jobs.pipeline_execution import install_constants
     from sosfuse2.solve.source_solver import Solver

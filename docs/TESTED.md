@@ -4,6 +4,48 @@ This file records where and how we verified releases. The [check guide](CHECKS.m
 for `gate --all`, `gate --stage` and `gate --gf`. H and PS stand for G-H and G-PS. Persistent-queue tests and CI
 default to a `PERSISTENT_TEST_DEADLINE` of 2400 s.
 
+## Release 1.10.7
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Full pytest suite | Candidate before the final two fixes | 1,558 passed, 136 skipped, 0 failed. | The follow-up below covers the fixes to source replay and its test grid. |
+| Targeted pytest run | Source replay, regression and Stokes test modules | 80 passed. | Candidate after both fixes. |
+| CUDA regression | `gate --all` | Passed, including G-T, G-H and G-PS. | 1.10.7 wheel. |
+| Full-grid CUDA comparison | `gate --gf` against the fixed radiance table, rtol 1e-3 | Maximum relative difference 7.944e-6. The three chunks took 8, 7 and 7 source evaluations. | Cold and warm runs gave identical radiance and source arrays. |
+| 120 km atmosphere | Upper-air reference tests, including CUDA against NumPy | 5 passed. The recorded 15-wavelength CUDA comparison had a maximum relative difference of 2.40e-4. | 1.10.7 wheel. |
+
+For the standalone `clear_34` reproduction and the repeated default and deterministic CUDA runs, the latest
+release measurements are in the [1.10.6 record](#release-1106). The 1.10.7 checks did not repeat them.
+
+## Release 1.10.6
+
+The CUDA results below are from a 1.10.6 prerelease build with the released transport code. The final changes to
+pipeline locking and plan generation were covered by 53 passing tests and 4 skips in a targeted follow-up.
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Test suite | Original order and two seeded orders | 0 failures in each run | Prerelease build |
+| CUDA regression | `gate --all`, `gate --gf`, and 120 km atmosphere check | All passed. G-F maximum elementwise relative radiance difference was 7.94e-6 against its fixed table at rtol 1e-3. Cold/warm radiance and source comparisons both recorded 0.0. | The G-F figure is a maximum over the reference table. |
+| Default and deterministic CUDA | Two `gate --stage` runs in each mode across five fixtures | Both modes passed. Each fixture's two repeats within a mode gave equal outputs (maximum relative difference 0.0). | A separate 1.9.0 comparison found elementwise equality between modes for eight point-mode tables with split transport. [Settings and scope](VALIDATION.md#bundled-states-against-mystic-190) |
+| Sequential and persistent CUDA | G-PS parity, state isolation and interleaving | All three tests passed. The sequential and persistent fixture radiance and source arrays agreed at rtol 1e-5 with an absolute allowance of 1e-12 times each reference array's maximum magnitude. | The interleaving check uses the same transport kernel for the sequential and persistent runs. |
+| Standalone CUDA reproduction | README's `run_state` for `clear_34`, from an empty work root and warm | Both runs completed, with 8, 6 and 6 source evaluations across the three chunks. The maximum elementwise relative difference from the 1.9.3 table was 7.3e-6 (rtol 1e-3). | Whole-table comparison to an earlier release. |
+| Limited-memory CUDA transport (historical) | 1.2.0 full-grid reference state on the fused path after the reference check refused a memory fallback | The standalone state run completed. | The report gives performance measurements for the fused path. [Stall reasons](PERFORMANCE.md#stall-reasons) |
+| Additional CUDA checks | CUDA test selection and tropospheric Mie check | 10 passed and 2 skipped in the test selection. The tropospheric Mie check passed. | Prerelease build |
+
+Paired, per-solar-elevation local-relative radiance statistics for the default and deterministic modes, standalone
+and persistent runs, and ample- and limited-memory paths are missing for the 1.10.6 deep-twilight rows.
+
+## Format for future release records
+
+Use one row per check in the format above. Give the release or build, the command or fixture, the reference version,
+the grid and spectral mode where they affect the comparison, and the observed result. Record any skipped or missing
+comparisons. For the three paired path checks, use the same state, inputs and grid, and record the effective path
+on each side. Report radiance differences by solar elevation through −18° both as a fraction of the reference
+row maximum and relative to each reference cell. State how zeros and any denominator floor are handled, and give
+the direction and wavelength of the largest local difference together with the tolerance.
+
+## Earlier releases
+
 | Release | Backend and grid | What was compared |
 |---|---|---|
 | 1.10.1 | NumPy reference run | After the settings, solver assembly and storage moved, every table array and the convergence results were identical to 1.10.0. |

@@ -8,8 +8,11 @@ Run: python -m pytest -q src/sosfuse2/tests/test_package_info.py
 import importlib.metadata
 import json
 import re
+from subprocess import CompletedProcess
 
-from sosfuse2.foundation import paths
+import pytest
+
+from sosfuse2.foundation import content_identity, paths
 from sosfuse2.jobs import run_state as v3
 
 COMMIT = 'a' * 40
@@ -47,6 +50,22 @@ def test_direct_url_commit_is_used_only_for_this_copy_of_the_package(monkeypatch
     install(monkeypatch, FakeDist(tmp_path, vcs()))  # an installed copy elsewhere: not this package
     commit = v3.package_info()['package_commit']
     assert commit != COMMIT and (commit is None or re.fullmatch('[0-9a-f]{40}', commit))
+
+
+def test_malformed_direct_url_warns_and_falls_back_to_git(monkeypatch, tmp_path):
+    monkeypatch.delenv('SOSFUSE2_PACKAGE_COMMIT', raising=False)
+    package = tmp_path / 'src' / 'sosfuse2'
+    monkeypatch.setattr(paths, 'PKG', package)
+    install(monkeypatch, FakeDist(package.parent, '{'))
+
+    def git(args, *, cwd, **kwargs):
+        assert cwd == package
+        stdout = {'--show-toplevel': str(tmp_path), 'HEAD': COMMIT}[args[-1]]
+        return CompletedProcess(args, 0, stdout + '\n')
+
+    monkeypatch.setattr(content_identity.subprocess, 'run', git)
+    with pytest.warns(RuntimeWarning, match=r'^W_PACKAGE_METADATA: direct_url\.json: JSONDecodeError$'):
+        assert content_identity.package_info() == dict(package_version='9.8.7', package_commit=COMMIT)
 
 
 def test_without_env_or_distribution_the_commit_is_a_git_hash_or_none(monkeypatch):

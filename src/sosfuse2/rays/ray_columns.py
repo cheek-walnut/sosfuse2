@@ -5,8 +5,9 @@ XYZ summation order and per-component profiles follow geometry_segments.
 """
 
 import numpy as np
-from ..atmosphere.components import NCOMP, MOLECULAR_COLUMNS
+from ..atmosphere.components import NCOMP, MOLECULAR_COLUMNS  # noqa: F401  (read as ray_columns.MOLECULAR_COLUMNS by precompute/sun_parallel.py)
 from ..foundation.top import Domain
+from ..atmosphere.density import replace
 
 
 def _host_loops():
@@ -229,15 +230,6 @@ def integrate(p, d, old, n=24, *, legacy=False, optics=None, profile=None, edges
         end = old.probe.boundaries(p, d)[:, -1] if edges is None else edges[:, -1]
         corrected[:, 2:] = exact_profile_columns(p, d, end, optics, selected=(2, 3))[:, 2:]
     return base, corrected, strato
-
-
-def replace(base, corrected, optics):
-    out = np.array(base, copy=True)
-    if corrected is not None:
-        for k, col in enumerate(MOLECULAR_COLUMNS):
-            if k >= 2 or optics['mask'] & (1 << k):
-                out[:, col] = corrected[:, k]
-    return out
 
 
 _DEFAULT_INTEGRATE, _DEFAULT_REPLACE = integrate, replace

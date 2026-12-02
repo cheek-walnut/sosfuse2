@@ -437,6 +437,19 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
             return k, s, bundles
 
         events = []
+        monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', '0')
+        k, s, bundles = objects(1024)
+        with pytest.raises(MemoryError, match='E_KSPLIT_MEMORY: .*SOSFUSE2_KSPLIT_FALLBACK=1'):
+            k.ksplit_preflight(s, bundles)
+        assert k.ksplit_mode == mode and not events
+        monkeypatch.delenv('SOSFUSE2_KSPLIT_FALLBACK', raising=False)
+        k, s, bundles = objects(1024)
+        assert k.ksplit_preflight(s, bundles)['effective'] == 0 and len(events) == 1  # unset allows the recorded fallback
+        events.clear()
+        k, s, bundles = objects(1024)
+        monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', 'yes')
+        with pytest.raises(ValueError, match='E_KSPLIT_FALLBACK'):
+            k.ksplit_preflight(s, bundles)
         monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', '1')
         k, s, bundles = objects(1024)
         d = k.ksplit_preflight(s, bundles)
@@ -456,7 +469,7 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
         k, s, bundles = objects(1024)
         with pytest.raises(MemoryError, match='E_KSPLIT_MEMORY'):
             k.ksplit_preflight(s, bundles)
-        monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', '1')
+        monkeypatch.delenv('SOSFUSE2_KSPLIT_FALLBACK')
         k, s, bundles = objects(1024, 8 << 30)
         waits = []
 
