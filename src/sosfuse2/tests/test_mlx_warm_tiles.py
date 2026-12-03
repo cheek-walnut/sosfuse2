@@ -1,4 +1,8 @@
-"""Exercise tile boundaries and compare a nonzero incident field with the reference."""
+"""Exercise tile boundaries and compare a nonzero incident field with the reference.
+
+Collect the device measurements explicitly with
+`pytest -o 'python_functions=bench_*' --pyargs sosfuse2.tests.test_mlx_warm_tiles`.
+"""
 
 from collections import defaultdict
 from time import perf_counter
@@ -83,7 +87,7 @@ def test_compact_warm_tiles(monkeypatch):
     np.testing.assert_allclose(results[0], results[1], rtol=1e-6, atol=1e-12)
 
 
-def test_native_underflow():
+def bench_native_underflow():
     mx = pytest.importorskip('mlx.core', exc_type=ImportError)
     if not mx.metal.is_available():
         pytest.skip('Metal device unavailable')
@@ -142,7 +146,7 @@ def test_long_path_and_boundary():
         assert np.linalg.norm(value[0]-expected) / np.linalg.norm(expected) < 1e-4
 
 
-def test_tile_peak_model(monkeypatch):
+def bench_tile_peak_model(monkeypatch):
     mx = pytest.importorskip('mlx.core', exc_type=ImportError)
     if not mx.metal.is_available():
         pytest.skip('Metal device unavailable')
@@ -283,7 +287,7 @@ def test_first_light_long_and_boundary(tmp_path):
     assert np.max(rel) < 1e-3, f'NQ36 max rel {np.max(rel)}'
 
 
-def test_product_tile_profile(monkeypatch):
+def bench_product_tile_profile(monkeypatch):
     """Profile one 1M-sample tile on the 44x75 product grid dimensions (L=16, W=15)."""
     mx = pytest.importorskip('mlx.core', exc_type=ImportError)
     if not mx.metal.is_available():

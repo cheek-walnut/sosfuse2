@@ -1,10 +1,10 @@
 """A6: NumPy evidence per kernel flag (no CUDA).
 
 SH_AUX       host builder + kernel index formula emulated on every (cell,k,w);
-             numpy_reference.transport(sh_source=aux) vs default: bit comparison.
-LANE_GROUND  first-light ground pool emulated in strict FP32 sequential order,
-             original (lane 0, w inside j) vs lane-parallel (w outside j), and
-             vs the reference's vectorized ground term: bit comparison.
+             compare transport with and without sh_source using within_tol.
+LANE_GROUND  emulate the first-light ground pool in strict FP32 sequential order.
+             Compare the original (lane 0, w inside j) with the lane-parallel form (w outside j)
+             and with the vectorized reference using within_tol.
 LM_LUT       constant table vs the kernel's sqrtf + fixup recovery, all 561 sk.
 SPECIALIZE / PHASE2_NOBARRIER / block 256: no arithmetic change (see doc);
              covered by preprocess identity + syntax log, not by NumPy.

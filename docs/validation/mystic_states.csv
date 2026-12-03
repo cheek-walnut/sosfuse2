@@ -47,7 +47,7 @@
 #   MYSTIC: libRadtran 2.0.6, rte_solver mystic, 1D spherical geometry (earth_radius 6371 km), backward tracing (mc_backward,
 #   mc_escape on, mc_vroom on), polarised (mc_polarisation), mc_std, observer 0.1 km above the ground, Lambert albedo per state,
 #   no refraction, point Sun, layers of 0.1 km from the ground to 3 km and of 0.5 km above to 80 km. The tropospheric aerosol
-#   phase function is Henyey-Greenstein expanded to 256 Legendre terms, the stratospheric one the 33 Legendre moments of the
+#   input includes 257 Henyey-Greenstein moments (Legendre degrees 0-256). The stratospheric input uses the 33 moments of the
 #   engine's sulfate table. The optical input is exported from the engine (same Rayleigh, ozone, NO2, O4 and aerosol optical
 #   depths per layer); Rayleigh depolarisation 0.03, aerosol scattering fully depolarising.
 #   16 seeds (11..26) x 250,000 photons per wavelength; 46,080 runs of 8 x 6 x 2 x 30 x 16, all successful, no seed discarded.

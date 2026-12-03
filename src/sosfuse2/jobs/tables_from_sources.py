@@ -263,6 +263,8 @@ def process_source(root, ident, source, stream, state, a, log):
     from sosfuse2.solve.configuration import numerical_environment
 
     production_only()
+    # Read the switches first: the pack recovery below may replay a table before the new-table branch.
+    query_environment = numerical_environment('query')
     out = root / 'out' / ident
     out.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -326,7 +328,6 @@ def process_source(root, ident, source, stream, state, a, log):
     elif any(p.exists() for p in (out / 'table.npz', out / 'first_order.npz', root / 'pack' / f'{ident}.tar.zst')):
         raise ValueError(output_identity_message(out, 'existing output has no metadata'))
     stream.seek(0)
-    query_environment = numerical_environment('query')
     if settings is None:
         t = time.monotonic()
         s, scope, settings = tf.build_solver(state, root / 'tmp' / ident / 'prepare', a.reduced, a.backend)

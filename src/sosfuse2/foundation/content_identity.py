@@ -504,7 +504,7 @@ STATE_ASSETS = tuple(name.removeprefix('assets/') for name in dependencies.files
 
 def package_hashes():
     """Code and data hashes of the provenance format (docs/PROVENANCE_V3.md): package-relative keys ('sosfuse2/...')
-    over the production modules (paths.PRODUCTION_MODULES, derived from foundation.dependencies.FILES), the CUDA kernel,
+    over the production modules (paths.PRODUCTION_MODULES, derived from foundation.dependencies.FILES), the CUDA kernels,
     the engine module, the host helpers, the native CPU kernel source and the data assets the engine reads. Values are
     file_sha(): sources and state files by their identity text, registered numeric assets by asset_sha. Every entry is
     a fixed name and a missing file is E_PACKAGE_FILE_MISSING, not a gap."""
@@ -512,6 +512,7 @@ def package_hashes():
     sources = paths.production_files()
     sources += [
         paths.KERNEL_CU,
+        P / dependencies.LAYERED_CUDA_SOURCE,
         *[P / n for n in ACCEPTED_SOURCES],
         *[P / n for n in HOST_MODULES],
         P / dependencies.NATIVE_SOURCE,

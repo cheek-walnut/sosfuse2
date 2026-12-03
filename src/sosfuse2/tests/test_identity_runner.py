@@ -637,6 +637,18 @@ def test_reduced_legacy_view_shape(tmp_path, state):
     assert [len(el), len(az)] == cfg['view_shape']
 
 
+@pytest.mark.parametrize('override', [dict(nphi=1, path_n=1), dict(nmu=2)])
+def test_legacy_needs_the_legacy_grid(tmp_path, state, override):
+    """L=32 alone does not make a source legacy: build_solver would rebuild the selftest grid, not the recorded one."""
+    raw = tmp_path / 'settings.json'
+    raw.write_text(json.dumps(dict(L=32, **override)))
+    cfg = runner.resolve_settings(runner.settings_for(SimpleNamespace(reduced=True, settings_json=raw)), state)
+    assert cfg['L'] == 32 and all(cfg[k] == v for k, v in override.items())
+    path = tmp_path / 'source.npz'
+    source(path, state, cfg, 'v5')
+    assert radiance_table.restored_settings(path, state, True, 'numpy') == cfg
+
+
 def test_worker_provenance_names_the_running_install():
     # The loose record keeps the full path so a run can be matched to its install; the archive strips it (pack_state).
     solver = SimpleNamespace(
@@ -702,6 +714,19 @@ def test_interrupted_rerun_invalidates_meta_before_replacing_source(tmp_path, st
         with np.load(source) as result:
             np.testing.assert_allclose(result['source'], field, rtol=1e-3, atol=0)
     assert list(prepare.iterdir()) == [source]
+
+
+def test_block_256_from_the_environment_is_not_rebuilt_at_128(tmp_path, state, monkeypatch):
+    """With SOSFUSE2_BLOCK_SIZE=256 for both the recorded source and this run, the kernel records match, but
+    build_solver would construct block 128; the source is restored from its own settings instead."""
+    monkeypatch.setenv('SOSFUSE2_BLOCK_SIZE', '256')
+    monkeypatch.delenv('SOSFUSE2_KERNEL_FLAGS', raising=False)
+    cfg = settings(state)
+    cfg['L'] = 32
+    assert cfg['kernel']['block_size'] == 256
+    path = tmp_path / 'source.npz'
+    source(path, state, cfg, 'v5')
+    assert radiance_table.restored_settings(path, state, True, 'numpy') == cfg
 
 
 def test_block_size_option_alone_restores_on_the_legacy_grid_and_odd_values_are_refused(tmp_path, state, monkeypatch):

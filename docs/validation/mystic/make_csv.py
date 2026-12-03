@@ -112,8 +112,8 @@ HEADER_TEMPLATE = (
     'ground, Lambert albedo per state,\n'
     '#   no refraction, point Sun, layers of 0.1 km from the ground to 3 km and of 0.5 km above to 8'
     '0 km. The tropospheric aerosol\n'
-    '#   phase function is Henyey-Greenstein expanded to 256 Legendre terms, the stratospheric one th'
-    'e 33 Legendre moments of the\n'
+    '#   input includes 257 Henyey-Greenstein moments (Legendre degrees 0-256). '
+    'The stratospheric input uses the 33 moments of the\n'
     "#   engine's sulfate table. The optical input is exported from the engine (same Rayleigh, ozone"
     ', NO2, O4 and aerosol optical\n'
     '#   depths per layer); Rayleigh depolarisation 0.03, aerosol scattering fully depolarising.\n'

@@ -34,7 +34,12 @@ AUTO_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L')
 def numerical_environment(scope):
     """Settings of the invocation that generated a table. A query can reuse an older source."""
     from sosfuse2.atmosphere.density import sun_method
+    from sosfuse2.backends import mlx_backend
     from sosfuse2.rays.column_table import method as column_method
+
+    # Every run calls this first: an unreadable switch stops here, not at the first host evaluation.
+    mlx_backend.enabled()
+    mlx_backend.tile_samples()
 
     # Include explicit overrides only. Unset values may depend on the device, geometry or memory.
     # Preserve whitespace because some switches distinguish an empty value from an unset one.

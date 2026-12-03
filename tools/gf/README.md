@@ -1,6 +1,6 @@
-# Full-grid reference for the sosfuse2 1.10.7 checker
+# Full-grid reference for the sosfuse2 1.11.0 checker
 
-Use the 1.10.7 checker and companion tools with the fixed reference table from 1.10.6.
+Use the 1.11.0 checker and companion tools with the fixed reference table from 1.10.6.
 The reference table contains 81,003,052 bytes. The release record
 identifies the file by SHA-256
 `4a0f538d5fc58d192303b51e9437c3399362f2da3d2cb8df69a593eb661861b5`

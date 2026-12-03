@@ -465,8 +465,8 @@ def transport(g, c, field, first=False, boundary=None, statistics=None, return_b
 
 
 def _transport(g, c, field, first=False, boundary=None, statistics=None, return_basis=False, sh_source=None):
-    """sh_source (SH_AUX): optional [cell][wave][KPAD] copy of field[:,10:571,:];
-    when given the SH contraction reads it, exactly like kernel.cu under -DSH_AUX."""
+    """For multiple scattering, read mode k < count(L) from field[cell, 10 + k, wave]
+    or from sh_source[cell, wave, k] if supplied. The combined-source path builds its own coefficients from field."""
     n, W = len(g['d']), c['W']
     Y = basis(g['d'][:, 2], c.get('L', 32))
     B, dloc, pu, direct = frame_terms(g)

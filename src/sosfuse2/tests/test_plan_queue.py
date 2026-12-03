@@ -4,7 +4,7 @@ Ground truth consists of PHASE events from full-grid runs, together with state a
 The packed geometry cache and run logs are supplied through SADDLE_DATA_ROOT or SOSFUSE2_SKY_SOS_ROOT;
 the corresponding tests skip when those inputs are absent.
 
-Run: python -B -m sosfuse2.tests.test_plan_queue
+Run with python -B -m pytest -q --pyargs sosfuse2.tests.test_plan_queue
 """
 
 import json
@@ -169,7 +169,9 @@ class PlanQueueTests(unittest.TestCase):
         checks = 0
         truth = logged(logs)
         ids = {r['id'] for r in plan['states']}
-        self.assertTrue(truth and set(truth) <= ids | {'COLUMN_CACHE'})
+        if 'COLUMN_CACHE' not in ids:
+            truth.pop('COLUMN_CACHE', None)  # The column cache also logs work without a state ID.
+        self.assertTrue(truth and set(truth) <= ids)
         for state_id, seen in truth.items():
             row, keys = self.keys(plan, state_id)
             for bundle in ('main', 'ground'):
@@ -315,6 +317,18 @@ class PlanQueueTests(unittest.TestCase):
             ValueError, 'E_PIPELINE_PLAN_STALE: run arguments differ from the plan: stratosphere'
         ):
             resolve()
+
+
+def test_calculator_log_with_unassigned_column_work(tmp_path):
+    """A cache event without a state ID must leave the named state's lock check intact."""
+    log = tmp_path / 'run.log'
+    events = [
+        dict(event='PHASE', phase='column_cache', kind='strato', rays=404496, key='sample', id='COLUMN_CACHE'),
+        dict(event='PHASE', phase='attach_cache', lock='state-lock', id='sample'),
+    ]
+    log.write_text('\n'.join(json.dumps(event) for event in events))
+    plan = dict(geometry=[], states=[dict(id='sample', attach_lock='state-lock', items=[])])
+    assert PlanQueueTests().check_keys_match_calculator(plan, [log]) == 1
 
 
 def test_plan_setup_without_research_states(tmp_path, monkeypatch):

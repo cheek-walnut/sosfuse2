@@ -391,6 +391,7 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
     from types import SimpleNamespace
     from ..atmosphere.components import canonical_state
     from ..solve.configuration import effective_tol, kernel_settings, resolve_settings, settings_for
+    from ..solve.engine import preset_settings
 
     try:
         with np.load(path) as data:
@@ -419,6 +420,9 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
         raise ValueError('E_SOURCE_CONTRACT: ' + str(exc)) from exc
     legacy_wl, legacy_hs, el, az = axes(reduced)
     recorded = np.asarray(cfg.get('wavelengths_nm', legacy_wl))
+    # build_solver rebuilds the unrefined 'selftest' or 'full' grid, so every grid count, quadrature and the observer
+    # must be that grid's (a source with L=32 but its own nr, nphi or path_n is restored from its settings below).
+    legacy_grid = preset_settings('selftest' if reduced else 'full')
     if (
         not external_optics  # Rebuild the configured solver that loaded these optical tables.
         and cfg.get('spectral') is None
@@ -427,7 +431,10 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
         and effective_tol(cfg) == effective_tol({})
         and cfg.get('view_shape') == [len(el), len(az)]
         and np.array_equal(cfg.get('solar_elevation_deg'), legacy_hs)
-        and cfg.get('L') == 32
+        and all(cfg.get(k) == v for k, v in legacy_grid.items())
+        and recorded_block(cfg) in (None, 128)  # build_solver constructs block 128; another size restores below
+        and cfg.get('h_refine', 'none') == 'none'
+        and not cfg.get('chi_refine_deg')
         and cfg.get('wavelengths', len(legacy_wl)) == len(legacy_wl)
         and wl.shape == recorded.shape == legacy_wl.shape
         and np.allclose(wl, recorded, rtol=0, atol=1e-9)

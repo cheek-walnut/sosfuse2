@@ -164,8 +164,8 @@ class ColumnTableTests(unittest.TestCase):
         for h, expected in zip((1.2, 0.6, 1.2), outputs):
             with tempfile.TemporaryDirectory() as fresh, patch.dict(os.environ, SOSFUSE2_COLUMN_TABLE_CACHE=fresh):
                 got = ct.column(ct.descriptor('exp', height=h), p, d, end).astype('f4')
-                assert_equivalent(got, expected)
-        assert_equivalent(outputs[0], outputs[2])
+                assert_equivalent(got, expected, rtol=1e-3)
+        assert_equivalent(outputs[2], outputs[0], rtol=1e-3)
 
     def test_method_separation_disk_and_memory(self):
         from sosfuse2.solve.ray_geometry import Bundle

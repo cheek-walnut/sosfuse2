@@ -108,6 +108,7 @@ it passes; the shards run every test, with or without the marker.
 A C++ compiler is needed only by checks and tests: `g++` or `clang++`
 builds the CPU spherical-harmonics helper `backends/native/sh_cpu.cpp` once into the work root for the full CPU
 reference comparison of `checks/solver_diagnostics.py --validate-mac`, which stops with `E_COMPILER_MISSING` without one.
+The stratosphere check also builds it when it computes missing zero-layer measurements in `val_zero/`.
 
 The kernel syntax and preprocess tests need a C++ compiler, `clang++` or `clang` on `PATH`: `test_ground_fused`,
 `test_sh_l`, `test_kernel_config`, `test_section_clocks_adversarial`, `test_profile_step`, the frozen kernel variant check in
@@ -164,7 +165,7 @@ The [distribution guide](DISTRIBUTION.md) covers local builds and proposed platf
 ## 3. Full-grid CUDA comparison and optional research tests
 
 To stage and check a standalone reference bundle, see [the G-F bundle guide](../tools/gf/README.md).
-The bundle supplies the pipeline arguments expected by the 1.10.7 checker.
+The bundle supplies the pipeline arguments expected by the 1.11.0 checker.
 The original NPZ is a separate input. Its radiance hash is pinned in
 `checks/gate_data/baselines/manifest.json`. The wheel and sdist omit the reference NPZ.
 

@@ -16,6 +16,7 @@ encoding and add their runtime inputs, such as grids, profiles and arrays.
 from functools import cache
 
 CUDA_SOURCE = 'backends/kernel.cu'
+LAYERED_CUDA_SOURCE = 'solve/layered_rayleigh.cu'
 NATIVE_SOURCE = 'backends/native/sh_cpu.cpp'
 
 FILES = {
@@ -66,7 +67,7 @@ FILES = {
         worker=9,
         strato_geometry=6,
     ),
-    'atmosphere/slant_columns.py': dict(column_integral=0, sun_table=5, host_context=6, strato_geometry=5),
+    'atmosphere/slant_columns.py': dict(column_integral=0, sun_table=5, host_context=6, strato_geometry=5, worker=13),
     'backends/compile_cache.py': {},
     'atmosphere/components.py': dict(cell_extra=1, endpoint_upstream=8),
     'atmosphere/density.py': dict(
@@ -84,6 +85,9 @@ FILES = {
     'backends/vram_trace.py': {},
     'solve/source_solver.py': {},
     'solve/source_iteration.py': {},
+    'solve/layered_observer.py': {},
+    'solve/layered_rayleigh.py': {},
+    LAYERED_CUDA_SOURCE: {},
     'checks/gate.py': dict(gate_exclude=0),
     'checks/kernel_diagnostics.py': {},
     'asset_tools/generate_density_profile.py': {},
@@ -181,7 +185,7 @@ FILES = {
     'solve/ksplit_tolerance.py': {},
     'atmosphere/usstd76.py': {},
     'atmosphere/iprt.py': {},
-    'rays/column_table.py': dict(column_integral=4, sun_table=9, host_context=10, strato_geometry=10),
+    'rays/column_table.py': dict(column_integral=4, sun_table=9, host_context=10, strato_geometry=10, worker=14),
     'foundation/numpy_primitives.py': dict(
         column_integral=3, shared_sun=True, sun_table=8, host_context=8,
         worker=12, strato_geometry=9, engine_source=10, density_columns=6, strato_columns=6,

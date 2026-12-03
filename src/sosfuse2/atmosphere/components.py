@@ -186,7 +186,7 @@ def optics_table_hashes(state, *, external_only=False, solver=None):
             try:
                 hashes[key] = raw_sha(path)
             except OSError as exc:
-                raise ValueError(f'E_SOURCE_OPTICS: cannot read {key} ({type(exc).__name__})') from exc
+                raise ValueError(f'E_OPTICS_TABLE_READ: cannot read {key} ({type(exc).__name__})') from exc
         else:
             optics = getattr(solver, attr, None)
             if optics is None:

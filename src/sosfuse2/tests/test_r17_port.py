@@ -197,8 +197,8 @@ class Nphi(unittest.TestCase):
         from sosfuse2.asset_tools.strato_states import build
 
         # The full engine grid starts with 64 azimuths. The grid hook in solve/build.py uses the configured nphi.
-        engine = (paths.ACCEPTED / 'engine.py').read_text()
-        self.assertRegex(engine, r"if mode == 'full':\s*h, ch = old\.grids\(1\)\s*nmu, nphi, path_n = 12, 64, 12")
+        from sosfuse2.solve.engine import preset_grid
+        self.assertEqual(preset_grid('full')[2:], (12, 64, 12))
         tmp = Path(tempfile.mkdtemp(prefix='r17-nphi-'))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith('SOSFUSE2_')}

@@ -97,7 +97,7 @@ together* in `docs/MODEL.md` for the settings file, command, and stopping errors
 | `SKY_CACHE_RCLONE` | jobs (`cache_store`) | `rclone` on `PATH`, else `~/.local/bin/rclone` | A nonempty string names the executable; empty searches the defaults. A selected path that is not an executable file raises `E_CACHE_RCLONE_MISSING`. | user |
 | `GATE_SOURCE_COMMIT` | checks (`gate.commit`) | the package commit | Any nonempty string is recorded as the source commit; empty uses the package commit. | user |
 | `SOSFUSE2_SKY_SOS_ROOT` | foundation (`paths.sky_sos_root`) | unset: no research extras | A directory path after trimming supplies the research checkout for the G-F check, `checks/validate.py` and some tests. Empty means no extras; a non-directory raises `E_SKY_SOS_ROOT`. | optional |
-| `SOSFUSE2_FULL_SOURCE` | checks (`validate.full_source_path`) | unset | Path to the converged source NPZ required for `--validate-mac`. The `--full-source` option takes precedence. | optional |
+| `SOSFUSE2_FULL_SOURCE` | checks (`validate.full_source_path`) | unset | Path to the converged source NPZ used by `--validate-mac` and by `stratosphere_checks` to generate a missing `val_zero/full_35_values.npz`. The `--full-source` option takes precedence. | optional |
 | `SOSFUSE2_TEST_SCRATCH` | checks (`testkit.scratch_parent`) | `sosfuse2-tests-<uid>` in the system temporary folder | A nonempty path after trimming is the parent of test scratch directories; empty uses the default. An unusable path fails when created. | optional |
 
 ## Tuning
@@ -313,7 +313,7 @@ signature.
 ## Variables of the host that the package reads or sets
 
 The package reads `XDG_CACHE_HOME` to locate the default work root, sets `OMP_NUM_THREADS` and the other thread-count
-variables in `jobs/pipeline.py::THREAD_ENV` from `--threads`, records `CUDA_VISIBLE_DEVICES` and sets it from `--gpu`,
+variables in `jobs/pipeline.py::THREAD_ENV` from `--threads`, records `CUDA_VISIBLE_DEVICES` (`tables_from_sources` sets it from `--gpu`),
 and sets `PYTHONDONTWRITEBYTECODE` for child processes. For CuPy, `compile_cache.configure` sets `CUPY_CACHE_DIR` to a
 keyed folder under `SOSFUSE2_COMPILE_CACHE` or the caller's root; the runner's default root is the sibling
 `<work-root parent>/nvrtc_cache_shared`. The runner sets `CUDA_CACHE_PATH` separately to

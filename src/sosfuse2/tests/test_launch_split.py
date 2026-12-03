@@ -1,6 +1,6 @@
 """Host-only checks of the launch split (device profile, adaptive chunks, budget); no CUDA, no engine.
 
-Run: python -B -m sosfuse2.tests.test_launch_split
+Run with python -B -m pytest -q --pyargs sosfuse2.tests.test_launch_split
 """
 
 from sosfuse2.foundation import paths

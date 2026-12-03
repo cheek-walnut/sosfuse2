@@ -196,7 +196,7 @@ previous measurements around 293 K.* Atmos. Meas. Tech., 7, 609–624.
 Aerosol extinction and profile constants from LOWTRAN 7 (Kneizys et al. 1988, Air Force Geophysics Laboratory) are
 transcribed into `src/sosfuse2/asset_tools/generate_tropo_optics.py` and `src/sosfuse2/atmosphere/tropo_profile.py`, where they validate the
 rural aerosol table and build the aerosol height profile. In `src/sosfuse2/assets/tropo_rural_sf79_rh70.json` the fields
-`lowtran7.rows[*].{ext_rel_lowtran, ssa_lowtran, g_lowtran}` are LOWTRAN7 table values kept beside this project's `*_mie`
+`checks.lowtran7.rows[*].{ext_rel_lowtran, ssa_lowtran, g_lowtran}` are LOWTRAN7 table values kept beside this project's `*_mie`
 values for validation; the rest of that file is project data under CC0. The source URL is recorded beside the constants.
 
 LOWTRAN7 was produced by the United States Air Force Geophysics Laboratory, and works of the U.S. Government are not

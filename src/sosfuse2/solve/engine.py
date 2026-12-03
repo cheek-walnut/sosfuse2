@@ -466,19 +466,7 @@ def create(
     ctx = EngineContext(
         b, H, gg, ExponentialProfile(H, clamp=False) if aerosol is None else aerosol.profile, prepare_ground, domain
     )
-    if mode == 'full':
-        h, ch = old.grids(1)
-        nmu, nphi, path_n = 12, 64, 12
-    elif mode == 'reduced':
-        fullh, fullch = old.grids(1)
-        h = fullh[[0, 2, 4, 6, 8, 10, 12, 14, 17, -1]]
-        degrees = np.rad2deg(fullch)
-        ch = np.deg2rad(np.unique(np.r_[degrees[(degrees < 85) | (degrees > 110)], np.arange(85, 111, 1)]))
-        nmu, nphi, path_n = 2, 4, 6
-    else:
-        h = shell_segments.small_heights()
-        ch = np.deg2rad([0.0, 60.0, 85.0, 90.0, 93.0, 96.0, 105.0, 110.0, 140.0, 180.0])
-        nmu, nphi, path_n = 1, 2, 4
+    h, ch, nmu, nphi, path_n = preset_grid(mode)
     if grid is not None:
         h, ch, nmu, nphi, path_n = grid(mode, h, ch, nmu, nphi, path_n)
     sun_cache = cache if aerosol is None or aerosol.folder is None else aerosol.folder(cache)
@@ -496,15 +484,40 @@ def create(
     return (
         solver,
         ctx,
-        dict(
-            nr=len(h),
-            chi_step_deg=0.5 if mode == 'full' else 1 if mode == 'reduced' else None,
-            nchi=len(ch),
-            nmu=nmu,
-            nphi=nphi,
-            path_n=path_n,
-            L=32,
-            interpolation='log',
-            observer_km=obs,
-        ),
+        _settings_record(mode, h, ch, nmu, nphi, path_n, obs),
     )
+
+
+def preset_grid(mode):
+    """Heights (km), solar zenith nodes (rad) and (nmu, nphi, path_n) of a grid mode before any refinement hook."""
+    if mode == 'full':
+        h, ch = shell_segments.grids(1)
+        return h, ch, 12, 64, 12
+    if mode == 'reduced':
+        fullh, fullch = shell_segments.grids(1)
+        degrees = np.rad2deg(fullch)
+        ch = np.deg2rad(np.unique(np.r_[degrees[(degrees < 85) | (degrees > 110)], np.arange(85, 111, 1)]))
+        return fullh[[0, 2, 4, 6, 8, 10, 12, 14, 17, -1]], ch, 2, 4, 6
+    h = shell_segments.small_heights()
+    ch = np.deg2rad([0.0, 60.0, 85.0, 90.0, 93.0, 96.0, 105.0, 110.0, 140.0, 180.0])
+    return h, ch, 1, 2, 4
+
+
+def _settings_record(mode, h, ch, nmu, nphi, path_n, observer_km):
+    return dict(
+        nr=len(h),
+        chi_step_deg=0.5 if mode == 'full' else 1 if mode == 'reduced' else None,
+        nchi=len(ch),
+        nmu=nmu,
+        nphi=nphi,
+        path_n=path_n,
+        L=32,
+        interpolation='log',
+        observer_km=observer_km,
+    )
+
+
+def preset_settings(mode):
+    """Settings record of an unrefined grid mode at the default observer: the grid outputs.radiance_table.build_solver
+    rebuilds for a source it classifies as legacy."""
+    return _settings_record(mode, *preset_grid(mode), OBS)

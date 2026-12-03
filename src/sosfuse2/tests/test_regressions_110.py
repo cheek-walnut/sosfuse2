@@ -135,7 +135,7 @@ def test_extra_source_file_is_work_root_relative():
 
 def _source_fixture(path):
     state = {'id': 'one', 'parameters': {'ozone_du': 280.0, 'aod550': 0.15, 'o4': False}}
-    settings = dict(nr=1, nchi=1, nmu=1, nphi=2, path_n=4, L=32, interpolation='log', observer_km=0.1)
+    settings = dict(nr=4, nchi=10, nmu=1, nphi=2, path_n=4, L=32, interpolation='log', observer_km=0.1)  # the selftest grid
     settings.update(view_shape=[4, 6], solar_elevation_deg=[-3., -6.])
     solver = SimpleNamespace(fuse_state=state, geo=SimpleNamespace(h=np.array([0.0]), chi=np.array([0.0])))
     arrays = dict(
@@ -362,20 +362,70 @@ with patch.object(t.shutil, 'which', return_value='tool'), patch.object(t, 'base
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize('energy_ok', [False, True])
-def test_strato_v3_affects_overall_verdict(tmp_path, monkeypatch, energy_ok):
-    from sosfuse2.checks import stratosphere_checks as v
+@pytest.mark.parametrize(('energy_ok', 'full_ok'), [(True, True), (False, True), (True, False)])
+def test_strato_v3_affects_overall_verdict(tmp_path, monkeypatch, energy_ok, full_ok):
+    """Catch missing V1 outputs or a V1 or V3 failure lost from the CLI verdict."""
+    from sosfuse2.checks import stratosphere_checks as v, validate
 
-    monkeypatch.setattr(v, 'zero_bytes', lambda *args: {'pass_': True})
+    baseline = tmp_path / 'baseline'
+    baseline.mkdir()
+    np.savez(baseline / 'selftest_values.npz', radiance=[1.0])
+    np.savez(baseline / 'full_35_values.npz', single=[2.0])
+    source = tmp_path / 'source.npz'
+
+    def full_queries(out, backend, block_size, full_source):
+        assert (backend, full_source) == ('numpy', source)
+        np.savez(out / 'full_35_values.npz', single=[2.0 if full_ok else 3.0])
+
+    def reduced(out, backend, block_size):
+        np.savez(out / 'selftest_values.npz', radiance=[1.0])
+
+    monkeypatch.setattr(v, '_configure_process', lambda: None)
+    monkeypatch.setattr(validate, 'full_queries', full_queries)
+    monkeypatch.setattr(validate, 'reduced', reduced)
     monkeypatch.setattr(v, 'thin_case', lambda *args: ({'pass_': True}, None, None, None))
     monkeypatch.setattr(v, 'energy', lambda: {'source_integral_pass_': energy_ok})
     monkeypatch.setattr(v, 'additivity', lambda *args: {'pass_': True})
     monkeypatch.setattr(v, 'profile_grid', lambda *args: {'pass_': True})
     monkeypatch.setattr(v.json, 'load', lambda f: {'checks': {'sample': {'pass_': True}}})
     monkeypatch.setattr(
-        sys, 'argv', ['validate_strato', '--out', str(tmp_path / 'out'), '--baseline', str(tmp_path), '--skip-timing']
+        sys, 'argv', ['stratosphere_checks', '--out', str(tmp_path / 'out'), '--baseline', str(baseline),
+                      '--full-source', str(source), '--skip-timing']
     )
-    assert v.main()['local_numeric_pass_'] is energy_ok
+    report = v.main()
+    assert report['V1']['pass_'] is full_ok
+    assert report['local_numeric_pass_'] is (energy_ok and full_ok)
+
+
+def test_strato_v1_without_full_source_still_reports(tmp_path, monkeypatch):
+    """A missing full source fails V1 with its reason; the CLI still runs the other checks and returns a report."""
+    from sosfuse2.checks import stratosphere_checks as v, validate
+
+    baseline = tmp_path / 'baseline'
+    baseline.mkdir()
+    np.savez(baseline / 'selftest_values.npz', radiance=[1.0])
+    np.savez(baseline / 'full_35_values.npz', single=[2.0])
+
+    def full_queries(out, backend, block_size, full_source):
+        raise RuntimeError('E_FULL_SOURCE_INPUT: set --full-source or SOSFUSE2_FULL_SOURCE')
+
+    monkeypatch.delenv('SOSFUSE2_FULL_SOURCE', raising=False)
+    monkeypatch.setattr(v, '_configure_process', lambda: None)
+    monkeypatch.setattr(validate, 'full_queries', full_queries)
+    monkeypatch.setattr(validate, 'reduced', lambda out, backend, block_size: None)
+    monkeypatch.setattr(v, 'thin_case', lambda *args: ({'pass_': True}, None, None, None))
+    monkeypatch.setattr(v, 'energy', lambda: {'source_integral_pass_': True})
+    monkeypatch.setattr(v, 'additivity', lambda *args: {'pass_': True})
+    monkeypatch.setattr(v, 'profile_grid', lambda *args: {'pass_': True})
+    monkeypatch.setattr(v.json, 'load', lambda f: {'checks': {'sample': {'pass_': True}}})
+    monkeypatch.setattr(
+        sys, 'argv', ['stratosphere_checks', '--out', str(tmp_path / 'out'), '--baseline', str(baseline), '--skip-timing']
+    )
+    report = v.main()
+    assert report['V1']['pass_'] is False
+    assert report['V1']['reason'].startswith('E_FULL_SOURCE_INPUT')
+    assert report['V2'] == {'pass_': True} and report['local_numeric_pass_'] is False
+    assert not list((tmp_path / 'out' / 'val_zero').glob('*.npz'))
 
 
 def test_common_geometry_identity_tracks_endpoint_sources(tmp_path, monkeypatch):

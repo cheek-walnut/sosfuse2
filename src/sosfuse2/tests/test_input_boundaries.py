@@ -23,7 +23,7 @@ def test_preview_dark_centre():
 def test_pipeline_zero_threads(tmp_path):
     args = pipeline.parser().parse_args([
         '--states', str(tmp_path / 'missing.json'), '--ids', 'A',
-        '--work-root', str(tmp_path), '--threads', '0',
+        '--work-root', str(tmp_path), '--threads', '0', '--backend', 'numpy',
     ])
     with pytest.raises(ValueError, match='E_PIPELINE_CPU_BUDGET'):
         pipeline.validate(args)

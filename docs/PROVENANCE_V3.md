@@ -44,6 +44,7 @@ repository-relative source directory in the upstream checkout.
 | — (not hashed) | `sosfuse2/solve/__init__.py` and `sosfuse2/solve/engine.py` (`content_identity.ACCEPTED_SOURCES`, 2) | the engine module and package initializer; the CPU solver modules (`rays/`, `atmosphere/extinction.py`, `solve/engine_core.py`, `outputs/preview_functions.py`) are in `PRODUCTION_MODULES` |
 | — | `sosfuse2/foundation/__init__.py`, `sosfuse2/foundation/available_cpus.py`, `sosfuse2/outputs/pack_state.py` (`content_identity.HOST_MODULES`), `sosfuse2/backends/native/sh_cpu.cpp` | host helpers and the CPU kernel source |
 | `<source>/kernel.cu` | `sosfuse2/backends/kernel.cu` | |
+| — | `sosfuse2/solve/layered_rayleigh.cu` | CUDA source of the opt-in homogeneous-shell solver (from 1.11.0) |
 | `<source>/assets/<data>` (when the block used it) | `sosfuse2/assets/<data>` for `DATA_ASSETS`, always | v3 hashed the fine spectral assets only when the spectral block used them |
 | `<source>/assets/usstd76_profile.json` | `sosfuse2/assets/usstd76_profile.json` — a logical key (`density.ASSET_KEY`) | the file is generated into the work root on first use (IPRT inputs, pinned sha256); hashed when the state's density configuration reads the asset, which includes the default `usstd76`/`usstd76`/`usstd` |
 | `<source>/assets/strato_*.json`, `tropo_*.json` (state dependent) | `sosfuse2/assets/...` (state dependent); `run_state` keys a table outside the package as `external/stratosphere/<file name>` or `external/troposphere/<file name>` | `stratosphere.path_label`, `tropo_mie.path_label` |
@@ -184,4 +185,5 @@ optics table outside the package. The keys are `external/stratosphere/<file name
 `external/troposphere/<file name>`. Both table commands check these digests before reusing the source.
 `tables_from_sources` also includes them in its signed `code_hashes`, including when checking existing output.
 If a file changed at the same path or an older source lacks a required digest, solve the source again
-(`E_SOURCE_OPTICS`). Older sources using only bundled tables or disabled layers need no external digest.
+(`E_SOURCE_OPTICS`). A table that cannot be read stops the command with `E_OPTICS_TABLE_READ`. Older sources using
+only bundled tables or disabled layers need no external digest.

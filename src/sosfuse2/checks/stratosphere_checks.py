@@ -3,6 +3,7 @@
 
 import argparse, copy, hashlib, json, os, sys, time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def _configure_process():
@@ -29,12 +30,33 @@ from sosfuse2.solve.ray_geometry import create, normal_state, TransientGeometry
 from sosfuse2.solve.source_solver import Solver
 from sosfuse2.atmosphere.stratosphere import build_optics, density
 from sosfuse2.foundation import paths
-# --baseline is required: the npz pair of the fixed measurement lives outside the package.
+
+SELFTEST_VALUES = 'selftest_values.npz'
+FULL_VALUES = 'full_35_values.npz'
+
+
+def prepare_zero(current, baseline, full_source):
+    """Generate missing zero-layer measurements for comparison with the fixed pair."""
+    names = (SELFTEST_VALUES, FULL_VALUES)
+    missing = [name for name in names if not (current / name).is_file()]
+    if not missing or not all((baseline / name).is_file() for name in names):
+        return
+    from . import validate
+
+    current.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=current) as tmp:
+        stage = Path(tmp)
+        if FULL_VALUES in missing:
+            validate.full_queries(stage, 'numpy', 128, full_source)
+        if SELFTEST_VALUES in missing:
+            validate.reduced(stage, 'numpy', 128)
+        for name in missing:
+            (stage / name).replace(current / name)
 
 
 def zero_bytes(current, baseline):
     report = {}
-    for name in ('selftest_values.npz', 'full_35_values.npz'):
+    for name in (SELFTEST_VALUES, FULL_VALUES):
         a = current / name
         b = baseline / name
         if not a.exists() or not b.exists():
@@ -285,17 +307,32 @@ def main():
     if __name__ != '__main__':
         _configure_process()
     p = argparse.ArgumentParser()
-    p.add_argument('--out', type=Path, required=True)
+    p.add_argument('--out', type=Path, required=True,
+                   help='output directory (existing measurements in val_zero/ are reused)')
     p.add_argument(
         '--baseline',
         type=Path,
         required=True,
         help='directory holding selftest_values.npz and full_35_values.npz of the fixed measurement',
     )
+    p.add_argument(
+        '--full-source', type=Path,
+        help='converged source NPZ for generating a missing val_zero/full_35_values.npz '
+             '(defaults to SOSFUSE2_FULL_SOURCE)',
+    )
     p.add_argument('--skip-timing', action='store_true')
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
-    report = dict(V1=zero_bytes(a.out / 'val_zero', a.baseline))
+    current = a.out / 'val_zero'
+    try:
+        prepare_zero(current, a.baseline, a.full_source)
+        zero_error = None
+    except RuntimeError as exc:  # e.g. E_FULL_SOURCE_INPUT: V1 fails with this reason and the other checks still run
+        zero_error = str(exc)
+        print('V1', zero_error, flush=True)
+    report = dict(V1=zero_bytes(current, a.baseline))
+    if zero_error is not None:
+        report['V1']['reason'] = zero_error
     report['V2'], s, scope, g = thin_case(a.out)
     print('V2', json.dumps(report['V2']), flush=True)
     report['V3'] = energy()

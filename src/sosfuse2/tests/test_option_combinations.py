@@ -3,7 +3,8 @@
 On a CUDA machine, the NumPy and CUDA tables of a small 200 km fixture are compared. It shares the example's upper air,
 stratospheric layer, L, tolerance, history and ground order; its grid and ground albedo differ.
 SOSFUSE2_OPTION_SMOKE_SLOW=1 python -B -m pytest -q -rs --pyargs sosfuse2.tests.test_option_combinations
-also runs the 200 km settings example through run_state on CUDA and checks its records.
+also checks the example's full 200 km solve grid on a test state with one wavelength,
+two solar elevations and a 2 × 2 view grid.
 """
 
 from itertools import combinations, product
@@ -183,14 +184,14 @@ def test_cuda_option_parity(tmp_path, monkeypatch):
 
 
 def settings_example_table(work):
-    """Run the 200 km settings example of docs/MODEL.md through run_state on CUDA and check its records."""
+    """Check CUDA run records on the example's 71 × 109 solve grid with one wavelength, two Sun elevations and four views."""
     work.mkdir()
     state = normal_state()
     state.update(density=density.DEFAULTS, stratosphere={'status': 'enabled'})
     state['parameters'].update(albedo=.05, stratosphere_tau550=.01)
     raw = dict(EXTENDED, L=24, anderson_tol=2e-4, spectral_mode='legacy', wavelengths=1,
                wavelengths_nm=[550.], solar_elevation_deg=[-3., -6.], view_shape=[2, 2])
-    rs.resolve_settings(config(work, raw), state)  # config writes settings.json; a wrong example fails here, not in run_state
+    rs.resolve_settings(config(work, raw), state)  # Validate the test settings before running the solver.
     states = work / 'states.json'
     states.write_text(json.dumps(dict(states=[state])))
     args = ['--id', state['id'], '--states', str(states), '--settings-json', str(work / 'settings.json'),

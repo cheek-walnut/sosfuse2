@@ -104,8 +104,8 @@ def default_flags():
 
 
 def sh_aux(src, xp=np, L=32):
-    """SH source as a new contiguous [cell][wave][KPAD] array (not a view):
-    sh[c, w, k] = src[c, 10+k, w] for k<561, zero padding to KPAD."""
+    """Copy the count(L) SH coefficients to a contiguous [cell, wave, padded(L)] array.
+    Entry [c, w, k] holds src[c, 10 + k, w] for k < count(L). The remaining entries are zero."""
     K = count(L)
     KPAD = padded(L)
     out = xp.zeros((src.shape[0], src.shape[2], KPAD), 'f4')

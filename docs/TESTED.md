@@ -4,6 +4,20 @@ This file records where and how we verified releases. The [check guide](CHECKS.m
 for `gate --all`, `gate --stage` and `gate --gf`. H and PS stand for G-H and G-PS. Persistent-queue tests and CI
 default to a `PERSISTENT_TEST_DEADLINE` of 2400 s.
 
+## Release 1.11.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Full pytest suite | Candidate before the final fixes | 1,591 passed, 134 skipped, 0 failed. | The targeted run below covers the fixes. |
+| Targeted pytest run | Regression, homogeneous-shell solver, documentation pointer, identity and import test modules | 319 passed. | Final candidate. |
+| CUDA regression | `gate --all` | Passed, including G-T, G-H and G-PS. | 1.11.0 wheel. |
+| Full-grid CUDA comparison | `gate --gf` against the fixed radiance table, rtol 1e-3 | Maximum relative difference 7.944e-6. The three chunks took 8, 7 and 7 source evaluations. | Cold and warm runs gave identical radiance and source arrays. |
+| 120 km atmosphere | Upper-air reference tests, including CUDA against NumPy | 5 passed. The recorded 15-wavelength CUDA comparison had a maximum relative difference of 2.40e-4. | 1.11.0 wheel. |
+| IPRT case E1, homogeneous-shell solver | `tools/iprt_e1` run and scoring on CUDA | Repeated runs gave identical radiance arrays and the scores in the [validation guide](VALIDATION.md#homogeneous-shell-solver-opt-in). | Solver code before the final fixes, which changed only its error messages. |
+
+For the standalone `clear_34` reproduction and the repeated default and deterministic CUDA runs, the latest
+release measurements are in the [1.10.6 record](#release-1106). The 1.11.0 checks did not repeat them.
+
 ## Release 1.10.7
 
 | Check | Case or reference | Result | Coverage |

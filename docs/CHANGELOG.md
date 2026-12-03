@@ -3,6 +3,34 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.11.0
+
+- **Default radiance and convergence.** The default full-grid CUDA check reproduced the 1.10.7 result.
+  The maximum relative radiance difference from the fixed G-F table was 7.944e-6, with 8, 7 and 7 source
+  evaluations across the three wavelength chunks. [Release test results](TESTED.md#release-1110)
+- **Homogeneous-shell Rayleigh solver (opt-in).** `sosfuse2.solve.layered_rayleigh.solve_layers` (CUDA) and
+  `sosfuse2.solve.layered_observer.query` solve polarised Rayleigh scattering in homogeneous spherical shells, the input
+  of IPRT case E1, without smoothing the shell boundaries into a profile table. No command or default run calls them,
+  and the default full-grid check is unchanged. `tools/iprt_e1` runs case E1 with the settings fixed before the
+  run and scores it against the SMART-G result file. [Validation](VALIDATION.md#iprt-spherical-test-case-e1)
+- **Reusing saved sources.** A source is rebuilt on the built-in grid only when every recorded grid count, quadrature
+  setting, refinement and block size matches that grid. Other sources are restored from their recorded settings.
+  Previously a source with Legendre order 32, the order of the built-in grids, could be rebuilt on the built-in grid
+  even when its other grid settings differed.
+- **Settings read at the start of a run.** Invalid `SOSFUSE2_MLX` and `SOSFUSE2_MLX_TILE_SAMPLES` values stop a run
+  before any host evaluation. The command that makes tables from stored sources reads its numerical settings before
+  it replays a packed table.
+- **Unreadable optics tables.** An external optics table that cannot be read when its digest is computed now raises
+  `E_OPTICS_TABLE_READ` instead of `E_SOURCE_OPTICS`.
+- **Stratosphere checks.** When an output directory lacks the zero-layer measurements in `val_zero/`, the stratosphere
+  check computes them with the NumPy writers, which needs `g++` or `clang++`, before comparing them with the fixed pair.
+  The full-grid measurement takes its converged source from `--full-source` or `SOSFUSE2_FULL_SOURCE`. Without one, V1
+  fails with `E_FULL_SOURCE_INPUT` and the other checks still run.
+- **Ray-geometry workers.** The workers' source-file check now covers `rays/column_table.py` and
+  `atmosphere/slant_columns.py`, so a change to either file stops a worker before it computes cells.
+- **Documentation and tests.** The MYSTIC input description gives 257 Legendre moments (degrees 0–256). The plan
+  and launch test instructions use `pytest --pyargs`. Repeated-preparation tests state their relative tolerance of 1e-3.
+
 ## 1.10.7
 
 - **Default radiance and convergence.** The default full-grid CUDA check reproduced the 1.10.6 result.

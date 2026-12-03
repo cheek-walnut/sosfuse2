@@ -196,10 +196,11 @@ def test_engine_fingerprint_native_source_and_asset():
         assert engine.fingerprint() != baseline
 
 
-def test_worker_source_drift_uses_raw_bytes():
-    target = paths.PKG / 'rays/shell_segments.py'
+@pytest.mark.parametrize('name', ['rays/shell_segments.py', 'atmosphere/slant_columns.py', 'rays/column_table.py'])
+def test_worker_source_drift_uses_raw_bytes(name):
+    """Detect a source change in ray geometry, the column implementation or its import alias."""
+    target = paths.PKG / name
     original = column_parallel.source_hashes()
-    name = target.relative_to(paths.PKG).as_posix()
     assert original[name] == hashlib.sha256(target.read_bytes()).hexdigest()
     with patch_source(target, lambda data: data + b'\n# note\n'):
         assert column_parallel.source_hashes()[name] != original[name]
@@ -317,7 +318,7 @@ def test_registered_source_order():
             'foundation/top.py rays/shell_segments.py rays/incoming_quadrature.py rays/incoming_rings.py '
             'rays/ray_columns.py solve/engine_core.py solve/ray_geometry_parallel.py atmosphere/density.py '
             'atmosphere/stratosphere.py precompute/column_parallel.py precompute/sun_parallel.py '
-            'precompute/ground_parallel.py'
+            'precompute/ground_parallel.py atmosphere/slant_columns.py'
         ),
         'query': 'outputs/radiance_table.py solve/ray_geometry.py jobs/pipeline_execution.py',
         'gate_exclude': 'checks/gate.py',

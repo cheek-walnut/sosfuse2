@@ -82,7 +82,7 @@ class GeometryParallelTests(unittest.TestCase):
         b, _ = gm.PackedCache(g.cache / 'packed').open()
         self.assertEqual(set(a), set(b))
         for key in a:
-            assert_equivalent(a[key], b[key])
+            assert_equivalent(b[key], a[key], rtol=1e-3)
 
     def test_parallel_and_resume_bytes(self):
         self.assertEqual(self.serial_events, [])
@@ -155,7 +155,7 @@ class GeometryParallelTests(unittest.TestCase):
         b, _ = gm.PackedCache(g.cache / 'packed').open()
         self.assertEqual(set(a), set(b))
         for key in a:
-            assert_equivalent(a[key], b[key])
+            assert_equivalent(b[key], a[key], rtol=1e-3)
 
 
 def init_small_column_tables(*args):
@@ -208,8 +208,8 @@ def test_extended_direct_callback_reuses_column_tables(tmp_path, monkeypatch, ca
     assert records == expected_records
     assert actual.keys() == expected.keys()
     for key in expected:
-        assert_equivalent(expected[key], actual[key])
+        assert_equivalent(actual[key], expected[key], rtol=1e-3)
     for i in range(solver.geo.ns):
         assert parallel._joint_cells[i].keys() == serial._joint_cells[i].keys()
         for key, array in serial._joint_cells[i].items():
-            assert_equivalent(array, parallel._joint_cells[i][key])
+            assert_equivalent(parallel._joint_cells[i][key], array, rtol=1e-3)

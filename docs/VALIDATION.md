@@ -463,8 +463,8 @@ these tables differ from an unmodified default run. We sampled six table pixels 
 
 MYSTIC (libRadtran 2.0.6) received optical inputs in 0.1 km layers from the ground to 3 km and 0.5 km layers above; in an
 earlier two-state run, refining layers below 3 km from 0.5 km to 0.1 km raised MYSTIC luminance at 1.35° elevation by
-0.11 % to 0.88 % at SZA 93°. We expanded the tropospheric Henyey–Greenstein phase function to 256 Legendre terms and
-supplied the stratospheric phase function via the engine sulfate table's 33 Legendre moments. Each case has 16 seeds of
+0.11 % to 0.88 % at SZA 93°. The tropospheric Henyey–Greenstein input includes 257 Legendre moments (degrees 0–256).
+The stratospheric input uses the engine sulfate table's 33 Legendre moments. Each case has 16 seeds of
 250,000 photons at each of the 30 wavelengths, and all 46,080 runs finished.
 
 These MYSTIC runs date from the 1.2.3 comparison: the 1,976 input files written from the 1.9.0 export are identical,
@@ -639,6 +639,38 @@ profiles it is built for. The engine aligns its quadrature with few of the case'
 layered case to need more. Engine 1.3.0 matched 1.2.3 at all 342 grid directions of both solar zenith angles, both at default settings
 and with 24 source nodes, the 0.25° solar zenith angle grid and doubled angular quadrature. The 324 directions compared
 earlier count the zenith once.
+
+### Homogeneous-shell solver (opt-in)
+
+The opt-in solver in `sosfuse2.solve.layered_rayleigh` and `sosfuse2.solve.layered_observer` takes the 49 shells of
+the case as homogeneous layers, so their boundaries are not smoothed. It is separate from the default solver and
+handles only conservative Rayleigh scattering over a black surface. Before each run we recorded its settings and the
+four limits above. We registered five settings in turn. Two runs stopped before producing radiance and three completed.
+Scored against SMART-G, as registered, all three completed runs met the four limits at SZA 93°. At SZA 96° all three
+missed the 95th-percentile and largest-|r| limits.
+
+The finest completed setting splits each shell into 6 source heights. It uses a 0.0625° solar zenith step through
+twilight, a target of 144 zenith and 128 azimuth directions for the incident field, and 12 and 16 quadrature nodes per path piece
+for the source and the observer. The four values below are, in order, the mean of r, the 95th percentile of |r|, the
+largest |r| and the mean |r| near the antisolar horizon.
+
+- Against SMART-G: −0.001 / 0.223 / 0.368 / 0.117 % at SZA 93° and −0.007 / 1.194 / 2.332 / 0.490 % at SZA 96°.
+- Against MYSTIC: +0.004 / 0.289 / 0.421 / 0.123 % and −0.073 / 1.517 / 2.832 / 0.820 %.
+
+Scored against SMART-G, case E1 therefore passes at SZA 93° and does not pass at SZA 96° with this solver. Against
+MYSTIC, which the registered scoring does not use, the SZA 96° values also exceed the antisolar-horizon limit. The
+result covers ground-level total radiance at 450 nm in these 324 directions.
+
+At SZA 96° the stored SMART-G relative standard deviation has a median of 0.64 % over the directions. If the engine
+were exact, that noise alone would put |r| above 0.5 % in about 117 of the 324 directions and above 1 % in about 32. We
+observe 111 and 25. The engine is 2.33 % above SMART-G in the direction of the largest difference (54° viewing zenith,
+antisolar). In that direction it is 0.63 % below MYSTIC and 0.22 % below the unguided Monte Carlo of *Backward Monte Carlo
+reference (1.10.4)*. The registered limits therefore cannot separate the engine's error from the reference's noise at
+SZA 96°. We leave that angle undecided rather than change the limits after seeing the result.
+
+The released observer integral differs from the registered runs in two ways. It splits a path piece at each unit of
+optical depth, and it does not treat a horizontal view from the ground as entering the ground. On this case its
+radiances agree with the registered run to within a relative 1e-13. `tools/iprt_e1` repeats the run and the scoring.
 
 ## Second-order scattering against a direct quadrature (solar elevation −6° to −18°)
 
@@ -1224,14 +1256,15 @@ combined grid, and the last column uses the MC of the five-pass guide. Data: `do
 
 ## Versions behind the comparisons
 
-| Engine version used | What was compared | Evidence carried forward to 1.10.7 |
+| Engine version used | What was compared | Evidence carried forward to 1.11.0 |
 |---|---|---|
 | 1.1.0 development build | NO₂ and O₄ effects against MYSTIC in two states | The absorber tests remain tied to this build. Later engine values were checked against it for state A with both absorbers at one pixel and SZA 93°, 96° and 99° (maximum relative difference 5.6e-7). |
-| 1.2.3 | Eight bundled states against MYSTIC, IPRT E1 and twilight brightness comparisons | The MYSTIC runs for the eight states were reused on matching optical inputs. Across the 96 matched cases at 12 source nodes and Legendre order 16, the 1.9.0 engine radiances differ from the 1.2.3 values by at most 2.0e-6 relative. IPRT E1 and the brightness ratios in Tables 13 and 14 remain tied to the earlier engine. |
+| 1.2.3 | Eight bundled states against MYSTIC, IPRT E1 and twilight brightness comparisons | The MYSTIC runs for the eight states were reused on matching optical inputs. Across the 96 matched cases at 12 source nodes and Legendre order 16, the 1.9.0 engine radiances differ from the 1.2.3 values by at most 2.0e-6 relative. IPRT E1 with the default solver and the brightness ratios in Tables 13 and 14 remain tied to the earlier engine. |
 | 1.7.0 | State A against new MYSTIC runs on matching input for Figure 1 | The optical export used by those MYSTIC runs matches the 1.9.0 export byte for byte. The 1.9.0 engine values differ by at most 5.6e-7 relative. |
 | 1.9.0 and the same engine in 1.9.2 | Engine side of Figures 1 and 3, backward Monte Carlo comparisons, and later grid and atmosphere-top comparisons | Later releases added reference runs or cases using these engine versions. The 1.10.6 Paranal scattering-order analysis uses the two existing 1.9.0 solves. |
 | 1.10.6 | Release regression checks on fixed fixtures, a reference table and the `clear_34` reproduction | The `clear_34` table differs from its 1.9.3 counterpart by at most 7.3e-6 relative. The independent transport comparisons above retain their recorded versions and settings. [Release checks](TESTED.md#release-1106) |
 | 1.10.7 | Full-grid CUDA regression against the fixed reference table | The maximum relative radiance difference was 7.944e-6, with 8, 7 and 7 source evaluations across the three chunks. [Release checks](TESTED.md#release-1107) |
+| 1.11.0 | Full-grid CUDA regression against the fixed reference table; IPRT case E1 with the opt-in homogeneous-shell solver | The full-grid maximum relative radiance difference was again 7.944e-6, with 8, 7 and 7 source evaluations. The E1 values come from the registered runs of this solver; the released observer integral reproduces them to within a relative 1e-13. [Release checks](TESTED.md#release-1110) |
 
 For 1.9.1 we solved the engine side of Figures 1 and 3 again with the installed 1.9.0 package and compared the
 `clear_34` command of `docs/PERFORMANCE.md` with its 1.6.1 table. We did not repeat the MYSTIC runs, because the
@@ -1254,6 +1287,7 @@ of the eight states on the combined grid (Table 22) and two solves of `clear_89`
 | *Backward Monte Carlo reference (1.10.4)*, Figure 3 (d), Tables 19 to 22 | 1.9.0 | new in 1.10.4, Table 22 in 1.10.5 | The eight-state values use the 1.9.0 tables of Figure 3, and Tables 21 and 22 use single-wavelength solves of the 1.9.0 package. |
 | *Measured twilight brightness*, 80 km and 200 km tops at Paranal | 1.9.0 | new in 1.10.5 | Two solves of `clear_89` that differ in the top, with the height grid extended to 200 km in one of them; Tables 13 and 14 and Figure 6 keep their 1.2.3 tables. |
 | *MYSTIC build check*, *Stratospheric aerosol input and zenith polarisation (Ugolnikov et al.)* | none, MYSTIC only | no | |
+| *IPRT spherical test case E1*, homogeneous-shell solver (opt-in) | 1.11.0 | new in 1.11.0 | A separate solver; the default-solver E1 values of Table 9 keep their 1.2.3 engine. |
 | all other sections | earlier versions | no | |
 
 Table 23. Engine version behind each comparison and what we reran or added from 1.9.0 on.
@@ -1320,8 +1354,10 @@ The tolerance for every comparison is the release rule, rtol 1e-3. The MLX trans
   differences reach 12 % at −9° and 10 % at −12° with three known calculation differences uncorrected, and at −15° and
   −18° the reference still moves by 5 % to 37 % in its last refinement step. We did not run the backward Monte Carlo on the
   Rayleigh atmosphere of the SASKTRAN2 comparison or on the states of the second-order comparison.
-- IPRT case E1 fixed beforehand. SZA 96° is undecided, we chose the setting that falls within the SZA 93° limits after
-  seeing the results, and we ran no layered test case with layer-aligned quadrature.
+- IPRT case E1 fixed beforehand. For the default solver, SZA 96° is undecided and we chose the setting that falls
+  within the SZA 93° limits after seeing the results. The opt-in homogeneous-shell solver passes at SZA 93° with
+  settings registered beforehand. At SZA 96° it misses two limits against SMART-G, which the reference's noise alone
+  would also miss.
 - Remaining difference from measured twilight brightness with `density_profile: usstd76`, `ozone_profile: usstd76` and
   `rayleigh_column: usstd`. Without a night-sky floor, `clear_89` is 0.87 to 1.05 times the Maryland measurements, 1.23
   to 1.67 times Sacramento Peak and 0.59 to 0.88 times the Paranal zenith fit at −6°, −9° and −12°, versus 0.86 to 1.04,

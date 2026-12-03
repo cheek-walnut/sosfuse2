@@ -205,7 +205,8 @@ keep tables within tolerance of fixed references across refactors and other hard
   measures physical error.
 - We have not compared the colours with measured twilight colours (Lee and Hernández-Andrés 2003; Lee 2026).
 - A stored source records the SHA-256 digest of each active external optics table. On source reuse, a changed
-  table or a missing required digest raises `E_SOURCE_OPTICS`. Solve the source again with the intended tables.
+  table or a missing required digest raises `E_SOURCE_OPTICS`, and an unreadable table raises `E_OPTICS_TABLE_READ`.
+  Solve the source again with the intended tables.
   [Optics tables outside the package](docs/PROVENANCE_V3.md#optics-tables-outside-the-package)
 - MLX is experimental; its [accuracy checks](docs/TESTED.md) compare against the NumPy reference.
 - On CUDA, a warm launch that cannot use the angular direction table (for example with `SOSFUSE2_DETERMINISTIC=1`)
