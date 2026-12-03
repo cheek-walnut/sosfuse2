@@ -32,7 +32,9 @@ def test_ground_horizon_keeps_its_path():
     tau = np.array([.02])
     field = np.zeros((2, 2, 4))
     first, _ = query(edges, tau, [0., 1.], [0., 180.], field, 31., [89.999, 90., 90.001], 180.)
-    assert first[1] > 0 and first[2] == 0
+    # Below the horizon the path ends at the ground. |p| of a ground-level observer can round just above the ground
+    # radius on some CPUs, which leaves a path of about 1e-8 km and a radiance near 1e-9 of the horizontal one.
+    assert first[1] > 0 and abs(first[2]) <= 1e-6 * first[1]
     np.testing.assert_allclose(first[1], first[0], rtol=1e-3)
 
 
