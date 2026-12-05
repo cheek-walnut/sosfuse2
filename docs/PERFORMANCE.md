@@ -144,8 +144,9 @@ The first-light phase-0 variant of `sos_fused` carries `__launch_bounds__(256,2)
 compiled to 127 registers with 128-thread blocks and 18–19 KB of shared memory, limiting residency to 4 blocks per SM
 (16 warps, 33 % of maximum occupancy); with NO₂ and O₄ included, the 1.2.1 probe used 141 registers, limiting it to
 3 blocks per SM and 25 % occupancy even though shared memory allowed 5 blocks per SM. CUDA transport stages and feature
-policies live in `src/sosfuse2/backends/kernel.cu`, host launch planning in `src/sosfuse2/solve/source_solver.py`, and
-the split path in `src/sosfuse2/solve/ksplit.py`.
+policies live in `src/sosfuse2/backends/kernel.cu`, host launch planning in `src/sosfuse2/solve/launch_budget.py` and
+`src/sosfuse2/solve/transport_launch.py`, and the split path in `src/sosfuse2/solve/ksplit.py` and
+`src/sosfuse2/solve/ksplit_plan.py`.
 
 `KSPLIT=3` needs the column records of a whole chunk in device memory. Each record now holds six floats (24 B),
 one for each of the five component columns and one for the stratospheric column. The consumer computes the

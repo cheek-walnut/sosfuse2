@@ -694,15 +694,12 @@ def _admission_reservation(payload_bytes, field_bytes, requested, minimum, avail
     }
 
 
-def persistent_service(root, backend, lock, active_limit, rss_gb):
-    """One process/context; threads yield the compute gate only for CPU replay.
+def _thread_local_timers():
+    """Give every thread of this process its own timers.
 
-    GPU arithmetic is serialized between callbacks, avoiding concurrent scratch
-    peaks and RawKernel compilation races. Live states remain device-resident.
+    Call this before importing any module that binds `timers.TIMERS` or `timers.stage` by value.
     """
-    import json
     import threading
-    from multiprocessing.connection import Listener
     from ..foundation import timers
 
     class LocalTimers:
@@ -714,26 +711,89 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                 self.local.value = timers.Timers()
             return getattr(self.local.value, key)
 
-    # Install before importing any module that binds TIMERS/stage by value.
     timers.TIMERS = LocalTimers()
     timers.stage = lambda *a, **kw: timers.TIMERS.stage(*a, **kw)
-    from ..solve.source_solver import Kernel, Solver, ksplit_setting
-    from ..atmosphere.density import kernel_kwargs
-    from ..solve.ray_geometry import TransientGeometry
-    from ..outputs.radiance_table import _evaluate
-    from ..foundation.host_limits import monitor, rss_cap_gb
-    from ..backends.compile_cache import configure
-    from .run_state import solve_chunk
 
-    if not 0 < rss_gb <= rss_cap_gb():
-        raise RuntimeError('E_PIPELINE_RSS_BUDGET')
-    stop = threading.Event()
-    threading.Thread(target=monitor, args=(stop, rss_gb * 1e9), daemon=True).start()
-    root = Path(root)
-    output_lock = threading.Lock()
 
-    def emit(name, phase, **data):
-        with output_lock:
+def _payload_bytes(payload, backend):
+    """Bytes of the arrays a state brings to the device, counted from the buffers of its pickled payload."""
+    import pickle
+
+    arrays = []
+    pickle.dumps(payload, protocol=5, buffer_callback=lambda b: arrays.append(b.raw().nbytes))
+    payload_bytes = sum(arrays)
+    # Prepared paths include the three device floats per ray. Original
+    # directions still cross the wire for host column reconstruction.
+    if backend == 'cupy':
+        directions = {}
+        for key in ('bundle', 'ground_bundle'):
+            host = payload[key].arrays
+            if 'ray_geometry' in host:
+                d = host['dirs']
+                directions[id(d)] = d.nbytes - 4 * d.size
+        payload_bytes -= sum(directions.values())
+    return payload_bytes
+
+
+class GpuPieces:
+    """The timed GPU pieces of one state: `begin` opens a numbered piece, `end` synchronizes the device and reports it."""
+
+    def __init__(self, name, kernel, emit, trace):
+        self.name, self.kernel, self.emit, self.trace = name, kernel, emit, trace
+        self.sequence = 0
+        self.current = None
+
+    def begin(self, kind):
+        self.sequence += 1
+        if self.trace is not None:
+            self.trace.stage, self.trace.piece = kind, self.sequence
+        self.current = (self.sequence, kind, time.monotonic(), time.thread_time())
+        self.emit(self.name, 'gpu_piece_start', piece=self.sequence, kind=kind)
+
+    def end(self):
+        if self.current:
+            self.kernel.sync()
+            seq, kind, wall, cpu = self.current
+            self.emit(
+                self.name,
+                'gpu_piece_done',
+                piece=seq,
+                kind=kind,
+                seconds=time.monotonic() - wall,
+                cpu_seconds=time.thread_time() - cpu,
+            )
+            self.current = None
+
+
+class ResidentService:
+    """What the state threads of the persistent service share.
+
+    `gate` serializes GPU arithmetic: a state thread holds it from admission to release and yields it only while it
+    waits for room or for its client. `reservations` (bytes admitted per resident state), `allocations` (live pool
+    bytes per resident state, measured at each gate handoff), `compiled`, `xp` and `pool_limit` change only under it.
+    `lib` holds the solver names the state threads call. `persistent_service` imports them once, after it installed
+    the per-thread timers and before the service reports ready.
+    """
+
+    def __init__(self, root, backend, lock, active_limit, lib):
+        import threading
+
+        self.root, self.backend, self.active_limit, self.lib = root, backend, active_limit, lib
+        self.output_lock = threading.Lock()
+        self.gate = threading.Condition(threading.RLock())
+        self.reservations = {}
+        self.allocations = {}  # actual live pool bytes per resident state, at each gate handoff
+        self.compiled = {}
+        self.token = GpuToken(lock, 'GPU_SERVICE', self.emit)
+        self.xp = None
+        self.pool_limit = None
+        self.ksplit_waiting = set()  # states whose KSPLIT allocation waits for room (solve/ksplit.py vprod_columns)
+        self.ledger = vram_trace.Ledger() if vram_trace.enabled(backend) else None
+
+    def emit(self, name, phase, **data):
+        import json
+
+        with self.output_lock:
             print(
                 json.dumps(
                     dict(
@@ -749,29 +809,143 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                 flush=True,
             )
 
-    gate = threading.Condition(threading.RLock())
-    reservations = {}
-    allocations = {}  # actual live pool bytes per resident state, at each gate handoff
-    compiled = {}
-    token = GpuToken(lock, 'GPU_SERVICE', emit)
-    xp = None
-    pool_limit = None
-    ksplit_waiting = set()  # states whose KSPLIT allocation waits for room (source_solver.vprod_columns)
+    def kernel(self, payload, threads, block_size):
+        return self.lib.Kernel(
+            threads,
+            payload['height'],
+            payload['g'],
+            self.backend,
+            block_size,
+            flags=payload['flags'],
+            L=payload['L'],
+            domain=payload.get('domain'),
+            **self.lib.kernel_kwargs(payload.get('profile_step_km', 0.5)),
+        )
 
-    ledger = vram_trace.Ledger() if vram_trace.enabled(backend) else None
+    def start_device(self, payload, threads, block_size):
+        """Before the first admission: set the compile cache, load the array module and apply the pool limit."""
+        self.lib.configure(self.root / 'nvrtc_cache', self.backend, block_size)
+        prototype = self.kernel(payload, threads, block_size)
+        self.xp = prototype.xp
+        if self.backend == 'cupy':
+            from sosfuse2.backends.device_profile import apply_pool_limit
 
-    def handle(conn):
-        if ledger is None:
-            return serve(conn, None)
-        with vram_trace.session('UNKNOWN', emit, ledger) as trace:
-            return serve(conn, trace)
+            self.pool_limit, _ = apply_pool_limit(self.xp)
 
-    def serve(conn, trace):
-        nonlocal xp, pool_limit
+    def capacity(self):
+        """Bytes the device pool can reach: its limit, or the free device memory plus what the pool holds less 1 GiB."""
+        pool = self.xp.get_default_memory_pool()
+        free, _ = self.xp.cuda.runtime.memGetInfo()
+        return min(self.pool_limit, int(free) + pool.total_bytes() - 1024**3)
+
+    def admit(self, name, kernel_inputs, payload_bytes, field_bytes, reserve, items):
+        """Wait, holding the gate, until the state fits beside the resident ones.
+
+        Returns the base reservation in bytes and the fields of the admission event. `reserve` is the requested and
+        the minimum field reserve factor, and `kernel_inputs` builds the first kernel when no state came before.
+        """
+        requested, minimum = reserve
+        floor = items['ksplit_floor']
+        while True:
+            if not self.reservations and self.token.file is None:
+                self.token.acquire()
+            if self.xp is None:
+                self.start_device(*kernel_inputs)
+            available = float('inf')
+            if self.backend == 'cupy':
+                available = self.capacity() - sum(self.reservations.values())
+            try:
+                required, admission = _admission_reservation(
+                    payload_bytes, field_bytes, requested, minimum, available, floor, alone=not self.reservations
+                )
+            except RuntimeError:
+                self.emit(
+                    name,
+                    'vram_rejected',
+                    base_bytes=items.total() - floor,
+                    reserved_bytes=items.total(),
+                    available_bytes=available,
+                    items=items,
+                )
+                raise
+            if len(self.reservations) < self.active_limit and admission is not None:
+                return required, admission
+            self.emit(name, 'vram_wait', required_bytes=required + floor, available_bytes=available, items=items)
+            self.gate.wait(0.1)
+
+    def account(self, name):
+        """Record the live pool bytes of a state: what the pool uses now less what the other states were found to use."""
+        if self.backend == 'cupy':
+            self.allocations[name] = max(
+                0,
+                int(self.xp.get_default_memory_pool().used_bytes())
+                - sum(v for k, v in self.allocations.items() if k != name),
+            )
+
+    def ksplit_hooks(self, kernel, name, base, floor, ksplit):
+        """Give the kernel of a state the callbacks through which KSPLIT sizes itself beside the other states.
+
+        KSPLIT (default on CuPy, source_solver.ksplit_setting) sizes its columns, plans and aerosol buffer from free
+        VRAM. With several resident states it stays out of the other states' reservations (ksplit_room) and adds what
+        it holds to its own (ksplit_hold), so a later state is admitted only into memory nobody claims.
+        """
+        import weakref
+
+        kernel.ksplit_other_bytes = lambda: sum(v for k, v in self.allocations.items() if k != name)
+        kernel.ksplit_emit = lambda decision: self.emit(name, 'KSPLIT_FALLBACK', **decision)
+        if not ksplit:
+            return
+        # The callbacks become attributes of the kernel. A strong reference from them would keep the kernel and the
+        # device buffers it owns alive until the cyclic collector runs.
+        kernel_ref = weakref.ref(kernel)
+
+        def ksplit_room():
+            # None alone (size from free VRAM as before); else the pool not reserved by the other states
+            others = sum(v for k, v in self.reservations.items() if k != name)
+            if not others:
+                return None
+            return self.capacity() - others - base
+
+        def ksplit_hold(held):
+            kernel = kernel_ref()
+            self.reservations[name] = base + (
+                max(int(held), floor, getattr(kernel, 'ksplit_planned_bytes', 0)) if kernel.ksplit else 0
+            )
+            self.emit(name, 'ksplit_reserved', reserved_bytes=self.reservations[name], ksplit_bytes=int(held))
+
+        def ksplit_wait():
+            # too little room for KSPLIT beside the others: wait for a release unless every other state waits too
+            others = [k for k in self.reservations if k != name]
+            if not others or all(k in self.ksplit_waiting for k in others):
+                return False
+            self.account(name)
+            self.ksplit_waiting.add(name)
+            self.emit(name, 'ksplit_wait', waiting_for=others)
+            try:
+                self.gate.wait(0.5)
+            finally:
+                self.ksplit_waiting.discard(name)
+            return True
+
+        kernel.ksplit_room, kernel.ksplit_hold, kernel.ksplit_wait = ksplit_room, ksplit_hold, ksplit_wait
+
+    def handle(self, conn):
+        if self.ledger is None:
+            return self.serve(conn, None)
+        with vram_trace.session('UNKNOWN', self.emit, self.ledger) as trace:
+            return self.serve(conn, trace)
+
+    def serve(self, conn, trace):
+        """Serve one state on its own thread: receive it, admit it, solve it, send the tables and release it.
+
+        The thread holds the gate from admission to the result. `observer` yields it while the client replays on the
+        CPU. Whatever ends the thread is reported to the client before the reservation is released.
+        """
+        lib, root, backend, gate, emit = self.lib, self.root, self.backend, self.gate, self.emit
         name = 'UNKNOWN'
         admitted = False
         s = geometry = solver = field = None
-        observer_bundle = kernel = None
+        observer_bundle = kernel = pieces = None
         start = time.monotonic()
         cpu_start = time.thread_time()
         wait_seconds = 0.0
@@ -782,199 +956,64 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                 trace.name, trace.chunk = name, payload['vram_chunk']
             # Reservation is deliberately conservative; no active state is evicted.
             # Includes resident geometry/constants plus Anderson vectors and scratch.
-            import pickle
-
-            arrays = []
-            pickle.dumps(payload, protocol=5, buffer_callback=lambda b: arrays.append(b.raw().nbytes))
+            payload_bytes = _payload_bytes(payload, backend)
             state = payload['solver']
             field_bytes = state.geo.ns * (1132 if state.strato is not None else 571) * state.W * 4
             from ..backends.device_profile import field_reserve_factors
 
-            payload_bytes = sum(arrays)
-            # Prepared paths include the three device floats per ray. Original
-            # directions still cross the wire for host column reconstruction.
-            if backend == 'cupy':
-                directions = {}
-                for key in ('bundle', 'ground_bundle'):
-                    host = payload[key].arrays
-                    if 'ray_geometry' in host:
-                        d = host['dirs']
-                        directions[id(d)] = d.nbytes - 4 * d.size
-                payload_bytes -= sum(directions.values())
-            requested, minimum = field_reserve_factors()
-            # KSPLIT (default on CuPy, source_solver.ksplit_setting) sizes its columns, plans and aerosol buffer from free VRAM. With
-            # several resident states it stays out of the other states' reservations (ksplit_room) and adds what it holds to
-            # its own (ksplit_hold), so a later state is admitted only into memory nobody claims.
+            reserve = field_reserve_factors()
             ksplit = (
-                active_limit > 1
+                self.active_limit > 1
                 and backend == 'cupy'  # one resident state keeps sizing from free VRAM as before
-                and ksplit_setting(backend, payload['flags'], payload['L'], W=state.W) in ('1', '2', '3')
+                and lib.ksplit_setting(backend, payload['flags'], payload['L'], W=state.W) in ('1', '2', '3')
             )
             # Items at the requested reserve. A lone state admitted with a reduced reserve records its own field bytes below.
             items = admission_items(state, payload_bytes, ksplit)
             floor = items['ksplit_floor']
             with gate:
-                while True:
-                    if not reservations and token.file is None:
-                        token.acquire()
-                    if xp is None:
-                        configure(root / 'nvrtc_cache', backend, block_size)
-                        prototype = Kernel(
-                            threads,
-                            payload['height'],
-                            payload['g'],
-                            backend,
-                            block_size,
-                            flags=payload['flags'],
-                            L=payload['L'],
-                            domain=payload.get('domain'),
-                            **kernel_kwargs(payload.get('profile_step_km', 0.5)),
-                        )
-                        xp = prototype.xp
-                        if backend == 'cupy':
-                            from sosfuse2.backends.device_profile import apply_pool_limit
-
-                            pool_limit, _ = apply_pool_limit(xp)
-                    available = float('inf')
-                    if backend == 'cupy':
-                        pool = xp.get_default_memory_pool()
-                        free, _ = xp.cuda.runtime.memGetInfo()
-                        capacity = min(pool_limit, int(free) + pool.total_bytes() - 1024**3)
-                        available = capacity - sum(reservations.values())
-                    try:
-                        required, admission = _admission_reservation(
-                            payload_bytes, field_bytes, requested, minimum, available, floor, alone=not reservations
-                        )
-                    except RuntimeError:
-                        emit(
-                            name,
-                            'vram_rejected',
-                            base_bytes=items.total() - floor,
-                            reserved_bytes=items.total(),
-                            available_bytes=available,
-                            items=items,
-                        )
-                        raise
-                    if len(reservations) < active_limit and admission is not None:
-                        break
-                    emit(name, 'vram_wait', required_bytes=required + floor, available_bytes=available, items=items)
-                    gate.wait(0.1)
+                required, admission = self.admit(
+                    name, (payload, threads, block_size), payload_bytes, field_bytes, reserve, items
+                )
                 items['source_fields'] = required - payload_bytes
                 reserved = required + floor
-                reservations[name] = reserved
+                self.reservations[name] = reserved
                 admitted = True
                 start = time.monotonic()
                 emit(name, 'gpu_acquired', reserved_bytes=reserved, items=items, **admission)
-                kernel = Kernel(
-                    threads,
-                    payload['height'],
-                    payload['g'],
-                    backend,
-                    block_size,
-                    flags=payload['flags'],
-                    L=payload['L'],
-                    domain=payload.get('domain'),
-                    **kernel_kwargs(payload.get('profile_step_km', 0.5)),
-                )
-
-                def account():
-                    if backend == 'cupy':
-                        allocations[name] = max(
-                            0,
-                            int(xp.get_default_memory_pool().used_bytes())
-                            - sum(v for k, v in allocations.items() if k != name),
-                        )
-
-                kernel.ksplit_other_bytes = lambda: sum(v for k, v in allocations.items() if k != name)
-                kernel.ksplit_emit = lambda decision: emit(name, 'KSPLIT_FALLBACK', **decision)
-                if ksplit:
-
-                    def ksplit_room(name=name, base=required):
-                        # None alone (size from free VRAM as before); else the pool not reserved by the other states
-                        others = sum(v for k, v in reservations.items() if k != name)
-                        if not others:
-                            return None
-                        pool = xp.get_default_memory_pool()
-                        free_now, _ = xp.cuda.runtime.memGetInfo()
-                        return min(pool_limit, int(free_now) + pool.total_bytes() - 1024**3) - others - base
-
-                    def ksplit_hold(held, name=name, base=required):
-                        reservations[name] = base + (
-                            max(int(held), floor, getattr(kernel, 'ksplit_planned_bytes', 0)) if kernel.ksplit else 0
-                        )
-                        emit(name, 'ksplit_reserved', reserved_bytes=reservations[name], ksplit_bytes=int(held))
-
-                    def ksplit_wait(name=name):
-                        # too little room for KSPLIT beside the others: wait for a release unless every other state waits too
-                        others = [k for k in reservations if k != name]
-                        if not others or all(k in ksplit_waiting for k in others):
-                            return False
-                        account()
-                        ksplit_waiting.add(name)
-                        emit(name, 'ksplit_wait', waiting_for=others)
-                        try:
-                            gate.wait(0.5)
-                        finally:
-                            ksplit_waiting.discard(name)
-                        return True
-
-                    kernel.ksplit_room, kernel.ksplit_hold, kernel.ksplit_wait = ksplit_room, ksplit_hold, ksplit_wait
+                kernel = self.kernel(payload, threads, block_size)
+                self.ksplit_hooks(kernel, name, required, floor, ksplit)
                 # RawKernel and attribute keys include the PROFILE grid; block size is per Kernel.
                 # Consumers re-check compiled/optics/table N.
-                kernel.raw, kernel.attributes = compiled.setdefault((block_size, payload['L']), ({}, {}))
+                kernel.raw, kernel.attributes = self.compiled.setdefault((block_size, payload['L']), ({}, {}))
                 s = payload['solver']
                 s.kernel = kernel
                 install_constants(kernel, s, payload['constants'])
-                geometry = TransientGeometry(s, None)
+                geometry = lib.TransientGeometry(s, None)
                 geometry.groups = payload['groups']
-                geometry.bundle = promote_bundle(payload['bundle'], xp)
+                geometry.bundle = promote_bundle(payload['bundle'], self.xp)
                 with vram_trace.item('geometry.ground'):
-                    geometry.ground_bundle = promote_bundle(payload['ground_bundle'], xp)
+                    geometry.ground_bundle = promote_bundle(payload['ground_bundle'], self.xp)
                 rays = payload['observer']['raws']
                 with vram_trace.item('query.observer_geometry'):
-                    observer_bundle = promote_bundle(payload['observer']['bundle'], xp)
+                    observer_bundle = promote_bundle(payload['observer']['bundle'], self.xp)
                 emit(
                     name,
                     'service_setup_done',
                     seconds=time.monotonic() - start,
                     cpu_seconds=time.thread_time() - cpu_start,
                 )
-                sequence = 0
-                current = None
-
-                def begin(kind):
-                    nonlocal sequence, current
-                    sequence += 1
-                    if trace is not None:
-                        trace.stage, trace.piece = kind, sequence
-                    current = (sequence, kind, time.monotonic(), time.thread_time())
-                    emit(name, 'gpu_piece_start', piece=sequence, kind=kind)
-
-                def end():
-                    nonlocal current
-                    if current:
-                        kernel.sync()
-                        seq, kind, wall, cpu = current
-                        emit(
-                            name,
-                            'gpu_piece_done',
-                            piece=seq,
-                            kind=kind,
-                            seconds=time.monotonic() - wall,
-                            cpu_seconds=time.thread_time() - cpu,
-                        )
-                        current = None
+                pieces = GpuPieces(name, kernel, emit, trace)
 
                 def observer(field):
                     nonlocal wait_seconds
-                    end()
-                    begin('observer_transport')
-                    values = _evaluate(s, rays, field, False, 32, observer_bundle, table_query=False)
-                    end()
+                    pieces.end()
+                    pieces.begin('observer_transport')
+                    values = lib.evaluate(s, rays, field, False, 32, observer_bundle, table_query=False)
+                    pieces.end()
                     conn.send('observer')
                     # Other state threads can perform first-light/apply/table here.
                     before = time.monotonic()
-                    account()
+                    self.account(name)
                     gate.release()
                     try:
                         with wire_send(conn, values, root, emit, name):
@@ -982,34 +1021,34 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                     finally:
                         gate.acquire()
                         wait_seconds += time.monotonic() - before
-                    begin('sos_iteration')
+                    pieces.begin('sos_iteration')
                     return result
 
-                class ServiceSolver(Solver):
+                class ServiceSolver(lib.Solver):
                     def initialize(self):
                         if self.first_moments is not None:
                             return
-                        end()
-                        begin('first_light')
+                        pieces.end()
+                        pieces.begin('first_light')
                         super().initialize()
-                        end()
-                        begin('sos_iteration')
+                        pieces.end()
+                        pieces.begin('sos_iteration')
 
                 solver = ServiceSolver(s, geometry, prepared=True, observer=observer)
                 solver.timings.update(admission)
                 solver.timings['vram_admission'] = dict(reserved_bytes=reserved, items=dict(items))
                 solve_start = time.monotonic()
-                field, stats = solve_chunk(solver, max_eval, tol)
-                end()
+                field, stats = lib.solve_chunk(solver, max_eval, tol)
+                pieces.end()
                 # ②b: what this service kernel compiled and consumed (pipeline.py collects it into pipeline_summary).
                 emit(name, 'profile', **profile_service_event(kernel))
                 solve_seconds = time.monotonic() - solve_start
-                begin('table_transport')
+                pieces.begin('table_transport')
                 table_start = time.monotonic()
                 collected = evaluate_tables(s, field, payload['tables'], paired=backend == 'cupy')
                 table_seconds = time.monotonic() - table_start
                 result = (kernel.host(field), stats, solver.timings, collected, solve_seconds, table_seconds)
-                end()
+                pieces.end()
                 if trace is not None:
                     solver.timings['vram_trace'] = trace.summary()
                 conn.send('done')
@@ -1025,7 +1064,7 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                 'persistent_error',
                 reason='E_PERSISTENT_STATE',
                 detail=f'{type(exc).__name__}: {exc}',
-                traceback=traceback.format_exc(limit=12),
+                traceback=traceback.format_exc(limit=15),
             )
             try:
                 conn.send(f'E_PERSISTENT_STATE: {type(exc).__name__}: {exc}')
@@ -1047,11 +1086,11 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                             detail=f'{type(exc).__name__}: {exc}',
                         )
                     finally:
-                        observer_bundle = kernel = None
+                        observer_bundle = kernel = pieces = None
                         s = geometry = None
                         if admitted:
-                            reservations.pop(name, None)
-                            allocations.pop(name, None)
+                            self.reservations.pop(name, None)
+                            self.allocations.pop(name, None)
                             emit(
                                 name,
                                 'gpu_released',
@@ -1059,25 +1098,63 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
                                 roundtrip_seconds=wait_seconds,
                                 cpu_seconds=time.thread_time() - cpu_start,
                             )
-                        if not reservations:
-                            token.release()
+                        if not self.reservations:
+                            self.token.release()
                         gate.notify_all()
             finally:
                 conn.close()
 
+
+def persistent_service(root, backend, lock, active_limit, rss_gb):
+    """One process/context; threads yield the compute gate only for CPU replay.
+
+    GPU arithmetic is serialized between callbacks, avoiding concurrent scratch
+    peaks and RawKernel compilation races. Live states remain device-resident.
+    """
+    import threading
+    from multiprocessing import AuthenticationError
+    from multiprocessing.connection import Listener
+    from types import SimpleNamespace
+
+    # Install before importing any module that binds TIMERS/stage by value.
+    _thread_local_timers()
+    from ..solve.source_solver import Kernel, Solver, ksplit_setting
+    from ..atmosphere.density import kernel_kwargs
+    from ..solve.ray_geometry import TransientGeometry
+    from ..outputs.radiance_table import _evaluate
+    from ..foundation.host_limits import monitor, rss_cap_gb
+    from ..backends.compile_cache import configure
+    from .run_state import solve_chunk
+
+    if not 0 < rss_gb <= rss_cap_gb():
+        raise RuntimeError('E_PIPELINE_RSS_BUDGET')
+    stop = threading.Event()
+    threading.Thread(target=monitor, args=(stop, rss_gb * 1e9), daemon=True).start()
+    root = Path(root)
+    lib = SimpleNamespace(
+        Kernel=Kernel,
+        Solver=Solver,
+        ksplit_setting=ksplit_setting,
+        kernel_kwargs=kernel_kwargs,
+        TransientGeometry=TransientGeometry,
+        evaluate=_evaluate,
+        configure=configure,
+        solve_chunk=solve_chunk,
+    )
+    service = ResidentService(root, backend, lock, active_limit, lib)
     listener = Listener(str(root / 'socket'), backlog=64, authkey=bytes.fromhex(os.environ['SOS_PERSISTENT_KEY']))
     (root / 'ready').write_text(str(os.getpid()))
-    emit('GPU_SERVICE', 'gpu_service_ready')
-    from multiprocessing import AuthenticationError
-
+    service.emit('GPU_SERVICE', 'gpu_service_ready')
     while True:
         try:
             conn = listener.accept()
         except (OSError, EOFError, AuthenticationError) as exc:
             # A worker that dies inside the handshake must not take the service (and every live state) down.
-            emit('GPU_SERVICE', 'accept_failed', reason='E_PERSISTENT_ACCEPT', detail=f'{type(exc).__name__}: {exc}')
+            service.emit(
+                'GPU_SERVICE', 'accept_failed', reason='E_PERSISTENT_ACCEPT', detail=f'{type(exc).__name__}: {exc}'
+            )
             continue
-        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+        threading.Thread(target=service.handle, args=(conn,), daemon=True).start()
 
 
 if __name__ == '__main__':

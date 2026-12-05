@@ -3,6 +3,38 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.11.1
+
+- **Default radiance and convergence.** The default full-grid CUDA check reproduced the 1.11.0 result.
+  The maximum relative radiance difference from the fixed G-F table was 7.944e-6, with 8, 7 and 7 source
+  evaluations across the three wavelength chunks. Every value of the standalone `clear_34` table equals the 1.10.6
+  table. [Release test results](TESTED.md#release-1111)
+- **Host code of a CUDA launch.** The code is divided by topic. `solve/source_solver.py` keeps `Kernel`, its constants
+  and its compiled programs. `solve/transport_launch.py` holds the steps of one launch, `solve/launch_budget.py` the
+  launch sizing, `solve/fast_transport.py` the direction tables and the fast launch, `solve/sh_sidecar.py` the SH
+  sidecars and `solve/ksplit_plan.py` the KSPLIT visitor plan. The methods are still reached through `Kernel`. The
+  `code_hashes` of a table written by this version have keys for the five new files.
+- **Anderson history.** `Solver.solve` keeps the earlier iterates in `_AndersonHistory` and `_Ring` of
+  `solve/source_iteration.py`. The mixing formula is unchanged. The arrays of one history update are released when the
+  update ends; previously the stacked residual array stayed allocated during the next transport evaluation. A solve that
+  fails also clears its per-wavelength lists.
+- **Queue controller and persistent service.** `jobs/pipeline.py::run_queue` is divided into `queue_environment`,
+  `ServiceProcess`, `Children` and `record_events`, and the service of `jobs/pipeline_execution.py` into
+  `ResidentService` and `GpuPieces`. A service whose process cannot be created now closes its log.
+- **Kernel guide.** `backends/kernel.cu` gains a map of its sections, a marker line at the start of each section and a
+  comment above each entry point. Its preprocessed tokens are unchanged. `docs/KERNEL.md` lists the sections, the entry
+  points with the host functions that name them, and the compile symbols; `tests/test_kernel_guide.py` keeps the
+  comments and the tables in step with the code. Compiled programs are cached under the source text, so the first run
+  with this version compiles them again.
+- **Task table and tests.** `AGENTS.md` has new rows for the command-line run of one state, the queue and its plan,
+  Anderson acceleration, CUDA launch steps, the shared cache store, Stokes spectra, the kernel guide, density profile
+  tables and spectral sampling. The stratosphere host test imports `Kernel` directly, the plan test reads the commands
+  that `plan_queue` builds, and the LUT role test reads every module of `solve/`. New tests cover the Anderson history
+  on a stand-in for device arrays (`tests/device_double.py`), the field list of a launch, the queue controller and the
+  persistent service.
+- **Documentation.** The README's limitation on refraction gives the change in zenith total radiance in a backward
+  Monte Carlo run that bends every ray path. `docs/CHECKS.md` says what G-P and G-F compare.
+
 ## 1.11.0
 
 - **Default radiance and convergence.** The default full-grid CUDA check reproduced the 1.10.7 result.

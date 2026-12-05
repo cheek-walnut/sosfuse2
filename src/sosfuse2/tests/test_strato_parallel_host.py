@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Portable host tests for the new flags; no engine/CUDA/import side effects."""
+"""Portable host tests for the new flags; they need no CUDA device."""
 
 import argparse
 import itertools
@@ -7,7 +7,8 @@ import json
 import math
 from pathlib import Path
 import numpy as np
-from sosfuse2.tests.test_support_strato import C, C2, BYTE, NEW, load_wrapper
+from sosfuse2.solve.source_solver import Kernel
+from sosfuse2.tests.test_support_strato import C, C2, BYTE, NEW
 from sosfuse2.solve.strato_sh_aux import strato_sh_aux
 
 from sosfuse2.checks.numerical_checks import within_tol
@@ -24,8 +25,6 @@ def assert_raises(call, text):
 
 
 def check_flags():
-    wrapper = load_wrapper()
-    Kernel = wrapper.Kernel
     bad = [(('STRATO_MIE_LUT_TYPO',), 'E_KERNEL_FLAG')]
     for flags, error in bad:
         assert_raises(lambda: Kernel(flags=flags), error)
@@ -187,8 +186,6 @@ class FakeEvent:
 
 
 def occupancy_tests():
-    module = load_wrapper()
-    Kernel = module.Kernel
     rows = []
     extras = [
         (),

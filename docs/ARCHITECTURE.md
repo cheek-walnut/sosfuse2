@@ -40,14 +40,14 @@ A module may import only from its own layer and from the layers listed in the `M
 | `rays` | spherical ray segments, quadrature points for incoming directions and column amounts | `shell_segments`, `incoming_quadrature`, `incoming_rings`, `zenith_interpolation`, `ray_columns`, `column_table` | foundation, atmosphere |
 | `precompute` | reusable CPU-prepared arrays and their caches | `host_cache`, `column_cache`, `column_parallel`, `sun_parallel`, `ground_parallel`, `endpoint_contract` | foundation through rays |
 | `backends` | transport and observation queries, arithmetic, spherical-harmonic (SH) layout, compile rules | `numpy_reference`, `arithmetic`, `sh_layout`, `flags`, `flags_env`, `device_profile`, `compile_cache`, `vram_budget`, `vram_trace`, `mlx_backend`, `mlx_ops`, `mlx_transport`, `mlx_warm`, `mlx_warm_kernels`, `mlx_query`, `mlx_query_kernel`, `kernel.cu`, `native/`, `configs/` | foundation through precompute |
-| `solve` | build the per-state solver objects and iterate the source field | `configuration`, `build`, `bundle_queries`, `engine`, `engine_core`, `ray_geometry`, `ray_geometry_cpu`, `ray_geometry_parallel`, `source_solver`, `source_iteration`, `ksplit`, `ksplit_tolerance`, `ground_sh`, `strato_sh_aux`, `layered_rayleigh`, `layered_observer`, `layered_rayleigh.cu` | foundation through backends |
+| `solve` | build the per-state solver objects and iterate the source field | `configuration`, `build`, `bundle_queries`, `engine`, `engine_core`, `ray_geometry`, `ray_geometry_cpu`, `ray_geometry_parallel`, `source_solver`, `transport_launch`, `launch_budget`, `fast_transport`, `sh_sidecar`, `source_iteration`, `ksplit`, `ksplit_plan`, `ksplit_tolerance`, `ground_sh`, `strato_sh_aux`, `layered_rayleigh`, `layered_observer`, `layered_rayleigh.cu` | foundation through backends |
 | `outputs` | turn the converged field into a table, Stokes spectra, previews and a pack | `radiance_table`, `stokes`, `quantized_table`, `pack_state`, `preview_functions` | foundation through solve |
 | `jobs` | run one state or many, with caches, queues and records | `run_state`, `run_storage`, `pipeline`, `pipeline_execution`, `plan_queue`, `tables_from_sources`, `precompile`, `cache_store`, `walkthrough` | foundation through outputs |
 | `checks` | check calculations, records and test inputs | `gate`, `validate`, `validation_evidence`, `numerical_checks`, `solver_diagnostics`, `kernel_diagnostics`, `stratosphere_checks`, `testkit`, `gate_data/`, `fixtures/` | foundation through jobs |
 | `asset_tools` | build data assets from source data | `generate_density_profile`, `generate_upper_air`, `generate_minor_absorbers`, `generate_strato_optics`, `generate_tropo_optics`, `mie`, `iprt`, `prepare_minor_absorbers`, `strato_states` | all of them |
 
 Each folder groups modules by their main duty, though some modules combine two roles and some functions are long. For
-example, `solve/source_solver.py` defines `Kernel` for CUDA launch planning, and `solve/source_iteration.py` defines
+example, `solve/source_solver.py` defines `Kernel` for the CUDA launches, and `solve/source_iteration.py` defines
 `Solver` for the iteration.
 
 Each runner mode calls `solve/configuration.py::state_settings` to select the effective state and resolve its settings,
@@ -89,7 +89,9 @@ on the NumPy path and in `backends/kernel.cu`, launched through `Kernel`, on the
 On the NumPy path, `solve/ray_geometry.py::TransientGeometry.evaluate` can dispatch transport to
 `backends/mlx_backend.py::evaluate`, while observer and table rays use `backends/mlx_backend.py::query`; see
 [MLX coverage](ENVIRONMENT.md#experimental-mlx-transport-apple-silicon) for the selection rules. `jobs/run_state.py::run`
-coordinates the solve and output, and `jobs/pipeline.py` runs multiple states.
+coordinates the solve and output, and `jobs/pipeline.py::run_queue` runs multiple states as child processes. With
+`--persistent`, the children send their prepared states to one service process, where
+`jobs/pipeline_execution.py::ResidentService` admits them by device memory and serves each on its own thread.
 
 CPU solver functions live in `rays/shell_segments.py`, `rays/incoming_quadrature.py`, `rays/incoming_rings.py`,
 `rays/zenith_interpolation.py`, `atmosphere/extinction.py`, and `solve/engine_core.py`. `solve/engine.py` builds a
@@ -110,8 +112,10 @@ without rewriting source text.
 | Stratosphere | optical layer in `atmosphere/stratosphere.py`, single-precision sidecar in `solve/strato_sh_aux.py`, checks in `checks/stratosphere_checks.py`, and assets in `asset_tools/generate_strato_optics.py` and `asset_tools/strato_states.py` |
 | Caches | prepared arrays in `precompute/host_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, and the shared bake store in `jobs/cache_store.py` |
 | Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/gate.py::code_identity` |
-| Split transport (KSPLIT) | host side in `solve/ksplit.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel.cu` |
-| Device memory | named estimates in `backends/vram_budget.py`, CuPy allocation diagnostics in `backends/vram_trace.py`, and persistent admission in `jobs/pipeline_execution.py` |
+| CUDA launch | `Kernel`, its constants and compiled programs in `solve/source_solver.py`, the steps of one launch in `solve/transport_launch.py`, launch sizing in `solve/launch_budget.py`, direction tables and the fast launch in `solve/fast_transport.py`, and SH sidecars in `solve/sh_sidecar.py` |
+| CUDA kernel source | sections, entry points, compile symbols and the checks that need no CUDA device in `docs/KERNEL.md`; `tests/test_kernel_guide.py` keeps that page and the map at the top of `backends/kernel.cu` in step with the code |
+| Split transport (KSPLIT) | host side in `solve/ksplit.py`, visitor plan in `solve/ksplit_plan.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel.cu` |
+| Device memory | named estimates in `backends/vram_budget.py`, CuPy allocation diagnostics in `backends/vram_trace.py`, and persistent admission in `jobs/pipeline_execution.py::ResidentService.admit` |
 | Machine limits and parallel sizes | `foundation/host_limits.py`, `foundation/available_cpus.py`, `backends/device_profile.py`, `jobs/pipeline.py::cpu_budget` |
 | Additional diagnostics | `checks/solver_diagnostics.py::probe_state`, `checks/kernel_diagnostics.py`, `checks/numerical_checks.py` |
 

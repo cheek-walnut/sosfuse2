@@ -1,6 +1,6 @@
 # Distribution and proposed support policy
 
-For 1.11.0 use a tagged checkout or a locally built distribution. To check a
+For 1.11.1 use a tagged checkout or a locally built distribution. To check a
 candidate on a Unix host with the build frontend installed, run
 
 ```sh

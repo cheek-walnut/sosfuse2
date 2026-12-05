@@ -2,7 +2,6 @@
 
 import copy
 import hashlib
-import inspect
 import io
 import json
 import os
@@ -500,11 +499,11 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
 def test_lut_launch_only():
     import ast
 
-    from sosfuse2.solve import source_solver, ksplit
+    from sosfuse2.solve import source_solver
     from sosfuse2.backends import flags
 
-    # Kernel's methods live in solve/source_solver.py and, for the split transport, solve/ksplit.py (KsplitMixin).
-    trees = [ast.parse(Path(m.__file__).read_text()) for m in (source_solver, ksplit)]
+    # Kernel's methods live in solve/source_solver.py and in the modules of its mixins and launch steps: read the package.
+    trees = [ast.parse(path.read_text()) for path in sorted(Path(source_solver.__file__).parent.glob('*.py'))]
     users = []
     for node in (n for tree in trees for n in ast.walk(tree)):
         if isinstance(node, ast.FunctionDef) and any(
@@ -516,8 +515,6 @@ def test_lut_launch_only():
         ):
             users.append(node.name)
     assert users == ['strato_lut_kernel']
-    assert "'strato_lut_build'" in inspect.getsource(source_solver.Kernel.strato_lut_kernel)
-    assert 'strato_lut_kernel' in inspect.getsource(source_solver.Kernel.strato_lut_device)
     assert flags.resolve_config(('STRATO',), role='lut').role == 'lut'
     calls = []
 

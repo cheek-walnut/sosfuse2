@@ -420,14 +420,8 @@ def kill_group(pid, signum):
             raise  # macOS: EPERM for an all-zombie group (see cleanup)
 
 
-def run_queue(a):
-    """Run an already validated queue, always retaining each child's outcome."""
-    from ..atmosphere.components import production_only
-
-    production_only()
-    a.work_root.mkdir(parents=True, exist_ok=True)
-    logs = a.work_root / 'logs' / str(time.time_ns())
-    logs.mkdir(parents=True, exist_ok=False)
+def queue_environment(a):
+    """Return the environment shared by the queue's children and the record of its preparation workers."""
     env = paths.child_env(dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))  # children import sosfuse2 in-tree too
     env.update({key: str(a.threads) for key in THREAD_ENV})
     # Each state's preparation pools share the host's usable CPUs with the other states prepared at once (bytes
@@ -448,29 +442,93 @@ def run_queue(a):
         env.pop(
             'SOSFUSE2_COLUMN_CACHE', None
         )  # off (incl. the literal 'off' of the environment) must not reach a child as a folder name
-    start = clocks()
-    rows = [
-        dict(id=i, out_name=i, status='pending', exit_code=None, reason=None, log=str(logs / (i + '.log')))
-        for i in a.ids
-    ]
-    active = {}
-    index = 0
-    interrupted = None
-    controller_error = None
-    controller_detail = None
-    sample_count = 0
-    sampled = sys.platform.startswith('linux') and Path('/proc/self/stat').is_file()
-    sample_path = logs / 'cpu_samples.jsonl'
-    service = service_log = session = None
-    old_handlers = {}
+    return env, prep
 
-    def on_signal(signum, _frame):
-        nonlocal interrupted
-        if interrupted is None:
-            interrupted = signum
 
-    def finish(pid, code, reason=None):
-        proc, stream, row = active.pop(pid)
+class ServiceProcess:
+    """The persistent GPU service of one queue: its process, log stream and session folder.
+
+    Every attribute stays None until `start` creates it, so `stop` releases whatever a failed start left behind.
+    """
+
+    def __init__(self):
+        self.process = self.log = self.session = None
+
+    def start(self, a, env, logs):
+        """Start the service and wait for its ready file. Adds the session root and key to `env` for the children."""
+        self.session = tempfile.TemporaryDirectory(prefix='sos-persistent-')
+        env.update(SOS_PERSISTENT_ROOT=self.session.name, SOS_PERSISTENT_KEY=os.urandom(32).hex())
+        self.log = (logs / 'GPU_SERVICE.log').open('w')
+        self.process = subprocess.Popen(
+            [
+                sys.executable,
+                '-B',
+                '-m',
+                'sosfuse2.jobs.pipeline_execution',
+                self.session.name,
+                a.backend,
+                str(a.gpu_lock),
+                str(a.gpu_active),
+                str(a.rss_gb),
+            ],
+            env=env,
+            stdout=self.log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + 30
+        while not (Path(self.session.name) / 'ready').exists():
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError('E_PERSISTENT_SERVICE_START')
+            time.sleep(0.05)
+
+    def lost(self):
+        """True once a started service has exited."""
+        return self.process is not None and self.process.poll() is not None
+
+    def stop(self):
+        if self.process is not None:
+            kill_group(self.process.pid, signal.SIGTERM)
+            try:
+                self.process.wait(timeout=TERMINATE_GRACE)
+            except subprocess.TimeoutExpired:
+                kill_group(self.process.pid, signal.SIGKILL)
+                self.process.wait()
+        if self.log is not None:
+            self.log.close()
+        if self.session is not None:
+            self.session.cleanup()
+
+
+class Children:
+    """The queue's running state processes: `active` maps a process-group leader pid to (process, log stream, row)."""
+
+    def __init__(self):
+        self.active = {}
+        self.sample_count = 0
+
+    def launch(self, a, row, env):
+        """Start the child of one state. A launch failure is recorded on the row and leaves `active` unchanged."""
+        row['start'] = clocks()
+        stream = Path(row['log']).open('w')
+        try:
+            proc = subprocess.Popen(
+                child_command(a, row['id']),
+                env=env,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            stream.close()
+            row.update(end=clocks(), status='failed', reason='E_CHILD_LAUNCH', detail=f'{type(exc).__name__}: {exc}')
+            return
+        row.update(pid=proc.pid, status='running')
+        self.active[proc.pid] = (proc, stream, row)
+
+    def finish(self, pid, code, reason=None):
+        """Record the outcome of an exited child on its row."""
+        proc, stream, row = self.active.pop(pid)
         stream.close()
         row.update(
             end=clocks(),
@@ -479,8 +537,22 @@ def run_queue(a):
             reason=reason if reason is not None else (None if code == 0 else failure_reason(Path(row['log']), code)),
         )
 
-    def cleanup(reason):
-        owned = list(active)
+    def poll(self, samples, sampled):
+        """Write one CPU sample per running child where the platform provides it, and finish the children that exited."""
+        for pid, (proc, _stream, row) in list(self.active.items()):
+            if sampled:
+                sample = linux_sample(pid)
+                if sample is not None:
+                    samples.write(json.dumps(dict(id=row['id'], pid=pid, **clocks(), **sample)) + '\n')
+                    self.sample_count += 1
+            code = proc.poll()
+            if code is not None:
+                self.finish(pid, code)
+        samples.flush()
+
+    def terminate(self, reason):
+        """Stop every running child (TERM, then KILL after the grace period) and record `reason` on each row."""
+        owned = list(self.active)
         for pid in owned:
             kill_group(pid, signal.SIGTERM)
         # Retain group identities until escalation: the leader may exit while a
@@ -497,148 +569,22 @@ def run_queue(a):
                 except PermissionError:
                     # macOS answers EPERM for a group whose members are all zombies after a timeout: nothing left to signal; the leader is reaped below.
                     pass
-                active[pid][0].poll()
+                self.active[pid][0].poll()
             if not live:
                 break
             time.sleep(0.05)
         for pid in owned:
             kill_group(pid, signal.SIGKILL)
         for pid in owned:
-            finish(pid, active[pid][0].wait(), reason)
+            self.finish(pid, self.active[pid][0].wait(), reason)
 
-    samples = None
-    try:
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            old_handlers[sig] = signal.signal(sig, on_signal)
-        # Create an empty file on unsupported platforms too, preventing stale
-        # samples from a previous run from being mistaken for this execution.
-        samples = sample_path.open('w')
-        if a.persistent:
-            session = tempfile.TemporaryDirectory(prefix='sos-persistent-')
-            env.update(SOS_PERSISTENT_ROOT=session.name, SOS_PERSISTENT_KEY=os.urandom(32).hex())
-            service_log = (logs / 'GPU_SERVICE.log').open('w')
-            service = subprocess.Popen(
-                [
-                    sys.executable,
-                    '-B',
-                    '-m',
-                    'sosfuse2.jobs.pipeline_execution',
-                    session.name,
-                    a.backend,
-                    str(a.gpu_lock),
-                    str(a.gpu_active),
-                    str(a.rss_gb),
-                ],
-                env=env,
-                stdout=service_log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-            deadline = time.monotonic() + 30
-            while not (Path(session.name) / 'ready').exists():
-                if service.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError('E_PERSISTENT_SERVICE_START')
-                time.sleep(0.05)
-        while index < len(rows) or active:
-            if service is not None and service.poll() is not None:
-                controller_error = 'E_PERSISTENT_SERVICE_LOST'
-                break
-            if interrupted is not None:
-                break
-            while index < len(rows) and len(active) < a.workers and interrupted is None:
-                row = rows[index]
-                index += 1
-                row['start'] = clocks()
-                stream = Path(row['log']).open('w')
-                try:
-                    proc = subprocess.Popen(
-                        child_command(a, row['id']),
-                        env=env,
-                        stdout=stream,
-                        stderr=subprocess.STDOUT,
-                        start_new_session=True,
-                    )
-                except OSError as exc:
-                    stream.close()
-                    row.update(
-                        end=clocks(), status='failed', reason='E_CHILD_LAUNCH', detail=f'{type(exc).__name__}: {exc}'
-                    )
-                    continue
-                row.update(pid=proc.pid, status='running')
-                active[proc.pid] = (proc, stream, row)
-            for pid, (proc, _stream, row) in list(active.items()):
-                if sampled:
-                    sample = linux_sample(pid)
-                    if sample is not None:
-                        samples.write(json.dumps(dict(id=row['id'], pid=pid, **clocks(), **sample)) + '\n')
-                        sample_count += 1
-                code = proc.poll()
-                if code is not None:
-                    finish(pid, code)
-            samples.flush()
-            if active and interrupted is None:
-                time.sleep(SAMPLE_INTERVAL)
-    except Exception as exc:  # noqa: BLE001 - Record controller failure before cleaning up the children.
-        controller_error = str(exc) if str(exc).startswith('E_PERSISTENT_') else 'E_PIPELINE_CONTROLLER'
-        controller_detail = (
-            f'{type(exc).__name__}: {exc}'  # the code alone hides the cause; the traceback goes to stderr
-        )
-        traceback.print_exc(file=sys.stderr)
-    finally:
-        reason = 'E_PIPELINE_INTERRUPTED' if interrupted is not None else controller_error or 'E_PIPELINE_CONTROLLER'
-        if active:
-            cleanup(reason)
-        for row in rows:
-            if row['status'] == 'pending':
-                row.update(
-                    status='failed'
-                    if controller_error and controller_error.startswith('E_PERSISTENT_')
-                    else 'not_started',
-                    reason=controller_error
-                    or ('E_NOT_STARTED_SIGNAL' if interrupted is not None else 'E_NOT_STARTED_CONTROLLER'),
-                )
-        if service is not None:
-            kill_group(service.pid, signal.SIGTERM)
-            try:
-                service.wait(timeout=TERMINATE_GRACE)
-            except subprocess.TimeoutExpired:
-                kill_group(service.pid, signal.SIGKILL)
-                service.wait()
-            service_log.close()
-        if session is not None:
-            session.cleanup()
-        if samples is not None:
-            samples.close()
-        for sig, handler in old_handlers.items():
-            signal.signal(sig, handler)
-    success = interrupted is None and controller_error is None and all(r['status'] == 'succeeded' for r in rows)
-    code = 128 + interrupted if interrupted is not None else (0 if success else 1)
-    summary = dict(
-        complete=success,
-        exit_code=code,
-        signal=interrupted,
-        reason='E_PIPELINE_INTERRUPTED' if interrupted is not None else controller_error,
-        controller_detail=controller_detail,
-        controller=dict(pid=os.getpid(), start=start, end=clocks()),
-        workers=a.workers,
-        threads=a.threads,
-        prep_workers=prep,
-        rss_gb=a.rss_gb,
-        gpu_lock=str(a.gpu_lock) if a.gpu_lock is not None else None,
-        legacy=a.legacy,
-        persistent=a.persistent,
-        gpu_active=a.gpu_active,
-        logs=str(logs),
-        service_pid=service.pid if service else None,
-        cpu_sampling=dict(
-            status='available' if sample_count else 'absent',
-            reason=None if sample_count else ('E_CPU_SAMPLES_UNAVAILABLE' if sampled else 'E_CPU_SAMPLES_PLATFORM'),
-            path=str(sample_path),
-            count=sample_count,
-            interval_seconds=SAMPLE_INTERVAL,
-        ),
-        states=rows,
-    )
+
+def record_events(a, rows, logs):
+    """Read the PHASE events of every log into the rows; return the queue's attach-cache and column-cache totals.
+
+    Each row gains its column-cache and attach-cache counts, its profile events and its KSPLIT decision. A KSPLIT
+    fallback is also kept on the row and printed to stderr as a warning.
+    """
     counts = {r['id']: dict(hit=0, miss=0, invalid=0, disabled=0) for r in rows}
     profiles = {r['id']: [] for r in rows}  # ②b PROFILE evidence (run_state host, persistent service upload)
     attach = {r['id']: dict(hit=0, miss=0, unused=0, disabled=0) for r in rows}
@@ -680,8 +626,117 @@ def run_queue(a):
     for row in rows:
         row['profile'] = profiles[row['id']]
         row['ksplit'] = decisions[row['id']]
-    summary['attach_cache'] = {k: sum(v[k] for v in attach.values()) for k in ('hit', 'miss', 'unused', 'disabled')}
-    summary['column_cache'] = {k: sum(v[k] for v in counts.values()) for k in ('hit', 'miss', 'invalid', 'disabled')}
+    return (
+        {k: sum(v[k] for v in attach.values()) for k in ('hit', 'miss', 'unused', 'disabled')},
+        {k: sum(v[k] for v in counts.values()) for k in ('hit', 'miss', 'invalid', 'disabled')},
+    )
+
+
+def run_queue(a):
+    """Run an already validated queue, always retaining each child's outcome."""
+    from ..atmosphere.components import production_only
+
+    production_only()
+    a.work_root.mkdir(parents=True, exist_ok=True)
+    logs = a.work_root / 'logs' / str(time.time_ns())
+    logs.mkdir(parents=True, exist_ok=False)
+    env, prep = queue_environment(a)
+    start = clocks()
+    rows = [
+        dict(id=i, out_name=i, status='pending', exit_code=None, reason=None, log=str(logs / (i + '.log')))
+        for i in a.ids
+    ]
+    children = Children()
+    index = 0
+    interrupted = None
+    controller_error = None
+    controller_detail = None
+    sampled = sys.platform.startswith('linux') and Path('/proc/self/stat').is_file()
+    sample_path = logs / 'cpu_samples.jsonl'
+    service = ServiceProcess()
+    old_handlers = {}
+
+    def on_signal(signum, _frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = signum
+
+    samples = None
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            old_handlers[sig] = signal.signal(sig, on_signal)
+        # Create an empty file on unsupported platforms too, preventing stale
+        # samples from a previous run from being mistaken for this execution.
+        samples = sample_path.open('w')
+        if a.persistent:
+            service.start(a, env, logs)
+        while index < len(rows) or children.active:
+            if service.lost():
+                controller_error = 'E_PERSISTENT_SERVICE_LOST'
+                break
+            if interrupted is not None:
+                break
+            while index < len(rows) and len(children.active) < a.workers and interrupted is None:
+                row = rows[index]
+                index += 1
+                children.launch(a, row, env)
+            children.poll(samples, sampled)
+            if children.active and interrupted is None:
+                time.sleep(SAMPLE_INTERVAL)
+    except Exception as exc:  # noqa: BLE001 - Record controller failure before cleaning up the children.
+        controller_error = str(exc) if str(exc).startswith('E_PERSISTENT_') else 'E_PIPELINE_CONTROLLER'
+        controller_detail = (
+            f'{type(exc).__name__}: {exc}'  # the code alone hides the cause; the traceback goes to stderr
+        )
+        traceback.print_exc(file=sys.stderr)
+    finally:
+        reason = 'E_PIPELINE_INTERRUPTED' if interrupted is not None else controller_error or 'E_PIPELINE_CONTROLLER'
+        if children.active:
+            children.terminate(reason)
+        for row in rows:
+            if row['status'] == 'pending':
+                row.update(
+                    status='failed'
+                    if controller_error and controller_error.startswith('E_PERSISTENT_')
+                    else 'not_started',
+                    reason=controller_error
+                    or ('E_NOT_STARTED_SIGNAL' if interrupted is not None else 'E_NOT_STARTED_CONTROLLER'),
+                )
+        service.stop()
+        if samples is not None:
+            samples.close()
+        for sig, handler in old_handlers.items():
+            signal.signal(sig, handler)
+    success = interrupted is None and controller_error is None and all(r['status'] == 'succeeded' for r in rows)
+    code = 128 + interrupted if interrupted is not None else (0 if success else 1)
+    sample_count = children.sample_count
+    summary = dict(
+        complete=success,
+        exit_code=code,
+        signal=interrupted,
+        reason='E_PIPELINE_INTERRUPTED' if interrupted is not None else controller_error,
+        controller_detail=controller_detail,
+        controller=dict(pid=os.getpid(), start=start, end=clocks()),
+        workers=a.workers,
+        threads=a.threads,
+        prep_workers=prep,
+        rss_gb=a.rss_gb,
+        gpu_lock=str(a.gpu_lock) if a.gpu_lock is not None else None,
+        legacy=a.legacy,
+        persistent=a.persistent,
+        gpu_active=a.gpu_active,
+        logs=str(logs),
+        service_pid=service.process.pid if service.process else None,
+        cpu_sampling=dict(
+            status='available' if sample_count else 'absent',
+            reason=None if sample_count else ('E_CPU_SAMPLES_UNAVAILABLE' if sampled else 'E_CPU_SAMPLES_PLATFORM'),
+            path=str(sample_path),
+            count=sample_count,
+            interval_seconds=SAMPLE_INTERVAL,
+        ),
+        states=rows,
+    )
+    summary['attach_cache'], summary['column_cache'] = record_events(a, rows, logs)
     (a.work_root / 'pipeline_summary.json').write_text(json.dumps(summary, indent=2, allow_nan=False) + '\n')
     print(
         json.dumps(dict(complete=success, exit_code=code, summary=str(a.work_root / 'pipeline_summary.json'))),

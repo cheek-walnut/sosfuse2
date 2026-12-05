@@ -222,12 +222,28 @@ def test_column_cache_plan_looks_for_no_device(monkeypatch, capsys):
     assert 'clear_34' in capsys.readouterr().out
 
 
-def test_plan_queue_commands_name_the_backend():
-    import inspect
+def test_plan_queue_commands_name_the_backend(tmp_path):
+    import shlex
+    from types import SimpleNamespace
 
     from sosfuse2.jobs import plan_queue
 
-    assert "'--backend',\n        'cupy'" in inspect.getsource(plan_queue.commands)
+    a = SimpleNamespace(
+        work_root=None,
+        states=tmp_path / 'states.json',
+        geometry_cache=tmp_path / 'geometry',
+        geometry_layers=3,
+        settings_json=None,
+        stratosphere=None,
+        density_profile=None,
+        ozone_profile=None,
+        rayleigh_column=None,
+    )
+    lists = [dict(gpu=0), dict(gpu=1)]
+    plan_queue.commands(a, lists, None, None, tmp_path / 'plan.json', dict(workers=1, column_workers=1))
+    for row in lists:
+        words = shlex.split(row['command'])
+        assert words.count('--backend') == 1 and words[words.index('--backend') + 1] == 'cupy'
 
 
 def resolved_run_state(monkeypatch, tmp_path, *argv):

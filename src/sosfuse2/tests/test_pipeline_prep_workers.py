@@ -143,5 +143,71 @@ def test_pipeline_reports_ksplit_decision_per_state(tmp_path, capsys):
     assert len(warnings) == 1 and warnings[0].startswith('WARNING KSPLIT fallback in state fallback: requested 3 -> 0,')
 
 
+def test_record_events_counts_caches_and_keeps_profiles(tmp_path):
+    from types import SimpleNamespace
+
+    log = tmp_path / 'S0.log'
+    events = [
+        dict(event='PHASE', id='S0', phase='column_cache', result='hit'),
+        dict(event='PHASE', id='S0', phase='column_cache', result='miss'),
+        dict(event='PHASE', id='S0', phase='column_cache', result='unknown'),
+        dict(event='PHASE', id='S0', phase='attach_cache', result='unused'),
+        dict(event='PHASE', id='other', phase='attach_cache', result='hit'),
+        dict(event='PHASE', id='S0', phase='profile', pid=7, timestamp_ns=1, compiled=2),
+    ]
+    log.write_text('not json\n' + ''.join(json.dumps(e) + '\n' for e in events))
+    # The service log is read only for a persistent queue.
+    (tmp_path / 'GPU_SERVICE.log').write_text(json.dumps(dict(event='PHASE', id='S0', phase='column_cache', result='hit')))
+    rows = [dict(id='S0', log=str(log)), dict(id='S1', log=str(tmp_path / 'absent.log'))]
+    attach, column = pl.record_events(SimpleNamespace(persistent=False), rows, tmp_path)
+    assert column == dict(hit=1, miss=1, invalid=0, disabled=0)
+    assert attach == dict(hit=0, miss=0, unused=1, disabled=0)
+    assert rows[0]['profile'] == [dict(compiled=2)] and rows[0]['ksplit'] is None
+    assert rows[1]['column_cache'] == dict(hit=0, miss=0, invalid=0, disabled=0) and rows[1]['profile'] == []
+    _, column = pl.record_events(SimpleNamespace(persistent=True), rows, tmp_path)
+    assert column['hit'] == 2
+
+
+def test_service_that_exits_before_ready_is_a_start_error_and_is_released(tmp_path):
+    from types import SimpleNamespace
+
+    class Exited:
+        pid = 1
+
+        def __init__(self, *_, **__):
+            pass
+
+        def poll(self):
+            return 1
+
+        def wait(self, timeout=None):
+            return 1
+
+    service = pl.ServiceProcess()
+    env = {}
+    a = SimpleNamespace(backend='numpy', gpu_lock=tmp_path / 'gpu.lock', gpu_active=1, rss_gb=1.0)
+    with mock.patch.object(pl.subprocess, 'Popen', Exited), mock.patch.object(pl, 'kill_group') as kill:
+        try:
+            service.start(a, env, tmp_path)
+        except RuntimeError as exc:
+            assert str(exc) == 'E_PERSISTENT_SERVICE_START'
+        else:
+            raise AssertionError('start returned for a service that never became ready')
+        assert service.lost() and set(env) == {'SOS_PERSISTENT_ROOT', 'SOS_PERSISTENT_KEY'}
+        service.stop()
+    assert kill.call_count == 1 and service.log.closed and not Path(env['SOS_PERSISTENT_ROOT']).exists()
+    # A service whose process could not be created at all still closes its log and removes its session folder.
+    failed = pl.ServiceProcess()
+    with mock.patch.object(pl.subprocess, 'Popen', side_effect=OSError('no such interpreter')):
+        try:
+            failed.start(a, {}, tmp_path)
+        except OSError:
+            pass
+        else:
+            raise AssertionError('start returned although the process could not be created')
+    failed.stop()
+    assert failed.process is None and failed.log.closed and not Path(failed.session.name).exists()
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

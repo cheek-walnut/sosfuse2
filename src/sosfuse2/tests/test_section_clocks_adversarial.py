@@ -25,7 +25,7 @@ sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.foundation import paths
 from sosfuse2.checks.numerical_checks import assert_equivalent
-from sosfuse2.solve import source_solver
+from sosfuse2.solve import fast_transport, source_solver, transport_launch
 from sosfuse2.checks import testkit
 
 
@@ -191,6 +191,8 @@ def run_launch(fixture, directory, *, module=source_solver, chunk=0, phase=0, fi
             },
         ),
         patch.object(module, 'stage', lambda *a, **k: contextlib.nullcontext()),
+        patch.object(transport_launch, 'stage', lambda *a, **k: contextlib.nullcontext()),
+        patch.object(fast_transport, 'stage', lambda *a, **k: contextlib.nullcontext()),
         contextlib.redirect_stdout(text),
     ):
         output = kernel.launch(bundle, state, field, first=first, phase=phase, timed=timed)

@@ -12,7 +12,7 @@ from sosfuse2.backends.arithmetic import basis
 from sosfuse2.backends.flags import resolve_config
 from sosfuse2.backends.sh_layout import FastTransport, count, kernel_source
 from sosfuse2.checks import testkit
-from sosfuse2.solve import source_solver as solver
+from sosfuse2.solve import source_solver as solver, transport_launch
 from sosfuse2.solve.source_iteration import _use_gpu_history
 from sosfuse2.tests.test_kernel_static import STUB
 from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
@@ -246,7 +246,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
                            driver=SimpleNamespace(occupancyMaxActiveBlocksPerMultiprocessor=lambda *_: 1))
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=cuda, asarray=np.asarray)
     k.ksplit_memory = lambda: 1 << 30
-    monkeypatch.setattr(solver, '_transport_limits', lambda *args: ([], []))
+    monkeypatch.setattr(transport_launch, '_transport_limits', lambda *args: ([], []))
     k.source_is_zero = lambda src: False
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     bundle = SimpleNamespace(nq=24, _fast_vprod_meta=(np.array([0, 10000]), np.array([0, 1000000])))

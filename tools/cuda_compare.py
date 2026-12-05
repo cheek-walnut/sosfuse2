@@ -34,10 +34,10 @@ def sha(path):
 def installed_wheel(path):
     from sosfuse2.foundation.paths import PKG
 
-    if path is None or md.version('sosfuse2') != '1.11.0' or os.environ.get('PYTHONPATH'):
-        raise ValueError('Supply the installed 1.11.0 wheel and unset PYTHONPATH')
+    if path is None or md.version('sosfuse2') != '1.11.1' or os.environ.get('PYTHONPATH'):
+        raise ValueError('Supply the installed 1.11.1 wheel and unset PYTHONPATH')
     with zipfile.ZipFile(path) as archive:
-        if 'sosfuse2-1.11.0.dist-info/METADATA' not in archive.namelist():
+        if 'sosfuse2-1.11.1.dist-info/METADATA' not in archive.namelist():
             raise ValueError('E_WHEEL_VERSION')
         members = [p for p in archive.namelist() if p.startswith('sosfuse2/') and not p.endswith('/')]
         if 'sosfuse2/backends/kernel.cu' not in members:

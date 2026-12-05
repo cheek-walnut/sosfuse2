@@ -191,8 +191,12 @@ keep tables within tolerance of fixed references across refactors and other hard
   the direct single-scattering radiance at 1.35° view elevation and 0.5° relative azimuth by 12.2 % at 550 nm and
   solar elevation −8°. From −6° to −18°, the change in that direction was +8 % to +73 % at 550 nm, −6 % to +36 % at
   450 nm and +21 % to +137 % at 700 nm. Near the zenith (89.55° view elevation) at −8° and 550 nm, the same term
-  rose by 49 %, from about 0.06 % of its value in the near-horizon direction. We have not calculated the effect of
-  refraction on multiple scattering or total radiance.
+  rose by 49 %, from about 0.06 % of its value in the near-horizon direction. For total radiance at all scattering
+  orders, an unpublished version of our backward Monte Carlo that bends every ray path, with the refractive index
+  of the US Standard Atmosphere, was run for one test atmosphere with tropospheric and stratospheric aerosol and a
+  surface albedo of 0.38. Seen from 0.1 km, zenith radiance at 555.8 nm rose by 14.8 %, 16.0 %, 10.9 % and 24.3 %
+  at solar elevations of −6°, −8°, −12° and −18° (standard errors 0.1 to 0.8 percentage points). Solar elevation
+  here is the geometric value without refraction.
 - From −9° to −18° solar elevation, default-grid tables lie 0.25 % to 1 % below our backward Monte Carlo values on
   average over eight states and six pixels, and the difference varies between states and pixels (`docs/VALIDATION.md`, Table 20).
   The three-wavelength correction described above estimates a smaller mean difference on the refined grid
@@ -244,7 +248,7 @@ src/sosfuse2/
   tests/          the packaged tests (pytest --pyargs sosfuse2)
 docs/             CHANGELOG.md, MODEL.md, VALIDATION.md (+ validation/ data and figure scripts), REFERENCES.md, PERFORMANCE.md,
                   CHECKS.md, TESTED.md, KNOWN_FAILURES.md, PROVENANCE_V3.md, ARCHITECTURE.md, ENVIRONMENT.md,
-                  WALKTHROUGH.md
+                  WALKTHROUGH.md, KERNEL.md
 ```
 
 `docs/ARCHITECTURE.md` documents folder roles, import direction, and cross-cutting topics.

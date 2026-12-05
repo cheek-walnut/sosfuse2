@@ -4,6 +4,24 @@ This file records where and how we verified releases. The [check guide](CHECKS.m
 for `gate --all`, `gate --stage` and `gate --gf`. H and PS stand for G-H and G-PS. Persistent-queue tests and CI
 default to a `PERSISTENT_TEST_DEADLINE` of 2400 s.
 
+## Release 1.11.1
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Full pytest suite | Source tree of the candidate | 1,614 passed, 134 skipped, 0 failed. | Code of the release. The later changes are to documentation. |
+| Installed-package pytest run | All tests except those whose names contain `persistent` or `r17`, in file order and in one random order | 1,591 passed and 143 skipped in each order. | 1.11.1 wheel. |
+| CUDA regression | `gate --all` | Passed, including G-T, G-H and G-PS. | 1.11.1 wheel. |
+| Full-grid CUDA comparison | `gate --gf` against the fixed radiance table, rtol 1e-3 | Maximum relative difference 7.944e-6. The three chunks took 8, 7 and 7 source evaluations. | Cold and warm runs gave identical radiance and source arrays. |
+| 120 km atmosphere | Upper-air reference tests, including CUDA against NumPy | 5 passed. The recorded 15-wavelength CUDA comparison had a maximum relative difference of 2.40e-4. | 1.11.1 wheel. |
+| Standalone CUDA reproduction | README's `run_state` for `clear_34`, from an empty work root and warm | Both runs completed, with 8, 6 and 6 source evaluations across the three chunks and 2,409 kernel launches each. Every radiance value of both tables equals the 1.10.6 table. | Whole-table comparison to an earlier release. |
+| Additional CUDA checks | CUDA test selection; upper-air tests with the default split transport and with `SOSFUSE2_KSPLIT=0`; option combinations with the slow case; persistent service on CUDA | 67 passed and 12 skipped in the selection (11 need `clang++`, one is a command-line harness). 9 and 9 passed in the upper-air runs, 25 in the option combinations and 7 in the persistent service. | 1.11.1 wheel. |
+
+The run records of the `gate --all` fixtures and the full-grid comparison were compared with those of a prerelease
+build from before the history classes, and those of the `clear_34` runs with 1.10.6: source evaluations, history
+storage, split-transport decision and planned device memory were equal. So were the launch counts, which the
+`gate --all` fixtures and the `clear_34` runs record. The repeated default and deterministic CUDA runs were not repeated; their latest
+measurements are in the [1.10.6 record](#release-1106).
+
 ## Release 1.11.0
 
 | Check | Case or reference | Result | Coverage |

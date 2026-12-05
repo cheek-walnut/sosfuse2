@@ -3,9 +3,10 @@
 For the required offline CPU check (`tests/test_offline_cpu.py`) and the command for your change, see
 [Your first change](../CONTRIBUTING.md).
 
-G-P compares against the NumPy golden at `rtol=1e-3`. G-T checks the recorded anchors. G-F compares the cold table
-against the fixed radiance reference at `rtol=1e-3, atol=0` and compares cold and warm radiance and source arrays
-at `rtol=1e-5, atol=0` in both accumulation modes. The checks fall into three tiers according to what the machine has.
+G-P compares radiance and the final source after a fixed number of transport applications on reduced fixtures
+against NumPy references. G-T checks recorded anchors. G-F checks a converged full-grid solve for one specified
+state. It compares cold radiance against a fixed table and compares cold and warm radiance and source arrays in both
+accumulation modes. The checks fall into three tiers according to what the machine has.
 
 ## Tolerances of the numeric checks
 
@@ -60,7 +61,8 @@ variable is set.
 Pass a module name to run a single file, such as `python -B -m pytest -q -p no:cacheprovider --pyargs sosfuse2.tests.test_names`.
 The structure tests (`tests/test_layers.py`, `tests/test_names.py`, `tests/test_entry_points.py`,
 `tests/test_structure_imports.py`) run in this tier, whereas `tests/test_docs_pointers.py`—which reads `AGENTS.md` and
-`docs/` absent from the installed package—skips outside a source checkout and reports why.
+`docs/` absent from the installed package—skips outside a source checkout and reports why. The two tests of
+`tests/test_kernel_guide.py` that read `docs/KERNEL.md` skip there in the same way.
 
 The test session fetches the two IPRT inputs into the work root, `SOSFUSE2_WORK_ROOT` or else
 `$XDG_CACHE_HOME/sosfuse2`, when they are not there yet, and the density asset is regenerated with platform-independent
@@ -165,7 +167,7 @@ The [distribution guide](DISTRIBUTION.md) covers local builds and proposed platf
 ## 3. Full-grid CUDA comparison and optional research tests
 
 To stage and check a standalone reference bundle, see [the G-F bundle guide](../tools/gf/README.md).
-The bundle supplies the pipeline arguments expected by the 1.11.0 checker.
+The bundle supplies the pipeline arguments expected by the 1.11.1 checker.
 The original NPZ is a separate input. Its radiance hash is pinned in
 `checks/gate_data/baselines/manifest.json`. The wheel and sdist omit the reference NPZ.
 

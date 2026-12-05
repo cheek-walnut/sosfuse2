@@ -1,3 +1,41 @@
+// Map of this file. tests/test_kernel_guide.py keeps the map, the section markers and the entry
+// point comments in step with the code and prints them again after a change; docs/KERNEL.md
+// explains how to use them. A section starts at a marker, a comment line of four dashes, the
+// section name and four dashes, and ends at the next marker; markers indented by four spaces divide
+// the Transport struct. An entry point is a function the host launches by name. The comment above
+// it gives the preprocessor conditions around it and the earlier sections whose names its section
+// uses; docs/KERNEL.md lists the host functions that name it.
+//
+//  1 Compile-time configuration
+//  2 Scalar helpers, profile grid and phase tables: strato_lut_build
+//  3 Sample records and SH basis
+//  4 Profile evaluation and optical-depth integration
+//  5 Quadrature point geometry
+//  6 Query owner cells and ground direction tables: query_owners, hg_direction_table,
+//      hg_bspline_prefilter, hg_strato_direction_table, hg_strato_bspline_prefilter
+//  7 Compact point of the split ray consumer
+//  8 Transport policy
+//  9 Quadrature nodes and corner SH contraction
+// 10 Ground phase sums
+// 11 Sample views
+// 12 Fused transport: sos_fused
+//      12.1 Ground sums of one sample
+//      12.2 Boundary light and query output
+//      12.3 Ray state, ray tracing and source start
+//      12.4 Corner shading
+//      12.5 Attenuation, accumulation and segment integration
+//      12.6 Cell selection and shared memory
+//      12.7 Ray order, cell projection and ray publication
+//      12.8 Fast first-light ray
+//      12.9 Cell loops and run
+// 13 Ray projection: fl_project
+// 14 Column-record aerosol producer: sos_vprod_y, sos_vprod
+// 15 Fast warm transport: sh_query_ray, vp_c0cp_chunk, sos_vprod_direct, sh_project,
+//      sh_direction_table, sos_fast_slim
+// 16 Chunk projection: sos_slim_proj
+
+// ---- Compile-time configuration ----
+
 // Fixed component order: air, tropo_aerosol, o3, no2, o4 (atmosphere/components.py).
 #define NCOMP 5
 // All current accumulations are deterministic; add nondeterministic atomics only under #if
@@ -240,6 +278,8 @@ struct ProfilePolicy {
 #endif
 };
 
+// ---- Scalar helpers, profile grid and phase tables ----
+
 __device__ float clip(float x, float lo, float hi) {
     return fminf(hi, fmaxf(lo, x));
 }
@@ -340,6 +380,9 @@ __device__ float strato_phase_node(float u, int w, const float *chi) {
     return v / (float)(4 * PI);
 }
 #ifdef STRATO
+// Entry point strato_lut_build, section 2.
+//   Compiled when: STRATO defined
+//   Its section uses names of sections: 1
 extern "C" __global__ void strato_lut_build(float *chi) {
     int k = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
     if (k < (STRATO_LUT_BINS + 1) * FW) {
@@ -372,6 +415,8 @@ __device__ void kah(float &t, float &c, float v) {
 #error E_TROPO_MIE_UNSUPPORTED_GROUND_PATH: the LUT_ONLY unit has no ground path
 #endif
 #else
+// ---- Sample records and SH basis ----
+
 // Neumaier summation preserves small terms when the new term dominates the partial.
 struct ProjectionSum {
     float sum, error;
@@ -1066,9 +1111,15 @@ __device__ POINT_INLINE float point_first(FirstPoint &s, const float *p, const f
     }
     return pt.x;
 }
+// ---- Query owner cells and ground direction tables ----
+
 #if K_PHASE == 2 && (defined(HG_ANGLE_BINS) || defined(SH_ANGLE_BINS))
 // Mark precisely the four interpolation corners used by each query node.
 // Each block combines its rays locally before publishing the occupied cells.
+// Entry point query_owners, section 6.
+//   Compiled when: LUT_ONLY undefined; K_PHASE == 2 and [HG_ANGLE_BINS defined or SH_ANGLE_BINS
+//     defined]
+//   Its section uses names of sections: 1 2 4 5
 extern "C" __global__ void query_owners(const int64_t *cell_off, const float *starts,
                                           const float *dirs, const uint32_t *edge_off,
                                           const PathEdge *edges, const uint16_t *lower,
@@ -1110,6 +1161,10 @@ extern "C" __global__ void query_owners(const int64_t *cell_off, const float *st
 // into C2 cubic B-spline control points so each sample evaluates a 4x4 stencil.
 #if defined(FAST_FIRST) && defined(HG_ANGLE_BINS) && !defined(TROPO_MIE)
 constexpr int HG_NODES = HG_ANGLE_BINS + 5;
+// Entry point hg_direction_table, section 6.
+//   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
+//     undefined
+//   Its section uses names of sections: 1 2 4 5
 extern "C" __global__ void hg_direction_table(const int *owners, const int64_t *off,
                                              const float *dirs, const float *val, float g,
                                              float *table) {
@@ -1155,6 +1210,10 @@ extern "C" __global__ void hg_direction_table(const int *owners, const int64_t *
         table[((c * HG_NODES + ti) * HG_NODES + pi) * FAST_WAVE_STRIDE + w] = sum;
 }
 
+// Entry point hg_bspline_prefilter, section 6.
+//   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
+//     undefined
+//   Its section uses names of sections: 1 2 4 5
 extern "C" __global__ void hg_bspline_prefilter(int n_cells, float *table) {
     const int c = blockIdx.x;
     if (c >= n_cells)
@@ -1248,6 +1307,10 @@ __device__ __forceinline__ float ground_hg_at(const float *const *cells, const F
 }
 #ifdef STRATO
 // Tabulate mirrored tropospheric HG and stratospheric Mie ground quadratures together.
+// Entry point hg_strato_direction_table, section 6.
+//   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
+//     undefined; STRATO defined
+//   Its section uses names of sections: 1 2 4 5
 extern "C" __global__ void hg_strato_direction_table(const int *owners, const int64_t *off,
                                                      const float *dirs, const float *val,
                                                      const float *st_chi, float g, float2 *table) {
@@ -1317,6 +1380,10 @@ extern "C" __global__ void hg_strato_direction_table(const int *owners, const in
         table[((c * HG_NODES + ti) * HG_NODES + pi) * FAST_WAVE_STRIDE + w] = float2{sum_hg, sum_st};
 }
 
+// Entry point hg_strato_bspline_prefilter, section 6.
+//   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
+//     undefined; STRATO defined
+//   Its section uses names of sections: 1 2 4 5
 extern "C" __global__ void hg_strato_bspline_prefilter(int n_cells, float2 *table) {
     const int c = blockIdx.x;
     if (c >= n_cells)
@@ -1410,6 +1477,8 @@ __device__ __forceinline__ float2 ground_hg_strato_at(const float2 *const *cells
 #endif
 #endif
 
+// ---- Compact point of the split ray consumer ----
+
 // and cell as 128-bit shared loads.
 struct __align__(16) PointM2 {
     float T[16], sw[4];
@@ -1459,6 +1528,8 @@ __device__ POINT_INLINE void point_m2(PointM2 &s, const float *p, const float *d
     s.cell[2] = s.cell[0] + nc;
     s.cell[3] = s.cell[2] + 1;
 }
+
+// ---- Transport policy ----
 
 struct TransportPolicy : ProfilePolicy {
 #ifdef SLIM_RAYS
@@ -1533,6 +1604,8 @@ struct TransportPolicy : ProfilePolicy {
     static constexpr int sample_stride = slim_rays ? 2 : 1;
     static constexpr int source_rows = strato ? SRC_ROWS_ST : SRC_ROWS;
 };
+
+// ---- Quadrature nodes and corner SH contraction ----
 
 // Each lane owns one cached GL node when the quadrature fits in a warp.
 struct NodeWeights {
@@ -1765,6 +1838,8 @@ __device__ __forceinline__ void reuse_corner(Record &s, float (&cache)[4][TW],
     tags[Dst] = s.cell[Dst];
 }
 
+// ---- Ground phase sums ----
+
 // Tropospheric aerosol Mie phase (atmosphere/tropo_mie.py, opt-in by state; without -DTROPO_MIE
 // nothing below exists and every hg(u,aerosol_g) site is unchanged). Per-wavelength table per
 // steradian behind the asca pointer: asca[0..FW) as before, table node i of wavelength w at
@@ -1963,6 +2038,8 @@ __device__ __forceinline__ void gf_sums(const Pt &s, int lane, float *gph, const
         }
     }
 }
+
+// ---- Sample views ----
 
 template <bool Condition, class Then, class Else> struct SelectType {
     using type = Then;
@@ -2219,6 +2296,7 @@ template <class Record> struct Transport : TransportInputs {
         return FullSampleView<Record>(*s);
     }
 
+    // ---- Ground sums of one sample ----
     // All lanes participate in ground lookup/shuffles. Lane w publishes the
     // tropo/strato ground sums for wavelength w in the shared sample.
     struct GroundLookup {
@@ -2377,6 +2455,7 @@ template <class Record> struct Transport : TransportInputs {
             }
         }
     }
+    // ---- Boundary light and query output ----
     // Lane 0 adds boundary light after the transport sum; phase 2 publishes
     // the completed warp radiance without a cross-warp dependency.
     __device__ __forceinline__ void boundary_and_query(int64_t ray, const float *pu, float *rad) {
@@ -2403,6 +2482,7 @@ template <class Record> struct Transport : TransportInputs {
                 query[ray * 4 * FW + k] = rad[k];
         }
     }
+    // ---- Ray state, ray tracing and source start ----
     // Per-thread ray state. Shared pointers refer to this warp's fixed slices;
     // Fourier cache and compensated sums live until the ray is complete.
     struct RayState {
@@ -2596,6 +2676,7 @@ template <class Record> struct Transport : TransportInputs {
                 initialize_wave(r, w);
         }
     }
+    // ---- Corner shading ----
     template <int Dst, int Src>
     __device__ __forceinline__ void reuse_fast_corner(float (&cache)[4][TW], int (&tags)[4],
                                                       int target_cc) const {
@@ -2896,6 +2977,7 @@ template <class Record> struct Transport : TransportInputs {
         }
         }
     }
+    // ---- Attenuation, accumulation and segment integration ----
     // Advance Simpson to this node or read recorded columns, then accumulate in
     // the original even/odd order. No lane may leave before the paired shuffle.
     template <class View>
@@ -3212,6 +3294,7 @@ template <class Record> struct Transport : TransportInputs {
         }
     }
 
+    // ---- Cell selection and shared memory ----
     // Accumulator and correction planes share the chunk-local indexing of the output.
     struct SharedViews {
         int nm;
@@ -3373,6 +3456,7 @@ template <class Record> struct Transport : TransportInputs {
             SECTION_SYNC(__syncthreads());
         }
     }
+    // ---- Ray order, cell projection and ray publication ----
     // Stable descending segment-count order, with the original slot as tie break.
     // The whole block builds and publishes each window before any warp reads it.
     __device__ __forceinline__ void schedule_window(int64_t window, int count) {
@@ -3487,6 +3571,7 @@ template <class Record> struct Transport : TransportInputs {
         }
         return lo;
     }
+    // ---- Fast first-light ray ----
     __device__ __forceinline__ void trace_fast_first_ray(int cell, int64_t ray, int64_t ray_lo) {
         const float *p = starts + 5 * (int64_t)cell, *target = targets + 9 * cell, *d = dirs + 3 * ray;
         float *dl = ray_constants + 1;
@@ -3912,6 +3997,7 @@ template <class Record> struct Transport : TransportInputs {
             *dst = make_float4(lane_rad[0], lane_rad[1], lane_rad[2], lane_rad[3]);
         }
     }
+    // ---- Cell loops and run ----
     // Each warp claims a queue slot. A ray-limit launch stops at the host's
     // boundary and leaves completion/projection to the selected output policy.
     __device__ __forceinline__ void trace_queued_rays(const SharedViews &memory) {
@@ -4135,6 +4221,9 @@ template <class Record> struct Transport : TransportInputs {
     }
 };
 
+// Entry point sos_fused, section 12.
+//   Compiled when: LUT_ONLY undefined
+//   Its section uses names of sections: 1 2 3 4 5 6 7 8 9 10 11
 extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
     int cells, int nh, int nc, int nq, int nsh, int nsx, int first_arg, int phase_arg,
     int boundary_arg, const int64_t *cell_off, const float *starts, const float *targets,
@@ -4320,6 +4409,10 @@ __device__ __forceinline__ void sh_basis_fast(float mu, float st, int lane, floa
 #define FLP_RAYS 8
 #define FLP_WAVES ((TW + 1) / 2)
 #define FLP_MOMENTS ((NMOM + 127) / 128)
+// Entry point fl_project, section 13.
+//   Compiled when: LUT_ONLY undefined; [FL_SPLIT_ON defined and LAUNCH_RAY_LIMIT defined] or
+//     FAST_VPROD_ON defined
+//   Its section uses names of sections: 1 2 3
 extern "C" __global__ void __launch_bounds__(FLP_THREADS)
     fl_project(int cells, long long ray_lo, const int64_t *__restrict__ cell_off,
                const float *__restrict__ targets, const float *__restrict__ dirs,
@@ -4450,6 +4543,10 @@ __device__ __forceinline__ void vp_fill(float *vy, const float *yb, const int *v
             vp_copy4(dst + k, src + k);
     }
 }
+// Entry point sos_vprod_y, section 14.
+//   Compiled when: LUT_ONLY undefined; [SINV defined and PROD_ON and STRATO defined and FW == 15
+//     and not K_FIRST and SH_L <= 16] or FAST_VPROD_ON defined
+//   Its section uses names of sections: 1 2 3 8
 extern "C" __global__ void __launch_bounds__(128)
     sos_vprod_y(int nray, const float *dirs, const float *aa, const float *bb,
                 const float *dd, float *yout) {
@@ -4565,6 +4662,10 @@ __device__ __forceinline__ void vp_publish_records(int begin, int end, bool live
     }
 }
 
+// Entry point sos_vprod, section 14.
+//   Compiled when: LUT_ONLY undefined; SINV defined and PROD_ON and STRATO defined and FW == 15 and
+//     not K_FIRST; SH_L <= 16
+//   Its section uses names of sections: 1 2 3 8
 extern "C" __global__ void __launch_bounds__(128)
     sos_vprod(const int *blk, const int *vis_rbeg, const int *vis_ray, const int *rec_slot,
               const int2 *c0cp, const float *yb, const float *src_sh, const float *hr,
@@ -4616,6 +4717,8 @@ extern "C" __global__ void __launch_bounds__(128)
 #endif
 #endif
 
+// ---- Fast warm transport ----
+
 #ifdef FAST_VPROD_ON
 __device__ __forceinline__ float sh_coefficient(const float *src, int cell, int k, int w) {
     if constexpr (K_PHASE == 2 && TransportPolicy::combined_sh) {
@@ -4628,6 +4731,10 @@ __device__ __forceinline__ float sh_coefficient(const float *src, int cell, int 
 #if K_PHASE == 2 && !defined(SH_ANGLE_BINS)
 // Contract only the directions sampled by a small bundle. A block owns one
 // ray corner and reuses its polar amplitudes over consecutive nodes of a cell.
+// Entry point sh_query_ray, section 15.
+//   Compiled when: LUT_ONLY undefined; FAST_VPROD_ON defined; K_PHASE == 2 and SH_ANGLE_BINS
+//     undefined
+//   Its section uses names of sections: 1 2 3 4 5 8 9 12 13 14
 extern "C" __global__ void sh_query_ray(int64_t r0, int64_t base, int nq, int nc,
                                        const uint32_t *edge_off, const float *dirs,
                                        const float *aa, const float *bb, const float *dd,
@@ -4678,6 +4785,9 @@ extern "C" __global__ void sh_query_ray(int64_t r0, int64_t base, int nq, int nc
 }
 #endif
 // Build point-to-cell records per chunk and integrate the Simpson prefix in the ray consumer.
+// Entry point vp_c0cp_chunk, section 15.
+//   Compiled when: LUT_ONLY undefined; FAST_VPROD_ON defined
+//   Its section uses names of sections: 1 2 3 4 5 8 9 12 13 14
 extern "C" __global__ void __launch_bounds__(FAST_THREADS)
     vp_c0cp_chunk(int cells, int nh, int nc, int nq, long long r0, int nray, long long base,
                   const int64_t *cell_off, const float *starts, const float *dirs,
@@ -4836,6 +4946,9 @@ __device__ __forceinline__ void vp_publish_pairs(int begin, int end, bool live,
     }
 }
 
+// Entry point sos_vprod_direct, section 15.
+//   Compiled when: LUT_ONLY undefined; FAST_VPROD_ON defined; VP_STAGE_PLANE defined
+//   Its section uses names of sections: 1 2 3 4 5 8 9 12 13 14
 extern "C" __global__ void __launch_bounds__(FAST_THREADS)
     sos_vprod_direct(const int *blk, const int *vis_rbeg, const int *vis_ray, const int *rec_slot,
                   const int2 *c0cp, const float *yb, const float *src_sh, const float *hr,
@@ -4897,6 +5010,9 @@ struct __align__(16) ShRowPtr2 {
 };
 // Split the ragged matrix product by harmonic order. A column recurrence
 // belongs to exactly one block, and its basis is shared by all wavelengths.
+// Entry point sh_project, section 15.
+//   Compiled when: LUT_ONLY undefined; FAST_VPROD_ON defined; SH_ANGLE_BINS defined
+//   Its section uses names of sections: 1 2 3 4 5 8 9 12 13 14
 extern "C" __global__ void __launch_bounds__(256)
     sh_project(int cells, long long ray_lo, const int64_t *__restrict__ cell_off,
                const float *__restrict__ targets, const float *__restrict__ dirs,
@@ -5069,6 +5185,9 @@ extern "C" __global__ void __launch_bounds__(256)
 
 // Each block synthesizes two adjacent polar knots across all azimuths for one live cell,
 // halving global reads of src compared to one polar knot per block.
+// Entry point sh_direction_table, section 15.
+//   Compiled when: LUT_ONLY undefined; FAST_VPROD_ON defined; SH_ANGLE_BINS defined
+//   Its section uses names of sections: 1 2 3 4 5 8 9 12 13 14
 extern "C" __global__ void sh_direction_table(const int *owners, const float *src,
                                              const float *polar, const float *azimuth,
                                              float *table) {
@@ -5202,6 +5321,9 @@ __device__ __forceinline__ float sh_spline_row(const float *__restrict__ row, in
 
 #define FS_WARPS (FAST_THREADS / 32)
 #define FS_BATCH FAST_BATCH
+// Entry point sos_fast_slim, section 15.
+//   Compiled when: LUT_ONLY undefined; FAST_VPROD_ON defined
+//   Its section uses names of sections: 1 2 3 4 5 8 9 12 13 14
 extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
     sos_fast_slim(int cells, int nh, int nc, int nq, long long r0, int q0, int q1,
                   long long slim_base, const int64_t *__restrict__ cell_off,
@@ -5695,6 +5817,8 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
 }
 #endif
 
+// ---- Chunk projection ----
+
 #if (defined(SINV) && SLIM_ON && !K_FIRST && K_PHASE == 0 && defined(ACC_IN_GLOBAL) &&              \
      !defined(SLIM_RAYS) && !defined(SLIM_RAYDUMP)) ||                                              \
     defined(FAST_VPROD_ON)
@@ -5715,6 +5839,11 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
 #define SP_MOMENTS (SP_THREADS / 2)
 #define SP_RAYS 32
 #define SP_WAVES ((TW + 1) / 2)
+// Entry point sos_slim_proj, section 16.
+//   Compiled when: LUT_ONLY undefined; [SINV defined and SLIM_ON and not K_FIRST and K_PHASE == 0
+//     and ACC_IN_GLOBAL defined and SLIM_RAYS undefined and SLIM_RAYDUMP undefined] or
+//     FAST_VPROD_ON defined
+//   Its section uses names of sections: 1 2 3 13
 extern "C" __global__ void __launch_bounds__(SP_THREADS)
     sos_slim_proj(int cells, int nw, long long ray_base, const int64_t *cell_off,
                   const float *targets, const float *dirs, const float *weights,

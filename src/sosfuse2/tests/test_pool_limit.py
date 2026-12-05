@@ -10,7 +10,7 @@ from unittest import mock
 
 from sosfuse2.backends import device_profile
 from sosfuse2.foundation import paths
-from sosfuse2.jobs.pipeline_execution import _admission_reservation
+from sosfuse2.jobs.pipeline_execution import ResidentService, _admission_reservation, _payload_bytes
 
 GIB = 1024**3
 
@@ -126,6 +126,70 @@ class PoolLimit(unittest.TestCase):
         base, fields = _admission_reservation(100, 8, 18, 1, 274, 30, alone=False)
         self.assertEqual(base, 244)
         self.assertEqual(fields['field_reserve']['reserved_bytes'], 274)
+
+    def test_payload_bytes_leave_out_prepared_directions_on_the_device(self):
+        import numpy as np
+        from types import SimpleNamespace
+
+        dirs = np.zeros((5, 3))
+        prepared = SimpleNamespace(arrays=dict(dirs=dirs, ray_geometry=np.zeros((5, 3), dtype='f4')))
+        plain = SimpleNamespace(arrays=dict(dirs=np.zeros((2, 3))))
+        payload = dict(bundle=prepared, ground_bundle=plain)
+        total = 5 * 3 * 8 + 5 * 3 * 4 + 2 * 3 * 8
+        self.assertEqual(_payload_bytes(payload, 'numpy'), total)
+        # A prepared bundle keeps its directions as three device floats per ray, already counted in ray_geometry.
+        self.assertEqual(_payload_bytes(payload, 'cupy'), total - (dirs.nbytes - 4 * dirs.size))
+
+    def test_ksplit_callbacks_use_the_room_other_states_leave_and_do_not_keep_the_kernel(self):
+        import gc
+        import weakref
+        from types import SimpleNamespace
+
+        gib = 1024**3
+        pool = SimpleNamespace(total_bytes=lambda: 3 * gib, used_bytes=lambda: 700)
+        xp = SimpleNamespace(
+            get_default_memory_pool=lambda: pool,
+            cuda=SimpleNamespace(runtime=SimpleNamespace(memGetInfo=lambda: (5 * gib, 10 * gib))),
+        )
+        events = []
+        service = ResidentService('unused', 'cupy', 'unused.lock', 2, None)
+        service.emit = lambda name, phase, **data: events.append((name, phase, data))
+        service.xp, service.pool_limit = xp, 6 * gib
+        self.assertEqual(service.capacity(), 6 * gib)  # the limit, below free + pool - 1 GiB = 7 GiB
+        service.pool_limit = 9 * gib
+        self.assertEqual(service.capacity(), 7 * gib)
+
+        class Kernel:
+            ksplit = True
+            ksplit_planned_bytes = 40
+
+        kernel = Kernel()
+        service.reservations = dict(A=100)
+        service.ksplit_hooks(kernel, 'A', 100, 30, True)
+        self.assertIsNone(kernel.ksplit_room())  # alone: size from free memory
+        self.assertFalse(kernel.ksplit_wait())  # alone: nobody to wait for
+        service.reservations['B'] = 500
+        self.assertEqual(kernel.ksplit_room(), 7 * gib - 500 - 100)
+        kernel.ksplit_hold(10)
+        self.assertEqual(service.reservations['A'], 100 + 40)  # the larger of held, floor and planned bytes
+        kernel.ksplit_hold(90)
+        self.assertEqual(service.reservations['A'], 100 + 90)
+        service.ksplit_waiting.add('B')
+        self.assertFalse(kernel.ksplit_wait())  # every other state waits too
+        service.allocations = dict(B=200)
+        service.account('A')
+        self.assertEqual(service.allocations['A'], 500)
+        self.assertEqual(kernel.ksplit_other_bytes(), 200)
+        self.assertEqual([phase for _, phase, _ in events], ['ksplit_reserved', 'ksplit_reserved'])
+        dead = weakref.ref(kernel)
+        collecting = gc.isenabled()
+        gc.disable()
+        try:
+            del kernel
+            self.assertIsNone(dead())  # freed by reference count: its device buffers do not wait for the collector
+        finally:
+            if collecting:
+                gc.enable()
 
     def test_no_fixed_cap_left_in_the_package(self):
         root = paths.PKG
