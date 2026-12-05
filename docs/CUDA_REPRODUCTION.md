@@ -38,7 +38,7 @@ requests read-only source access and checkout discards its Git credential.
 
 Use two distinct GPU models that select different automatic arithmetic
 defaults. Choose a common CUDA 12 software stack and install the same local
-1.11.1 wheel in each environment. Use the same two IPRT input files and
+1.12.0 wheel in each environment. Use the same two IPRT input files and
 prepared O₄ JSON from the quick start. Under the input directory they belong
 in `iprt/` and `assets/`, respectively. The solver builds density from
 the inputs. Run on one visible device with an unset PYTHONPATH.

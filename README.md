@@ -241,6 +241,7 @@ src/sosfuse2/
   backends/       one transport evaluation: numpy_reference.py, kernel.cu, native/sh_cpu.cpp, mlx_*.py (experimental), configs/
   solve/          state settings, solver assembly, transport and source iteration
   outputs/        radiance tables, previews, packs
+  nightsky/       airglow, zodiacal light and faint starlight to add to a table value (docs/NIGHT_SKY.md)
   jobs/           state runner, production queue, planner, cache store, walkthrough
   checks/         numeric checks (gate.py, gate_data/), diagnostics, fixtures/, testkit.py
   asset_tools/    generators of the data assets, O₄ preparation
@@ -248,7 +249,7 @@ src/sosfuse2/
   tests/          the packaged tests (pytest --pyargs sosfuse2)
 docs/             CHANGELOG.md, MODEL.md, VALIDATION.md (+ validation/ data and figure scripts), REFERENCES.md, PERFORMANCE.md,
                   CHECKS.md, TESTED.md, KNOWN_FAILURES.md, PROVENANCE_V3.md, ARCHITECTURE.md, ENVIRONMENT.md,
-                  WALKTHROUGH.md, KERNEL.md
+                  WALKTHROUGH.md, KERNEL.md, NIGHT_SKY.md
 ```
 
 `docs/ARCHITECTURE.md` documents folder roles, import direction, and cross-cutting topics.
@@ -282,7 +283,7 @@ are not interchangeable.
 Code is MIT (`LICENSE`), and project-generated data are CC0 1.0 (`src/sosfuse2/assets/README.md`). Data derived from
 third parties keep their original notices in `THIRD_PARTY.md`, which is also installed with the wheel. The CIE colour
 tables are CIE standard data under CC BY-SA 4.0, and the bundled copies come via Mitsuba 3 and colour-science (both
-BSD-3-Clause). NO₂ is distributed under CC BY 4.0 with BIRA-IASB attribution, while O₄ data are prepared locally and not
-bundled. The fine solar and ozone spectra are resampled from TSIS-1 HSRS v2 (LASP) and IUP Bremen cross sections under
+BSD-3-Clause). NO₂ is distributed under CC BY 4.0 with BIRA-IASB attribution, and the airglow data under CC BY 4.0 from PALACE v1.0
+(Noll et al. 2025), while O₄ data are prepared locally and not bundled. The fine solar and ozone spectra are resampled from TSIS-1 HSRS v2 (LASP) and IUP Bremen cross sections under
 their publishers' citation terms, and the LOWTRAN7 validation values are a U.S. Government work. All licences appear in
 the wheel's licence expression. Please cite the project (`CITATION.cff`) and the data sources in `THIRD_PARTY.md`.

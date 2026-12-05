@@ -1,11 +1,11 @@
 cff-version: 1.2.0
 message: >-
   If you use sosfuse2 or the data it ships, please cite it as below. The project's own tables are CC0 1.0;
-  tables derived from third-party data (CIE, TSIS-1 HSRS, IUP Bremen, LOWTRAN7) keep their publishers' terms and
+  tables derived from third-party data (CIE, TSIS-1 HSRS, IUP Bremen, LOWTRAN7, PALACE) keep their publishers' terms and
   citations, listed in THIRD_PARTY.md and src/sosfuse2/assets/README.md.
 title: "sosfuse2: successive-orders-of-scattering twilight sky radiance tables"
 type: software
-version: 1.11.1
+version: 1.12.0
 license: MIT
 authors:
   - name: sosfuse2 developers

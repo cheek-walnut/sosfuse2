@@ -167,7 +167,7 @@ The [distribution guide](DISTRIBUTION.md) covers local builds and proposed platf
 ## 3. Full-grid CUDA comparison and optional research tests
 
 To stage and check a standalone reference bundle, see [the G-F bundle guide](../tools/gf/README.md).
-The bundle supplies the pipeline arguments expected by the 1.11.1 checker.
+The bundle supplies the pipeline arguments expected by the 1.12.0 checker.
 The original NPZ is a separate input. Its radiance hash is pinned in
 `checks/gate_data/baselines/manifest.json`. The wheel and sdist omit the reference NPZ.
 

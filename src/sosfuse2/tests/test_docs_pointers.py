@@ -17,7 +17,8 @@ from sosfuse2.foundation import paths
 ROOT = paths.PKG.parent.parent
 POINTED = ('AGENTS.md', 'docs/ARCHITECTURE.md')
 LAYERS = (
-    'foundation', 'atmosphere', 'rays', 'precompute', 'backends', 'solve', 'outputs', 'jobs', 'checks', 'asset_tools'
+    'foundation', 'atmosphere', 'rays', 'precompute', 'backends', 'solve', 'outputs', 'nightsky', 'jobs', 'checks',
+    'asset_tools'
 )
 BARE = ('__main__.py', 'AGENTS.md', 'README.md')
 POINTER = re.compile(r'`([A-Za-z0-9_./-]+\.(?:py|cu|cpp|json|md))(?:::([A-Za-z_][A-Za-z0-9_.]*))?`')

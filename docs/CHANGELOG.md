@@ -3,6 +3,30 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.12.0
+
+- **Default radiance and convergence.** The default full-grid CUDA check reproduced the 1.11.1 result.
+  The maximum relative radiance difference from the fixed G-F table was 7.944e-6, with 8, 7 and 7 source
+  evaluations across the three wavelength chunks. Every value of the standalone `clear_34` table equals the 1.11.1
+  table. The solver and table code are unchanged. [Release test results](TESTED.md#release-1120)
+- **Night-sky components.** The new package `sosfuse2.nightsky` computes three components that the radiance tables do
+  not contain, for one time, place and line of sight: airglow from the PALACE v1.0 climatology for Cerro Paranal,
+  zodiacal light from Table 17 of Leinert et al. (1998), and the faint-starlight term of the La Palma sky-brightness
+  formula. The result is on air wavelengths from 360 to 830 nm in steps of 0.02 nm, in the unit of the tables, with
+  functions for band means, luminance and magnitudes. It is a post-processing step: the solver and the table code do
+  not use it, and table values are unchanged. [Night-sky components](NIGHT_SKY.md)
+- **New asset.** `assets/airglow_palace_v1.npz` holds the PALACE line, continuum and variability data between 360 and
+  830 nm under CC BY 4.0 (`THIRD_PARTY.md` §14). `tools/nightsky/build_airglow_asset.py` rebuilds it from the three
+  published data files and records their SHA-256 digests.
+- **Checks of the new package.** For the annual night mean at the zenith it reproduces the example spectrum
+  distributed with PALACE to about 0.3 % in five intervals between 360 and 750 nm, and its luminance to 0.1 %. The
+  zodiacal table equals the printed Table 17 in all 182 tabulated cells.
+- **Package layout.** `nightsky` is an eleventh layer in `docs/ARCHITECTURE.md`. No other layer imports it. The
+  `code_hashes` of a table written by this version have keys for its three files.
+- **Upgrading an output folder.** As with every release, the code identity of a table changes with the version.
+  Rerunning a state in an output folder written by an earlier release stops with `E_OUTPUT_IDENTITY`; choose a new
+  output folder.
+
 ## 1.11.1
 
 - **Default radiance and convergence.** The default full-grid CUDA check reproduced the 1.11.0 result.

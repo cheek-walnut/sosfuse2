@@ -79,7 +79,7 @@ derivative works thereof, in binary and source code form.
 with their K_m constants. The values come from colour-science 0.4.7,
 `SDS_LEFS_PHOTOPIC["CIE 1924 Photopic Standard Observer"]` and `SDS_LEFS_SCOTOPIC["CIE 1951 Scotopic Standard Observer"]`.
 The scotopic V′(λ) weights the S′ channel of the colour weights (`atmosphere/spectral.py::channel_weights`); luminance Y comes from the
-CIE 1931 ȳ instead, so the photopic V(λ) column is stored but never read. The numeric values are unchanged. We stored
+CIE 1931 ȳ instead. The photopic V(λ) column and its K_m are read by `nightsky/floor.py::luminance`. The numeric values are unchanged. We stored
 them as JSON, set them to zero outside 380–780 nm and appended mesopic cross-check values.
 
 Both functions are CIE standard data sets, distributed by CIE under CC BY-SA 4.0 as described in §1, and we attribute
@@ -250,6 +250,16 @@ test cases (phase B).* JQSRT, 209, 19–44. https://doi.org/10.1016/j.jqsrt.2018
   the structure of the BHMIE recursion.
 - Ciddor, P. E. (1996). *Refractive index of air: new equations for the visible and near infrared.* Applied Optics 35,
   1566. Implemented in `atmosphere/air_wavelength.py`.
+- Leinert, C., et al. (1998). *The 1997 reference of diffuse night sky brightness.* Astronomy and Astrophysics
+  Supplement Series 127, 1–99. `nightsky/floor.py` holds the 182 values of their Table 17 (zodiacal light at 500 nm) and
+  the pole value, typed from the article without change, and implements the colour factor of their eq. 22.
+- Noll, S., et al. (2012). *An atmospheric radiation model for Cerro Paranal. I. The optical spectral range.* Astronomy
+  and Astrophysics 543, A92. `nightsky/floor.py` uses the coefficients of their eqs. 19, 20, 24 and 25 and their
+  Rayleigh optical depth formula; formulas and published coefficients only.
+- Benn, C. R., Ellison, S. L. (1998), ING Technical Note 115, and Skillen, I. (2002), ING Technical Note 127.
+  `nightsky/floor.py::starlight_s10` is the starlight term of their sky-brightness formula.
+- Patat, F., et al. (2011). *Optical atmospheric extinction over Cerro Paranal.* Astronomy and Astrophysics 527, A91.
+  The default aerosol extinction of `nightsky/floor.py` (0.014 mag at 1 µm, exponent −1.38) comes from this article.
 - Hable, J. (2010). *Uncharted 2: HDR Lighting* (GDC 2010). `outputs/preview_functions.py` `film()` uses the constants of Hable's
   2010 filmic tone curve for the preview PNGs written by `outputs/pack_state.py`; formula only, no code copied.
 
@@ -297,3 +307,22 @@ records the source SHA-256 and the rules version.
 2.0.6. The source is U.S. Government work. We interpolated the NO₂ number density log-linearly onto a 0.5 km grid. The
 profile supplies only the shape; the state sets the NO₂ column. The asset records the source SHA-256 and the
 interpolation.
+
+## 14. Bundled: PALACE v1.0 airglow line and continuum data
+
+`src/sosfuse2/assets/airglow_palace_v1.npz` derives from the three data files of PALACE v1.0, the Paranal Airglow Line
+And Continuum Emission model: `palace_lines.fits`, `palace_cont.fits` and `palace_var.fits` (Noll, S., Schmidt, C.,
+Hannawald, P., Kausch, W., & Kimeswenger, S., 2025, Geosci. Model Dev., 18, 4353–4398,
+https://doi.org/10.5194/gmd-18-4353-2025; data and code at https://doi.org/10.5281/zenodo.14064023). The asset holds
+the reference intensities, emission heights, reference transmissions and variability classes of the lines and continuum
+samples between 360 and 830 nm, and the tables of relative intensity and solar-cycle effect by month and local time.
+`sosfuse2.nightsky` reads it (`docs/NIGHT_SKY.md`).
+
+Changes: `tools/nightsky/build_airglow_asset.py` copies the numbers without change, drops everything outside 360 to
+830 nm and the columns that the module does not use (line identification, molecular mass, temperature, instrument
+flags and the residual variability), converts wavelengths from µm to nm, and stores the result as a NumPy archive
+together with the SHA-256 digests of the three source files.
+
+Licence of the data files: **CC BY 4.0**, https://creativecommons.org/licenses/by/4.0/. This asset is excluded from the
+project's CC0 dedication. The PALACE program is distributed under the GNU GPL v3; no part of that program is copied
+here. The module implements the published equations of Noll et al. (2012, 2025) independently.

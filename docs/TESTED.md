@@ -4,6 +4,25 @@ This file records where and how we verified releases. The [check guide](CHECKS.m
 for `gate --all`, `gate --stage` and `gate --gf`. H and PS stand for G-H and G-PS. Persistent-queue tests and CI
 default to a `PERSISTENT_TEST_DEADLINE` of 2400 s.
 
+## Release 1.12.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Full pytest suite | Source tree of the candidate | 1,635 passed, 134 skipped, 0 failed. | Code of the release. The later changes are to documentation. |
+| Installed-package pytest run | All tests except those whose names contain `persistent` or `r17`, in file order and in one random order | 1,612 passed and 143 skipped in each order. | 1.12.0 wheel. |
+| CUDA regression | `gate --all` | Passed, including G-T, G-H and G-PS. | 1.12.0 wheel. |
+| Full-grid CUDA comparison | `gate --gf` against the fixed radiance table, rtol 1e-3 | Maximum relative difference 7.944e-6. The three chunks took 8, 7 and 7 source evaluations. | Cold and warm runs gave identical radiance and source arrays. |
+| Standalone CUDA reproduction | README's `run_state` for `clear_34`, from an empty work root and warm | Both runs completed, with 8, 6 and 6 source evaluations across the three chunks and 2,409 kernel launches each. Every radiance value of both tables equals the 1.11.1 table. | Whole-table comparison to the previous release. |
+| Night-sky package | `tests/test_nightsky.py`; the airglow example spectrum distributed with PALACE; the printed Table 17 of Leinert et al. (1998) | 20 passed. Airglow at the zenith for the annual night mean agrees with the example to about 0.3 % in five intervals between 360 and 750 nm and to 0.1 % in luminance. All 182 tabulated zodiacal values equal the printed table. | CPU. The package does not use the solver. |
+
+The run records of the full-grid comparison and of the `clear_34` runs were compared with those of 1.11.1: source
+evaluations, history storage, split-transport decision and planned device memory were equal, and so were the launch
+counts of the `clear_34` runs. The solver and table code of this release are those of 1.11.1; the changes under
+`src/sosfuse2` outside the new package and the tests are the version string, three rows of the file registry, and the
+new asset with its line in the asset list. The 120 km atmosphere tests and the additional CUDA checks were therefore not repeated; their latest results are
+in the [1.11.1 record](#release-1111), and those of the repeated default and deterministic CUDA runs in the
+[1.10.6 record](#release-1106).
+
 ## Release 1.11.1
 
 | Check | Case or reference | Result | Coverage |

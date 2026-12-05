@@ -1256,7 +1256,7 @@ combined grid, and the last column uses the MC of the five-pass guide. Data: `do
 
 ## Versions behind the comparisons
 
-| Engine version used | What was compared | Evidence carried forward to 1.11.1 |
+| Engine version used | What was compared | Evidence carried forward to 1.12.0 |
 |---|---|---|
 | 1.1.0 development build | NO₂ and O₄ effects against MYSTIC in two states | The absorber tests remain tied to this build. Later engine values were checked against it for state A with both absorbers at one pixel and SZA 93°, 96° and 99° (maximum relative difference 5.6e-7). |
 | 1.2.3 | Eight bundled states against MYSTIC, IPRT E1 and twilight brightness comparisons | The MYSTIC runs for the eight states were reused on matching optical inputs. Across the 96 matched cases at 12 source nodes and Legendre order 16, the 1.9.0 engine radiances differ from the 1.2.3 values by at most 2.0e-6 relative. IPRT E1 with the default solver and the brightness ratios in Tables 13 and 14 remain tied to the earlier engine. |
@@ -1266,6 +1266,7 @@ combined grid, and the last column uses the MC of the five-pass guide. Data: `do
 | 1.10.7 | Full-grid CUDA regression against the fixed reference table | The maximum relative radiance difference was 7.944e-6, with 8, 7 and 7 source evaluations across the three chunks. [Release checks](TESTED.md#release-1107) |
 | 1.11.0 | Full-grid CUDA regression against the fixed reference table; IPRT case E1 with the opt-in homogeneous-shell solver | The full-grid maximum relative radiance difference was again 7.944e-6, with 8, 7 and 7 source evaluations. The E1 values come from the registered runs of this solver; the released observer integral reproduces them to within a relative 1e-13. [Release checks](TESTED.md#release-1110) |
 | 1.11.1 | Full-grid CUDA regression against the fixed reference table and the `clear_34` reproduction | The full-grid maximum relative radiance difference was again 7.944e-6, with 8, 7 and 7 source evaluations. Every value of the `clear_34` table equals the 1.10.6 table. [Release checks](TESTED.md#release-1111) |
+| 1.12.0 | Full-grid CUDA regression against the fixed reference table and the `clear_34` reproduction | The solver and table code are those of 1.11.1. The full-grid maximum relative radiance difference was again 7.944e-6, with 8, 7 and 7 source evaluations. Every value of the `clear_34` table equals the 1.11.1 table. [Release checks](TESTED.md#release-1120) |
 
 For 1.9.1 we solved the engine side of Figures 1 and 3 again with the installed 1.9.0 package and compared the
 `clear_34` command of `docs/PERFORMANCE.md` with its 1.6.1 table. We did not repeat the MYSTIC runs, because the

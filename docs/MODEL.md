@@ -544,5 +544,6 @@ reference bands. A preview of a table with one wavelength is monochrome.
   through the King factor.
 - Wavelength dependence of the aerosol single-scattering albedo, of the asymmetry parameter unless a Mie table is
   selected, and of the ground albedo.
-- Clouds, moonlight, airglow, artificial light and inelastic scattering.
+- Clouds, moonlight, airglow, artificial light and inelastic scattering. Airglow, zodiacal light and faint starlight
+  can be added to a table value afterwards with `sosfuse2.nightsky` (`docs/NIGHT_SKY.md`); the tables do not contain them.
 - Horizontal variation of the atmosphere, surface elevation and the Earth–Sun distance.

@@ -1,4 +1,4 @@
-"""Check imports between the ten package layers, including imports nested in functions and classes."""
+"""Check imports between the eleven package layers, including imports nested in functions and classes."""
 
 import ast
 import importlib
@@ -6,7 +6,8 @@ import importlib
 from sosfuse2.foundation import paths
 
 LAYERS = (
-    'foundation', 'atmosphere', 'rays', 'precompute', 'backends', 'solve', 'outputs', 'jobs', 'checks', 'asset_tools',
+    'foundation', 'atmosphere', 'rays', 'precompute', 'backends', 'solve', 'outputs', 'nightsky', 'jobs', 'checks',
+    'asset_tools',
 )
 
 def modules(root):
@@ -107,6 +108,13 @@ def test_source_iteration_does_not_import_source_solver():
 def test_import_graph_has_no_upward_edges():
     found, rows = upward(paths.PKG)
     assert not rows, where(found, paths.PKG, rows)
+
+
+def test_nothing_imports_the_night_sky_package():
+    """nightsky is a post-processing step: no solver, table or job module depends on it."""
+    users = [name for name, path in modules(paths.PKG).items()
+             if not name.startswith('sosfuse2.nightsky') and 'nightsky' in path.read_text(encoding='utf-8')]
+    assert users in ([], ['sosfuse2.foundation.dependencies'])  # the file registry names its three files
 
 
 def test_import_graph_finds_nested_and_package_imports(tmp_path):

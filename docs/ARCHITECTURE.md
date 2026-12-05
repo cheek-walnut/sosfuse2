@@ -27,7 +27,7 @@ from the zenith use solar zenith angle (SZA), where SZA = 90° − solar elevati
 Sun's azimuth (0° relative azimuth), and an antisolar view looks towards the opposite azimuth (180°). View elevation
 measures the line of sight above the horizon.
 
-## 2. The ten layers and the direction of imports
+## 2. The eleven layers and the direction of imports
 
 A module may import only from its own layer and from the layers listed in the `May import from` column. The test
 `tests/test_layers.py` reads every import, including those inside functions, and fails on a new upward import.
@@ -42,6 +42,7 @@ A module may import only from its own layer and from the layers listed in the `M
 | `backends` | transport and observation queries, arithmetic, spherical-harmonic (SH) layout, compile rules | `numpy_reference`, `arithmetic`, `sh_layout`, `flags`, `flags_env`, `device_profile`, `compile_cache`, `vram_budget`, `vram_trace`, `mlx_backend`, `mlx_ops`, `mlx_transport`, `mlx_warm`, `mlx_warm_kernels`, `mlx_query`, `mlx_query_kernel`, `kernel.cu`, `native/`, `configs/` | foundation through precompute |
 | `solve` | build the per-state solver objects and iterate the source field | `configuration`, `build`, `bundle_queries`, `engine`, `engine_core`, `ray_geometry`, `ray_geometry_cpu`, `ray_geometry_parallel`, `source_solver`, `transport_launch`, `launch_budget`, `fast_transport`, `sh_sidecar`, `source_iteration`, `ksplit`, `ksplit_plan`, `ksplit_tolerance`, `ground_sh`, `strato_sh_aux`, `layered_rayleigh`, `layered_observer`, `layered_rayleigh.cu` | foundation through backends |
 | `outputs` | turn the converged field into a table, Stokes spectra, previews and a pack | `radiance_table`, `stokes`, `quantized_table`, `pack_state`, `preview_functions` | foundation through solve |
+| `nightsky` | airglow, zodiacal light and faint starlight for one time, place and line of sight, to add to a table value afterwards (`docs/NIGHT_SKY.md`). No other layer imports it (`tests/test_layers.py` checks this) | `floor`, `geometry` | foundation through outputs; it uses `foundation` and `atmosphere` |
 | `jobs` | run one state or many, with caches, queues and records | `run_state`, `run_storage`, `pipeline`, `pipeline_execution`, `plan_queue`, `tables_from_sources`, `precompile`, `cache_store`, `walkthrough` | foundation through outputs |
 | `checks` | check calculations, records and test inputs | `gate`, `validate`, `validation_evidence`, `numerical_checks`, `solver_diagnostics`, `kernel_diagnostics`, `stratosphere_checks`, `testkit`, `gate_data/`, `fixtures/` | foundation through jobs |
 | `asset_tools` | build data assets from source data | `generate_density_profile`, `generate_upper_air`, `generate_minor_absorbers`, `generate_strato_optics`, `generate_tropo_optics`, `mie`, `iprt`, `prepare_minor_absorbers`, `strato_states` | all of them |
@@ -146,7 +147,7 @@ Four connections are hard to find by name:
 
 ## 6. Known upward imports
 
-The ten layers have no upward import exceptions. The solver context supplies ground-cell preparation and the host
+The eleven layers have no upward import exceptions. The solver context supplies ground-cell preparation and the host
 cache to atmospheric setup. Density profiles and ray preparation share the slant-column routines. The older
 `rays.column_table` import refers to the same module and the same process-local table cache.
 Fixed observer boxes, table generation and the persistent service use the bundle operations in `solve/bundle_queries.py`.
@@ -168,6 +169,7 @@ supported names for that operation. A caller can follow the reduced example in [
 | `sosfuse2.outputs.radiance_table` | `make_table`, `read_table`, `save_table` | Evaluate a field on observer axes and read or write the radiance arrays. |
 | `sosfuse2.solve.layered_rayleigh` | `solve_layers` | Opt-in and CUDA only: polarised Rayleigh scattering in homogeneous spherical shells over a black surface (IPRT case E1). Takes shell boundaries in km with a vertical optical depth per shell and returns the diffuse field on height × solar zenith axes with its diagnostics. Check `converged` in the diagnostics. No command and no default run uses it. |
 | `sosfuse2.solve.layered_observer` | `query` | Opt-in: single and multiple scattering radiance per unit irradiance (sr⁻¹) at the given angles from a `solve_layers` field. No command and no default run uses it. |
+| `sosfuse2.nightsky` | `Site`, `night_sky`, `NightSky`, `band_average`, `luminance`, `magnitude` | Airglow, zodiacal light and faint starlight for one time, place and line of sight, to add to a table value (`docs/NIGHT_SKY.md`). No command and no default run calls it. |
 
 Under this proposal, 1.x updates preserve these import paths, existing positional and keyword calls, return tuple
 order, and the documented units and axis order. New optional keywords, settings and statistics fields may be added.
