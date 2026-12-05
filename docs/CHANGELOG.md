@@ -9,6 +9,9 @@ not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are describe
   The maximum relative radiance difference from the fixed G-F table was 7.944e-6, with 8, 7 and 7 source
   evaluations across the three wavelength chunks. Every value of the standalone `clear_34` table equals the 1.10.6
   table. [Release test results](TESTED.md#release-1111)
+- **Upgrading an output folder.** The results of the release checks are unchanged, but the moved code has a new
+  identity. Rerunning a state in an output folder written by an earlier release stops with `E_OUTPUT_IDENTITY`; choose
+  a new output folder. The query cache, whose key includes `jobs/pipeline_execution.py`, is rebuilt on use.
 - **Host code of a CUDA launch.** The code is divided by topic. `solve/source_solver.py` keeps `Kernel`, its constants
   and its compiled programs. `solve/transport_launch.py` holds the steps of one launch, `solve/launch_budget.py` the
   launch sizing, `solve/fast_transport.py` the direction tables and the fast launch, `solve/sh_sidecar.py` the SH
