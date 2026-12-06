@@ -3,6 +3,25 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.12.1
+
+- **Night-sky time check.** `nightsky.geometry.julian_date` and `mean_solar_time` checked only that a datetime had a
+  `tzinfo`. A `tzinfo` whose `utcoffset()` returns `None` leaves the datetime naive, and the conversion to UTC then read
+  it as the host's local time, so `night_sky` returned components for the wrong time. Such a datetime now stops with
+  `E_NIGHTSKY_TIME`. Results for datetimes with a UTC offset are unchanged.
+- **Documentation.** The README and the guides in `docs/` are rewritten in shorter technical English, with acronyms
+  defined at first use and repetition merged. Statements were checked against the code and corrected where they
+  differed: incident-direction intervals follow the shadow-cylinder rings, the angular path projects with
+  `sh_project`, the fixed ozone columns are at 213, 233 and 253 K, the `gpu` extra lists all its wheels,
+  `prepare_minor_absorbers` needs `--download` or `--cia`, Anderson history stays on the host under
+  `SOSFUSE2_DETERMINISTIC=1`, aerosol optical depth is constant below 400 nm in the night-sky floor, the zodiacal range
+  boundary is at 15 degrees, and the Koomen et al. (1952) DOI is corrected. Measured values and conclusions are
+  unchanged.
+- **Tests and tools.** New night-sky tests cover band edges, month and hour ends, solar flux scaling, zodiacal colour at
+  60 degrees and the sun-side gap. `tools/cuda_compare.py` reads the package version instead of a fixed number.
+- **Solver and tables.** Solver, transport and table code are unchanged from 1.12.0 apart from the version string.
+  [Release test results](TESTED.md#release-1121)
+
 ## 1.12.0
 
 - **Default radiance and convergence.** The default full-grid CUDA check reproduced the 1.11.1 result.

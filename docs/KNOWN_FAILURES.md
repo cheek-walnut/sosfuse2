@@ -1,10 +1,12 @@
 # Known failures
 
-As of 1.6.1, the test suite has no cases marked as expected failures.
+Since release 1.6.1 (through 1.12.1), the test suite has no cases marked as expected failures.
 
 ## Environment-dependent cases
 
-Some cases depend on the host. The kernel syntax tests skip without `clang++` or `clang` on `PATH`. The persistent-queue
-tests fail with `TimeoutExpired` when `PERSISTENT_TEST_DEADLINE` is too short for the host, and on macOS they skip with
-`E_SOCKET_PATH_TOO_LONG` when `TMPDIR` makes the socket path, terminator included, longer than 104 bytes. See tier 1 of `docs/CHECKS.md`
-for the test requirements.
+Several tests depend on host configuration:
+
+- Kernel syntax tests skip when neither `clang++` nor `clang` is on `PATH`.
+- Persistent-queue tests fail with `TimeoutExpired` if `PERSISTENT_TEST_DEADLINE` is too short for the host, and skip on macOS with `E_SOCKET_PATH_TOO_LONG` when `TMPDIR` pushes the Unix socket path (including its null terminator) past 104 bytes.
+
+See tier 1 of [Checks](CHECKS.md#1-any-machine-no-gpu-no-upstream-research-checkout-public-ci) for full test requirements.

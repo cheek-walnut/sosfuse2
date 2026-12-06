@@ -2,7 +2,7 @@
 
     python -m pytest -q src/sosfuse2/tests/test_nightsky.py
 """
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 
 import numpy as np
 import pytest
@@ -12,6 +12,16 @@ from sosfuse2.nightsky import geometry as geo
 
 PARANAL = Site(latitude_deg=-24.627, longitude_deg=-70.404, height_km=2.64, pressure_hpa=744.0)
 WL = floor.grid()
+
+
+class _NoOffset(tzinfo):
+    """A tzinfo whose utcoffset() is None, so a datetime carrying it is still naive."""
+
+    def utcoffset(self, dt):
+        return None
+
+    def dst(self, dt):
+        return None
 
 
 def rayleighs(radiance, lo, hi):
@@ -58,6 +68,11 @@ def test_band_average_keeps_line_energy_and_a_centre_sample_does_not(zenith_glow
     assert means[band] > 3.0 * centre
 
 
+def test_band_average_outside_grid_conserves_integral():
+    means = band_average([400., 401., 402., 403.], [2., 2., 2., 2.], [397., 399., 401., 402., 404., 406.])
+    assert means == pytest.approx([0., 1., 2., 1., 0.], rel=1e-3)
+
+
 def test_layer_factor():
     assert float(geo.layer_factor(60.0, 90.0)) == pytest.approx(1.92, abs=0.01)
     assert float(geo.layer_factor(60.0, 270.0)) == pytest.approx(1.80, abs=0.01)
@@ -84,6 +99,41 @@ def test_solar_activity_and_climatology():
     assert one_bin[green] == pytest.approx(float(a['relative_intensity'][green, row][0]), rel=1e-6)
     with pytest.raises(ValueError, match='E_NIGHTSKY_MONTH'):
         floor.class_factors(month=13)
+
+
+@pytest.mark.parametrize('month', [1, 12])
+def test_night_climatology_is_monthly_weighted_mean(month):
+    a = floor._airglow_asset()
+    rows = a['month'] == month
+    spectra = [floor.airglow(0.0, PARANAL, month=month, local_time_h=hour) for hour in a['local_time_h'][rows]]
+    expected = np.average(spectra, axis=0, weights=a['night_weight'][rows])
+    sky = night_sky(datetime(2005, month, 10, 4, 30, tzinfo=timezone.utc), PARANAL, 90.0, 0.0, climatology='night')
+    np.testing.assert_allclose(sky.airglow, expected, rtol=1e-3)
+
+
+@pytest.mark.parametrize('month, utc_hour, centre', [(1, 18, -5.5), (1, 5, 5.5), (12, 23, -0.5), (12, 0, 0.5)])
+def test_airglow_hour_bins_at_edges_and_midnight(month, utc_hour, centre):
+    utc = datetime(2005, month, 10, utc_hour, 30, tzinfo=timezone.utc)
+    local_hour = geo.mean_solar_time(utc, 0.0)
+    assert local_hour == pytest.approx(centre, rel=1e-3)
+    a = floor._airglow_asset()
+    row = (a['month'] == month) & (a['local_time_h'] == centre)
+    np.testing.assert_allclose(floor.class_factors(month, local_hour), a['relative_intensity'][:, row].ravel(), rtol=1e-3)
+
+
+@pytest.mark.parametrize('flux', [80., 150.])
+def test_airglow_solar_flux_scaling(flux):
+    a = floor._airglow_asset()
+    row = (a['month'] == 6) & (a['local_time_h'] == -0.5)
+    reference = a['relative_intensity'][:, row].ravel()
+    slope = a['solar_cycle_per_MJy'][:, row].ravel()
+    expected = reference * (1.0 + slope * (flux - 100.0) / 100.0)
+    np.testing.assert_allclose(floor.class_factors(6, -0.5, flux), expected, rtol=1e-3)
+
+
+def test_airglow_month_zero_is_rejected():
+    with pytest.raises(ValueError, match='E_NIGHTSKY_MONTH'):
+        floor.class_factors(month=0)
 
 
 def test_coordinates():
@@ -134,6 +184,17 @@ def test_zodiacal_units_and_colour():
         assert ratio[-1] == pytest.approx(1.0 + red * np.log10(830.0 / 500.0), rel=1e-9)
 
 
+def test_zodiacal_colour_at_60_degrees_and_500nm():
+    spectrum, table = floor.zodiacal(60.0, 0.0)
+    assert table == pytest.approx(505.0, rel=1e-3)
+    i = np.searchsorted(WL, 500.0)
+    solar, solar_500 = floor._solar()
+    colour = spectrum / (505.0e-11 * solar / solar_500)
+    assert colour[i] == pytest.approx(1.0, rel=1e-3)
+    for j, slope in ((i - 1, 1.05), (i + 1, 0.7)):
+        assert (colour[j] - 1.0) / np.log10(WL[j] / 500.0) == pytest.approx(slope, rel=1e-3)
+
+
 def test_starlight_term_and_optical_depths():
     assert floor.starlight_s10(0.0) == 100.0 and floor.starlight_s10(-30.0) == pytest.approx(100.0 * np.exp(-3.0))
     assert float(floor.rayleigh_depth(550.0, 1013.25, 0.0)) == pytest.approx(0.0973, rel=0.02)
@@ -160,6 +221,13 @@ def test_low_view_is_brighter_in_airglow():
     assert 1.5 < ratio < float(geo.layer_factor(70.0, 90.0))
 
 
+def test_night_sky_rejects_direction_near_sun():
+    # The zenith at the equator near local noon on the March equinox is within the missing table cells.
+    noon = datetime(2026, 3, 20, 12, tzinfo=timezone.utc)
+    with pytest.raises(ValueError, match='E_NIGHTSKY_ZODIACAL_RANGE'):
+        night_sky(noon, Site(0.0, 0.0), 90.0, 0.0)
+
+
 def test_input_errors():
     t = datetime(2005, 3, 10, 4, 30, tzinfo=timezone.utc)
     with pytest.raises(ValueError, match='E_NIGHTSKY_ZENITH'):
@@ -172,6 +240,13 @@ def test_input_errors():
         night_sky(datetime(2005, 3, 10, 4, 30), PARANAL, 90.0, 0.0)
     with pytest.raises(ValueError, match='E_NIGHTSKY_TIME'):
         geo.mean_solar_time(datetime(2005, 3, 10, 4, 30), 0.0)
+    no_offset = datetime(2005, 3, 10, 4, 30, tzinfo=_NoOffset())
+    with pytest.raises(ValueError, match='E_NIGHTSKY_TIME'):
+        geo.mean_solar_time(no_offset, 0.0)
+    with pytest.raises(ValueError, match='E_NIGHTSKY_TIME'):
+        geo.julian_date(no_offset)
+    with pytest.raises(ValueError, match='E_NIGHTSKY_TIME'):
+        night_sky(no_offset, PARANAL, 90.0, 0.0)
     with pytest.raises(ValueError, match='E_NIGHTSKY_MONTH'):
         floor.class_factors(month=3.5)
     with pytest.raises(ValueError, match='E_NIGHTSKY_SITE'):

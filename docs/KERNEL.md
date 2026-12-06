@@ -1,29 +1,24 @@
 # The CUDA kernel source
 
-`backends/kernel.cu` is one source text from which the host compiles many programs: each compilation passes a set of
-preprocessor symbols and asks for one function by name. This page helps you find the part of the file a change touches
-and the host code that names it. Paths are relative to `src/sosfuse2/` unless they start with `docs/`.
+`backends/kernel.cu` is a single Compute Unified Device Architecture (CUDA) source compiled into multiple programs by
+varying preprocessor symbols and selecting one entry point by name. Paths below are relative to `src/sosfuse2/` unless
+prefixed with `docs/`.
 
-The file carries a map at its top, a marker line `// ---- name ----` at the start of each section, and a comment above
-each entry point. `tests/test_kernel_guide.py` generates those comments from the code, checks the three tables of this
-page against the code, and fails when they differ. The checks of this page run in a source checkout; an installed
-package has no `docs/`, and they skip there. Its work ends there: it keeps the guide in step with the code and does not check that the
-host code is right. The tables are checked as follows.
+`kernel.cu` carries a top-of-file map, a `// ---- name ----` marker at each section start, and a comment above each
+entry point. `tests/test_kernel_guide.py` generates those comments from the code and verifies the three tables below in
+a source checkout (skipping in installed packages, which omit `docs/`). It verifies documentation consistency only, not
+host logic:
 
-- Sections: the numbers and names, and that each identifier a row lists occurs in the code of that section. The
-  paragraph on the parts of the `Transport` struct is checked too: its quoted names against the indented markers, in
-  order, and its identifiers against the code of the section.
-- Entry points: section, sections used, that the host functions listed are exactly those that hold the entry point
-  name as a string constant, and that each listed test names it.
-- Compile symbols: every cell.
+- **Sections:** section numbers and names, every listed identifier's presence in its section, and the `Transport`
+  struct paragraph (quoted names in indented-marker order and all listed identifiers in the section).
+- **Entry points:** section number, sections used, exact set of host functions containing the entry-point name as a
+  string constant, and presence of the name in each listed test.
+- **Compile symbols:** every cell.
 
-The map and the entry point comments in `kernel.cu` state facts of that file alone: sections, preprocessor conditions
-and sections used. The host functions that name an entry point are listed on this page, so renaming or moving one of
-them changes this page and leaves the map and those comments as they are. Other comments in `kernel.cu` do name host
-code; a change to any comment changes the text under which compiled programs are cached.
-
-Apart from that paragraph, the text between the tables is written by hand and is not checked. Each of its statements was compared with the code
-when it was written; when the code and this text disagree, the code is right.
+Because the map and entry-point comments inside `kernel.cu` depend only on `kernel.cu` (sections, preprocessor guards
+and sections used), renaming or moving a host caller updates only this page. Editing any comment inside `kernel.cu`
+changes its compilation cache key. Hand-written prose outside the checked tables and `Transport` paragraph is not tested;
+if prose and code disagree, the code wins.
 
 ```sh
 python -m sosfuse2.tests.test_kernel_guide            # prints the map, the entry point comments and both generated tables
@@ -32,32 +27,33 @@ python -m pytest -q src/sosfuse2/tests/test_kernel_guide.py
 
 ## How the file is compiled
 
-Written by hand.
+Hand-written summary:
 
-- `backends/sh_layout.py::kernel_source` returns the file text and puts `#define SH_L` and `#define SH_COMBINE` lines in
-  front of it when its arguments ask for them.
-- `solve/source_solver.py::Kernel.raw_kernel` compiles `sos_fused` with the options of
-  `solve/source_solver.py::Kernel.transport_options`, to which it can add more, and keeps the text and options. `Kernel.fl_project_kernel`,
+- `backends/sh_layout.py::kernel_source` returns `kernel.cu` and prepends `#define SH_L` and `#define SH_COMBINE` when
+  requested (where `SH` denotes spherical harmonics).
+- `solve/source_solver.py::Kernel.raw_kernel` compiles `sos_fused` using `solve/source_solver.py::Kernel.transport_options`
+  (plus any extra options) and retains the source text and options. `Kernel.fl_project_kernel`,
   `solve/ksplit.py::KsplitMixin.vprod_kernels`, `solve/ksplit.py::KsplitMixin.slim_proj_kernel` and
-  `solve/fast_transport.py::FastTransportMixin.table_kernel` compile other entry points from such a kept text and
-  options.
-- `solve/fast_transport.py::FastTransportMixin.fast_vprod_kernels` compiles the entry points it lists with its own
-  layout options, and `solve/source_solver.py::Kernel.strato_lut_kernel` compiles `strato_lut_build`.
-- `backends/sh_layout.py::FastTransport.select` picks the layout role of a transport program: `none`, `warm` or
-  `first`. With `none`, `FastTransport.defines` passes no layout symbol.
-- `jobs/precompile.py` compiles programs ahead of a run through `Kernel.raw_kernel`, `Kernel.strato_lut_kernel`,
-  `Kernel.fl_project_kernel`, `KsplitMixin.vprod_kernels` and `KsplitMixin.slim_proj_kernel`. It does not call
+  `solve/fast_transport.py::FastTransportMixin.table_kernel` compile additional entry points from that retained source
+  and option set.
+- `solve/fast_transport.py::FastTransportMixin.fast_vprod_kernels` compiles its listed entry points with its own layout
+  options, and `solve/source_solver.py::Kernel.strato_lut_kernel` compiles the stratospheric look-up table (LUT) builder
+  `strato_lut_build`.
+- `backends/sh_layout.py::FastTransport.select` chooses a transport layout role (`none`, `warm` or `first`); `none`
+  emits no layout symbol from `FastTransport.defines`.
+- `jobs/precompile.py` precompiles programs via `Kernel.raw_kernel`, `Kernel.strato_lut_kernel`,
+  `Kernel.fl_project_kernel`, `KsplitMixin.vprod_kernels` and `KsplitMixin.slim_proj_kernel`, omitting
   `FastTransportMixin.fast_vprod_kernels`.
 - In `solve/transport_launch.py`, `_allocate_transport_outputs` allocates the full moment array for phase 0 and a
-  one-element array for the other phases, and `_dispatch_transport` names the stages `launch_first` (first), `launch_ground` (phase 1), `launch_query` (phase 2)
-  and `launch_warm` (the rest).
+  single-element array for other phases; `_dispatch_transport` labels stages `launch_first` (first scattering),
+  `launch_ground` (phase 1), `launch_query` (phase 2) and `launch_warm` (all other warm launches).
 
-Which entry points a compilation holds follows from the "Compiled when" line of each entry point comment in
-`kernel.cu`, which the test generates from the directives.
+The "Compiled when" line above each entry point in `kernel.cu` (generated by `test_kernel_guide.py`) specifies which
+entry points exist under a given set of preprocessor definitions.
 
 ## Sections
 
-The numbers are positions in the file and change when a section is added; refer to a section by its name.
+Section numbers reflect file order and shift when sections are added; refer to sections by name.
 
 | No. | Section | Names that occur there (a selection) |
 |---|---|---|
@@ -90,12 +86,9 @@ Parts of the `Transport` struct, in order: before the first marker come the reco
 
 ## Entry points
 
-"Uses sections" lists the earlier sections whose names the entry point's section uses. The match is by name over every
-preprocessor branch, so it is an approximation: it can list a section too many, and it does not follow a name that the
-section also defines itself, such as an overload. "Host functions" lists every host function that holds the entry
-point name as a string constant, and no other. The first four columns are generated: the command above prints them.
-Whether each call asks the compiler for the right name is host behaviour and outside the test. The last column is
-chosen by hand; a test in it names the entry point.
+"Uses sections" lists earlier sections referenced by name across all preprocessor branches (an approximation: it can list a section too many and does not follow
+a name the section also defines itself, such as an overload). "Host functions" lists every host function holding the entry-point name as a
+string literal. The first four columns are generated; the fifth is hand-curated and verified to reference the name.
 
 | Entry point | Section | Uses sections | Host functions | Tests that name it |
 |---|---|---|---|---|
@@ -117,23 +110,21 @@ chosen by hand; a test in it names the entry point.
 | `sos_fast_slim` | 15 | 1 2 3 4 5 8 9 12 13 14 | `solve/fast_transport.py::FastTransportMixin.fast_vprod_kernels`, `solve/fast_transport.py::FastTransportMixin.fast_vprod_launch` | `tests/test_fast_transport.py` |
 | `sos_slim_proj` | 16 | 1 2 3 13 | `solve/fast_transport.py::FastTransportMixin.fast_vprod_kernels`, `solve/fast_transport.py::FastTransportMixin.fast_vprod_launch`, `solve/ksplit.py::KsplitMixin.slim_proj_kernel` | `tests/test_projection_batches.py`, `tests/test_profile_step.py` |
 
-Written by hand: these launches call the compiled function without naming the entry point. `sos_fused` is launched in
-`solve/transport_launch.py` (`_dispatch_transport`, `_launch_cell_ranges`, `_launch_ray_ranges`) and in
-`solve/ksplit.py` (`KsplitMixin.ksplit_cells`, `KsplitMixin.slim_rays`); `fl_project` in `solve/transport_launch.py::_project_ray_ranges`;
-`sos_vprod_y` and `sos_vprod` in `solve/ksplit.py::KsplitMixin.vprod_launch`; `sos_slim_proj` in
-`solve/ksplit.py::KsplitMixin.slim_proj` and in `solve/fast_transport.py::FastTransportMixin.fast_vprod_launch`.
+Hand-written launch sites that call compiled kernels without string literals: `sos_fused` in `solve/transport_launch.py`
+(`_dispatch_transport`, `_launch_cell_ranges`, `_launch_ray_ranges`) and `solve/ksplit.py` (`KsplitMixin.ksplit_cells`,
+`KsplitMixin.slim_rays`); `fl_project` in `solve/transport_launch.py::_project_ray_ranges`; `sos_vprod_y` and
+`sos_vprod` in `solve/ksplit.py::KsplitMixin.vprod_launch`; and `sos_slim_proj` in `solve/ksplit.py::KsplitMixin.slim_proj`
+and `solve/fast_transport.py::FastTransportMixin.fast_vprod_launch`.
 
 ## Compile symbols
 
-Every symbol that reaches the file from outside. The whole table is generated and checked.
+Every external preprocessor symbol reaching `kernel.cu` (entire table generated and checked):
 
-- "Set by" with pointers: every place in `solve/`, `backends/` and `foundation/` whose strings spell the symbol out as
-  a `-D` option or a `#define` line.
-- "Set by" with "flag list": the lists of `backends/flags.py` that hold the name. Host code joins such names to `-D` at
-  run time, which cannot be read from the source text, so the table names the lists and not the functions.
-- "no host code": neither of the two.
-- "Default in the file": the value of a `#define` inside the symbol's own `#ifndef` block.
-- "Sections": the sections whose code names the symbol; "none" means that no code of the file names it.
+- **Set by (pointers):** sites in `solve/`, `backends/` and `foundation/` with literal `-D` or `#define` strings.
+- **Set by (flag list):** lists in `backends/flags.py` whose entries host code joins with `-D` at run time.
+- **no host code:** neither of the above.
+- **Default in the file:** `#define` value inside the symbol's `#ifndef` guard.
+- **Sections:** sections naming the symbol (`none` if unused in code).
 
 | Symbol | Set by | Default in the file | Sections |
 |---|---|---|---|
@@ -183,87 +174,73 @@ Every symbol that reaches the file from outside. The whole table is generated an
 | `WARM_RAYSPLIT` | flag list: `backends/flags.py::KERNEL_FLAGS`; `backends/flags.py::KSPLIT_VARIANTS` (slimray) | none | 1 8 |
 | `__CUDA_ARCH__` | no host code | none | 1 5 14 |
 
-Written by hand:
+Hand-written notes:
 
-- Flag names are joined to `-D` in `solve/source_solver.py::Kernel.transport_options` and
-  `solve/source_solver.py::Kernel.strato_lut_kernel`. `solve/source_solver.py::Kernel.setup` adds `STRATO`,
-  `TROPO_MIE` and `AEROSOL_2L` to the flags of a kernel from the state, and `Kernel.raw_kernel` adds the names of a
-  `KSPLIT_VARIANTS` entry when it is called with a variant.
-- `solve/engine.py` (`RIG_THREADS`) and `solve/ksplit_plan.py` (`VP_PF`, `SOSFUSE2_DETERMINISTIC`) spell out symbols
-  for other compiled sources; those are not rows here.
-- `backends/configs/C3.json` and `backends/configs/C3_nostrato.json` both have an empty `kernel_flags` list.
+- `solve/source_solver.py::Kernel.transport_options` and `Kernel.strato_lut_kernel` format flags with `-D`.
+  `Kernel.setup` appends state-driven flags (`STRATO`, `TROPO_MIE`, `AEROSOL_2L`), and `Kernel.raw_kernel` appends
+  `KSPLIT_VARIANTS` entries for split variants.
+- `solve/engine.py` (`RIG_THREADS`) and `solve/ksplit_plan.py` (`VP_PF`, `SOSFUSE2_DETERMINISTIC`) define symbols for
+  other compiled sources and are excluded here.
+- `backends/configs/C3.json` and `backends/configs/C3_nostrato.json` both leave `kernel_flags` empty.
 
 ## Checks
 
-Written by hand. `docs/CHECKS.md` is the reference for what runs where; this section only points at the checks that
-read `kernel.cu`.
+Hand-written pointers to checks that read `kernel.cu` (see `docs/CHECKS.md` for full execution rules).
 
 Without a CUDA device:
 
-- `python -m pytest -q src/sosfuse2/tests/test_kernel_guide.py` checks this guide.
-- `tests/test_r17_port.py` (`-k production_and_new_flags_parse`) preprocesses and parses, with `clang++`, the programs
-  its `cases` function builds; `tests/test_kernel_static.py` and `tests/test_fast_transport.py` parse further
-  combinations. None of them builds every combination the host can ask for.
-- `python -m sosfuse2.tests.test_r17_port --print-main-digest <file>` prints a digest of the preprocessed tokens of the
-  programs of `cases`. An edit of comments or layout keeps it. `cases` defines the flag names, `FW`, `K_FIRST`,
-  `K_PHASE`, `K_BOUNDARY` and `LAUNCH_RAY_LIMIT` only, so code compiled under any other symbol is outside the digest.
+- `python -m pytest -q src/sosfuse2/tests/test_kernel_guide.py` validates this page against `kernel.cu`.
+- `tests/test_r17_port.py` (`-k production_and_new_flags_parse`), `tests/test_kernel_static.py` and
+  `tests/test_fast_transport.py` preprocess and parse selected flag combinations with `clang++` (not exhaustive).
+- `python -m sosfuse2.tests.test_r17_port --print-main-digest <file>` hashes preprocessed tokens of `cases` (insensitive
+  to comments and whitespace; covers only flag names, `FW`, `K_FIRST`, `K_PHASE`, `K_BOUNDARY` and `LAUNCH_RAY_LIMIT`).
 - `tests/test_transport_fp32.py`, `tests/test_transport_stages.py`, `tests/test_kernel_support.py`,
-  `tests/test_density_order.py`, `tests/test_direct_cells.py` and `tests/test_ksplit_host.py` compile parts of the file
-  with `clang++` for the host and run them.
-- `tests/test_projection_batches.py` and one test of `tests/test_sh_footprint.py` need CuPy and skip without it.
+  `tests/test_density_order.py`, `tests/test_direct_cells.py` and `tests/test_ksplit_host.py` compile subsets of
+  `kernel.cu` for the central processing unit (CPU) with `clang++` and run them.
+- `tests/test_projection_batches.py` and one test in `tests/test_sh_footprint.py` require CuPy and skip otherwise.
 
 With a CUDA device (`docs/CHECKS.md`, section 2):
 
-- `python -B -m sosfuse2.checks.gate --all --out <dir>`. Its G-P check compares the kernel with NumPy results stored
-  under `checks/gate_data/baselines/`; it does not run the NumPy code again.
+- `python -B -m sosfuse2.checks.gate --all --out <dir>`: its `G-P` check compares CUDA outputs against stored NumPy
+  baselines in `checks/gate_data/baselines/` without re-running NumPy.
 - `python -B -m pytest -q -rs --pyargs sosfuse2.tests.test_upper_air sosfuse2.tests.test_option_combinations` compares
-  CUDA results with NumPy results at `rtol=1e-3`; check in the `-rs` output that the CUDA cases ran.
+  CUDA against live NumPy at relative tolerance `rtol=1e-3` (verify in `-rs` output that CUDA cases ran).
 
-The NumPy path does not execute `kernel.cu` (`tests/cpu_replay.py`). A change of a formula of the model belongs in
-both `kernel.cu` and `backends/numpy_reference.py`, and the results stored for G-P then describe the old formula;
-changing them needs the maintainer's approval (the "Gate baselines and anchors" row of `AGENTS.md`). A change of how the kernel computes the
-same formula, such as its summation order or batching, is a different kind of change: `docs/CHECKS.md` says that
-accumulation order, lane mapping, record layout and the transport path are judged against the references and
-tolerances. `tests/test_density_order.py` compares host-compiled kernel code with operation-matched NumPy code, so run
-the host-compiled tests after either kind of change.
+The NumPy path never executes `kernel.cu` (`tests/cpu_replay.py`). Model-formula changes belong in both `kernel.cu` and
+`backends/numpy_reference.py`, and updating stored `G-P` baselines requires maintainer approval (see the baselines and
+anchors row of `AGENTS.md`). Implementation-only changes (summation order, lane mapping, record layout, transport path)
+are judged against existing references and tolerances (`docs/CHECKS.md`). Because `tests/test_density_order.py` compares
+host-compiled kernel code against operation-matched NumPy code, run the host-compiled tests after either kind of edit.
 
 ## Changing a profile or extinction formula
 
-Written by hand, and not a complete list. This is a change of the model (`docs/MODEL.md`), and the same quantities
-are computed in several places inside and outside the kernel. The places below were found with the searches named at
-the end; repeat the searches, and ask the maintainer before relying on the list.
+Hand-written, non-exhaustive inventory of duplicated profile and extinction sites (a model change under `docs/MODEL.md`).
+Repeat the searches below and confirm with the maintainer before relying on this list:
 
-- `kernel.cu`, profile of one height: two functions named `profile_at` (one in "Profile evaluation and optical-depth
-  integration", one in "Quadrature point geometry") and `profile_value`.
-- `kernel.cu`, extinction sum over the components and the stratosphere: `extinction_at`, and the sum written out
-  again inside `trace_fast_first_ray` and inside `sos_fast_slim`.
-- `kernel.cu`, extinction coefficients times column amounts: `boundary_and_query`, `initialize_wave`,
-  `attenuate_sample`, `trace_fast_first_ray`, `sos_fast_slim`. `point` and `point_first` read the solar column table.
-- NumPy reference: `backends/numpy_reference.py::profile_at`, `backends/numpy_reference.py::strato_profile`,
-  `backends/numpy_reference.py::extinction_profile`, `backends/numpy_reference.py::sun_columns`.
-- Host, solar column table: `rays/shell_segments.py::profiles` holds profile formulas of its own;
+- **`kernel.cu` (single-height profile):** both `profile_at` definitions (sections "Profile evaluation and optical-depth
+  integration" and "Quadrature point geometry") and `profile_value`.
+- **`kernel.cu` (extinction sums):** `extinction_at`, plus inlined sums in `trace_fast_first_ray` and `sos_fast_slim`.
+- **`kernel.cu` (coefficients × columns):** `boundary_and_query`, `initialize_wave`, `attenuate_sample`,
+  `trace_fast_first_ray`, `sos_fast_slim`; `point` and `point_first` read the solar-column table.
+- **NumPy reference:** `backends/numpy_reference.py::profile_at`, `strato_profile`, `extinction_profile` and
+  `sun_columns`.
+- **Host solar-column table:** `rays/shell_segments.py::profiles` holds its own profile formulas;
   `precompute/host_cache.py::corrected_sun` and `solve/engine.py::EngineContext.prepare_cached_profile` install the
-  table; `solve/source_solver.py::Kernel.setup` hands the same `sun_col` array to the NumPy reference and to the
-  kernel, so a comparison of the two does not test that table.
-- Host, end columns for the kernel: `solve/source_solver.py::Kernel.density_end_columns` and
-  `solve/source_solver.py::Kernel.strato_end_columns`.
-- MLX backend, Metal source held in Python strings (`docs/ENVIRONMENT.md`, experimental MLX transport). In
-  `backends/mlx_warm_kernels.py`: `density` and `strato_density` in the `HEADER` string are the profile of one height,
-  with a table interpolation and analytic branches of their own; the `PARALLEL_GEOMETRY` and
-  `FIRST_INTEGRATE` strings call them; the `INTEGRATE` and `FIRST_INTEGRATE` strings multiply the extinction
-  coefficients by column amounts, and `FIRST_INTEGRATE` reads the solar column table. In
-  `backends/mlx_query_kernel.py`, the `PREPARE` string does the same for observer queries.
-- MLX backend, host side: `backends/mlx_warm.py::_boundary_all` evaluates the profile formulas again in NumPy to
-  integrate end columns. `backends/mlx_transport.py::WarmTransport` takes sample profiles and columns from
-  `backends/numpy_reference.py`, reads the node densities `hr` and `ha` from the constants, and multiplies the columns
-  by the extinction coefficients itself.
-- Native CPU transport, `backends/native/sh_cpu.cpp`: `runpart` and `full_transport` evaluate analytic profiles at
-  ray points and sum extinction coefficients times column amounts. Both use an exponential for air; for the aerosol
-  `runpart` uses an exponential and `full_transport` an exponential or `aerosol_two_layer`, a function of the same
-  name as the one in `kernel.cu`. `source_interp` and
-  `full_transport` also read the node densities `hr` and `ha` that the host passes in;
-  `atmosphere/density.py::attach` replaces `hr` with values of the air table when the state has one.
+  table; `solve/source_solver.py::Kernel.setup` passes the same `sun_col` array to both NumPy and CUDA, so comparing the
+  two backends does not test `sun_col`.
+- **Host end columns:** `solve/source_solver.py::Kernel.density_end_columns` and `Kernel.strato_end_columns`.
+- **Apple silicon MLX backend (Metal strings; `docs/ENVIRONMENT.md`):** in `backends/mlx_warm_kernels.py`, `density` and
+  `strato_density` in `HEADER` implement table and analytic profiles called by `PARALLEL_GEOMETRY` and
+  `FIRST_INTEGRATE`; `INTEGRATE` and `FIRST_INTEGRATE` multiply extinction by columns, and `FIRST_INTEGRATE` reads the
+  solar-column table. `PREPARE` in `backends/mlx_query_kernel.py` does the same for observer queries.
+- **MLX host side:** `backends/mlx_warm.py::_boundary_all` evaluates profiles in NumPy for end columns;
+  `backends/mlx_transport.py::WarmTransport` takes sample profiles and columns from `backends/numpy_reference.py`, reads
+  node densities `hr` and `ha` from constants, and multiplies columns by extinction itself.
+- **Native CPU transport (`backends/native/sh_cpu.cpp`):** `runpart` and `full_transport` evaluate analytic profiles
+  (exponential air; exponential or `aerosol_two_layer` aerosol in `full_transport`) and sum extinction × column amounts.
+  `source_interp` and `full_transport` also read host-supplied node densities `hr` and `ha`
+  (`atmosphere/density.py::attach` replaces `hr` with air-table values when present).
 
-Searches: in `kernel.cu`, `ext[`, `ray_ext[`, `sh_ext[`, `sun_col[`, `end_col[`, `profile_at` and `extinction_at`; in
-the Python code, `sun_col`, `end_col`, `strato_ext` and `atmosphere/density.py`; in the `backends/mlx_*.py` files,
-`density<`, `strato_density`, `extinction[`, `ext[` and `np.exp(`; in `backends/native/sh_cpu.cpp`, `exp(` and `ext[`.
+Search patterns: in `kernel.cu`, `ext[`, `ray_ext[`, `sh_ext[`, `sun_col[`, `end_col[`, `profile_at`, `extinction_at`;
+in Python, `sun_col`, `end_col`, `strato_ext`, `atmosphere/density.py`; in `backends/mlx_*.py`, `density<`,
+`strato_density`, `extinction[`, `ext[`, `np.exp(`; in `backends/native/sh_cpu.cpp`, `exp(`, `ext[`.

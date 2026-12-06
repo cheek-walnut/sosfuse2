@@ -14,11 +14,17 @@ NGP_RA_DEG, NGP_DEC_DEG, NCP_LONGITUDE_DEG = 192.85948, 27.12825, 122.93192
 EARTH_RADIUS_KM = 6371.0
 
 
+def _as_utc(utc):
+    """The datetime in UTC. A tzinfo whose utcoffset() is None leaves the datetime naive, which astimezone() would
+    read as the host's local time, so both cases stop."""
+    if utc.utcoffset() is None:
+        raise ValueError('E_NIGHTSKY_TIME: the datetime needs a time zone with a UTC offset')
+    return utc.astimezone(timezone.utc)
+
+
 def julian_date(utc):
     """Julian date of a timezone-aware datetime."""
-    if utc.tzinfo is None:
-        raise ValueError('E_NIGHTSKY_TIME: the datetime needs a time zone')
-    return utc.astimezone(timezone.utc).timestamp() / 86400.0 + 2440587.5
+    return _as_utc(utc).timestamp() / 86400.0 + 2440587.5
 
 
 def sun_ecliptic_longitude(jd):
@@ -35,9 +41,7 @@ def sidereal_time(jd, longitude_deg):
 
 def mean_solar_time(utc, longitude_deg):
     """Local mean solar time in hours, from −12 to 12 with 0 at local midnight."""
-    if utc.tzinfo is None:
-        raise ValueError('E_NIGHTSKY_TIME: the datetime needs a time zone')
-    u = utc.astimezone(timezone.utc)
+    u = _as_utc(utc)
     hours = u.hour + u.minute / 60.0 + u.second / 3600.0 + longitude_deg / 15.0
     return (hours + 12.0) % 24.0 - 12.0
 

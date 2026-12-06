@@ -1,8 +1,9 @@
 # References
 
-Entries are grouped by use and cited in the text as (Author Year). Letters separate entries by the same authors in the
-same year. Every paper DOI was checked against its Crossref record (title, authors, year, volume, pages) and the DOIs of
-the CIE data sets against the CIE site. Where no DOI exists the entry names the archive record that was read instead.
+Entries are grouped by role and cited as `(Author Year)`, with letters distinguishing same-year publications. Every paper
+Digital Object Identifier (DOI) was verified against Crossref (title, authors, year, volume, pages) and International
+Commission on Illumination (CIE) data-set DOIs against the CIE site; entries without a DOI cite the archive record
+consulted. Additional night-sky references appear in [NIGHT_SKY.md](NIGHT_SKY.md#references).
 
 ## Radiative transfer codes and benchmarks
 
@@ -11,10 +12,12 @@ the CIE data sets against the CIE site. Where no DOI exists the entry names the 
   52–73. https://doi.org/10.1016/j.jqsrt.2007.07.007
 - Emde, C., Barlakas, V., Cornet, C., Evans, F., Korkin, S., Ota, Y., Labonnote, L. C., Lyapustin, A., Macke, A., Mayer,
   B., Wendisch, M. (2015). IPRT polarized radiative transfer model intercomparison project – Phase A. Journal of
-  Quantitative Spectroscopy and Radiative Transfer, 164, 8–36. https://doi.org/10.1016/j.jqsrt.2015.05.007
+  Quantitative Spectroscopy and Radiative Transfer, 164, 8–36. https://doi.org/10.1016/j.jqsrt.2015.05.007 (International
+  Polarized Radiative Transfer, IPRT)
 - Emde, C., Barlakas, V., Cornet, C., Evans, F., Wang, Z., Labonnote, L. C., Macke, A., Mayer, B., Wendisch, M. (2018).
   IPRT polarized radiative transfer model intercomparison project – Three-dimensional test cases (phase B). Journal of
-  Quantitative Spectroscopy and Radiative Transfer, 209, 19–44. https://doi.org/10.1016/j.jqsrt.2018.01.024
+  Quantitative Spectroscopy and Radiative Transfer, 209, 19–44. https://doi.org/10.1016/j.jqsrt.2018.01.024 (companion
+  IPRT reference; see `THIRD_PARTY.md` §9)
 - Emde, C., Buras, R., Mayer, B., Blumthaler, M. (2010). The impact of aerosols on polarized sky radiance: model
   development, validation, and applications. Atmospheric Chemistry and Physics, 10(2), 383–396.
   https://doi.org/10.5194/acp-10-383-2010 (polarised MYSTIC)
@@ -22,8 +25,8 @@ the CIE data sets against the CIE site. Where no DOI exists the entry names the 
   Dowling, T., Bugliaro, L. (2016). The libRadtran software package for radiative transfer calculations (version 2.0.1).
   Geoscientific Model Development, 9(5), 1647–1672. https://doi.org/10.5194/gmd-9-1647-2016
 - Emde, C., Mayer, B. (2007). Simulation of solar radiation during a total eclipse: a challenge for radiative transfer.
-  Atmospheric Chemistry and Physics, 7(9), 2259–2270. https://doi.org/10.5194/acp-7-2259-2007 (spherical-shell
-  geometry and backward tracing in MYSTIC; the libRadtran manual refers to this paper for `mc_spherical`)
+  Atmospheric Chemistry and Physics, 7(9), 2259–2270. https://doi.org/10.5194/acp-7-2259-2007 (MYSTIC spherical-shell
+  geometry and backward tracing, `mc_spherical`)
 - Korkin, S., Yang, E.-S., Spurr, R., Emde, C., Krotkov, N., Vasilkov, A., Haffner, D., Mok, J., Lyapustin, A. (2020).
   Revised and extended benchmark results for Rayleigh scattering of sunlight in spherical atmospheres. Journal of
   Quantitative Spectroscopy and Radiative Transfer, 254, 107181. https://doi.org/10.1016/j.jqsrt.2020.107181
@@ -34,7 +37,7 @@ the CIE data sets against the CIE site. Where no DOI exists the entry names the 
   (2026). Eradiate: an accurate and flexible radiative transfer model for earth observation and atmospheric science.
   Geoscientific Model Development, 19, 4289–4318. https://doi.org/10.5194/gmd-19-4289-2026
 - Mahdi, M. (2026). twilight: a Monte Carlo radiative-transfer simulator of the twilight sky with a validated model of
-  human dawn and dusk visibility (version 1.0.0) [software]. https://github.com/Muno459/twilight (a methods paper is in
+  human dawn and dusk visibility (version 1.0.0) [software]. https://github.com/Muno459/twilight (methods paper in
   preparation)
 - Mayer, B. (2009). Radiative transfer in the cloudy atmosphere. The European Physical Journal Conferences, 1, 75–99.
   https://doi.org/10.1140/epjconf/e2009-00912-1 (MYSTIC)
@@ -106,6 +109,8 @@ the CIE data sets against the CIE site. Where no DOI exists the entry names the 
   Laboratory, Hanscom AFB, MA, 16 August 1988. DTIC AD-A206773. No DOI.
 - NOAA, NASA, USAF (1976). U.S. Standard Atmosphere, 1976. NOAA-S/T 76-1562, NASA TM X-74335, October 1976. NASA
   Technical Reports Server 19770009539. No DOI.
+- Noll, S., et al. (2025). PALACE v1.0: Paranal Airglow Line And Continuum Emission model. Geoscientific Model
+  Development, 18, 4353–4398. https://doi.org/10.5194/gmd-18-4353-2025
 - Serdyuchenko, A., Gorshelev, V., Weber, M., Chehade, W., Burrows, J. P. (2014). High spectral resolution ozone
   absorption cross-sections – Part 2: Temperature dependence. Atmospheric Measurement Techniques, 7(2), 625–636.
   https://doi.org/10.5194/amt-7-625-2014
@@ -127,7 +132,8 @@ the CIE data sets against the CIE site. Where no DOI exists the entry names the 
 - Anderson, D. G. (1965). Iterative procedures for nonlinear integral equations. Journal of the ACM, 12(4), 547–560.
   https://doi.org/10.1145/321296.321305
 - Bodhaine, B. A., Wood, N. B., Dutton, E. G., Slusser, J. R. (1999). On Rayleigh optical depth calculations. Journal of
-  Atmospheric and Oceanic Technology, 16(11), 1854–1861. DOI `10.1175/1520-0426(1999)016<1854:ORODC>2.0.CO;2`
+  Atmospheric and Oceanic Technology, 16(11), 1854–1861.
+  https://doi.org/10.1175/1520-0426(1999)016%3C1854:ORODC%3E2.0.CO;2
 - Bohren, C. F., Huffman, D. R. (1983). Absorption and Scattering of Light by Small Particles. Wiley. Wiley-VCH reprint
   1998: https://doi.org/10.1002/9783527618156
 - Ciddor, P. E. (1996). Refractive index of air: new equations for the visible and near infrared. Applied Optics, 35(9),

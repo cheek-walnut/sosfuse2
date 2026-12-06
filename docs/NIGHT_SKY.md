@@ -1,10 +1,9 @@
 # Night-sky components
 
-The radiance tables hold sunlight scattered in the atmosphere. A measured sky also contains light from other sources,
-and below a solar elevation of about −12° that light is no longer small beside the table values. `sosfuse2.nightsky`
-computes three such components for one time, place and line of sight, in the unit of the tables (W m⁻² sr⁻¹ nm⁻¹), so
-that they can be added to a table value. It is a post-processing step. The solver and the table code do not use it,
-and the tables themselves are unchanged.
+Radiance tables store scattered sunlight only. Below roughly −12° solar elevation, natural night-sky emission becomes
+comparable to scattered twilight. `sosfuse2.nightsky` computes three post-processing components—airglow, zodiacal light
+and faint starlight—in table units (W m⁻² sr⁻¹ nm⁻¹) for one Coordinated Universal Time (UTC) instant, geographic site
+and viewing direction. Neither the solver nor the table writer calls it, and radiance tables remain unchanged.
 
 ```python
 from datetime import datetime, timezone
@@ -18,124 +17,119 @@ bin_edges = [548.0, 559.75, 571.5]                      # nm, the edges of two b
 band_average(sky.wavelength_nm, sky.total, bin_edges)   # mean radiance in each band
 ```
 
-The components do not share the axes of a table. Zodiacal light differs between the two sides of the Sun, starlight is
-fixed in galactic coordinates and turns with the sky, and airglow follows the season, the hour and solar activity.
-They are therefore a function of time, place and direction and not a column of the table.
+These components do not share table symmetry axes: zodiacal light is asymmetric across the solar meridian, starlight is
+fixed in galactic coordinates, and airglow depends on season, local time and solar activity.
 
 ## Wavelength grid and emission lines
 
-All components are returned on air wavelengths from 360 to 830 nm in steps of 0.02 nm. Airglow consists largely of
-narrow lines: the oxygen line at 557.7 nm alone carries about a fifth of the V-band night-sky brightness at Cerro
-Paranal (Patat 2008). A line enters the grid as its integrated radiance divided by the grid step, in the cell nearest
-to its wavelength. Integrals over the grid, such as `band_average`, `luminance` and `magnitude`, therefore keep the
-line energy. A single sample does not represent a band: in an airglow spectrum at a resolving power of 1000, sampling
-the centres of 45 bands of equal width loses 26 % of the luminance, and the band that contains the 557.7 nm line has a
-mean 5.2 times its centre value. The colour weights of the tables assume the solar spectral shape inside a band and do not apply to a
-line spectrum; colour and photometric quantities of the night-sky components should be integrated from the fine grid.
+All components are evaluated on standard-air wavelengths from 360 to 830 nm at 0.02 nm spacing. Because airglow is
+dominated by narrow lines—the 557.7 nm atomic oxygen line supplies about one-fifth of Cerro Paranal V-band brightness
+(Patat 2008)—each line enters its nearest grid cell as integrated radiance divided by 0.02 nm, conserving line energy
+under grid integrals (`band_average`, `luminance`, `magnitude`). Point-sampling cannot represent a band: for an airglow
+spectrum at resolving power 1000, sampling the centres of 45 equal-width bands loses 26 % of luminance, and the band
+containing 557.7 nm has a mean 5.2× its centre value. Table colour weights assume solar spectral shape within bands and
+do not apply; integrate night-sky colour and photometry directly on the 0.02 nm grid.
 
 ## Airglow
 
-Emission comes from PALACE v1.0 (Noll et al. 2025), a climatology of airglow lines and continua for Cerro Paranal built
-from spectrograph data. The bundled data cover 11 641 lines and three continuum components between 360 and 830 nm, in 23
-variability classes. For each class the model tabulates the intensity relative to the reference in 12 months and 12
-hours of local mean solar time, and its change with the solar radio flux at 10.7 cm:
+Emission uses Paranal Airglow Line And Continuum Emission (PALACE) v1.0 (Noll et al. 2025), a spectrograph-based
+climatology for Cerro Paranal covering 11 641 lines and three continua over 360–830 nm in 23 variability classes. Each
+class tabulates relative intensity across 12 months and 12 local mean solar time bins plus a linear dependence on 10.7 cm
+solar radio flux `F10.7` in solar flux units (`1 sfu = 10⁻²² W m⁻² Hz⁻¹`):
 
     intensity = reference × relative intensity(month, hour) × [1 + effect(month, hour) × (F10.7 − 100 sfu) / 100 sfu]
 
-`climatology='hour'` uses the bin of the month and hour, `'night'` the night-weighted mean of the month and `'year'` the
-annual mean. The linear solar-cycle term is a fit over the observed range of the flux; where it would turn a class
-negative, below about 70 sfu or above about 250 sfu, that class is set to zero. The lines and continuum components
-have an emission height (81 to 97 km for the mesopause emissions, 250 to 300 km for the thermospheric ones such as
-atomic oxygen at 630 nm); the few hydrogen lines have none and get no layer factor. The path through a thin layer at height `H` seen at
-zenith distance `z` from an observer at height `h` is longer than the vertical path by
+`climatology='hour'` selects the month–hour bin, `'night'` the night-weighted monthly mean and `'year'` the annual mean.
+Where the linear solar-cycle fit turns negative (below ~70 sfu or above ~250 sfu), the class is clamped to zero.
+Emitting layers sit at altitude `H` (81–97 km in the mesopause; 250–300 km in the thermosphere, e.g., 630 nm atomic
+oxygen; hydrogen lines have no layer factor). For zenith distance `z` and site altitude `h`, the thin-layer path factor
+is
 
-    [1 − ((R + h) / (R + H))² sin² z]^(−1/2),    R = 6371 km.
+    [1 − ((R_E + h) / (R_E + H))² sin² z]^(−1/2),    R_E = 6371 km.
 
-Below the layers the light is absorbed and scattered. Absorption uses the reference transmission of the model, given
-for each line and continuum sample at the zenith of Cerro Paranal and 2.5 mm of precipitable water, raised to the power
-of the air mass (Rozenberg 1966) and, for the water-vapour part of the optical depth, scaled by the water column. It
-removes nearly all of the O₂ A-band emission near 762 nm. Scattering removes light from the line of sight and brings
-light in from the rest of the layer. Noll et al. (2012) fitted the net effect as fractions of the Rayleigh and aerosol
-optical depths that depend on the layer geometry,
+Below the emitting layers, molecular absorption raises the Cerro Paranal zenith reference transmission (at 2.5 mm
+precipitable water) to the relative optical air mass `X` (Rozenberg 1966), scaling its water-vapour optical depth by the
+requested water column (removing nearly all O₂ A-band emission near 762 nm). Net scattering extinction and in-scattering
+follow the empirical fit of Noll et al. (2012):
 
     transmission = exp[−X (f_R τ_R + f_M τ_M)],
+    X = [cos z + 0.025 exp(−11 cos z)]⁻¹,
     f_R = 1.669 log₁₀ X_layer − 0.146,   f_M = 1.732 log₁₀ X_layer − 0.318,   X_layer = (1 − 0.972 sin² z)^(−1/2),
 
-for zenith distances up to 60° and wavelengths above 400 nm, where it reproduced their scattering calculation to about
-1 %. At the zenith the fractions are negative, so that scattering adds light: more enters from the brighter low sky
-than leaves. `τ_R` follows the pressure of the site and `τ_M` is a power law in wavelength with the Paranal values as
-defaults (0.014 mag at 1 µm, exponent −1.38); both can be set.
+fitted for `z ≤ 60°` and `λ > 400 nm` (reproducing their scattering model within ~1 %). Near the zenith, negative `f_R`
+and `f_M` represent net in-scattering from the brighter lower sky. Vertical Rayleigh optical depth follows Noll et al.
+(2012, eq. 3)—a different law from the main solver (`docs/MODEL.md`):
 
-For the annual night mean at the zenith, the module reproduces the example spectrum distributed with PALACE to about
-0.3 % in five intervals between 360 and 750 nm, and its luminance, 1.39 × 10⁻⁴ cd m⁻², to 0.1 %.
+    τ_R(λ) = (P / 1013.25 hPa) (0.00864 + 6.5 × 10⁻⁶ h) λ_µm^−(3.916 + 0.074 λ_µm + 0.050 / λ_µm),
+
+where `P` is site pressure in hPa (`Site.pressure_hpa`), `h` is site altitude in km (`Site.height_km`) and `λ_µm` is
+wavelength in µm. When `pressure_hpa` is omitted, `Site.pressure()` evaluates the tropospheric barometric formula
+`1013.25 (1 − 2.25577 × 10⁻² h)^5.25588 hPa` (valid below 11 km; unphysical above ~44 km). Aerosol optical depth `τ_M`
+is a power law above 400 nm and clamped constant below 400 nm, defaulting to Cerro Paranal values of 0.014 mag at 1 µm
+and exponent −1.38 (Patat et al. 2011), configurable via `aerosol_mag_1um` and `aerosol_exponent`.
+
+For the annual zenith night mean, this module reproduces the PALACE example spectrum within ~0.3 % across five intervals
+between 360 and 750 nm and its luminance (1.39 × 10⁻⁴ cd m⁻²) within 0.1 %.
 
 Limits:
 
-- The scattering fit is applied over the whole grid, including 360 to 400 nm, below the wavelengths for which it was
-  made.
-- The line list and the continuum were selected between 360 and 830 nm in vacuum. On the air-wavelength grid the last
-  0.23 nm below 830 nm therefore has no lines and repeats the last continuum value.
-- The climatology describes Cerro Paranal (24.6° S). Season, hour and the strength of the 630 nm emission differ with
-  latitude; at another site the result is an estimate.
-- Single nights differ from the climatology by tens of per cent. Observed ranges at Cerro Paranal are 40 to 750 R for
-  the 557.7 nm line and 10 to 950 R for the 630.0 nm line (Patat 2008).
-- Twilight enhancement is not included. Resonant scattering of sunlight by sodium and the photochemical sources of the
-  630 nm line can exceed the night values by a factor of ten while the Sun still lights the layers. The hours next to
-  twilight are an extrapolation of the night climatology.
-- The reference transmission belongs to the height of Cerro Paranal. The scattering fit is outside its fitted range
-  beyond a zenith distance of 60°, and the function refuses 90° and more.
+- The scattering fit is applied over 360–400 nm, below its fitted wavelength range.
+- Lines and continua were selected over 360–830 nm in vacuum, leaving the top 0.23 nm of the air grid without lines and
+  holding the last continuum sample constant.
+- The climatology describes Cerro Paranal (24.6° S); season, hour and 630 nm intensity vary with latitude.
+- Individual nights vary by tens of per cent: Paranal observations span 40–750 R at 557.7 nm and 10–950 R at 630.0 nm
+  (Patat 2008), where `1 R = 10¹⁰ / (4π) photons s⁻¹ m⁻² sr⁻¹` (rayleigh).
+- Twilight enhancement (solar-resonant sodium scattering and photochemical 630 nm emission, up to ~10× night levels) is
+  omitted; near-twilight hours extrapolate the night climatology.
+- Reference molecular absorption corresponds to Cerro Paranal's elevation; `Site.pressure()`'s default barometric
+  formula applies only below 11 km; the scattering fit exceeds its fitted range for `z > 60°`, and `z ≥ 90°` is
+  rejected.
 
 ## Zodiacal light
 
-The brightness at 500 nm outside the atmosphere comes from Table 17 of Leinert et al. (1998), tabulated against the
-difference in ecliptic longitude from the Sun and the ecliptic latitude, and is interpolated bilinearly. The stated
-uncertainty of that table is 10 to 15 S10 units where the light is faint and 5 to 10 % where it is bright. The table has
-no values in the eight cells nearest the Sun (longitude difference up to 10° with latitude up to 10°, except the cell at
-10° and 10°). Interpolation needs the neighbouring cells, so a direction with a longitude difference below 10° and a
-latitude below 15°, or a longitude difference from 10° to 15° and a latitude below 10°, raises
-`E_NIGHTSKY_ZODIACAL_RANGE`. The
-spectrum is the solar spectrum of this package scaled to the table value at 500 nm (mean from 495 to 505 nm) and
-multiplied by the colour factor of Leinert et al. (eq. 22),
+Extra-atmospheric 500 nm brightness is bilinearly interpolated from Table 17 of Leinert et al. (1998) over solar
+ecliptic longitude difference `|Δλ|` and ecliptic latitude `|β|`, with stated uncertainties of 10–15 S10 units where faint
+and 5–10 % where bright (`1 S10` equals one tenth-magnitude solar-colour star per square degree, `6.61 × 10⁻¹²` of solar
+spectral irradiance per steradian, or `1.28 × 10⁻¹¹ W m⁻² sr⁻¹ nm⁻¹` at 500 nm). Eight cells nearest the Sun (`|Δλ| ≤ 10°`
+and `|β| ≤ 10°`, excluding `(10°, 10°)`) have no tabulated value; bilinear interpolation therefore raises
+`E_NIGHTSKY_ZODIACAL_RANGE` whenever `|Δλ| < 10°` with `|β| < 15°`, or `10° ≤ |Δλ| < 15°` with `|β| < 10°` (directions
+at `|Δλ| = 15°` use finite table entries and do not raise). The spectrum scales the package solar spectrum to the 500 nm
+table value (mean over 495–505 nm) and multiplies by the reddening factor of Leinert et al. (1998, eq. 22),
 
     1 + s log₁₀(λ / 500 nm),
 
-with `s` = 1.2 below and 0.8 above 500 nm at an elongation of 30° or less, 0.9 and 0.6 at 90° or more, and a linear
-change between. The ecliptic latitude of the Sun is taken as zero and the seasonal change of the table values (about
-10 % at high ecliptic latitude) is not applied.
+with `s = 1.2` (`< 500 nm`) and `0.8` (`> 500 nm`) at solar elongation `≤ 30°`, `0.9` and `0.6` at `≥ 90°`, and linear
+interpolation between. Solar ecliptic latitude is set to zero, and seasonal variation (~10 % at high ecliptic latitude)
+is omitted.
 
-In the atmosphere the light is treated like the airglow: molecular absorption from the same reference transmission,
-and effective fractions of the scattering optical depths that Noll et al. (2012, eqs. 19–20) fitted against the
-brightness of the viewed direction, with a Sun below −18° and zenith distances up to 70°. In twilight and toward the
-bright zodiacal light near the horizon the fit is used outside that range.
+Atmospheric attenuation uses the same reference molecular absorption and the brightness-dependent scattering fractions of
+Noll et al. (2012, eqs. 19–20), fitted for Sun below −18° and `z ≤ 70°` (extrapolated outside that range during twilight
+or near bright horizon zodiacal light).
 
 ## Faint starlight
 
-Photometric measurements of the sky background exclude the resolved stars. What remains of the Galaxy is the light of
-faint unresolved stars and starlight scattered by interstellar dust. The module uses the empirical term of the La Palma
-sky-brightness formula (Benn & Ellison 1998; Skillen 2002, eq. 3),
+Excluding resolved stars leaves unresolved Galactic stars and diffuse Galactic light, modelled by the La Palma
+empirical term (Benn & Ellison 1998; Skillen 2002, eq. 3):
 
     100 exp(−|b| / 10°)  S10(V) units,
 
-with the galactic latitude `b`, the solar spectrum, and the same treatment in the atmosphere as zodiacal light. The
-scattering fit was made for zodiacal light and has no data below the faintest value of that table; fainter light, which
-is most of this term, uses the fractions of that value. One
-S10 unit is a tenth-magnitude star of solar colour per square degree, 6.61 × 10⁻¹² of the solar spectral irradiance
-per steradian (1.28 × 10⁻¹¹ W m⁻² sr⁻¹ nm⁻¹ at 500 nm). This term is small away from the Milky Way and is a broadband
-estimate, without the redder colour of starlight. It is not the integrated light of all stars, which a wide field of
-view or a rendered sky would need from a star catalogue.
+where `b` is galactic latitude, using the solar spectrum and the zodiacal atmospheric transmission model (fainter
+directions below the zodiacal table minimum reuse the minimum's scattering fractions). This broadband approximation
+ignores starlight reddening and does not replace catalogue-integrated starlight for wide-field imaging.
 
 ## Coordinates
 
-Time and coordinate conversions use low-precision formulas: the Sun's longitude to a few hundredths of a degree and
-frames fixed at J2000 without precession (about 0.4° by 2030). Azimuth is measured from north through east, longitude
-is positive to the east, and the direction is the apparent one. `NightSky.geometry` reports the solar elevation, the
-local mean solar time, the ecliptic and galactic coordinates of the line of sight and the table values that were used.
+Time and sky transformations use low-precision formulas: solar ecliptic longitude accurate to a few hundredths of a
+degree, with frames fixed at Julian epoch 2000.0 (J2000) without precession (~0.4° by 2030). Azimuth runs from north
+through east, longitude is positive east, and the input direction is topocentric horizontal altitude and azimuth at the
+site, without atmospheric refraction. `NightSky.geometry` records solar elevation, local mean solar time, ecliptic and
+galactic coordinates, and the interpolated table values.
 
 ## Use with measured sky brightness
 
-A measured dark-sky mean such as V = 21.61 mag arcsec⁻² at Cerro Paranal (Patat 2003) already contains all of these
-components. A comparison should add either that mean or the components computed here to a table value, not both.
-Moonlight, artificial light and the light of resolved stars are not part of this module.
+Empirical dark-sky means such as `V = 21.61 mag arcsec⁻²` at Cerro Paranal (Patat 2003) already include airglow,
+zodiacal light and faint starlight; add either an empirical floor or these components to a radiance table, never both.
+Moonlight, artificial light and resolved stars are excluded.
 
 ## References
 

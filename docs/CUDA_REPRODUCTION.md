@@ -2,46 +2,20 @@
 
 ## Manual CI run
 
-The CUDA workflow compares two installed CUDA tables with NumPy using
-`test_cuda_upper_reference` at widths 1 and 15. Each width exercises the
-120 km fixture and three transport applications. The wider case also checks
-the effective KSPLIT mode. A missing device, a skipped comparison, a missing
-width or a difference above rtol 1e-3 (atol 0) fails the job. The tests use
-pinned IPRT inputs and the test suite's synthetic O₄. See [Checks](CHECKS.md).
+The manual continuous-integration (CI) CUDA workflow compares two installed CUDA tables against NumPy via `tests/test_upper_air.py::test_cuda_upper_reference` at wavelength widths 1 and 15. Both widths exercise the 120 km fixture across three transport applications; width 15 also verifies the effective split-transport (`KSPLIT`) mode. The job fails on a missing graphics processing unit (GPU), a skipped comparison, a missing width, or any difference exceeding relative tolerance (`rtol`) `1e-3` with absolute tolerance (`atol`) `0`. The workflow uses pinned International Polarized Radiative Transfer (IPRT) inputs and the test suite's synthetic oxygen collision-induced absorption (O₄) asset (see [Checks](CHECKS.md)).
 
-The workflow accepts only a manual dispatch. It requires a protected
-`main`, a repository variable `CUDA_CHECKS_ENABLED=true`, an environment
-called `cuda-checks`, and a Linux x86_64 GPU runner labelled
-`cuda-validation` with a CUDA 12 compatible driver and Python 3.12 support.
-Check the label and driver with the runner administrator before enabling it.
-A skipped job provides no GPU evidence.
+The workflow accepts manual dispatch only and requires a protected `main` branch, repository variable `CUDA_CHECKS_ENABLED=true`, environment `cuda-checks`, and a Linux x86_64 GPU runner labelled `cuda-validation` with a CUDA 12 driver and Python 3.12. Confirm the label and driver with the runner administrator before enabling; a skipped job supplies no GPU evidence.
 
 | Runner option | Isolation and operating requirements |
 |---|---|
-| Paid hosted GPU runner | Use a fresh hosted VM per job and map its assigned Linux GPU label to the workflow. Check availability for the account, approve the spending limit, and retain the job timeout. |
-| Self-hosted GPU | A fork PR can supply arbitrary code and can introduce its own job targeting an available label. On a persistent or shared runner this exposes files, network access and subsequent jobs. Use an ephemeral VM destroyed after one job, isolated from other networks, caches, credentials and host sockets. |
+| Paid hosted GPU runner | Provision a fresh hosted virtual machine (VM) per job mapped to the workflow's Linux GPU label. Verify account availability, approve spending limits, and retain the job timeout. |
+| Self-hosted GPU | A fork pull request (PR) can execute arbitrary workflow code targeting an available label, exposing files, network access, and later jobs on a shared or persistent host. Use an ephemeral VM destroyed after each job and isolated from other networks, caches, credentials, and host sockets. |
 
-Before assigning a self-hosted runner, restrict its runner group to this
-repository **and** the selected workflow path at `refs/heads/main`. An
-administrator must enforce this restriction outside the repository. A label,
-an in-file branch condition and a manual trigger alone cannot restrict other
-workflows. Where workflow-level runner restrictions are unavailable, use the
-hosted option or dispatch only from a separately controlled repository.
-Protect changes to the workflow and build inputs with branch review. Configure
-the environment to allow only main and require an independent reviewer.
-Keep fork PR jobs on disposable public CPU runners. Keep the CUDA job free of
-PR checkouts, PR artifacts, PR caches, and dispatch-supplied code or refs.
-Use pinned, reviewed action revisions on a self-hosted installation. The job
-requests read-only source access and checkout discards its Git credential.
+Before attaching a self-hosted runner, an administrator must restrict its runner group outside the repository to this repository **and** the specific workflow path at `refs/heads/main`; labels, in-file branch conditions, and manual triggers alone cannot prevent other workflows from claiming the runner. Where workflow-level restrictions are unavailable, use a hosted runner or dispatch from a separately controlled repository. Protect workflow and build-input changes with branch review, restrict the `cuda-checks` environment to `main` with an independent reviewer, keep fork PR jobs on disposable public central processing unit (CPU) runners, and exclude PR checkouts, PR artifacts, PR caches, and dispatch-supplied code or refs from the CUDA job. Pin and review action revisions on self-hosted setups; the job requests read-only source access and discards its Git credential after checkout.
 
 ## Comparing two devices
 
-Use two distinct GPU models that select different automatic arithmetic
-defaults. Choose a common CUDA 12 software stack and install the same local
-1.12.0 wheel in each environment. Use the same two IPRT input files and
-prepared O₄ JSON from the quick start. Under the input directory they belong
-in `iprt/` and `assets/`, respectively. The solver builds density from
-the inputs. Run on one visible device with an unset PYTHONPATH.
+Select two distinct GPU models with different automatic arithmetic defaults, a shared CUDA 12 software stack, and the same local release 1.12.1 wheel. Place the two IPRT input files and prepared O₄ JSON file from the quick start under `iprt/` and `assets/` inside `"$INPUTS"`, respectively (the solver builds the density asset from these inputs). Run each device with one visible GPU and `PYTHONPATH` unset:
 
 ```sh
 python tools/cuda_compare.py run gpu-a "$INPUTS" --wheel "$WHEEL"
@@ -51,24 +25,6 @@ python tools/cuda_compare.py run gpu-b "$INPUTS" --wheel "$WHEEL"
 python tools/cuda_compare.py judge gpu-a gpu-b comparison.json
 ```
 
-Each run solves `clear_34` on the default grid with 45 bands. It repeats the
-native defaults twice and solves four more times with FMAD and FASTMATH set
-independently to 0 and 1. Each solve starts a new process and uses fresh
-caches. The first bit controls FMA contraction. The second selects the kernel
-FASTMATH branch and the precision options for division and square root.
-Per-device comparisons isolate each flag with the other held fixed. Across
-devices, equal explicit settings control these two flags, while the native
-comparison includes other profile differences and any driver differences.
-Retain `device.json` and each arm's table, metadata and log locally.
-Use GPU A and GPU B labels in public summaries.
+Each run solves `clear_34` on the default 45-band grid six times—twice with native defaults and four times across the 2 × 2 combinations of `FMAD` (fused multiply-add contraction) and `FASTMATH` (fast-math kernel branch and reduced-precision division/square root) set to 0 or 1—using a fresh process and empty caches per solve. Within one device, comparisons isolate each flag while holding the other fixed; across devices, equal explicit settings control these two flags, while other profile, hardware and driver differences can remain; native runs also include profile differences. Keep `device.json` and each arm's table, metadata, and log locally, and label devices `GPU A` and `GPU B` in public summaries.
 
-Each solar elevation has a row for the maximum absolute spectral-radiance
-difference divided by that elevation's maximum absolute reference value,
-and a count outside the cell-wise tolerance of rtol 1e-3 with atol 0.
-For the product comparison, integrate spectra with the table's XYZ weights,
-retain reference pixels above or equal to 1% of the elevation's cosine-weighted
-mean Y, and use the cosine of view elevation as the pixel weight. Report the
-pooled relative Y RMS and the weighted 95th percentile of Δu′v′ (direct
-weighted order statistic). Limits are 0.122% and 2.9e-4. A nonzero exit after
-writing the comparison indicates one or more threshold crossings. A failed
-or incomplete solve leaves its log in the arm directory.
+For each solar elevation, the judge reports the maximum absolute spectral-radiance difference normalised by that elevation's maximum absolute reference value, along with the count of cells exceeding `rtol = 1e-3`, `atol = 0`. For the product check, spectra are integrated with the table's CIE 1931 `XYZ` weights, retaining pixels with reference luminance `Y` at least 1 % of that elevation's cosine-weighted mean `Y` and weighting by the cosine of view elevation. The judge reports pooled relative `Y` root-mean-square (RMS) error and the weighted 95th percentile of CIE 1976 chromaticity difference `Δu′v′` (direct weighted order statistic) against limits of 0.122 % and `2.9e-4`. A nonzero exit status after writing `comparison.json` signals one or more threshold crossings; failed or incomplete solves leave their logs in the arm directory.
