@@ -4,6 +4,8 @@
 def prepare_bundle(kernel, s, bundle):
     """Compute the same lazy optical sidecars while every array is on the CPU."""
     c = kernel.setup(s, bundle.nq)
+    if 'solar_beams' in c and bundle.arrays['edges'].ndim == 1:
+        bundle.refraction_edges = bundle.arrays['edge_off'], bundle.arrays['edges']
     if 'density_optics' in c:
         kernel.density_end_columns(bundle, c)
     if 'strato_ext' in c:
@@ -43,7 +45,7 @@ def _bundle(s, raws, group):
         return None
     with stage('table_bundle'):
         groups, sizes = _groups(raws, group)
-        bundle = Bundle(groups, s.kernel.xp)
+        bundle = Bundle(groups, s.kernel.xp, refraction=hasattr(s, 'solar_beams'))
         bundle.sizes = sizes
     return bundle
 

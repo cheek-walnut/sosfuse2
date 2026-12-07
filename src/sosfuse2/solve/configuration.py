@@ -28,7 +28,7 @@ def effective_tol(settings):
     return float(value)
 
 
-AUTO_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L')
+AUTO_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR')
 
 
 def numerical_environment(scope):
@@ -207,10 +207,21 @@ def settings_for(a):
     # Spectral keys leave raw before the key check; legacy adds nothing, so explicit-legacy settings bytes are unchanged.
     spectral_raw = {k: raw.pop(k) for k in spectral.KEYS if isinstance(raw, dict) and k in raw}
     # chi_refine_deg has no default entry: absent (or null) means no refinement, so settings without it stay as they were.
-    if not isinstance(raw, dict) or set(raw) - set(cfg) - {'chi_refine_deg', 'top_km', 'upper_heights_km', 'upper_air', 'export_first_order'}:
+    # query_n has no default entry either: absent means the engine's own node count per observer segment.
+    if not isinstance(raw, dict) or set(raw) - set(cfg) - {'chi_refine_deg', 'top_km', 'upper_heights_km', 'upper_air', 'export_first_order', 'solar_refraction', 'observer_refraction', 'query_n'}:
         raise ValueError('E_SETTINGS_KEYS: unknown settings')
+    if 'query_n' in raw and (type(raw['query_n']) is not int or not 1 <= raw['query_n'] <= 128):
+        raise ValueError('E_SETTINGS_VALUE: query_n must be an integer from 1 to 128')
     raw['anderson_tol'] = effective_tol(raw)
     domain = top.resolve(raw, 0.125, reduced=a.reduced)
+    for key in ('solar_refraction', 'observer_refraction'):
+        if key in raw:
+            if type(raw[key]) is not bool:
+                raise ValueError(f'E_SETTINGS_VALUE: {key} must be bool')
+            if not raw[key]:
+                del raw[key]
+    if raw.get('observer_refraction') and not raw.get('solar_refraction'):
+        raise ValueError('E_REFRACTION_VIEW: observer_refraction requires solar_refraction')
     if 'export_first_order' in raw:
         if type(raw['export_first_order']) is not bool:
             raise ValueError('E_SETTINGS_VALUE: export_first_order must be bool')
@@ -302,6 +313,17 @@ def execution_domain(cfg, state):
     """Resolve a calculation domain and reject unsupported density inputs before preparation."""
     from sosfuse2.atmosphere import density
 
+    if cfg.get('solar_refraction'):
+        raw = state.get('density', {})
+        if not isinstance(raw, dict) or 'external_profile' in raw or raw.get('density_profile', density.DEFAULTS['density_profile']) != 'usstd76':
+            raise ValueError('E_REFRACTION_DENSITY: requires usstd76 air without an external profile')
+    if density.layers(state) is not None:
+        layer_scope(cfg, state)
+        # settings_for records the default upper_air for every extended top, so only vacuum can be told apart.
+        if cfg.get('upper_air') == 'vacuum':
+            raise ValueError('E_LAYERS_TOP: upper_air vacuum would remove the upper shells; omit upper_air')
+        base = top.resolve(cfg, density.profile_step_km(state), reduced=cfg.get('nr') == 4)
+        return density.layer_domain(state, base)
     domain = top.resolve(cfg, 0.125, reduced=cfg.get('nr') == 4)
     if domain.top_km > TOP_KM:
         raw = state.get('density', {})
@@ -311,23 +333,87 @@ def execution_domain(cfg, state):
     return top.resolve(cfg, density.profile_step_km(state), reduced=cfg.get('nr') == 4)
 
 
+def layer_scope(cfg, state):
+    """Homogeneous shells are implemented for one wavelength of pure Rayleigh scattering over a black surface."""
+    from sosfuse2.atmosphere.components import no2_du, o4_enabled
+    from sosfuse2.atmosphere.stratosphere import tau_of
+
+    p = state.get('parameters', {})
+    found = [k for k in ('aod550', 'ozone_du', 'albedo') if p.get(k) != 0]
+    found += ['no2_du'] if no2_du(state) != 0 else []
+    found += ['o4'] if o4_enabled(state) else []
+    found += ['stratosphere'] if tau_of(state) > 0 else []
+    found += [k for k in ('troposphere_profile', 'troposphere_phase') if k in state]
+    if found:
+        raise ValueError('E_LAYERS_COMPONENTS: homogeneous shells need pure Rayleigh air over a black surface; '
+                         'set aod550, ozone_du, albedo, stratosphere_tau550 and no2_du to 0, o4 to false, '
+                         'and remove stratosphere and troposphere blocks; found: ' + ', '.join(found))
+    if cfg.get('wavelengths', 1) != 1:
+        raise ValueError(f"E_LAYERS_BACKEND: homogeneous shells run one wavelength per solve (got {cfg['wavelengths']})")
+
+
+def layer_heights(h, edges):
+    """Source heights of a layered state: the settings' heights and every shell boundary, so the source is not
+    interpolated across a jump of the extinction. A height within 1e-9 km of a boundary gives way to it."""
+    import numpy as np
+
+    h, edges = np.asarray(h, float), np.asarray(edges, float)
+    keep = np.abs(h[:, None] - edges[None, :]).min(axis=1) > 1e-9
+    out = np.sort(np.r_[h[keep], edges])
+    if len(out) > 128:
+        raise ValueError(f'E_SETTINGS_GRID: {len(out)} source heights with the shell boundaries; at most 128')
+    return out
+
+
+def check_layer_backend(cfg, backend, state):
+    """Refuse the transports that do not read homogeneous shells, before any preparation."""
+    from sosfuse2.atmosphere import density
+
+    if density.layers(state) is None:
+        return
+    from ..backends import mlx_backend
+
+    recorded = cfg.get('kernel') or {}
+    if not isinstance(recorded, dict):
+        raise ValueError('E_LAYERS_BACKEND: unreadable kernel settings')
+    reasons = [] if backend in ('numpy', 'cupy') else [f'backend {backend}']
+    reasons += ['MLX transport'] if mlx_backend.enabled() else []
+    reasons += ['persistent service'] if os.environ.get('SOS_PERSISTENT_ROOT') else []
+    reasons += ['kernel flags or ground SH'] if any(
+        v.get('flags') or v.get('ground_sh') for v in (recorded, kernel_settings() or {})) else []
+    reasons += ['SOSFUSE2_' + k for k in ('KSPLIT', 'KSPLIT_VERIFY', 'FL_PROJECT')
+                if os.environ.get('SOSFUSE2_' + k, '').strip() not in ('', '0')]
+    if reasons:
+        raise ValueError('E_LAYERS_BACKEND: homogeneous shells need standalone NumPy or default CUDA transport; found '
+                         + ', '.join(reasons))
+
+
 def resolve_settings(cfg, state):
     """Per-state settings (A′ resolver): a profile_mean spectral block takes
     its q identity from this (effective) state; the shared cfg is never changed (a new copy is returned). Without a
     profile_mean block the same cfg object comes back. Callers: run, run_extra, geometry_only, plan_queue.probe, reference-run worker."""
     from sosfuse2.atmosphere import spectral
 
-    execution_domain(cfg, state)
+    domain = execution_domain(cfg, state)
     block = cfg.get('spectral')
     resolved = spectral.resolve(block, state)
-    if resolved is block:
+    nr = cfg.get('nr')
+    if domain.layer_edges_km and nr != 4:
+        # The shell boundaries join the source heights (build.create_configured applies the same rule).
+        from sosfuse2.rays.shell_segments import grids
+
+        h = refined_heights(grids(1)[0], cfg['h_refine'])
+        nr = len(layer_heights([*h, *domain.upper_heights_km], domain.layer_edges_km))
+    if resolved is block and nr == cfg.get('nr'):
         return cfg
     out = copy.deepcopy(cfg)
-    out['spectral'] = resolved
+    if resolved is not block:
+        out['spectral'] = resolved
+    out['nr'] = nr
     return out
 
 
-def grid_metadata(cfg, h=None):
+def grid_metadata(cfg, h=None, *, state=None):
     """Sign the height bytes without constructing solar tables or a solver."""
     import numpy as np
 
@@ -337,9 +423,25 @@ def grid_metadata(cfg, h=None):
         h = refined_heights(grids(1)[0], cfg['h_refine']) if cfg['nr'] != 4 else small_heights()
         if cfg.get('top_km', TOP_KM) > TOP_KM:
             h = np.r_[h, cfg['upper_heights_km']]
+        if state is not None and cfg['nr'] != 4:
+            from sosfuse2.atmosphere import density
+
+            lay = density.layers(state)
+            if lay is not None:
+                h = layer_heights(h, lay['edges'])
     result = dict(h_refine=cfg['h_refine'], h_sha256=hashlib.sha256(np.ascontiguousarray(h).tobytes()).hexdigest())
     result.update({k: cfg[k] for k in ('top_km', 'upper_heights_km', 'upper_air') if k in cfg})
     return result
+
+
+def check_queue_transport(cfg, states, *, persistent, gpu_lock):
+    """Reject queue modes that cannot transport the requested state before preparation."""
+    from sosfuse2.atmosphere import density
+
+    if (persistent or gpu_lock) and any(density.layers(state) is not None for state in states):
+        raise ValueError('E_LAYERS_BACKEND: layered states require --legacy --workers 1 without --persistent or --gpu-lock')
+    if persistent and cfg.get('solar_refraction'):
+        raise ValueError('E_REFRACTION_BACKEND: refraction requires a queue without --persistent; use --legacy --workers 1')
 
 
 def effective_state(state, a):
@@ -387,6 +489,39 @@ def read_states(path, include_parent=False):
 
 
 
+def refraction_metadata(cfg):
+    """Optional table/source record. An absent block denotes straight propagation."""
+    if not cfg.get('solar_refraction'):
+        return {}
+    bent = ['sun_to_scatter', 'sun_to_ground']
+    straight = ['scatter_to_scatter', 'ground_to_scatter']
+    view = cfg.get('observer_refraction', False)
+    (bent if view else straight).append('observer_view')
+    return dict(refraction=dict(
+        mode='solar_view' if view else 'solar', bent_paths=bent, straight_paths=straight,
+        density='US76 hydrostatic dry air below the optical boundary; effective air above; vacuum at air_end',
+        dispersion='Ciddor 1996 standard dry air, Eq. 1, at vacuum wavelength',
+        solar_elevation='geometric, unrefracted', view_elevation='apparent at the observer',
+    ))
+
+
+def check_refraction_backend(cfg, backend):
+    if cfg.get('observer_refraction') and not cfg.get('solar_refraction'):
+        raise ValueError('E_REFRACTION_VIEW: observer_refraction requires solar_refraction')
+    if cfg.get('solar_refraction'):
+        from ..backends import mlx_backend
+
+        recorded = cfg.get('kernel') or {}
+        if not isinstance(recorded, dict):
+            raise ValueError('E_REFRACTION_BACKEND: unreadable kernel settings')
+        variants = (recorded, kernel_settings() or {})
+        switches = ('KSPLIT', 'KSPLIT_VERIFY', 'DETERMINISTIC', 'FASTMATH', 'FMAD', 'FL_PROJECT')
+        if (backend not in ('numpy', 'cupy') or mlx_backend.enabled() or os.environ.get('SOS_PERSISTENT_ROOT')
+                or any(v.get('flags') or v.get('ground_sh') for v in variants)
+                or any(os.environ.get('SOSFUSE2_' + k, '').strip() not in ('', '0') for k in switches)):
+            raise ValueError('E_REFRACTION_BACKEND: select standalone NumPy or default CUDA transport')
+
+
 def state_settings(a, *, geometry_only=False, resolve=None):
     """Return the effective state and its cfg using only the input options and assets.
 
@@ -402,6 +537,9 @@ def state_settings(a, *, geometry_only=False, resolve=None):
     else:
         state = effective_state(found[0], a)
         cfg = settings_for(a)
+    if not geometry_only:
+        check_refraction_backend(cfg, getattr(a, 'backend', 'numpy'))
+        check_layer_backend(cfg, getattr(a, 'backend', 'numpy'), state)
     if resolve is None:
         resolve = resolve_settings
     return state, resolve(cfg, state)

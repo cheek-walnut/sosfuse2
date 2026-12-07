@@ -223,6 +223,94 @@ def profile_at(h, c):
     return prof
 
 
+def layer_arrays(c):
+    """(boundaries, air per shell, the part of each FP64 boundary below its FP32 value) in FP32 from the device tail
+    (density.layer_buffer), or None."""
+    buf = c.get('layer_buffer')
+    if buf is None:
+        return None
+    n = int(buf[0])
+    return buf[1:n + 2], buf[n + 2:2 * n + 2], buf[2 * n + 2:3 * n + 3]
+
+
+def split_layers(g, edges_km, solar=False):
+    """Geometry copy whose intervals each lie in one homogeneous shell (kernel.cu LAYERED_AIR walks the same cuts on
+    the device). Every stored interval is divided where the ray crosses a shell boundary and, with solar=True (first
+    order), where the solar ray through the path point grazes a boundary on the night side: the solar optical depth
+    has a square-root kink there. Returns edges, the lower flags and a shell index per interval; zero-length
+    intervals stay at the end of each row as in the packed geometry."""
+    d = np.asarray(g['d'], 'f8')
+    p = np.broadcast_to(np.asarray(g['p'], 'f8'), d.shape)
+    stored = np.asarray(g['edges'], 'f8')
+    end = stored[:, -1:]
+    radii = R.astype('f8') + np.asarray(edges_km, 'f8')[None, :]
+    b = np.sum(p * d, -1)[:, None]
+    pp = np.sum(p * p, -1)[:, None]
+    disc = b * b - pp + radii**2
+    root = np.sqrt(np.maximum(disc, 0))
+    cuts = [np.where((disc > 0) & (t > 0) & (t < end), t, end) for t in (-b - root, -b + root)]
+    if solar:
+        a = (d[:, 0] ** 2 + d[:, 1] ** 2)[:, None]
+        bxy = (p[:, 0] * d[:, 0] + p[:, 1] * d[:, 1])[:, None]
+        c = (p[:, 0] ** 2 + p[:, 1] ** 2)[:, None] - radii**2
+        disc = bxy * bxy - a * c
+        # Both roots without cancellation (their product is c / a), as the device computes them: a ray almost along
+        # the solar axis keeps the root c / q.
+        q = -(bxy + np.copysign(np.sqrt(np.maximum(disc, 0)), bxy))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            for t in (np.where(q != 0, c / q, np.inf), np.where(a > 1e-20, q / a, np.inf)):
+                night = p[:, 2:3] + t * d[:, 2:3] < 0
+                cuts.append(np.where((disc > 0) & (t > 0) & (t < end) & night, t, end))
+    edges = np.sort(np.column_stack([stored, *cuts]), axis=-1)
+    # Keep the first of equal neighbours and move the rest to the end, then drop the columns no ray uses.
+    repeat = np.column_stack([np.zeros(len(edges), bool), np.diff(edges, axis=1) <= 0])
+    edges = np.sort(np.where(repeat, np.inf, edges), axis=-1)
+    width = max(2, int((~np.isinf(edges)).sum(axis=1).max()))
+    edges = np.where(np.isinf(edges), end, edges)[:, :width]
+    left, right = edges[:, :-1], edges[:, 1:]
+    radius2 = lambda t: pp + t * (2 * b + t)  # noqa: E731
+    mid = np.sqrt(radius2((left + right) / 2)) - float(R)
+    layer = np.clip(np.searchsorted(np.asarray(edges_km, 'f8'), mid, side='right') - 1, 0, np.shape(edges_km)[0] - 2)
+    return dict(g, edges=edges, lower=radius2(left) <= radius2(right), layer=layer.astype('i4'))
+
+
+def layer_sun_column(h, z, c):
+    """Air column from a point at FP32 height h toward the Sun (+z), z its coordinate along the solar axis: the length
+    of the solar ray inside each shell times the air of the shell (kernel.cu layer_sun_column, same FP32 order). The
+    length in a shell is a difference of two half chords, taken as a quotient so that a thin shell between two large
+    balls keeps its relative accuracy; the thickness in it is the FP64 thickness (density.layer_buffer)."""
+    edges, air, fine = layer_arrays(c)
+    column = np.zeros(len(h), 'f4')
+    exact, h8, z8 = edges.astype('f8') + fine, np.asarray(h, 'f8'), np.asarray(z, 'f8')
+
+    def half_chord(i):
+        # z * z + (e - h) * (12742 + e + h) for the FP64 boundary, rounded once (kernel.cu grazing_square reaches the
+        # same value in FP32 with error-free sums): the terms cancel when the solar ray grazes the ball, and a
+        # rounded factor or square would lose the whole chord.
+        return np.sqrt(np.maximum((z8 * z8 + (exact[i] - h8) * ((12742. + exact[i]) + h8)).astype('f4'), F(0)))
+
+    def offset(i):
+        return ((edges[i] - h) + fine[i]) * ((F(12742) + edges[i]) + h)
+
+    with np.errstate(divide='ignore', invalid='ignore'):
+        d_lo = offset(0)
+        g_lo = half_chord(0)
+        for i in range(len(air)):
+            lo, hi = edges[i], edges[i + 1]
+            d_hi = offset(i + 1)
+            g_hi = half_chord(i + 1)
+            thickness = (hi - lo) + (fine[i + 1] - fine[i])
+            full = np.where(g_lo > F(0), thickness * ((F(12742) + hi) + lo) / (g_hi + g_lo), g_hi)
+            length = np.where(
+                d_hi <= F(0), np.where(z < F(0), F(2) * full, F(0)),
+                np.where(d_lo > F(0), full,
+                         np.where(z >= F(0), d_hi / (g_hi + z),
+                                  np.where(g_lo > F(0), full - d_lo / (g_lo - z), g_hi - z))))
+            column += np.where(g_hi > F(0), air[i] * length, F(0)).astype('f4')
+            d_lo, g_lo = d_hi, g_hi
+    return column
+
+
 def extinction_profile(prof, c, st_prof=None):
     """Extinction [n, W] from five components and a separate stratosphere; kernel.cu extinction_at."""
     out = np.zeros((len(prof), c['W']), 'f4')
@@ -254,9 +342,14 @@ class SimpsonPrefix:
         if inside is not None and support_extended(domain):
             ih = path_height(path_point(self.pp, self.dd, inside)[2], domain)
             h = support_height(h, ih, domain)
-        return extinction_profile(
-            profile_at(h, self.c), self.c, strato_profile(h, self.c) if 'strato_ext' in self.c else None
-        )
+        prof = profile_at(h, self.c)
+        if 'layer' in self.g:
+            prof[:, 0] = layer_arrays(self.c)[1][self.g['layer'][:, self.seg]]
+        beta = extinction_profile(prof, self.c, strato_profile(h, self.c) if 'strato_ext' in self.c else None)
+
+        if 'observer_path' in self.g:
+            beta *= self.g['observer_path'].length_factor(t[0].astype(float) + t[1])[:, None]
+        return beta
 
     def piece(self, t1, b1):
         """Simpson on [self.t, t1]; adds it to acc where the segment is valid and moves the panel start to (t1, b1)."""
@@ -269,6 +362,7 @@ class SimpsonPrefix:
 
     def begin(self, seg):
         e = self.g['edges']
+        self.seg = seg
         self.ok = e[:, seg + 1] - e[:, seg] > 1e-8
         self.end = split(e[:, seg + 1])
         self.t = split(e[:, seg])
@@ -278,7 +372,10 @@ class SimpsonPrefix:
 
     def node(self, q):
         """Optical depth [n, W] at the node of sample() result q."""
-        self.piece(q['t_DS'], extinction_profile(q['prof'], self.c, q['st_prof']))
+        beta = extinction_profile(q['prof'], self.c, q['st_prof'])
+        if 'stretch' in q:
+            beta *= q['stretch'][:, None]
+        self.piece(q['t_DS'], beta)
         return (self.tau - self.tc) + self.acc
 
     def finish(self):
@@ -310,6 +407,19 @@ def sample(g, segment, step, constants, st=None):
     pp, dd = split(g['p']), split(g['d'])
     q, q2, rr = path_point(pp, dd, tt)
     h = path_height(rr, constants.get('domain'))
+    B = g['target'].astype('f4')
+    d = g['d'].astype('f4')
+    view_data = {}
+    if 'observer_path' in g:
+        path = g['observer_path']
+        distance = tt[0].astype(float) + tt[1]
+        q = split(path.point(distance))
+        q2 = mul(q, q)
+        d, B = path.frame(distance)
+        stretch = path.length_factor(distance)
+        ds *= stretch * path.radiance_factor(distance).astype('f4')
+        view_data = dict(stretch=stretch, target=B)
+        st = np.sqrt(np.maximum(0., 1-d[:, 2]**2))
     xy = root(add((q2[0][:, 0], q2[1][:, 0]), (q2[0][:, 1], q2[1][:, 1])))
     rho = rounded(xy)
     cx = np.where(rho > F(1e-12), quotient((q[0][:, 0], q[1][:, 0]), (np.maximum(xy[0], F(1e-30)), xy[1])), F(1))
@@ -325,9 +435,7 @@ def sample(g, segment, step, constants, st=None):
     ang = constants['chi'][j] + ac * (constants['chi'][j + 1] - constants['chi'][j])
     sn, cc = np.sin(ang), np.cos(ang)
     Q = np.stack([-cc * cx, sx, sn * cx, -cc * sx, -cx, sn * sx, sn, np.zeros_like(sn), cc], -1).reshape(-1, 3, 3)
-    B = g['target'].astype('f4')
     dloc = g['dloc'].astype('f4')
-    d = g['d'].astype('f4')
     A = np.zeros((len(h), 3, 3), 'f4')
     dot = np.zeros((len(h), 3), 'f4')
     for k in range(3):
@@ -354,6 +462,10 @@ def sample(g, segment, step, constants, st=None):
     cp = np.where(st > F(1e-12), (d[:, 0] * cx + d[:, 1] * sx) / np.maximum(st, F(1e-30)), F(1))
     cm = cosine(cp)
     prof = profile_at(h, constants)
+    if 'layer' in g:
+        # Homogeneous shells: the air of the interval's shell, not of the computed height (FP32 heights are
+        # ambiguous on a boundary).
+        prof[:, 0] = layer_arrays(constants)[1][g['layer'][:, segment]]
     st_prof = strato_profile(h, constants) if 'strato_ext' in constants else np.zeros_like(h)
     cells = np.stack(
         [
@@ -384,6 +496,7 @@ def sample(g, segment, step, constants, st=None):
         r_DS=rr,
         qz_DS=(q[0][:, 2], q[1][:, 2]),
         t_DS=tt,
+        **view_data,
     )
 
 
@@ -455,13 +568,74 @@ def sun_columns(q, c):
         st += (a * (F(1) - b)) * c['strato_sun_col'][i + 1, j]
         st += ((F(1) - a) * b) * c['strato_sun_col'][i, j + 1]
         st += (a * b) * c['strato_sun_col'][i + 1, j + 1]
+    if c.get('layer_buffer') is not None:
+        col[:, 0] = layer_sun_column(q['h'], rounded(q['qz_DS']), c)
     return col, lit, st
 
 
 def transport(g, c, field, first=False, boundary=None, statistics=None, return_basis=False, sh_source=None):
     """Device mirror: _transport in the FP32 flush-to-zero mode of the CUDA build (flush_to_zero)."""
     with flush_to_zero():
+        if g.get('curved_view'):
+            from ..rays.observer_refraction import ObserverPath
+
+            if return_basis or boundary is not None:
+                raise ValueError('E_REFRACTION_VIEW: curved paths are for observer queries only')
+            # Channels follow different paths. Only the selected spectral lane is retained.
+            result = np.empty((len(g['d']), c['W'], 4), 'f4')
+            lanes = {}
+            for j, beam in enumerate(c['solar_beams']):
+                lanes.setdefault(beam, []).append(j)
+            for i in range(len(result)):
+                ray = {k: v[i:i+1] if isinstance(v, np.ndarray) else v for k,v in g.items()}
+                for beam, indices in lanes.items():
+                    ray['observer_path'] = ObserverPath(g['p'][i], g['d'][i], g['target'][i], beam)
+                    ray['view_beam'] = beam
+                    value = _transport(ray, c, field, first, None, statistics, False, sh_source)
+                    result[i, indices] = value[0, indices]
+            return result
         return _transport(g, c, field, first, boundary, statistics, return_basis, sh_source)
+
+
+def refracted_source(q, c, B, dloc, pu):
+    """Solar irradiance, projected polarization tensor and scalar phases at the scattering point."""
+    n, W = len(dloc), c['W']
+    sun = np.empty((n, W), 'f4')
+    direct = np.empty((n, 4, W), 'f4')
+    phase, sphase = np.empty_like(sun), np.empty_like(sun)
+    # Integrate only the change of optical columns on the curved grid. Evaluate
+    # the native straight table at the same fractional distance from its own limb,
+    # preserving its height/angle precision and FP32 optical-depth summation.
+    from ..rays.solar_refraction import vacuum_limb
+
+    radius = q['r_DS'][0].astype(float) + q['r_DS'][1]
+    height = np.maximum(0, radius - float(R))
+    mu = (q['qz_DS'][0].astype(float) + q['qz_DS'][1]) / radius
+    cx, sx = -q['Q'][:, 1, 1], q['Q'][:, 0, 1]
+    for j, beam in enumerate(c['solar_beams']):
+        lit, x, fields = beam.coordinates(height, mu)
+        angle = fields[:, 0]
+        shift = (vacuum_limb(height) - beam.limb(height)) * (1 - x*x)
+        sc, _, st = sun_columns(dict(q, qz_DS=add(q['qz_DS'], split(shift*radius))), c)
+        optical = np.zeros(n, 'f4')
+        for k in range(NCOMP):
+            optical += np.maximum(0, sc[:, k] + fields[:, 2+k].astype('f4')) * c['ext'][k, j]
+        if 'strato_ext' in c:
+            optical += np.maximum(0, st + fields[:, -1].astype('f4')) * c['strato_ext'][j]
+        sun[:, j] = lit * fields[:, 1] * np.exp(-optical)
+        u = np.stack((cx*np.sin(angle), sx*np.sin(angle), np.cos(angle)), axis=1).astype('f4')
+        cosine = np.clip(np.sum(q['d']*u, axis=1), -1, 1)
+        u_local = np.einsum('nki,nk->ni', B, u)
+        e = u_local - dloc*cosine[:, None]
+        for k, (a, b) in enumerate(PAIRS):
+            direct[:, k, j] = (pu[:, k] - e[:, a]*e[:, b])/2
+        if 'tropo_lut' in c:
+            phase[:, j] = tropo_phase(cosine, c)[:, j]
+        else:
+            phase[:, j] = hg(cosine, c['g'])
+        if 'strato_ext' in c:
+            sphase[:, j] = mie_phase(cosine, c['strato_chi'][:, j:j+1])[:, 0]
+    return sun, direct, phase, sphase
 
 
 def _transport(g, c, field, first=False, boundary=None, statistics=None, return_basis=False, sh_source=None):
@@ -470,6 +644,14 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
     n, W = len(g['d']), c['W']
     Y = basis(g['d'][:, 2], c.get('L', 32))
     B, dloc, pu, direct = frame_terms(g)
+    direct = direct[..., None]
+    refracted = first and 'solar_beams' in c
+    if refracted:
+        from ..rays.solar_refraction import split_shadow
+
+        g = split_shadow(g, [g['view_beam']] if 'view_beam' in g else c['solar_beams'])
+    if c.get('layer_buffer') is not None:
+        g = split_layers(g, c['density_optics']['layers']['edges'], solar=first)
     st = np.sqrt(np.maximum(0.0, 1 - g['d'][:, 2] ** 2)).astype('f4')
     total = np.zeros((n, W, 4), 'f4')
     correction = np.zeros_like(total)
@@ -481,6 +663,8 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
     rows = np.arange(n)
     mie = 'tropo_lut' in c
     phase = tropo_phase(g['d'][:, 2].astype('f4'), c) if mie else hg(g['d'][:, 2].astype('f4'), gg)
+    if not mie:
+        phase = phase[:, None]
     strat = 'strato_ext' in c
     combine = c.get('sh_combine', False) and not first
     if combine:
@@ -503,6 +687,13 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
             q = sample(g, seg, step, c, st)
             if not q['valid'].any():
                 continue
+            if 'target' in q:
+                B = q['target']
+                if not first:
+                    # SH basis follows the local ray tangent. A cached contraction
+                    # from the preceding quadrature point has a different direction.
+                    Y = basis(q['d'][:, 2], c.get('L', 32))
+                    tags.fill(-1)
             statistics['samples'] += int(q['valid'].sum())
             if strat:
                 qs = q['st_prof']
@@ -513,13 +704,16 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
             wg = np.zeros_like(logs)
             am = np.zeros_like(logs)
             if first:
-                sc, lit, st_sc = sun_columns(q, c)
-                optical = np.zeros((n, W), 'f4')
-                for k in range(NCOMP):
-                    optical += sc[:, k, None] * c['ext'][k]
-                if strat:
-                    optical += st_sc[:, None] * c['strato_ext']
-                sun = np.exp(-optical) * lit[:, None]
+                if refracted:
+                    sun, direct, phase, sphase = refracted_source(q, c, B, dloc, pu)
+                else:
+                    sc, lit, st_sc = sun_columns(q, c)
+                    optical = np.zeros((n, W), 'f4')
+                    for k in range(NCOMP):
+                        optical += sc[:, k, None] * c['ext'][k]
+                    if strat:
+                        optical += st_sc[:, None] * c['strato_ext']
+                    sun = np.exp(-optical) * lit[:, None]
                 ground = np.zeros((n, W), 'f4')
                 if strat:
                     sground = np.zeros((n, W), 'f4')
@@ -555,13 +749,13 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
                         ground += (weighted_phase[:, gi] if mie else weighted_phase[:, gi, None]) * c['gv'][cells, gi]
                         if strat:
                             sground += swphase[:, gi] * c['gv'][cells, gi]
-                beam = (q['prof'][:, 1, None] * c['asca']) * (sun * (phase if mie else phase[:, None]) + ground)
+                beam = (q['prof'][:, 1, None] * c['asca']) * (sun * phase + ground)
                 if strat:
                     sbeam = (qs[:, None] * c['strato_sca']) * (sun * sphase + sground)
                 ray = (sun * q['prof'][:, 0, None]) * c['ext'][0]
                 for k in range(4):
                     val[:, :, k] = ray * (
-                        mix * F(3 / (8 * math.pi)) * direct[:, k, None]
+                        mix * F(3 / (8 * math.pi)) * direct[:, k]
                         + (F(1) - mix) * F(1 / (8 * math.pi)) * pu[:, k, None]
                     ) + beam * pu[:, k, None] / F(2)
                     if strat:
@@ -601,7 +795,8 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
                     if not combine:
                         aero *= c['ha'][ir, None]
                     rm = field[cell, :4].transpose(0, 2, 1)
-                    density = c['hr'][ir]
+                    # Homogeneous shells: the air of the emitting point's shell; the tensor rows carry no density.
+                    density = q['prof'][:, 0] if 'layer' in g else c['hr'][ir]
                     domain = c.get('domain', Domain())
                     density = support_value(q['h'], density, domain, air=True)
                     aero = support_value(q['h'][:, None], aero, domain)

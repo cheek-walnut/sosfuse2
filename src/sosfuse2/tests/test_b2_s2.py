@@ -335,7 +335,7 @@ def test_optics_signature_resolved_defaults(asset, monkeypatch):
     from sosfuse2.jobs import run_state as v3
 
     monkeypatch.setattr(v3, 'package_hashes', lambda: {})
-    monkeypatch.setattr(v3, 'grid_metadata', lambda cfg: {})
+    monkeypatch.setattr(v3, 'grid_metadata', lambda cfg, **kw: {})
     sign = lambda s: v3.signed_contract(s, {}, 'numpy', True, 'depolarizing')[0]
     assert sign({}) == sign(dict(parameters=dict(no2_du=0.207, o4=True)))
     assert sign({}) != sign(dict(parameters=dict(o4=False)))

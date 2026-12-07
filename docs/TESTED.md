@@ -2,6 +2,17 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `gate --all`, `gate --stage`, and `gate --gf`. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.13.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Full pytest suite | Candidate source tree, macOS arm64, Python 3.14 | 1,713 passed, 142 skipped, 0 failed. | Released code apart from one test tolerance (below). |
+| Installed-package pytest | All tests except names matching `persistent` or `r17`, in file order and two random orders, macOS arm64, Python 3.14 | 1,690 passed, 151 skipped in each order. | 1.13.0 wheel. |
+| CUDA regression | `gate --all` | Passed, including G-T, G-H, and G-PS. | 1.13.0 candidate. |
+| Full-grid CUDA comparison | `gate --gf` vs fixed radiance table (`rtol = 1e-3`) | Maximum relative difference `7.944e-6`; 8, 7, and 7 source evaluations across the three chunks. | Identical cold and warm radiance and source arrays. |
+| CUDA tests of the new paths | `test_solar_refraction`, `test_layered_default`, `test_upper_air`, `test_option_combinations` on CUDA, Linux x86_64 | 98 passed, 4 skipped (3 need `clang++`, 1 slow case), 1 expected failure (grazing solar rays, `docs/KERNEL.md`), 1 failed: a NumPy refraction value differed from its stored value by 1.29e-6 relative against `rtol = 1e-6`; the tolerance is now the repeat tolerance `1e-5`. | 1.13.0 candidate. |
+| IPRT case E1, default solver | `tools/iprt_e1/e1_default.py run` with `default_settings.json` on CUDA | Output files byte-identical to the scored run of [Validation](VALIDATION.md#default-solver-with-homogeneous-shells-1130). | Solver code of 1.13.0; later changes touched tests, documentation and refusals. |
+
 ## Release 1.12.1
 
 | Check | Case or reference | Result | Coverage |

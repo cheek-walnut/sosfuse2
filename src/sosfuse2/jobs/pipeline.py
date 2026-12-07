@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bounded, independent state processes sharing the runner's GPU token.
 
-The controller owns no CUDA objects and imports only the standard library.
+The controller owns no CUDA objects; preflight reads the selected states and settings.
 --runner is a subprocess testing seam; exit zero delegates pack verification to
 the production runner, and is not independent authentication of arbitrary jobs.
 """
@@ -233,11 +233,11 @@ def parser():
     p.add_argument('--attempt', type=int, default=1)
     p.add_argument('--polarization-model', choices=('depolarizing', 'preserving'), default='depolarizing')
     p.add_argument('--stratosphere', choices=('on',))
-    # Keep preflight free of numpy/CUDA; these choices match density.add_arguments.
+    # These choices match density.add_arguments without importing it while building the parser.
     p.add_argument('--density-profile', choices=('exp8', 'usstd76'))
     p.add_argument('--ozone-profile', choices=('triangle', 'usstd76'))
     p.add_argument('--rayleigh-column', choices=('keep', 'usstd'))
-    from sosfuse2.backends.flags_env import add_run_options  # standard library only, like this module
+    from sosfuse2.backends.flags_env import add_run_options  # standard library only
 
     add_run_options(p)
     return p
@@ -329,6 +329,17 @@ def validate(a):
         raise ValueError('E_PIPELINE_RUNNER: runner must be a Python file')
     if a.settings_json is not None and not a.settings_json.is_file():
         raise ValueError('E_PIPELINE_SETTINGS: settings-json file does not exist')
+    if not a.legacy or a.persistent:
+        from sosfuse2.solve.configuration import check_queue_transport
+
+        try:
+            queue_settings = json.loads(a.settings_json.read_text()) if a.settings_json else {}
+            if not isinstance(queue_settings, dict):
+                raise ValueError('settings must be an object')
+        except (OSError, ValueError) as exc:
+            raise ValueError('E_PIPELINE_SETTINGS: invalid settings-json') from exc
+        selected = [s for s in states if s['id'] in ids and s.get('runnable')]
+        check_queue_transport(queue_settings, selected, persistent=a.persistent, gpu_lock=not a.legacy)
     a.ids = ids
     a.states = a.states.resolve()
     a.work_root = a.work_root.resolve()

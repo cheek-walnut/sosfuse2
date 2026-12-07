@@ -513,6 +513,7 @@ def package_hashes():
     sources += [
         paths.KERNEL_CU,
         P / dependencies.LAYERED_CUDA_SOURCE,
+        P / dependencies.REFRACTED_CUDA_SOURCE,
         *[P / n for n in ACCEPTED_SOURCES],
         *[P / n for n in HOST_MODULES],
         P / dependencies.NATIVE_SOURCE,

@@ -4,7 +4,9 @@ import os
 from functools import partial
 from pathlib import Path
 
-from .configuration import execution_domain, refined_chi, refined_heights
+from .configuration import (
+    check_layer_backend, check_refraction_backend, execution_domain, layer_heights, refined_chi, refined_heights,
+)
 
 # Solar column table resolution multiplier. 4 = production (measured:
 # scale 1 gives -2.38 % first order at -10 deg AOD .6, scale 4 +0.20 %); 1 = the accepted engine table.
@@ -23,6 +25,8 @@ def create_configured(
     axes or refined arrays without modifying them in place."""
     from sosfuse2.atmosphere import spectral
 
+    check_refraction_backend(cfg, backend)
+    check_layer_backend(cfg, backend, state)
     domain = execution_domain(cfg, state)
     spectral.check_state(
         cfg.get('spectral'), state
@@ -51,6 +55,8 @@ def create_configured(
                 import numpy as np
 
                 h = np.r_[h, domain.upper_heights_km]
+            if domain.layer_edges_km:
+                h = layer_heights(h, domain.layer_edges_km)
             ch = refined_chi(ch, cfg['chi_step_deg'], cfg.get('chi_refine_deg'))
         if len(h) != cfg['nr'] or len(ch) != cfg['nchi']:
             raise ValueError('E_SETTINGS_GRID_COUNT: actual grid disagrees with nr/nchi')
@@ -98,6 +104,9 @@ def create_configured(
     s.active[1::2] = 0
     s.fuse_state = state
     s.export_first_order = cfg.get('export_first_order', False)
+    if 'query_n' in cfg:
+        # Final observer queries only: the monitors of the iteration keep geo.monitor_n.
+        s.geo.query_n = cfg['query_n']
     tropo_profile.attach(s)
     if fast_host:
         scope.prepare_ground = True
@@ -114,5 +123,12 @@ def create_configured(
     from sosfuse2.atmosphere.tropo_mie import attach as attach_tropo
 
     attach_tropo(s)
+    if cfg.get('solar_refraction'):
+        from ..rays.solar_refraction import build as build_beams
+        from ..precompute.ground_parallel import prepare_refracted_ground
+
+        s.solar_beams = build_beams(s)
+        s.observer_refraction = cfg.get('observer_refraction', False)
+        prepare_refracted_ground(s, scope)
     s.geo.pack = lambda p, d, n: gm.pack(p, d, n, s, scope, ground=False)
     return s, scope

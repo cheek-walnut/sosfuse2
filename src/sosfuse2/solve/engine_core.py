@@ -205,7 +205,7 @@ class Solver:
                 last = time.perf_counter()
         return out
 
-    def query(self, h, el, az, field=None, first=False):
+    def query(self, h, el, az, field=None, first=False, n=None):
         ee, aa = np.broadcast_arrays(el, az)
         shape = ee.shape
         e, z = np.deg2rad(ee.ravel()), np.deg2rad(aa.ravel())
@@ -219,7 +219,7 @@ class Solver:
         try:
             for j in range(0, len(d), 64):
                 dd = d[j : j + 64]
-                raw = self.geo.pack(np.broadcast_to(p, dd.shape), dd, getattr(self.geo, 'query_n', 24))
+                raw = self.geo.pack(np.broadcast_to(p, dd.shape), dd, n or getattr(self.geo, 'query_n', 24))
                 out[j : j + len(dd)] = self.kernel.transport(raw, self, field, first)[..., :3].sum(-1)
         finally:
             self.active = active  # also after an error, so a later apply() on this solver keeps its inactive lanes
@@ -232,7 +232,8 @@ class Solver:
         az = np.array([z + dz for _, e, z in self.ctx.b.DIRS for de in u for dz in u])
         return np.stack(
             [
-                np.einsum('dnwl,n->dwl', self.query(h, el, az, field, first).reshape(len(self.ctx.b.DIRS), 16, self.W, 2), ww)
+                np.einsum('dnwl,n->dwl', self.query(h, el, az, field, first, getattr(self.geo, 'monitor_n', None))
+                          .reshape(len(self.ctx.b.DIRS), 16, self.W, 2), ww)
                 for h in (*self.ctx.b.HS, *getattr(self.ctx.b, 'HS_RECORD', ()))
             ]
         )

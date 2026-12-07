@@ -1,8 +1,9 @@
 # The CUDA kernel source
 
-`backends/kernel.cu` is a single Compute Unified Device Architecture (CUDA) source compiled into multiple programs by
-varying preprocessor symbols and selecting one entry point by name. Paths below are relative to `src/sosfuse2/` unless
-prefixed with `docs/`.
+`backends/kernel.cu` is a Compute Unified Device Architecture (CUDA) source compiled into multiple programs by varying
+preprocessor symbols and selecting one entry point by name. For refracted transport, `solve/refracted_transport.py`
+appends `backends/refracted.cu` to that source before compilation; the guide tables below cover `kernel.cu` only.
+Paths below are relative to `src/sosfuse2/` unless prefixed with `docs/`.
 
 `kernel.cu` carries a top-of-file map, a `// ---- name ----` marker at each section start, and a comment above each
 entry point. `tests/test_kernel_guide.py` generates those comments from the code and verifies the three tables below in
@@ -134,7 +135,7 @@ Every external preprocessor symbol reaching `kernel.cu` (entire table generated 
 | `FAST_BATCH` | `backends/sh_layout.py::FastTransport.defines` | `1` | 1 8 12 15 |
 | `FAST_FIRST` | `backends/sh_layout.py::FastTransport.defines` | none | 1 6 8 12 |
 | `FAST_THREADS` | `backends/sh_layout.py::FastTransport.defines` | none | 6 15 16 |
-| `FAST_VPROD_ON` | `backends/sh_layout.py::FastTransport.defines` | none | 13 14 15 16 |
+| `FAST_VPROD_ON` | `backends/sh_layout.py::FastTransport.defines` | none | 1 13 14 15 16 |
 | `FAST_WARM` | `backends/sh_layout.py::FastTransport.defines` | none | 1 8 |
 | `FAST_WAVE_STRIDE` | `backends/sh_layout.py::FastTransport.defines` | `(2 * ((FW + 1) / 2))` | 1 6 9 15 |
 | `FW` | `solve/source_solver.py::Kernel.strato_lut_kernel`, `solve/source_solver.py::Kernel.transport_options` | `15` | 1 2 4 6 8 9 10 12 13 14 15 16 |
@@ -146,6 +147,7 @@ Every external preprocessor symbol reaching `kernel.cu` (entire table generated 
 | `K_FIRST` | `solve/source_solver.py::Kernel.transport_options` | none | 1 8 12 14 16 |
 | `K_PHASE` | `solve/source_solver.py::Kernel.transport_options` | none | 1 6 8 12 15 16 |
 | `LAUNCH_RAY_LIMIT` | `solve/source_solver.py::Kernel.raw_kernel` | none | 1 8 13 |
+| `LAYERED_AIR` | flag list: `backends/flags.py::KERNEL_FLAGS` | none | 1 4 5 12 15 |
 | `LOWER_END_KM` | `foundation/top.py::Domain.defines` | `TOP_KM` | 2 |
 | `LUT_ONLY` | flag list: `backends/flags.py::resolve_config` (role lut) | none | 1 2 |
 | `PROD` | flag list: `backends/flags.py::KSPLIT_VARIANTS` (prod) | none | 1 |
@@ -153,7 +155,7 @@ Every external preprocessor symbol reaching `kernel.cu` (entire table generated 
 | `PROFILE_LAST` | `foundation/top.py::profile_kernel_defines` | `159` | 2 4 5 |
 | `PROFILE_N` | `foundation/top.py::profile_kernel_defines` | `161` | 2 |
 | `RECORD` | flag list: `backends/flags.py::KSPLIT_VARIANTS` (record) | none | 1 |
-| `SH_ANGLE_BINS` | `backends/sh_layout.py::FastTransport.defines` | none | 5 6 15 |
+| `SH_ANGLE_BINS` | `backends/sh_layout.py::FastTransport.defines` | none | 1 5 6 15 |
 | `SH_COMBINE` | `backends/sh_layout.py::kernel_source` | none | 1 8 |
 | `SH_L` | `backends/sh_layout.py::kernel_source` | `32` | 1 3 9 12 13 14 15 |
 | `SH_PAGE_CELLS` | `backends/sh_layout.py::FastTransport.defines` | none | none |
@@ -177,7 +179,7 @@ Every external preprocessor symbol reaching `kernel.cu` (entire table generated 
 Hand-written notes:
 
 - `solve/source_solver.py::Kernel.transport_options` and `Kernel.strato_lut_kernel` format flags with `-D`.
-  `Kernel.setup` appends state-driven flags (`STRATO`, `TROPO_MIE`, `AEROSOL_2L`), and `Kernel.raw_kernel` appends
+  `Kernel.setup` appends state-driven flags (`STRATO`, `TROPO_MIE`, `AEROSOL_2L`, `LAYERED_AIR`), and `Kernel.raw_kernel` appends
   `KSPLIT_VARIANTS` entries for split variants.
 - `solve/engine.py` (`RIG_THREADS`) and `solve/ksplit_plan.py` (`VP_PF`, `SOSFUSE2_DETERMINISTIC`) define symbols for
   other compiled sources and are excluded here.
@@ -229,6 +231,33 @@ Repeat the searches below and confirm with the maintainer before relying on this
   table; `solve/source_solver.py::Kernel.setup` passes the same `sun_col` array to both NumPy and CUDA, so comparing the
   two backends does not test `sun_col`.
 - **Host end columns:** `solve/source_solver.py::Kernel.density_end_columns` and `Kernel.strato_end_columns`.
+- **Homogeneous air shells (`-DLAYERED_AIR`, `atmosphere/density.py::with_layers`):** `kernel.cu` `LayerWalk` divides
+  every ray into pieces of one shell inside `integrate_segments` and in the ray loop of `sos_fast_slim`, `profile_at`
+  returns the air of the current piece, `layer_sun_column` replaces the solar-column table for air in `point`, and the
+  warm source takes the air of the emitting point instead of the node density `hr`. The walk takes the start shell,
+  the first boundary above the tangent height with its distance above that height, and the length of the first piece
+  from three extra floats per ray in `RayGeometry`: `solve/launch_budget.py::layer_rays` computes them in FP64
+  (`solve/ray_geometry.py::layer_paths`) and widens the bundle's ray constants before the launch. The shell lengths
+  are differences of half chords from that distance, never roots of an FP32 discriminant, and a ray that the host
+  ends on the ground (the test of `rays/shell_segments.py::boundaries`) has the ground as that boundary, so the walk
+  ends where the stored segments end. The device tail (`atmosphere/density.py::layer_buffer`) holds, after the
+  boundaries and the air, the part of each FP64 boundary that its FP32 value drops; `AirLayers::between` adds it to
+  every difference of boundaries, so a shell between boundaries that are not FP32 numbers keeps its FP64 thickness
+  in the walk and in the solar column, and `grazing_square` sums the squared half chord of a solar ray without
+  rounding a factor. `backends/numpy_reference.py` mirrors them in `split_layers` (FP64 roots),
+  `layer_sun_column`, `sample`, `SimpsonPrefix.beta` and `_transport`. The warm passes run the direct kernels in sections
+  14–16 without point records (`sos_vprod_y`, `sos_fast_slim`, `sos_slim_proj`): the pieces of a ray have no number
+  a record could carry, and a state with shells has no aerosol whose records they would hold
+  (`solve/transport_launch.py::_prepare_fast_transport`, `solve/fast_transport.py::fast_vprod_launch`); the query and
+  the fallback of the warm passes stay in `sos_fused -DFAST_WARM`. The fast first-light ray, the angular-table and
+  query roles of section 15, the split transport, MLX and the native CPU transport do not read shells and are refused
+  (`solve/configuration.py::check_layer_backend`, `backends/sh_layout.py::FastTransport.select`, the
+  `E_LAYERED_AIR_ROLE` check of `kernel.cu`). Known limit: `solar_cut` and the solar column take the ray start from
+  the FP32 ray constants. For a ray within about 1e-7 rad of the solar axis two rays with the same constants can have
+  solar tangent cuts tens of kilometres apart, so the device cut differs from the FP64 NumPy cut. In
+  `tests/test_layered_default.py::test_cuda_solar_grazing_against_numpy` (expected failure) first-order radiance then
+  differs by up to 0.5 % with an air density ratio of 10⁶ between two shells, and stays within the test tolerance with
+  the case-E1 densities; rays at 1e-6 rad and wider agree.
 - **Apple silicon MLX backend (Metal strings; `docs/ENVIRONMENT.md`):** in `backends/mlx_warm_kernels.py`, `density` and
   `strato_density` in `HEADER` implement table and analytic profiles called by `PARALLEL_GEOMETRY` and
   `FIRST_INTEGRATE`; `INTEGRATE` and `FIRST_INTEGRATE` multiply extinction by columns, and `FIRST_INTEGRATE` reads the

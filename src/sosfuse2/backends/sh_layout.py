@@ -48,9 +48,11 @@ class FastTransport:
         if cfg.role == 'transport' and not split:
             if not first and not cfg.split_warm and (not cfg.strato or (cfg.c3_fw15 and phase in (0, 1))):
                 role = 'warm'
-            elif first and not boundary and not ground_sh_l and (
+            elif first and not boundary and not ground_sh_l and not cfg.layered and (
                 (phase == 0 and ray_limit) or (phase == 2 and cfg.W == 15 and not ray_limit)
             ):
+                # Homogeneous shells (cfg.layered) take first order in the general kernel: the fast first-light
+                # ray has no shell walk.
                 role = 'first'
         return cls(L, cfg.W, role, hg=role == 'first' and 'TROPO_MIE' not in cfg.flags, strato=cfg.strato)
 

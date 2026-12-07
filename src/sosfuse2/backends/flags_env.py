@@ -23,7 +23,7 @@ from pathlib import Path
 from sosfuse2.foundation import paths
 
 HERE = paths.CONFIGS
-AUTOMATIC = {'STRATO', 'TROPO_MIE', 'AEROSOL_2L'}
+AUTOMATIC = {'STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR'}
 DIAGNOSTIC = {'EXP_SECTION_CLOCKS'}  # wrong-physics / observer-only flags
 
 

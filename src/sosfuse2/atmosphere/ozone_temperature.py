@@ -93,6 +93,8 @@ def state_shape(state):
 
     density.build: only mask bit 2 selects the tabulated ozone column; without it the kernel keeps the analytic
     triangle (an external table without bit 2 included). An external ozone column is refused (no identity here)."""
+    if density.layers(state) is not None:
+        raise ValueError('E_LAYERS_OZONE_PROFILE: profile_mean is not supported for layered states')
     ext = density.external(state)
     if ext is not None:
         if ext['mask'] & 2:

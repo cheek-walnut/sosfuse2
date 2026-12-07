@@ -11,6 +11,17 @@ from sosfuse2.foundation import paths
 from sosfuse2.jobs import run_state
 
 
+def test_extra_anchor_repeat_tolerance(tmp_path):
+    from sosfuse2.jobs.run_storage import check_anchor_rows
+
+    hs = np.array([-3., -6.])
+    reference = np.ones((2, 2))
+    np.savez(tmp_path / 'table.npz', radiance=reference, solar_elevation_deg=hs)
+    assert all(row['within_tol'] for row in check_anchor_rows(tmp_path, reference * (1 + 5e-6), hs).values())
+    with pytest.raises(RuntimeError, match='E_EXTRA_ANCHOR.*1e-5'):
+        check_anchor_rows(tmp_path, reference * (1 + 2e-5), hs)
+
+
 def test_state_settings_without_output(monkeypatch):
     from sosfuse2.solve import configuration
 

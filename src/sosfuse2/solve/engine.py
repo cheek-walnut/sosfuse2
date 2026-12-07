@@ -115,6 +115,9 @@ def compile_kernel(threads=2, force=False):
 
 
 class Kernel:
+    # The mark of the native CPU transport: create() refuses homogeneous shells by it, so the class of another copy
+    # of this module (source_solver.load_engine), which is not this class, is refused as well.
+    native_cpu = True
     # Two-layer aerosol (tropo_profile): the parameter vector follows the per-wavelength aerosol scattering coefficients and
     # the native transport reads it only when it is handed aerosol_height < 0 (backends/native/sh_cpu.cpp). None = exponential profile.
     aerosol_vector = None
@@ -307,6 +310,7 @@ class Geometry:
         self.poly, self.left = zenith_interpolation.chi_poly(ch)
         self.sun = sun
         self.query_n = 24 if mode == 'full' else 6
+        self.monitor_n = self.query_n  # iteration monitors keep this order when a setting changes query_n
         self.ram = collections.OrderedDict()
         self.ram_bytes = 0
         self.ram_limit = 64 * 1024**2
@@ -390,6 +394,8 @@ def create(
     from sosfuse2.atmosphere import density, components, minor_absorbers
     from ..rays import ray_columns
 
+    if (kernel_factory is None or getattr(kernel_factory, 'native_cpu', False)) and density.layers(state) is not None:
+        raise ValueError('E_LAYERS_BACKEND: the native CPU kernel does not read homogeneous shells')
     params = state['parameters']
     domain = domain or Domain(step_km=density.profile_step_km(state))
     H = params['scale_height_km']
@@ -472,6 +478,8 @@ def create(
     sun_cache = cache if aerosol is None or aerosol.folder is None else aerosol.folder(cache)
 
     kernel = (Kernel if kernel_factory is None else kernel_factory)(threads, H, gg)
+    if getattr(kernel, 'native_cpu', False) and density.layers(state) is not None:  # a factory that returns the native kernel
+        raise ValueError('E_LAYERS_BACKEND: the native CPU kernel does not read homogeneous shells')
     if (
         aerosol is not None and aerosol.vector is not None and isinstance(kernel, Kernel)
     ):  # only the native kernel takes the vector; source_solver.Kernel reads the profile in setup()

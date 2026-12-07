@@ -99,7 +99,10 @@ def export_stokes(source, prepare, out, suns, views):
             values = np.concatenate(parts, axis=2)
     i, q, u = np.moveaxis(values, -1, 0)
     degree, angle = linear_polarisation(i, q, u)
+    from ..solve.configuration import refraction_metadata
+
     meta = dict(
+        **refraction_metadata(settings),
         axes=['solar_elevation_deg', 'view', 'wavelength_nm'],
         view_coordinates=['view_elevation_deg', 'relative_azimuth_deg'], units=radiance_table.UNITS,
         state=state, settings=settings, physics=physics, source_backend=backend, observer_backend='numpy',

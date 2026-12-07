@@ -118,6 +118,50 @@ class LaunchSplit(unittest.TestCase):
         self.assertLess(len(sizes), 150)
         self.assertLessEqual(k.launch_log['max_seconds'], 4.0)
 
+    def test_heavy_cells_fill_the_multiprocessors(self):
+        # One block per cell, 68 multiprocessors: a launch of up to 68 cells lasts as long as its largest cell, here
+        # 1.5 to 2.2 s against the 2.5 s target. The affine prediction alone allows one cell per launch.
+        work = 10.0 + 4.7 * (np.arange(1500) % 63) / 62
+        cum = np.r_[0, np.cumsum(work)]
+        sizes = {}
+        for side in (0, 68):
+            k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'split'})
+            k._multiprocessors = side
+            c0, sizes[side] = 0, []
+            while c0 < 1500:
+                c1 = k.next_chunk_end('kind', c0, 1500, None, cum)
+                c1 = k.side_by_side_end('kind', c0, c1, 1500, None, cum, 1, 1e9)
+                k.xp.seconds.append(0.15 * max(work[c0:c1].max(), work[c0:c1].sum() / 68))
+                k.timed_launch('kind', lambda *a, **kw: None, (c1 - c0,), (128,), (), 0, c1 - c0, cum, c0, c1)
+                sizes[side].append(c1 - c0)
+                c0 = c1
+            self.assertLessEqual(k.launch_log['max_seconds'], 2.21)
+        self.assertGreater(len(sizes[0]), 700)
+        self.assertLess(len(sizes[68]), 30)
+        self.assertEqual(sizes[68][0], sizes[0][0])  # nothing is extended before a launch was measured
+        self.assertEqual(max(sizes[68]), 68)
+        # Two blocks per cell halve the cells of a launch; a fixed step, the static work limit and a predicted time
+        # above the cap keep cells out; without a launch of the kind that fitted side by side the chunk stays.
+        self.assertEqual(k.side_by_side_end('kind', 0, 1, 1500, None, cum, 2, 1e9), 1)
+        k._launch_obs['kind'] = [(12.0, 1.8, 1, 12.0)]
+        self.assertEqual(k.side_by_side_end('kind', 0, 1, 1500, None, cum, 2, 1e9), 34)
+        self.assertEqual(k.side_by_side_end('kind', 0, 1, 1500, 20, cum, 1, 1e9), 20)
+        self.assertEqual(k.side_by_side_end('kind', 0, 1, 1500, None, cum, 1, (float(cum[5]) + 1.0) / 24.0), 5)
+        self.assertEqual(k.side_by_side_end('other', 0, 1, 1500, None, cum, 1, 1e9), 1)
+        k._launch_obs['kind'] = [(100.0, 150.0, 10, 10.0)]  # 15 s per unit of the largest cell: 1.3 x 15 x 10 > 24 s
+        self.assertEqual(k.side_by_side_end('kind', 0, 1, 1500, None, cum, 1, 1e9), 1)
+        # The affine prediction of the summed work holds the extension as well: after one cell of 1e7 took 1.8 s,
+        # 68 cells are predicted at 33.7 s, above the 24 s cap and the 30 s budget, so fewer cells join. With the
+        # time budget off the static work limit of the pre-launch budget still stands.
+        heavy = np.arange(1501) * 1e7
+        k._launch_obs['kind'] = [(1e7, 1.8, 1, 1e7)]
+        self.assertAlmostEqual(k.predict_seconds('kind', heavy[68]), 33.696)
+        end = k.side_by_side_end('kind', 0, 1, 1500, None, heavy, 1, 1 << 26)
+        self.assertEqual(end, 47)
+        self.assertLessEqual(k.predict_seconds('kind', heavy[end]), 24.0)
+        k._device[1]['launch_budget_seconds'] = None
+        self.assertEqual(k.side_by_side_end('kind', 0, 1, 1500, None, 10 * heavy, 1, 1 << 26), 16)  # 16e8 <= 24 x 2**26
+
     def test_slow_measurement_halves_before_launch(self):
         k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'split'}, seconds=[1.0, 4.5])
         cum = np.r_[0, np.cumsum(np.full(1500, 10.0))]

@@ -18,7 +18,7 @@ def deterministic():
     return value == "1"
 
 
-KERNEL_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT')
+KERNEL_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT', 'LAYERED_AIR')
 RETIRED_FLAGS = frozenset(
     (
         'ACC_F32SUM',
@@ -157,6 +157,10 @@ class KernelConfig:
     @property
     def ground_sh_supported(self):
         return self.strato and self.split_first and 'TROPO_MIE' not in self.flags
+
+    @property
+    def layered(self):
+        return 'LAYERED_AIR' in self.flags
 
     @property
     def defines(self):

@@ -84,7 +84,7 @@ def _cell(f, data, kind, task):
     # exact (density.sun_method, T3g): the GL24 walk keeps the base and strato columns; the selected PROFILE columns
     # come from the closed form over the same [0, end] (host and strato kinds alike).
     col, corrected, st = integrate(
-        p, d, f, 24, legacy=True, optics=None if exact else optics, profile=profile if kind == 'strato' else None
+        p, d, f, 24, legacy=True, optics=None if exact else optics, profile=profile if kind in ('strato', 'refracted') else None
     )
     if exact:
         from ..atmosphere.density import exact_profile_columns
@@ -92,6 +92,8 @@ def _cell(f, data, kind, task):
         corrected = exact_profile_columns(p, d, end, optics)
     if optics is not None:
         col = replace(col, corrected, optics)
+    if kind == 'refracted':
+        return loc, w, col, st, q[:, 2] / re, re < radius + 1e-5
     sc, lit = f.lookup(sun, q, np.maximum(radius, re))
     ec = np.arccos(np.clip(q[:, 2] / re, -1, 1))
     if kind == 'host':
@@ -161,3 +163,69 @@ def aerosol(scope, sun, p, d):
         return np.empty(0)
     tasks = [(p[lo : lo + 8192], d[lo : lo + 8192]) for lo in range(0, len(d), 8192)]
     return np.concatenate(_map(_functions(scope, sun), None, 'aerosol', tasks))
+
+
+_REFRACTED_GEOMETRY = {}
+
+
+def refracted_ground_geometry(s, scope, layer):
+    """Per cell (direction, weight, columns, layer column, solar cosine at the ray end, reaches the ground).
+
+    These arrays do not depend on wavelength. With a stratospheric layer they are the ground
+    geometry that the layer already holds; otherwise one state keeps its own copy in this process.
+    """
+    if layer and scope.b.R == 6371.0:
+        from ..atmosphere.stratosphere import _ground_geometry
+
+        _, held = _ground_geometry(s, scope, scope.b.sh.old, layer['profile'])
+        return [(loc, w, col, st, np.cos(ec), re < 6371.0 + 1e-5) for loc, w, _, _, col, st, _, ec, re in held]
+    import hashlib
+
+    from ..atmosphere.density import profile_identity, sun_method
+
+    optics = s.density_optics
+    digest = hashlib.sha256()
+    for a in (s.geo.h, s.geo.chi, s.geo.sun.h, s.geo.sun.x, s.geo.sun.col):
+        digest.update(np.ascontiguousarray(a).tobytes())
+    digest.update(json.dumps(dict(
+        state=s.fuse_state, cfg=s.geo.cfg, radius=scope.b.R, domain=getattr(scope, 'domain', None) and scope.domain.identity(),
+        layer=layer and [layer['profile'][k] for k in ('center', 'sigma', 'norm')],
+        density=[optics['mask'], profile_identity(optics)['sha256'], sun_method()],
+    ), sort_keys=True, default=str).encode())
+    key = digest.hexdigest()
+    if key not in _REFRACTED_GEOMETRY:
+        _REFRACTED_GEOMETRY.clear()  # one state at a time
+        _REFRACTED_GEOMETRY[key] = cells(s, scope, 'refracted', optics, layer['profile'] if layer else None)
+    return _REFRACTED_GEOMETRY[key]
+
+
+def prepare_refracted_ground(s, scope):
+    from ..atmosphere.stratosphere import set_ground
+
+    albedo = s.fuse_state['parameters']['albedo']
+    if albedo == 0:
+        return
+    layer = getattr(s, 'strato', None)
+    ext = np.vstack((s.ext, layer['ext'] if layer else np.zeros(s.W)))
+    geometry = refracted_ground_geometry(s, scope, layer)
+
+    def rows():
+        # The bent beam is evaluated for rays that reach the ground only, many cells in one call.
+        # Rays below the geometric horizon stay: refraction can still light their ground point.
+        for lo in range(0, len(geometry), 128):
+            part = geometry[lo : lo + 128]
+            cosine = np.concatenate([g[4] for g in part])
+            reached = np.flatnonzero(np.concatenate([g[5] for g in part]))
+            direct = np.zeros((len(cosine), s.W))
+            if len(reached):
+                for j, beam in enumerate(s.solar_beams):
+                    direct[reached, j] = beam.ground(cosine[reached], ext[:, j])
+            start = 0
+            for loc, w, col, st, mu, hit in part:
+                optical = col @ s.ext
+                if layer:
+                    optical += st[:, None] * layer['ext']
+                yield loc, albedo / np.pi * direct[start : start + len(mu)] * np.exp(-optical) * (w * hit)[:, None]
+                start += len(mu)
+
+    set_ground(s, rows())

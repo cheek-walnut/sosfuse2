@@ -306,9 +306,33 @@ def check_source_tol(contract, requested):
     return saved
 
 
+def check_source_refraction(contract, requested):
+    """Validate the saved beam model; the observer path can be selected at query time."""
+    from ..solve.configuration import refraction_metadata
+
+    saved = contract['settings']
+    for cfg in (saved, requested):
+        if any(type(cfg[k]) is not bool for k in ('solar_refraction', 'observer_refraction') if k in cfg):
+            raise ValueError('E_SOURCE_CONTRACT: unreadable refraction settings')
+        if cfg.get('observer_refraction') and not cfg.get('solar_refraction'):
+            raise ValueError('E_SOURCE_CONTRACT: observer refraction needs a refracted source')
+    # Only the fields that select paths are compared; the descriptive sentences of the block may change between versions.
+    expected, recorded = refraction_metadata(saved).get('refraction'), contract.get('refraction')
+    same = expected is None and recorded is None or (
+        isinstance(expected, dict) and isinstance(recorded, dict)
+        and all(recorded.get(k) == expected[k] for k in ('mode', 'bent_paths', 'straight_paths')))
+    if not same:
+        raise ValueError('E_SOURCE_CONTRACT: missing or inconsistent refraction record')
+    if saved.get('solar_refraction', False) != requested.get('solar_refraction', False):
+        raise ValueError('E_SOURCE_CONTRACT: solar refraction differs')
+
+
 def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False):
-    with np.load(path) as f:
-        data = {k: f[k] for k in f.files}
+    try:
+        with np.load(path) as f:
+            data = {k: f[k] for k in f.files}
+    except (EOFError, zipfile.BadZipFile, zlib.error, ValueError) as exc:
+        raise ValueError(f'E_SOURCE_CONTRACT: unreadable source archive ({type(exc).__name__})') from exc
     # A source is re-queried by this solver: its physics must be this code's (a source without the field is legacy, so
     # E_PHYSICS_MIXED; components.check_current).
     from ..atmosphere.components import check_current, check_optics, optics_state
@@ -334,6 +358,9 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     except ValueError as exc:
         raise ValueError('E_OPTICS_STATE_MIXED: source optics_state unreadable') from exc
     check_optics(amounts, optics_state(s.fuse_state))
+    missing = {'wavelength_nm', 'h', 'chi', 'source'} - data.keys()
+    if missing:
+        raise ValueError('E_SOURCE_CONTRACT: missing ' + ', '.join(sorted(missing)))
     source_wl = np.asarray(data['wavelength_nm'])
     wl = np.asarray(wl)
     if source_wl.shape != wl.shape or not np.allclose(source_wl, wl, rtol=0, atol=1e-9):
@@ -344,22 +371,22 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     from ..solve.configuration import kernel_settings
 
     try:
-        contract = json.loads(str(data['source_contract']))
         source_settings = contract['settings']
         if not isinstance(source_settings, dict) or not isinstance(settings, dict):
             raise ValueError('settings missing')
         if content_identity.state_identity(contract['state']) != canonical_state(s.fuse_state):
             raise ValueError('state differs')
+        grid_keys = ('nr', 'nchi', 'nmu', 'nphi', 'path_n', 'L', 'interpolation', 'observer_km')
+        if any(k not in source_settings or k not in settings for k in grid_keys):
+            raise ValueError('solver settings missing')
         if full_settings:
             from ..atmosphere.spectral import same_settings
 
-            if not same_settings(source_settings, settings):
+            if not same_settings({k: v for k, v in source_settings.items() if k not in ('observer_refraction', 'solar_refraction')},
+                                 {k: v for k, v in settings.items() if k not in ('observer_refraction', 'solar_refraction')}):
                 raise ValueError('solver settings differ')
         else:
-            keys = ('nr', 'nchi', 'nmu', 'nphi', 'path_n', 'L', 'interpolation', 'observer_km')
-            if any(
-                source_settings.get(k) != settings.get(k) or k not in source_settings or k not in settings for k in keys
-            ):
+            if any(source_settings[k] != settings[k] for k in grid_keys):
                 raise ValueError('solver settings differ')
             if source_settings.get('spectral') is not None:
                 raise ValueError('spectral settings unsupported')
@@ -371,6 +398,7 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError('E_SOURCE_CONTRACT: ' + str(exc)) from exc
     check_source_tol(contract, settings)
+    check_source_refraction(contract, settings)
     return data['source']
 
 
@@ -390,11 +418,14 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
     """Require a matching recorded solve tolerance before restoring settings or selecting the legacy grid."""
     from types import SimpleNamespace
     from ..atmosphere.components import canonical_state
-    from ..solve.configuration import effective_tol, kernel_settings, resolve_settings, settings_for
+    from ..atmosphere import density
+    from ..solve.configuration import check_refraction_backend, effective_tol, kernel_settings, resolve_settings, settings_for
     from ..solve.engine import preset_settings
 
     try:
         with np.load(path) as data:
+            if 'wavelength_nm' not in data:
+                raise ValueError('E_SOURCE_CONTRACT: missing wavelength_nm')
             wl = np.asarray(data['wavelength_nm'])
             if 'source_contract' not in data.files:
                 raise ValueError('E_SOURCE_CONTRACT: source contract missing')
@@ -405,13 +436,19 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
                     raise ValueError('settings missing')
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError('E_SOURCE_CONTRACT: ' + str(exc)) from exc
-    except (EOFError, zipfile.BadZipFile) as exc:
+    except (EOFError, zipfile.BadZipFile, zlib.error) as exc:
         raise ValueError(f'E_SOURCE_CONTRACT: unreadable source archive ({type(exc).__name__})') from exc
     check_source_density(contract, state)
     if external_optics is None:
         external_optics = optics_table_hashes(state, external_only=True)
     check_external_optics(contract.get('external_optics_sha256', {}), external_optics)
     check_source_tol(contract, cfg)
+    check_source_refraction(contract, cfg)
+    check_refraction_backend(cfg, backend)
+    if content_identity.state_identity(contract['state']) != canonical_state(state):
+        raise ValueError('E_SOURCE_CONTRACT: state differs')
+    if contract.get('backend') != backend or contract.get('polarization_model') != 'depolarizing':
+        raise ValueError('E_SOURCE_CONTRACT: backend or polarization differs')
     try:
         # The legacy grid is rebuilt with the kernel of the environment, so it serves only a source recorded with that
         # kernel; one recorded with another block size (--block-size alone) is restored from its own settings below.
@@ -425,9 +462,10 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
     legacy_grid = preset_settings('selftest' if reduced else 'full')
     if (
         not external_optics  # Rebuild the configured solver that loaded these optical tables.
+        and density.layers(state) is None
         and cfg.get('spectral') is None
         and cfg.get('kernel') == current_kernel
-        and not any(k in cfg for k in ('top_km', 'export_first_order'))
+        and not any(k in cfg for k in ('top_km', 'export_first_order', 'solar_refraction', 'query_n'))
         and effective_tol(cfg) == effective_tol({})
         and cfg.get('view_shape') == [len(el), len(az)]
         and np.array_equal(cfg.get('solar_elevation_deg'), legacy_hs)
@@ -442,11 +480,13 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
     ):
         return None
     try:
-        if content_identity.state_identity(contract['state']) != canonical_state(state):
-            raise ValueError('state differs')
-        if contract['backend'] != backend or contract['polarization_model'] != 'depolarizing':
-            raise ValueError('backend or polarization differs')
         raw = {k: v for k, v in cfg.items() if k not in ('spectral', 'kernel')}
+        if density.layers(state) is not None and not reduced:
+            # settings_for validates the grid before resolve_settings adds shell boundaries.
+            from ..rays.shell_segments import grids
+            from ..solve.configuration import refined_heights
+
+            raw['nr'] = len(refined_heights(grids(1)[0], cfg['h_refine'])) + len(cfg.get('upper_heights_km', ()))
         block = cfg.get('spectral')
         if block is None:
             raw['spectral_mode'] = 'legacy'
@@ -480,6 +520,29 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
             raise
         raise ValueError('E_SOURCE_CONTRACT: ' + str(exc)) from exc
     return cfg
+
+
+def query_signature(state, backend, reduced, wl, hs, nr, nc, settings, hashes):
+    """Identity of a re-queried table, including its selected observer path."""
+    import hashlib
+    from ..atmosphere.components import canonical_state, optics_state, physics
+    from ..solve.configuration import effective_tol
+
+    contract = dict(
+        physics=physics(),
+        optics_state=optics_state(state),
+        state=canonical_state(state),
+        backend=backend,
+        reduced=reduced,
+        wavelengths_nm=wl.tolist(),
+        solar_elevation_deg=hs.tolist(),
+        view_shape=[nr, nc],
+        tolerance=effective_tol(settings or {}),
+        code_hashes=hashes,
+    )
+    if settings is not None:
+        contract['settings'] = settings
+    return hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()
 
 
 def restored_axes(cfg):
@@ -551,6 +614,7 @@ def restored_table(path, state, cfg, prepare, backend, group, batch, log, *, fir
             first_tables.append(s.first_order_table[..., :count])
         seconds.extend(times)
     from ..atmosphere.stratosphere import computed_metadata
+    from ..solve.configuration import refraction_metadata
 
     if table_path is not None and cfg.get('export_first_order'):
         mark_incomplete(table_path)
@@ -562,7 +626,7 @@ def restored_table(path, state, cfg, prepare, backend, group, batch, log, *, fir
         create_seconds,
         table_seconds,
         dict(computed_metadata(state, getattr(s, 'strato', None)), density=table_density,
-             external_optics_sha256=external_optics, **first_meta),
+             external_optics_sha256=external_optics, **refraction_metadata(cfg), **first_meta),
     )
 
 
@@ -583,6 +647,8 @@ def main():
     p.add_argument('--out', type=Path, required=True, help='table.npz path')
     p.add_argument('--backend', choices=['cupy', 'numpy'], default='cupy')
     p.add_argument('--reduced', action='store_true')
+    p.add_argument('--observer-refraction', action=argparse.BooleanOptionalAction, default=None,
+                   help='override the stored view path when querying a refracted source')
     p.add_argument(
         '--group',
         type=int,
@@ -601,6 +667,15 @@ def main():
     if state is None:
         p.error(f'E_STATE_ID: no state {a.id!r} in {a.states}')
     settings = restored_settings(a.source, state, a.reduced, a.backend)
+    if a.observer_refraction is not None:
+        if a.observer_refraction and not (settings or {}).get('solar_refraction'):
+            raise ValueError('E_REFRACTION_VIEW: observer_refraction requires solar_refraction')
+        if settings is not None:
+            settings = dict(settings)
+            if a.observer_refraction:
+                settings['observer_refraction'] = True
+            else:
+                settings.pop('observer_refraction', None)
     query_environment = numerical_environment('query')
     first_order_name = 'first_order.npz'
     meta_path = table_meta_path(a.out)
@@ -652,6 +727,10 @@ def main():
     )
     if optical_meta is not None:
         meta.update(optical_meta, unsupported_parameters=[])
+    if settings.get('solar_refraction'):
+        hashes = content_identity.package_hashes()
+        hashes.update(optical_meta['external_optics_sha256'])
+        meta['signature'] = query_signature(state, a.backend, a.reduced, wl, hs, len(el), len(az), settings, hashes)
     tmp = meta_path.with_name(meta_path.name + '.tmp')
     tmp.write_text(json.dumps(meta, indent=2, allow_nan=False) + '\n')
     os.replace(tmp, meta_path)

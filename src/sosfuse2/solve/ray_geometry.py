@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import time
+import weakref
 from functools import partial
 from pathlib import Path
 import numpy as np
@@ -78,6 +79,7 @@ def pack(p, d, n, s, scope, weights=None, ground=True):
         end_columns=col,
         hits_ground=re < 6371.0 + 1e-5,
         nq=n,
+        **({'curved_view': True} if not ground and getattr(s, 'observer_refraction', False) else {}),
         **({'_joint': joint} if joint else {}),
     )
 
@@ -253,6 +255,56 @@ def device_paths(host):
     return dict(edges=edges, ray_geometry=rays)
 
 
+def layer_paths(p, d, edges_km):
+    """Per-ray FP64 constants of the device shell walk (kernel.cu LayerWalk) as FP32 [gap, code, first]: `code` is
+    256 * start shell + index of the first boundary above the tangent height of the line, `gap` that boundary minus
+    the tangent height in km, `first` the length from the start to the first boundary the ray meets (to the tangent
+    point when the start lies in the shell of the tangent). A small difference survives FP32, a tangent height does
+    not: FP32 cannot tell which side of a boundary a tangent a millimetre away lies on, nor where a start lies inside
+    a shell thinner than the spacing of FP32 heights. A start within 1e-9 km of a boundary counts as on it and
+    belongs to the shell the ray enters; a ray that starts horizontally has its tangent at the start. A ray that
+    shell_segments.boundaries ends on the ground (the same test term by term, also for a ray that only touches the
+    ground) has the ground as the boundary above its tangent, index 0, so the walk ends there and never passes the
+    tangent point. Every other descending ray passes its tangent point, as the host continues it to the top: when
+    it starts on the ground horizontally or a rounding below it, the first boundary above the ground is the one
+    above its tangent."""
+    from ..rays.shell_segments import R
+
+    p = np.broadcast_to(np.asarray(p, 'f8'), np.shape(d))
+    d = np.asarray(d, 'f8')
+    edges = np.asarray(edges_km, 'f8')
+    count = len(edges) - 1
+
+    def snapped(h):
+        j = np.clip(np.searchsorted(edges, h), 0, count)
+        j = np.where((j > 0) & (np.abs(h - edges[np.maximum(j - 1, 0)]) < np.abs(h - edges[j])), j - 1, j)
+        on = np.abs(h - edges[j]) < 1e-9
+        return np.where(on, edges[j], h), on, j
+
+    b = np.sum(p * d, -1)
+    pp = np.sum(p * p, -1)
+    radius = np.sqrt(pp)
+    disc = b * b - pp + R * R
+    ground = (disc >= 0) & (b < 0) & (-b - np.sqrt(np.maximum(disc, 0)) >= -1e-7)
+    start, on_start, j_start = snapped(radius - R)
+    shell = np.where(on_start, np.where(b >= 0, j_start, j_start - 1), np.searchsorted(edges, start, side='right') - 1)
+    tangent = np.sqrt(np.maximum(radius * radius - b * b, 0)) - R
+    tangent = np.where(np.abs(b) <= 1e-9 * radius, start, np.minimum(tangent, start))
+    above = np.minimum(np.searchsorted(edges, tangent, side='right'), count)
+    above = np.where(ground, 0, np.where(b < 0, np.maximum(above, 1), above))
+    gap = np.maximum(edges[above] - tangent, np.finfo('f4').tiny)
+    shell = np.clip(np.maximum(shell, above - 1), 0, count - 1)
+    # Length to the first boundary: the difference of the squared radii over the sum of the two roots' terms, so a
+    # start close to the boundary keeps its relative accuracy.
+    inward = (b < 0) & (shell >= above)
+    target = edges[np.where(inward, shell, shell + 1)]
+    offset = np.abs(target - start) * (2 * R + target + start)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        reach = offset / (np.abs(b) + np.sqrt(np.maximum(b * b + np.where(inward, -offset, offset), 0)))
+    first = np.where((b < 0) & ~inward, -b, np.where(offset > 0, reach, 0.))
+    return np.column_stack([gap, 256 * shell + above, first]).astype('f4')
+
+
 def device_geometry(host):
     """Assemble kernel inputs from raw host CSR or the prepared service payload."""
     from ..rays.shell_segments import R
@@ -269,7 +321,7 @@ def upload_geometry(bundle, host, xp, label):
     arrays = host
     if xp is not np:
         arrays = device_geometry(host)
-        bundle.host_coordinates = {k: host[k] for k in ('starts', 'dirs', 'cell_off')}
+        bundle.host_coordinates = {k: host[k] for k in ('starts', 'targets', 'dirs', 'cell_off')}
     bundle.arrays = {}
     for name, value in arrays.items():
         with vram_trace.item(f'{label}.{name}'):
@@ -322,8 +374,10 @@ class Bundle:
 
         self._strato_methods = dict(self.__dict__.get('_strato_methods', {}), **{method(): value})
 
-    def __init__(self, groups, xp=np, loop=False):
+    def __init__(self, groups, xp=np, loop=False, *, refraction=False):
         with stage('bundle_pack'):
+            if groups[0].get('curved_view'):
+                self.curved_view = True
             self.cells = len(groups)
             self.nq = groups[0]['nq']
             self.rays = sum(len(g['d']) for g in groups)
@@ -369,9 +423,9 @@ class Bundle:
                 edge_counts = np.concatenate(edge_counts) if edge_counts else np.zeros(0, 'i8')
                 lower = np.concatenate(lower) if lower else np.zeros(0, 'u2')
             edge_total = int(np.sum(edge_counts, dtype='i8'))
-        self._finish(groups, xp, starts, targets, counts, edge_counts, edge_values, lower, edge_total)
+        self._finish(groups, xp, starts, targets, counts, edge_counts, edge_values, lower, edge_total, refraction)
 
-    def _finish(self, groups, xp, starts, targets, counts, edge_counts, edge_values, lower, edge_total):
+    def _finish(self, groups, xp, starts, targets, counts, edge_counts, edge_values, lower, edge_total, refraction):
         if edge_total >= 2**32:
             raise RuntimeError('E_EDGE_OFFSET: compact edge count exceeds uint32')
         a = dict(
@@ -388,6 +442,8 @@ class Bundle:
             end_col=np.concatenate([g['end_columns'] for g in groups]).astype('f4'),
             hits=np.concatenate([g['hits_ground'] for g in groups]).astype('u1'),
         )
+        if refraction:
+            self.refraction_edges = a['edge_off'], a['edges']
         with stage('bundle_upload', device=xp is not np):
             upload_geometry(self, a, xp, 'geometry.bundle')
 
@@ -429,7 +485,7 @@ class TransientGeometry:
             attr = 'ground_bundle' if ground_only else 'bundle'
             bundle = getattr(self, attr)
             if bundle is None:
-                bundle = Bundle([self.cell(i) for i in range(count)], xp)
+                bundle = Bundle([self.cell(i) for i in range(count)], xp, refraction=hasattr(s, 'solar_beams'))
                 setattr(self, attr, bundle)
                 self.stats['compact_bytes'] = max(self.stats['compact_bytes'], bundle.bytes)
             moment, flux, _ = s.kernel.launch(bundle, s, field, first, phase, boundary, timed)
@@ -870,6 +926,8 @@ class ResidentGeometry(TransientGeometry):
         with stage('geometry_upload', device=xp is not np):
             bundle = Bundle.__new__(Bundle)
             upload_geometry(bundle, dict(host, **replace), xp, 'geometry.main')
+            if hasattr(self.s, 'solar_beams'):
+                bundle.refraction_edges = host['edge_off'], host['edges']
             self.s.kernel.sync()
         self.stats['upload_seconds'] = time.perf_counter() - before
         offsets = np.array(host['cell_off'], 'i8')
@@ -914,10 +972,19 @@ class ResidentGeometry(TransientGeometry):
         for name in ('dirs', 'weights', 'lower', 'end_j', 'end_f', 'end_col', 'hits'):
             a[name] = source[name][:rays]
         bundle = Bundle.__new__(Bundle)
+        if hasattr(self.bundle, 'refraction_edges'):
+            offsets64, values64 = self.bundle.refraction_edges
+            bundle.refraction_edges = offsets64[:rays+1], values64[:edges]
         if 'ray_geometry' in source:
             a['ray_geometry'] = source['ray_geometry'][:rays]
             original = self.bundle.host_coordinates
-            bundle.host_coordinates = dict(starts=original['starts'][:cells], dirs=original['dirs'][:rays], cell_off=off)
+            bundle.host_coordinates = dict(starts=original['starts'][:cells], targets=original['targets'][:cells],
+                                           dirs=original['dirs'][:rays], cell_off=off)
+            if 'layers' in (getattr(self.s, 'density_optics', None) or {}):
+                # The per-ray constants are a view of the whole bundle's: launch_budget.layer_rays replaces both
+                # together, so that this view does not keep the narrow array on the device.
+                bundle.ray_source = self.bundle
+                self.bundle.__dict__.setdefault('ray_prefixes', []).append(weakref.ref(bundle))
         bundle.arrays = a
         bundle.cells = cells
         bundle.rays = rays

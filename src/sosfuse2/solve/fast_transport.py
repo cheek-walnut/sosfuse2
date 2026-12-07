@@ -191,9 +191,12 @@ class FastTransportMixin:
             names += ['query_owners', 'sh_direction_table'] if layout.role == 'angular' else ['vp_c0cp_chunk', 'sh_query_ray']
         else:
             names = ['sos_fast_slim', 'sos_slim_proj']
-            names += ['sh_project', 'sh_direction_table'] if layout.role == 'angular' else [
-                'sos_vprod_y', 'vp_c0cp_chunk', 'sos_vprod_direct'
-            ]
+            if self.config(W).layered:
+                names += ['sos_vprod_y']  # no aerosol: no point records (transport_launch._prepare_fast_transport)
+            else:
+                names += ['sh_project', 'sh_direction_table'] if layout.role == 'angular' else [
+                    'sos_vprod_y', 'vp_c0cp_chunk', 'sos_vprod_direct'
+                ]
         free = self.ksplit_memory()
         out = {'local_reserve_bytes': 0}
         for name in names:
@@ -357,6 +360,11 @@ class FastTransportMixin:
                                     table_max = max(table_max, elapsed)
                     aero = xp.asarray(pointers)
                     c0cp = None
+                elif c0cp_kern is None:
+                    # Without point records (homogeneous shells) the consumer reads none; a null pointer would
+                    # mean a zero source and skip the volume integral, so it gets one zero record.
+                    aero = xp.zeros(4 * AW, 'f4')
+                    c0cp = None
                 else:
                     aero = xp.empty(max(max_npt, 1) * 4 * AW, 'f4')
                     c0cp = xp.empty(max(max_npt, 1) * 2, 'i4')
@@ -376,8 +384,8 @@ class FastTransportMixin:
             npt = int(pcum[c1]) - base
             r0, r1 = int(co[c0]), int(co[c1])
             nray = r1 - r0
-            c0cp_view = None if launch.angular else c0cp[: max(2 * npt, 2)]
-            if not launch.angular and nray and npt:
+            c0cp_view = None if c0cp is None else c0cp[: max(2 * npt, 2)]
+            if c0cp_view is not None and nray and npt:
                 nb_c = -(-nray // warps)
                 c0cp_kern(
                     (nb_c,),

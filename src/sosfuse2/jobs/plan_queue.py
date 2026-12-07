@@ -755,6 +755,9 @@ def plan_queue(a):
     if len(set(ids)) != len(ids) or any(sum(s['id'] == i and bool(s.get('runnable')) for s in every) != 1 for i in ids):
         raise ValueError('E_PLAN_IDS: unique ids of exactly one runnable state each required')
     states = [rv.effective_state(next(s for s in every if s['id'] == i and s.get('runnable')), options) for i in ids]
+    from sosfuse2.solve.configuration import check_queue_transport
+
+    check_queue_transport(cfg, states, persistent=True, gpu_lock=True)
     columns = a.column_cache or (a.cache_root / 'column_cache' if a.cache_root else a.geometry_cache / 'column_cache')
     attach_env = os.environ.get('STRATO_ATTACH_CACHE', '').strip()
     attach_root = a.attach_cache

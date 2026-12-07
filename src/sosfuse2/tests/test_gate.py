@@ -732,8 +732,8 @@ def test_stage_requires_solve_samples_from_both_runs(tmp_path, monkeypatch, fail
     assert 'run1/FX-A' in report['error'] and detail in report['error']
 
 
-@pytest.mark.parametrize('mode,delta,expected', [('1', 5e-6, 1), ('0', 5e-6, 0), ('1', 0.0, 0)])
-def test_stage_requires_matching_output_hashes_only_in_deterministic_mode(tmp_path, monkeypatch, mode, delta, expected):
+@pytest.mark.parametrize('mode,delta,expected', [('1', 5e-6, 0), ('0', 5e-6, 0), ('1', 0.0, 0), ('1', 2e-5, 1)])
+def test_stage_uses_numerical_tolerance_in_both_modes(tmp_path, monkeypatch, mode, delta, expected):
     def write_fixture(F, fx, d, *args):
         rad, src, table = data(3)
         if d.parent.name == 'run3':
@@ -748,7 +748,7 @@ def test_stage_requires_matching_output_hashes_only_in_deterministic_mode(tmp_pa
     report = json.loads((tmp_path / 'gate.json').read_text())
     first, last = report['determinism']['FX-A']
     assert first['outputs_equal'] and last['outputs_equal'] == (delta == 0)
-    assert last['pass_']
+    assert last['pass_'] == (expected == 0)
     assert (rc, report['code']) == (expected, 'E_GATE_DETERMINISM' if expected else None)
 
 

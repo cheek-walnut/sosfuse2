@@ -39,6 +39,14 @@ def test_repeat_rejects_layout():
     assert not gate.repeat_arrays(np.ones(2, 'f4'), np.ones(2, 'f8'))['pass_']
 
 
+def test_repeat_rejects_empty_samples():
+    for data in ({'radiance': np.empty(0), 'source': np.empty(0)},
+                 {'radiance': np.ones(1), 'source': np.empty(0)}):
+        result = gate.repeat_run(data, data)
+        assert not result['pass_']
+        assert result['comparisons']['source']['reason'].startswith('E_REPEAT_EMPTY')
+
+
 def test_solve_history_is_diagnostic_by_default(monkeypatch):
     a = dict(
         radiance=np.ones((2, 3)),

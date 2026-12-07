@@ -30,9 +30,10 @@ reference frame; repeat the source run's kernel settings when querying.
 ## Geometry
 
 The Earth is an opaque sphere of radius `R = 6371 km` with a Lambertian surface, and the default atmosphere extends to
-80 km. Rays are straight lines without atmospheric refraction. Because the Sun is a point at infinity (no solar disc or
-penumbra), a point is directly lit if and only if the straight ray to the Sun clears the Earth, producing a sharp
-cylindrical shadow.
+80 km. Rays are straight by default. The opt-in `solar_refraction` bends direct sunlight to scattering points and the
+ground; `observer_refraction` also bends the line of sight. Paths between scattering points and from the ground to a
+scattering point remain straight. The Sun is a point at infinity (no solar disc or penumbra); without refraction, a
+point is directly lit if and only if the straight ray to the Sun clears the Earth, producing a sharp cylindrical shadow.
 
 Horizontal uniformity makes the radiation field axisymmetric about the Earth–Sun line. The solver stores the field on
 altitude `h` and angular distance `χ` from the sub-solar point. An observer at solar elevation `h_s` lies at
@@ -382,6 +383,14 @@ and minor-gas coefficients.
 | solar-column table | resolution scale 4: `80 × 4 + 1 = 321` height nodes (spaced quadratically in `√h`) by `400 × 4 + 1 = 1601` cosine nodes |
 | Anderson relative tolerance (`anderson_tol`), depth | `1e-3` by default, 4 |
 
+Optional `--settings-json` keys:
+
+| key | effect |
+|---|---|
+| `solar_refraction` | Boolean, default `false`; bend direct sunlight. Requires US Standard Atmosphere air without an external profile. |
+| `observer_refraction` | Boolean, default `false`; bend observer paths. Requires `solar_refraction: true`. |
+| `query_n` | Integer from 1 to 128; nodes per observer segment. When absent, the engine uses 24 on the full grid and 6 on the reduced grid. |
+
 Settings `h_refine`, `nr`, `chi_step_deg`, `chi_refine_deg` and `nchi` modify the height and `χ` axes; extended grids
 append upper height nodes to the refined 0–80 km grid. `h_refine` accepts `b<m>a<k>` (splitting intervals ≤ 13 km into
 `m` parts and intervals > 13 km into `k` parts) or `b<m>a<k1>.<k2>.<k3>.<k4>.<k5>` (separate counts for the five
@@ -448,7 +457,7 @@ Invalid combinations stop with these errors:
 | a wavelength that has not converged within the evaluation limit | `E_NOT_CONVERGED` |
 
 With `L > 16` and `SOSFUSE2_KSPLIT` unset, the solver uses the unsplit kernel (`ksplit_effective` = 0 in `meta.json`).
-Each key in `settings.json` can also be used alone (`top_km > 80` still requires the `density` block). The queue runner
+The grid settings in `settings.json` can also be used alone (`top_km > 80` still requires the `density` block). The queue runner
 `python -B -m sosfuse2.jobs.pipeline` accepts `--settings-json`, and its workers inherit both environment variables.
 
 Verify that a run applied the requested configuration by checking `meta.json`:
@@ -510,7 +519,7 @@ reference band width. Single-wavelength tables produce monochrome previews.
 - Temperature dependence of NO₂ and O₄ cross sections, NO₂ photochemistry and twilight variation; the NO₂ vertical shape
   is fixed with only its column configurable.
 - Aerosol polarisation: Mie tables supply only the scalar phase function.
-- Atmospheric refraction and finite solar disc size.
+- Refraction along paths between scattering points and from the ground to a scattering point, and finite solar disc size.
 - Wavelength dependence of the Rayleigh phase depolarisation factor (included in the cross section via the King factor
   only).
 - Wavelength dependence of aerosol single-scattering albedo, Henyey–Greenstein asymmetry parameter (unless a Mie table is

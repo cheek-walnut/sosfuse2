@@ -427,22 +427,33 @@ def attach(s, scope):
     suncol, geom = _ground_geometry(s, scope, old, profile)
     # Recompute first-ground values with additional sun->ground and ground->cell
     # extinction. Preserve accepted angular rule and Rayleigh tensor contraction.
+    def values():
+        for loc, w, sc, lit, col, st, ssc, ec, re in geom:
+            od = (sc + col) @ s.ext + (st + ssc)[:, None] * optics['ext']
+            value = (
+                s.fuse_state['parameters']['albedo']
+                / np.pi
+                * np.maximum(0, np.cos(ec))[:, None]
+                * np.exp(-od)
+                * lit[:, None]
+                * (re < 6371.0 + 1e-5)[:, None]
+                * w[:, None]
+            )
+            yield loc, value
+
+    set_ground(s, values())
+    optics.update(sun_col=suncol, old=old)
+    s.strato = optics
+    return optics
+
+
+def set_ground(s, rows):
+    """Contract incident ground radiances into the direct-source angular pools."""
     ds_all = []
     vs = []
     off = [0]
     gm = np.zeros((s.geo.ns, 4, s.W), 'f4')
-    for cell in range(s.geo.ns):
-        loc, w, sc, lit, col, st, ssc, ec, re = geom[cell]
-        od = (sc + col) @ s.ext + (st + ssc)[:, None] * optics['ext']
-        value = (
-            s.fuse_state['parameters']['albedo']
-            / np.pi
-            * np.maximum(0, np.cos(ec))[:, None]
-            * np.exp(-od)
-            * lit[:, None]
-            * (re < 6371.0 + 1e-5)[:, None]
-            * w[:, None]
-        )
+    for cell, (loc, value) in enumerate(rows):
         take = np.any(value > 0, axis=1)
         ds_all.append(loc[take])
         vs.append(value[take])
@@ -452,14 +463,10 @@ def attach(s, scope):
             -1,
         )
         gm[cell] = (factor.T @ value) * (3 / (8 * np.pi) * s.ext[0])[None, :]
-    # Commit only after successful optical preparation, so failed setup is retryable.
-    optics.update(sun_col=suncol, old=old)
     s.goff = np.array(off, 'i8')
     s.gdir = np.ascontiguousarray(np.concatenate(ds_all), 'f4')
     s.gval = np.ascontiguousarray(np.concatenate(vs), 'f4')
     s.gm = gm
-    s.strato = optics
-    return optics
 
 
 def source_size(s):

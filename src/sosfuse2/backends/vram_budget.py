@@ -85,15 +85,16 @@ def count_segments(records, blocks):
     return segment, -(-records // segment)
 
 
-def transport_scratch(points, rays, cells, K, W, direct, flux_only):
-    """Worst simultaneous bytes, including library scan/sort temporaries and block ordering."""
+def transport_scratch(points, rays, cells, K, W, direct, flux_only, records=True):
+    """Worst simultaneous bytes, including library scan/sort temporaries and block ordering. Without point
+    records (direct, records false: homogeneous shells) only the ray rows exist."""
     n = 4 * points
     # Grid tails round up to 256 threads. Target and flux rows use 9*cell
     # and W*cell in the CUDA ABI; sample cells use signed int indices.
     if max(n + 256, rays + 256, cells + 256, cells * max(9, W)) > INT32_MAX:
         return None
     ray_rows = max(1, rays) * (4 * W + (K if direct else 0)) * 4
-    if not direct:
+    if not direct or not records:
         return ray_rows
     nb = min(PLAN_COUNT_BLOCKS, -(-n // 4096))  # monotone upper bound on scatter segments
     blocks = min(n, cells + -(-n // PLAN_VISITORS))
@@ -110,11 +111,13 @@ def transport_scratch(points, rays, cells, K, W, direct, flux_only):
     return fixed + max(sorting, visitors, ordering) + (1 << 20)
 
 
-def transport_chunks(co, pcum, cells, K, W, direct, flux_only, step, seconds, free, resident, *, budget=None):
+def transport_chunks(co, pcum, cells, K, W, direct, flux_only, step, seconds, free, resident, *, budget=None,
+                     records=True):
     """Return cell boundaries and a cumulative work proxy, or None before allocation.
 
     Reserve the two independent maxima across *all* chunks. In particular the
-    chunk with most rays need not contain the most points.
+    chunk with most rays need not contain the most points. With records false the direct
+    kernels run without point records (homogeneous shells): no SH contraction per point and no visitor plan.
     """
     import numpy as np
 
@@ -125,18 +128,18 @@ def transport_chunks(co, pcum, cells, K, W, direct, flux_only, step, seconds, fr
     rays_max = int(np.diff(co).max())
 
     def fits(p, r):
-        size = transport_scratch(p, r, cells, K, W, direct, flux_only)
+        size = transport_scratch(p, r, cells, K, W, direct, flux_only, records)
         return size is not None and size <= available
 
     if not fits(points_max, rays_max):
         return None
-    work = (pcum - pcum[0]).astype('f8') * (4 * (K if direct else 1)) + (co - co[0]) * float(K)
+    work = (pcum - pcum[0]).astype('f8') * (4 * (K if direct and records else 1)) + (co - co[0]) * float(K)
     limit = max(1, int(FAST_WORK_RATE * seconds))
     hard_limit = max(limit, int(FAST_WORK_RATE * (budget or seconds)))
     # The direct visitor plan scans the full source grid even for a ray
     # prefix. The counting branch also clears and scans one row per segment.
     def plan_work(points):
-        if not direct:
+        if not direct or not records:
             return 0
         segments = min(PLAN_COUNT_BLOCKS, -(-(4 * points) // 4096)) if 4 * cells <= COUNT_SHARED_BYTES else 0
         return 4 * cells * (1 + segments)

@@ -4,7 +4,8 @@ A launch is one RawKernel call or one timed group of calls. The device profile (
 budget and a target in seconds per launch, and the functions here turn them into chunk boundaries over a cumulative
 work array. The module-level helpers bound a chunk by static work rates before anything was measured.
 LaunchBudgetMixin holds the Kernel methods: the profile and launch mode, the work proxies, the prediction from recent
-launches (predict_seconds, next_chunk_end), the timed launch and the ranges of table work. The mixin reads self.xp
+launches (predict_seconds, next_chunk_end), the cells that run side by side (side_by_side_end), the timed launch
+and the ranges of table work. The mixin reads self.xp
 and self.host and calls self.budget_end (solve/ksplit.py). The prediction and the chunk boundaries are host
 arithmetic and run without a device.
 Run after editing: python -m pytest -q src/sosfuse2/tests/test_launch_split.py src/sosfuse2/tests/test_launch_helpers.py
@@ -28,6 +29,26 @@ def _work_seconds(profile):
 
 
 TABLE_WORK_RATE = 1 << 29
+# Homogeneous shells (LAYERED_AIR): samples per second assumed before a launch was measured. The device divides every
+# stored segment at the shell boundaries, so one cell holds several times the samples of a tabulated profile and a
+# launch lasts at least as long as its largest cell takes in one block. The *_RATE values bound the samples of a
+# launch on the whole device, the *_BLOCK_RATE values the samples of one cell (E_LAUNCH_BUDGET before any launch).
+# One block was measured at 3.9e5 (first order, 49 shells) and 7.3e5 (warm) samples per second; the block rates below
+# are lower. First-order work counts a sample 1 + shells / 16 times (layer_first_work): its solar column visits
+# every shell, so the first-order rates are in those units (about four per sample at 49 shells).
+LAYER_FIRST_RATE = 1 << 26
+LAYER_FIRST_BLOCK_RATE = 1 << 20
+LAYER_WARM_RATE = 1 << 24
+LAYER_WARM_BLOCK_RATE = 1 << 19
+LAYER_CHUNK_RAYS = 1 << 16
+
+
+def layer_block_cap(work, rate, profile, kind):
+    """Refuse, before any launch, a cell whose samples alone exceed the launch budget in one block."""
+    largest = float(np.max(np.diff(work), initial=0.0))
+    if largest > rate * _budget_seconds(profile):
+        raise RuntimeError(f'E_LAUNCH_BUDGET: {largest:.3g} samples in one cell of {kind} exceed the pre-launch cap '
+                           f'({rate * _budget_seconds(profile):.3g}); use fewer incoming directions or path nodes')
 
 
 FIRST_RAY_SPAN_CAP = 2_000_000
@@ -120,25 +141,155 @@ class LaunchBudgetMixin:
 
     def cell_work(self, bundle):
         """Host cumulative work proxy over cells (edges of the cell's rays), cached on the Bundle."""
+        if self.config().layered:
+            self.layer_work_key(bundle)
         cum = getattr(bundle, 'cell_work_cum', None)
         if cum is None:
             co = bundle.arrays['cell_off']
             eo = bundle.arrays['edge_off']
             e = np.asarray(self.host(eo[co]), 'i8')
             cum = np.r_[0, np.cumsum(np.maximum(np.diff(e), 1))].astype('f8')
+            if self.config().layered:
+                cum = cum + self.layer_pieces(bundle)[0][np.asarray(self.host(co), 'i8') - int(co[0])]
             bundle.cell_work_cum = cum
         return cum
 
     def ray_work(self, bundle):
         """Host cumulative work proxy over the bundle's rays (edges + 1 per ray), cached on the Bundle."""
+        if self.config().layered:
+            self.layer_work_key(bundle)
         cum = getattr(bundle, 'ray_work_cum', None)
         if cum is None:
             co = self.host(bundle.arrays['cell_off'])
             r0, r1 = int(co[0]), int(co[-1])
             e = np.asarray(self.host(bundle.arrays['edge_off'][r0 : r1 + 1]), 'i8')
             cum = (e - e[0]).astype('f8') + np.arange(r1 - r0 + 1, dtype='f8')
+            if self.config().layered:
+                cum = cum + self.layer_pieces(bundle)[0]
             bundle.ray_work_cum = cum
         return cum
+
+    def layer_work_key(self, bundle):
+        """Forget the work counts a bundle keeps (cell_work, ray_work, layer_pieces, layer_first_work and the
+        samples of transport_launch._transport_geometry) when they were made for other shell boundaries or for a
+        state without shells: the same packed rays cross another number of boundaries."""
+        key = np.asarray(self.layer_edges_km, 'f8').tobytes()
+        if getattr(bundle, '_layer_work_key', None) != key:
+            for name in ('_layer_pieces', '_layer_first_work', 'cell_work_cum', 'ray_work_cum', '_fast_vprod_meta'):
+                if getattr(bundle, name, None) is not None:
+                    setattr(bundle, name, None)
+            bundle._layer_work_key = key
+
+    def layer_pieces(self, bundle):
+        """Host cumulative counts over the bundle's rays (rays + 1 entries, cached on the Bundle for these
+        boundaries) of the cuts the device adds for homogeneous shells: (shell boundary crossings, those plus the
+        night-side solar grazing points of first order). FP64 from the host coordinates the upload kept (the FP32
+        device copy of a direction along the solar axis has no component across it, which would hide every grazing
+        cut), from the device arrays only when a bundle has none; LAYER_CHUNK_RAYS rays at a time, so a full grid
+        never expands rays x boundaries at once. The device decides its own cuts in FP32; the counts size launches
+        and do not address anything."""
+        self.layer_work_key(bundle)
+        cached = getattr(bundle, '_layer_pieces', None)
+        if cached is None:
+            xp, a = self.xp, bundle.arrays
+            co = np.asarray(self.host(a['cell_off']), 'i8')
+            r0, r1 = int(co[0]), int(co[-1])
+            radii = 6371.0 + xp.asarray(self.layer_edges_km, dtype='f8')[None, :]
+            cross = np.zeros(r1 - r0 + 1, 'i8')
+            solar = np.zeros(r1 - r0 + 1, 'i8')
+            host = getattr(bundle, 'host_coordinates', None)
+            starts = None if host is None else np.asarray(host['starts'], 'f8')[:, :3]
+            for lo in range(r0, r1, LAYER_CHUNK_RAYS):
+                hi = min(r1, lo + LAYER_CHUNK_RAYS)
+                cell = np.searchsorted(co, np.arange(lo, hi), side='right') - 1
+                if host is None:
+                    p = a['starts'][xp.asarray(cell)][:, :3].astype('f8')
+                    d = a['dirs'][lo:hi].astype('f8')
+                else:
+                    p = xp.asarray(starts[cell])
+                    d = xp.asarray(np.asarray(host['dirs'][lo:hi], 'f8'))
+                end = a['edges'][a['edge_off'][lo + 1:hi + 1].astype('i8') - 1, 0:1].astype('f8')
+
+                def inside(t):
+                    return (t > 1e-6) & (t < end - 1e-6)
+
+                pd = (p * d).sum(axis=1, keepdims=True)
+                disc = pd * pd - (p * p).sum(axis=1, keepdims=True) + radii * radii
+                root = xp.sqrt(xp.maximum(disc, 0))
+                n = sum(((disc > 0) & inside(t)).sum(axis=1) for t in (-pd - root, -pd + root))
+                # Grazing points of the solar ray: both roots without cancellation, as numpy_reference.split_layers.
+                aa = (d[:, :2] * d[:, :2]).sum(axis=1, keepdims=True)
+                bb = (p[:, :2] * d[:, :2]).sum(axis=1, keepdims=True)
+                cc = (p[:, :2] * p[:, :2]).sum(axis=1, keepdims=True) - radii * radii
+                disc = bb * bb - aa * cc
+                q = -(bb + xp.copysign(xp.sqrt(xp.maximum(disc, 0)), bb))
+                roots = (xp.where(q != 0, cc / xp.where(q != 0, q, 1), xp.inf),
+                         xp.where(aa > 1e-20, q / xp.maximum(aa, 1e-30), xp.inf))
+                m = sum(((disc > 0) & inside(t) & (p[:, 2:3] + t * d[:, 2:3] < 0)).sum(axis=1) for t in roots)
+                cross[lo - r0 + 1:hi - r0 + 1] = self.host(n)
+                solar[lo - r0 + 1:hi - r0 + 1] = self.host(n + m)
+            cached = bundle._layer_pieces = np.cumsum(cross), np.cumsum(solar)
+        return cached
+
+    def layer_first_work(self, bundle):
+        """(cumulative work per ray, per cell) of first order with homogeneous shells: samples (pieces x nodes, the
+        pieces including the solar grazing cuts), each weighted by 1 + shells / 16 for its solar column, which visits
+        every shell (LAYER_FIRST_RATE and LAYER_FIRST_BLOCK_RATE are in these units)."""
+        self.layer_work_key(bundle)
+        cached = getattr(bundle, '_layer_first_work', None)
+        if cached is None:
+            co = np.asarray(self.host(bundle.arrays['cell_off']), 'i8')
+            r0, r1 = int(co[0]), int(co[-1])
+            e = np.asarray(self.host(bundle.arrays['edge_off'][r0:r1 + 1]), 'i8')
+            pieces = (e - e[0]) - np.arange(r1 - r0 + 1) + self.layer_pieces(bundle)[1]
+            rays = pieces.astype('f8') * (int(bundle.nq) * (1 + (len(self.layer_edges_km) - 1) / 16))
+            cached = bundle._layer_first_work = rays, rays[co - r0]
+        return cached
+
+    def layer_rays(self, bundle):
+        """Widen the bundle's per-ray constants for homogeneous shells: [pd, shadow begin, shadow end] gain the
+        tangent gap, the shell code and the first length of ray_geometry.layer_paths, computed from the FP64 host
+        coordinates the upload kept (ray_geometry.upload_geometry), LAYER_CHUNK_RAYS rays at a time. Done once per
+        bundle and set of boundaries; kernel.cu RayGeometry reads six floats per ray only under LAYERED_AIR, so
+        transport_launch refuses a widened bundle for any other state."""
+        from .ray_geometry import layer_paths
+
+        key = np.asarray(self.layer_edges_km, 'f8').tobytes()
+        xp, a = self.xp, bundle.arrays
+        old = a['ray_geometry']
+        if old.shape[1] == 6 and getattr(bundle, '_layer_rays', None) == key:
+            return
+        source = getattr(bundle, 'ray_source', None)
+        if source is not None:  # a prefix of another bundle (ray_geometry prefix): one wide array serves both
+            self.layer_rays(source)
+            a['ray_geometry'] = source.arrays['ray_geometry'][:old.shape[0]]
+            bundle._layer_rays = key
+            return
+        host = getattr(bundle, 'host_coordinates', None)
+        if host is None:
+            # FP32 starts and directions describe a line whose tangent height is off by a tenth of a metre.
+            raise RuntimeError('E_LAYERS_BUNDLE: homogeneous shells need the FP64 host coordinates of the bundle')
+        co = np.asarray(self.host(a['cell_off']), 'i8')
+        r0, r1 = int(co[0]), int(co[-1])
+        starts = np.asarray(host['starts'], 'f8')[:, :3]
+        if len(starts) != len(co) - 1 or r1 > old.shape[0] or len(host['dirs']) != old.shape[0]:
+            raise RuntimeError('E_LAYERS_BUNDLE: host coordinates do not match the ray constants of the bundle')
+        wide = xp.zeros((old.shape[0], 6), 'f4')
+        wide[:, :3] = old[:, :3]
+        for lo in range(r0, r1, LAYER_CHUNK_RAYS):  # the rays of the bundle's cells, as layer_pieces
+            hi = min(r1, lo + LAYER_CHUNK_RAYS)
+            cell = np.searchsorted(co, np.arange(lo, hi), side='right') - 1
+            wide[lo:hi, 3:] = xp.asarray(layer_paths(starts[cell], np.asarray(host['dirs'][lo:hi], 'f8'), self.layer_edges_km))
+        a['ray_geometry'] = wide
+        bundle._layer_rays = key
+        for prefix in (ref() for ref in getattr(bundle, 'ray_prefixes', ())):
+            if prefix is not None:  # its view of the narrow array would keep that array on the device
+                prefix.arrays['ray_geometry'] = wide[:prefix.arrays['ray_geometry'].shape[0]]
+                prefix._layer_rays = key
+        del old
+        if xp is not np:
+            # Return the block of the narrow array to the device; the pool would keep it for an equal request only.
+            xp.get_default_memory_pool().free_all_blocks()
 
     PREDICT_MARGIN = 1.3  # predicted launch seconds are inflated by this before any comparison
     PREDICT_CAP = 0.8  # of launch_budget_seconds: a chunk predicted above it is halved, never launched
@@ -206,6 +357,48 @@ class LaunchBudgetMixin:
                 )
         return c1
 
+    def multiprocessors(self):
+        """Streaming multiprocessors of the CUDA device, read once (0 without a device)."""
+        count = getattr(self, '_multiprocessors', None)
+        if count is None:
+            device = getattr(getattr(self.xp, 'cuda', None), 'Device', None)
+            count = self._multiprocessors = int(device().attributes['MultiProcessorCount']) if device else 0
+        return count
+
+    def side_by_side_end(self, kind, c0, c1, n, step, cum, blocks, rate):
+        """Extend the chunk [c0, c1) of a cell-range launch to the cells whose blocks run side by side.
+
+        A cell is [blocks] thread blocks and a launch ends with its slowest block. While the launch holds no more
+        blocks than the device has multiprocessors, every block has one of its own, and the launch lasts about as
+        long as its largest cell alone, whatever the summed work (measured with 68 multiprocessors and homogeneous
+        shells: 68 cells took about 1.1 times the slowest of them launched alone). predict_seconds is affine in the
+        summed work: when one cell alone takes about the launch target (many incoming directions, homogeneous
+        shells), it allows one cell per launch and leaves the rest of the device idle. So such a chunk is filled up
+        to the multiprocessor count, which passes the launch target only about as far as its largest cell does.
+        The time of the extended chunk is predicted from the recent launches that fit side by side (seconds per
+        work of their largest cell, the slowest of them, times PREDICT_MARGIN); cells from the one that would pass
+        PREDICT_CAP of the budget stay out, and the summed work stays under what [rate] (work per second assumed
+        before any measurement) finishes within the pre-launch budget, the static limit of _bounded_end, which holds
+        with the time budget switched off too. The affine prediction of the summed work (predict_seconds) must stay
+        under the same cap as well: it is the only estimate while no launch of this size was measured, and it allows
+        more cells once the launches that ran side by side have flattened its slope. Nothing is extended before the
+        first launch of the kind was measured. Blocks are independent, so the split never changes the numbers."""
+        obs = self.__dict__.get('_launch_obs', {}).get(kind)
+        side = self.multiprocessors() // max(1, int(blocks))
+        end = min(n, c0 + side, c0 + step if step else n)
+        if not obs or end <= c1:
+            return c1
+        floors = [o[1] / o[3] for o in obs if o[2] <= side and o[3] > 0]
+        if not floors:
+            return c1
+        _, p, _ = self.device()
+        cap = self.PREDICT_CAP * (p['launch_budget_seconds'] or float('inf'))
+        largest = np.maximum.accumulate(np.diff(np.asarray(cum[c0:end + 1], 'f8')))
+        summed = np.asarray(cum[c0 + 1:end + 1], 'f8') - float(cum[c0])
+        fits = (self.PREDICT_MARGIN * max(floors) * largest <= cap) & (summed <= rate * _budget_seconds(p))
+        fits &= np.array([self.predict_seconds(kind, work) <= cap for work in summed])
+        return max(c1, c0 + int(np.count_nonzero(fits)))  # every side grows along the chunk: fits is a prefix
+
     def timed_launch(self, kind, raw, grid, block, args, shared, units, cum=None, c0=0, c1=None):
         """One RawKernel launch timed by CUDA events; post-launch budget check (detects, never preempts)."""
         xp = self.xp
@@ -236,7 +429,8 @@ class LaunchBudgetMixin:
             work = max(float(cum[c1] - cum[c0]), 1.0)
             predicted = self.predict_seconds(kind, work)
             obs = self.__dict__.setdefault('_launch_obs', {}).setdefault(kind, [])
-            obs.append((work, seconds, int(c1 - c0)))
+            # (summed work, seconds, units, work of the largest unit: a launch of blocks lasts at least as long as it)
+            obs.append((work, seconds, int(c1 - c0), float(np.max(np.diff(np.asarray(cum[c0:c1 + 1], 'f8'))))))
             del obs[:-12]
             print(
                 f'LAUNCH_CHUNK {kind} {c0}:{c1} {seconds:.3f}s predicted='

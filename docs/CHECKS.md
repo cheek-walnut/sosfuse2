@@ -22,7 +22,7 @@ The numerical checks fall into three tiers by host capability. `G-P` compares re
 
 Accumulation order, lane mapping, record layout, and transport path may evolve between releases and are evaluated against these references and tolerances. `src/sosfuse2/checks/gate_data/baselines/` stores the baseline log and reference manifest.
 
-For bit-stable repeats on the same CUDA graphics processing unit (GPU), set `SOSFUSE2_DETERMINISTIC=1`. It disables dynamic per-launch path selection (the angular direction table and tabulated first-light ground phase) and keeps host-staged Anderson history off the GPU, forcing transport to evaluate coefficients directly or use the fused kernel (current kernel accumulations already use a fixed order). Experimental Apple silicon MLX transport ignores this variable and makes no determinism guarantee.
+Set `SOSFUSE2_DETERMINISTIC=1` to disable dynamic per-launch path selection on the same CUDA graphics processing unit (GPU). It disables the angular direction table and tabulated first-light ground phase and keeps host-staged Anderson history off the GPU, forcing transport to evaluate coefficients directly or use the fused kernel (current kernel accumulations already use a fixed order). Repeat runs pass by the numerical tolerance above; output hash differences are recorded but do not block. Experimental Apple silicon MLX transport ignores this variable and makes no determinism guarantee.
 
 ## 1. Any machine, no GPU, no upstream research checkout (public CI)
 
@@ -57,7 +57,9 @@ Long-running test files (20 s or more serially, listed in `HEAVY_FILES` in `test
 
 A C++ compiler (`g++` or `clang++`) is needed only for checks and tests: it compiles the CPU spherical-harmonics helper `backends/native/sh_cpu.cpp` once into the work root for `checks/solver_diagnostics.py --validate-mac` (stopping with `E_COMPILER_MISSING` if absent) and when the stratosphere check computes missing zero-layer measurements in `val_zero/`.
 
-The kernel syntax and preprocess tests need a C++ compiler, `clang++` or `clang` on `PATH`: `test_ground_fused`, `test_sh_l`, `test_kernel_config`, `test_section_clocks_adversarial`, `test_profile_step`, the frozen kernel variant check in `test_strato_adversarial`, `test_ground_sh`, `test_density_order`, `test_kernel_static`, `test_identity`, `test_regressions_110`, `test_r17_port`, and the spherical-harmonic mismatch and static report checks in `test_strato_delta_adversarial`. These tests skip when the required compiler is absent—most reporting `E_TOOL_MISSING` via `sosfuse2.checks.testkit.require_tool`, while three cases in `test_regressions_110` and one in `test_r17_port` check `clang++` directly. Runtime CUDA kernels compile via NVIDIA Runtime Compilation (NVRTC) and do not require `clang`.
+The kernel syntax and preprocess tests need a C++ compiler, `clang++` or `clang` on `PATH`: `test_ground_fused`, `test_sh_l`, `test_kernel_config`, `test_section_clocks_adversarial`, `test_profile_step`, the frozen kernel variant check in `test_strato_adversarial`, `test_ground_sh`, `test_density_order`, `test_kernel_static`, `test_identity`, `test_regressions_110`, `test_r17_port`, `test_layered_default`, `test_kernel_support`, `test_ksplit_host`, `test_fast_transport`, `test_direct_cells`, `test_extended_top` (also accepts `g++`), and the spherical-harmonic mismatch and static report checks in `test_strato_delta_adversarial`. These tests skip when the required compiler is absent—most reporting `E_TOOL_MISSING` via `sosfuse2.checks.testkit.require_tool`, while three cases in `test_regressions_110` and one in `test_r17_port` check `clang++` directly. Runtime CUDA kernels compile via NVIDIA Runtime Compilation (NVRTC) and do not require `clang`.
+
+The optional `unifdef` tool enables the layered-kernel preprocessing check in `test_layered_default`.
 
 Expected tier-1 outcome: `0 failed` (see [Known failures](KNOWN_FAILURES.md) for environment-dependent skips). The +1 unit-in-the-last-place (ULP) tests of trace interpolation, on-grid samples, and `atan2` run on all platforms.
 
@@ -85,7 +87,7 @@ See [Reproducing CUDA results](CUDA_REPRODUCTION.md) for manual CI setup and two
 
 ## 3. Full-grid CUDA comparison and optional research tests
 
-See [the G-F bundle guide](../tools/gf/README.md) to stage and run a standalone reference bundle supplying the pipeline arguments expected by the release 1.12.1 checker. The reference NumPy zipped archive (NPZ) is supplied separately (omitted from wheel and source distribution [`sdist`]), with its radiance SHA-256 pinned in `checks/gate_data/baselines/manifest.json`.
+See [the G-F bundle guide](../tools/gf/README.md) to stage and run a standalone reference bundle supplying the pipeline arguments expected by the release 1.13.0 checker. The reference NumPy zipped archive (NPZ) is supplied separately (omitted from wheel and source distribution [`sdist`]), with its radiance SHA-256 pinned in `checks/gate_data/baselines/manifest.json`.
 
 Alternatively, supply the pipeline template from an upstream research checkout:
 

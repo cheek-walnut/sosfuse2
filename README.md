@@ -185,7 +185,9 @@ against fixed references across refactors and hardware, not physical accuracy.
   σ = 3 km, 550 nm optical depth 0.002–0.006), which does not track observed stratospheric loading.
 - **Polarisation:** Default tables store total radiance only. Optional Stokes spectra propagate Rayleigh polarisation at
   every order and treat aerosols as completely depolarising.
-- **Atmospheric refraction:** Rays are straight. For direct single scattering alone (point Sun, US Standard Atmosphere
+- **Atmospheric refraction:** Rays are straight by default. The opt-in `solar_refraction` bends direct sunlight and
+  `observer_refraction` also bends the observer's line of sight; paths between scattering points remain straight.
+  For direct single scattering alone (point Sun, US Standard Atmosphere
   molecular scattering and extinction, dry standard-air dispersion, 200 km top, 0.1 km observer), bending solar and
   viewing rays raised radiance at 1.35° view elevation and 0.5° relative azimuth by 12.2 % at 550 nm and −8° geometric
   solar elevation (spanning +8 % to +73 % at 550 nm, −6 % to +36 % at 450 nm and +21 % to +137 % at 700 nm from −6° to
@@ -234,7 +236,7 @@ src/sosfuse2/
   atmosphere/     a state and a wavelength to densities and optical coefficients
   rays/           spherical ray segments, incoming-direction quadrature, columns
   precompute/     reusable CPU arrays and their caches
-  backends/       one transport evaluation: numpy_reference.py, kernel.cu, native/sh_cpu.cpp, mlx_*.py (experimental), configs/
+  backends/       one transport evaluation: numpy_reference.py, kernel.cu, refracted.cu, native/sh_cpu.cpp, mlx_*.py (experimental), configs/
   solve/          state settings, solver assembly, transport and source iteration
   outputs/        radiance tables, previews, packs
   nightsky/       airglow, zodiacal light and faint starlight to add to a table value (docs/NIGHT_SKY.md)

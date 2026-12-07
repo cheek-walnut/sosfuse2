@@ -60,6 +60,8 @@ def require_mlx():
 
 def evaluate(geometry, s, field, first=False, phase=0, ground_only=False, boundary=None):
     """(moments, flux) from the MLX implementation, or None to fall back to the NumPy reference."""
+    if hasattr(s, 'solar_beams'):
+        raise ValueError('E_REFRACTION_BACKEND: MLX does not transport refracted rays')
     require_mlx()
     from . import mlx_ops
 
@@ -122,6 +124,8 @@ def query(packs, constants, field, first=False):
     on `first`, not on the field values - and the result is a list with one (rays_i, W, 4) array per pack, in pack
     order, within rtol 1e-3 of the NumPy reference. `coverage` counts the calls as query:mlx or query:numpy.
     """
+    if any('solar_beams' in c for c in constants):
+        raise ValueError('E_REFRACTION_BACKEND: MLX does not query refracted rays')
     require_mlx()
     from . import mlx_ops
 

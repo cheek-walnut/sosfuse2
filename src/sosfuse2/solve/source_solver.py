@@ -116,6 +116,12 @@ from .transport_launch import (  # noqa: E402,F401
 KPAD = padded()
 
 
+def _sha_f4(values):
+    import hashlib
+
+    return hashlib.sha256(np.ascontiguousarray(values, 'f4').tobytes()).hexdigest()
+
+
 def default_flags():
     import os
 
@@ -278,6 +284,13 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
         if self.ground_sh_l and not cfg.ground_sh_supported:
             raise ValueError('E_GROUND_SH_FLAGS: requires fused strato ground, split first light and HG')
         ks, self._ksplit_zero_reason = _ksplit_request(self.backend, cfg, self.L)
+        if hasattr(s, 'solar_beams'):
+            ks, self._ksplit_zero_reason = '0', 'refraction'
+        if cfg.layered:
+            if W != 1:
+                raise ValueError(f'E_LAYERS_BACKEND: homogeneous shells run one wavelength per solve (got {W})')
+            if ks != '0' or self.ground_sh_l or cfg.split_warm or cfg.instrumented:
+                raise ValueError('E_LAYERS_BACKEND: homogeneous shells need the default transport roles')
         if ks != '0' and not cfg.ksplit_supported:
             raise ValueError('E_KSPLIT_FLAGS: needs STRATO, FW15 and an uninstrumented transport role')
         decision = getattr(s, 'ksplit_decision', None)
@@ -311,6 +324,11 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
                 density = attach_density(s, s.ctx)
                 if density is not None:
                     self.check_profile(density, 'setup')
+                layered = density is not None and 'layers' in density
+                if layered:
+                    self.flags = tuple(sorted(set(self.flags) | {'LAYERED_AIR'}))
+                elif 'LAYERED_AIR' in self.flags:
+                    raise ValueError('E_LAYERS_FLAG: LAYERED_AIR is automatic for a state with homogeneous shells')
                 optics = attach(s, s.ctx)
                 if optics is not None:
                     self.flags = tuple(sorted(set(self.flags) | {'STRATO'}))
@@ -334,6 +352,9 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
                     raise ValueError(
                         'E_AEROSOL_2L_FLAG_DEFAULT: AEROSOL_2L is automatic for an enabled troposphere_profile'
                     )
+                if layered and (optics is not None or tropo is not None or aer is not None):
+                    raise ValueError('E_LAYERS_COMPONENTS: homogeneous shells exclude the stratospheric layer and '
+                                     'the tropospheric phase and profile options')
                 self._configure_wavelengths(s, s.W)
                 u, wu = np.polynomial.legendre.leggauss(nq)
                 u = (u + 1) / 2
@@ -370,6 +391,8 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
                     gdir=s.gdir,
                     gval=s.gval,
                 )
+                if hasattr(s, 'solar_beams'):
+                    c['solar_beams'] = s.solar_beams
                 if self.config().c3_fw15:
                     c.update(sh_combine=True, sh_combine_skip=True)
                 if optics is not None:
@@ -384,6 +407,10 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
                     )
                 if density is not None:
                     c['density_optics'] = density
+                    if 'layers' in density:
+                        from ..atmosphere.density import layer_buffer
+
+                        c['layer_buffer'] = layer_buffer(density)
                 if tropo is not None:
                     c.update(tropo_lut=np.ascontiguousarray(tropo['lut'], 'f4').ravel(), tropo_bins=int(tropo['bins']))
                 if aer is not None:
@@ -396,6 +423,11 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
         # radiance_table and the persistent service all read prepared constants through here).
         if 'density_optics' in c:
             self.check_profile(c['density_optics'], 'setup')
+            if ('layers' in c['density_optics']) != ('LAYERED_AIR' in self.flags):
+                raise RuntimeError('E_LAYERS_FLAGS: shell constants and LAYERED_AIR must come together')
+            if 'layers' in c['density_optics']:
+                # Read from the constants on every call, also when they were prepared by another kernel.
+                self.layer_edges_km = np.asarray(c['density_optics']['layers']['edges'], 'f8')
         return c
 
     def tile_width(self, W, first=False, phase=0):
@@ -495,6 +527,13 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
         from ..atmosphere.density import profile_identity
 
         optics = c['density_optics']
+        if 'layers' in optics:
+            # The uploaded shell tail still is this optics' shells (two states with equal tables differ here).
+            from ..atmosphere.density import layer_buffer
+
+            uploaded = self.__dict__.get('device_layer_sha256', {}).get(id(dc['sun_h']))
+            if uploaded != _sha_f4(layer_buffer(optics)):
+                raise RuntimeError(f'E_PROFILE_STALE: {where}: uploaded shell values differ from the current optics')
         self.check_profile(optics, where, dc['profile_table'].shape[0])
         # Keyed by the uploaded buffer object: launch-local dict copies (KSPLIT record) share it.
         uploaded = self.__dict__.get('device_profile_identity', {}).get(id(dc['profile_table']))
@@ -584,24 +623,30 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
             self.attributes[str(W)] = self.attributes[akey]
         return self.raw[key]
 
-    def fl_project_kernel(self, W, boundary=0, ground_sh_l=0, first=True):
+    def fl_project_kernel(self, W, boundary=0, ground_sh_l=0, first=True, *, options=None):
         """kernel.cu fl_project from the same source and options as the ray-range kernel of this pass: the first-light
         kernel, or with first=False the warm kernel of WARM_RAYSPLIT, which compiles its own specialization."""
-        stage1 = self.stage1_flags()
-        key = self.kernel_key(
-            self.config(W).defines,
-            W,
-            self.tile_width(W, first, 0),
-            int(bool(first)),
-            0,
-            boundary,
-            ground_sh_l=ground_sh_l,
-            ray_limit=True,
-            stage1=stage1,
-        )  # same key as raw_kernel(W, first, 0, boundary, ray_limit=True)
+        if options is None:
+            stage1 = self.stage1_flags()
+            key = self.kernel_key(
+                self.config(W).defines,
+                W,
+                self.tile_width(W, first, 0),
+                int(bool(first)),
+                0,
+                boundary,
+                ground_sh_l=ground_sh_l,
+                ray_limit=True,
+                stage1=stage1,
+            )  # same key as raw_kernel(W, first, 0, boundary, ray_limit=True)
+        else:
+            key = ('refraction_projection', self.L, options)
         pkey = key + ('fl_project',)
         if pkey not in self.raw:
-            code, options = self.raw_options[key]
+            if options is None:
+                code, options = self.raw_options[key]
+            else:
+                code = kernel_source(self.L)
             with stage('raw_compile'):
                 raw = self.xp.RawKernel(code, 'fl_project', options=options, backend='nvrtc')
                 raw.compile()
@@ -678,6 +723,15 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
                     )
                 if ('aer2' in c) != ('AEROSOL_2L' in self.flags):
                     raise RuntimeError('E_AEROSOL_2L_FLAGS: profile vector and AEROSOL_2L must come together')
+                if ('layer_buffer' in c) != ('LAYERED_AIR' in self.flags) or ('layer_buffer' in c and 'aer2' in c):
+                    raise RuntimeError('E_LAYERS_FLAGS: shell arrays and LAYERED_AIR must come together, without AEROSOL_2L')
+                if 'layer_buffer' in c:
+                    # kernel.cu air_layers reads sun_h+nsh: sun_h[0:nsh] unchanged, then count, boundaries, air.
+                    dc['sun_h'] = self.xp.asarray(
+                        np.ascontiguousarray(np.concatenate([np.asarray(c['sun_h'], 'f4'), c['layer_buffer']]), 'f4')
+                    )
+                    # Recorded on the array that holds the shells, so another sun_h never passes check_upload.
+                    self.__dict__.setdefault('device_layer_sha256', {})[id(dc['sun_h'])] = _sha_f4(c['layer_buffer'])
                 if 'aer2' in c:
                     # kernel.cu aerosol_two_layer reads sun_h+nsh: sun_h[0:nsh] unchanged (nsh = len(c['sun_h'])), the 7 parameters follow.
                     if c['aer2'].shape != (7,):
@@ -789,11 +843,20 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
         return bundle.density_columns[key]
 
     def launch(self, bundle, s, field, first=False, phase=0, boundary=None, timed=False, _ksplit=None, *,
-               table_query=False):
+               table_query=False, _direct_sun=True):
+        if _direct_sun and hasattr(s, 'solar_beams') and (first or getattr(bundle, 'curved_view', False)):
+            from .refracted_transport import launch as refracted_launch
+
+            return refracted_launch(self, bundle, s, field, first, phase, boundary, timed=timed,
+                                    table_query=table_query)
         launch = _TransportLaunch()
         launch.table_query = table_query
         launch.section_dir = _section_clock_directory(self)
         _prepare_transport_constants(self, launch, bundle, s, field, first, phase, boundary, _ksplit)
+        if not _direct_sun:
+            # The refracted path adds its own direct beam. An opaque solar column, in the arguments
+            # of this launch only, leaves the ground-reflected first-order terms.
+            launch.dc = dict(launch.dc, sun_col=launch.xp.full_like(launch.dc['sun_col'], 1e20))
         _allocate_transport_outputs(self, launch, s, field, first, phase, boundary)
         _assemble_transport_arguments(self, launch, bundle, s, first, phase, boundary)
         allow_table = allow_fast = True
@@ -841,7 +904,7 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
         else:
             from .ray_geometry import Bundle
 
-            bundle = Bundle([geometry], self.xp)
+            bundle = Bundle([geometry], self.xp, refraction=hasattr(s, 'solar_beams'))
             _, _, value = self.launch(bundle, s, self.xp.asarray(packed), first, 2, table_query=False)
             value = self.host(value)
         out = np.zeros((len(value), s.W, 2, 4), 'f8')

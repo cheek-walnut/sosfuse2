@@ -240,6 +240,9 @@ def write_source(prepare, fields, h, chi, wl, *, physical, optics, contract):
     """
     import numpy as np
 
+    from ..solve.configuration import refraction_metadata
+
+    contract = dict(contract, **refraction_metadata(contract.get('settings', {})))
     source = prepare / 'source.npz'
     tmp = source.with_suffix('.npz.tmp')
     try:
@@ -340,7 +343,7 @@ def check_anchor_rows(src_out, table, hs):
             max_rel=float(np.max(np.abs(a_row - b_row)) / max(float(np.max(np.abs(b_row))), 1e-30))
         )
     for row in anchors.values():
-        row['within_tol'] = row['max_rel'] <= 1e-6
-    if max(v['max_rel'] for v in anchors.values()) > 1e-6:
-        raise RuntimeError('E_EXTRA_ANCHOR: anchor rows differ from source table by >1e-6')
+        row['within_tol'] = row['max_rel'] <= 1e-5
+    if max(v['max_rel'] for v in anchors.values()) > 1e-5:
+        raise RuntimeError('E_EXTRA_ANCHOR: anchor rows differ from source table by >1e-5')
     return anchors

@@ -375,6 +375,9 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
         quantized_table.round_trip(tmp_path / 'old' / 'table.npz', legacy_q)
     # a source re-queried by this solver must carry this code's physics
     s = SimpleNamespace(fuse_state={}, geo=SimpleNamespace(h=np.array([0.0]), chi=np.array([0.0])))
+    from sosfuse2.solve.configuration import settings_for
+
+    cfg = settings_for(SimpleNamespace(reduced=True, settings_json=None))
     base = dict(source=np.zeros(1), h=np.array([0.0]), chi=np.array([0.0]), wavelength_nm=np.array([550.0]))
     np.savez(tmp_path / 'source_old.npz', **base)
     np.savez(
@@ -383,13 +386,13 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
         physics=np.array(json.dumps(physics(), sort_keys=True)),
         optics_state=np.array(json.dumps(optics_state({}), sort_keys=True)),
         source_contract=np.array(
-            json.dumps(dict(state=canonical_state({}), settings={}, anderson_tol=0.001, backend='numpy', polarization_model='depolarizing'))
+            json.dumps(dict(state=canonical_state({}), settings=cfg, anderson_tol=0.001, backend='numpy', polarization_model='depolarizing'))
         ),
     )
     with pytest.raises(ValueError, match='E_PHYSICS_MIXED'):
         radiance_table.load_source(tmp_path / 'source_old.npz', s, [550.0])
     assert radiance_table.load_source(
-        tmp_path / 'source_new.npz', s, [550.0], settings={}, backend='numpy', full_settings=True
+        tmp_path / 'source_new.npz', s, [550.0], settings=cfg, backend='numpy', full_settings=True
     ).shape == (1,)
 
 
@@ -440,7 +443,7 @@ def test_legacy_spectral_block_never_signs_a_new_run(monkeypatch):
     from sosfuse2.jobs import run_state as v3
 
     monkeypatch.setattr(v3, 'package_hashes', lambda: {})
-    monkeypatch.setattr(v3, 'grid_metadata', lambda cfg: {})
+    monkeypatch.setattr(v3, 'grid_metadata', lambda cfg, **kw: {})
     b = spectral.block(dict(spectral_mode='band'), np.array([550.0]), False)
     legacy = copy.deepcopy(b)
     for key in ('physics', 'minor_absorber_sha256', 'point_definition'):
@@ -478,7 +481,7 @@ def test_no2_amount_signature_and_validation(monkeypatch):
     from sosfuse2.jobs import run_state as v3
 
     monkeypatch.setattr(v3, 'package_hashes', lambda: {})
-    monkeypatch.setattr(v3, 'grid_metadata', lambda cfg: {})
+    monkeypatch.setattr(v3, 'grid_metadata', lambda cfg, **kw: {})
     a = dict(parameters=dict(no2_du=0.0))
     b = dict(parameters=dict(no2_du=0.207))
     assert v3.signed_contract(a, {}, 'numpy', True, 'x')[0] != v3.signed_contract(b, {}, 'numpy', True, 'x')[0]

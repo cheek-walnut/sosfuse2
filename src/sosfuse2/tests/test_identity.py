@@ -272,7 +272,7 @@ def python_sources():
 
 def c_sources():
     return [paths.PKG / 'backends/kernel.cu', paths.PKG / 'backends/native/sh_cpu.cpp',
-            paths.PKG / 'solve/layered_rayleigh.cu']
+            paths.PKG / 'solve/layered_rayleigh.cu', paths.PKG / 'backends/refracted.cu']
 
 
 def without_docstrings(tree):

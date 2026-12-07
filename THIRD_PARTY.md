@@ -317,6 +317,7 @@ https://doi.org/10.5194/gmd-18-4353-2025; data and code at https://doi.org/10.52
 the reference intensities, emission heights, reference transmissions and variability classes of the lines and continuum
 samples between 360 and 830 nm, and the tables of relative intensity and solar-cycle effect by month and local time.
 `sosfuse2.nightsky` reads it (`docs/NIGHT_SKY.md`).
+`tests/test_nightsky.py` also uses an example output distributed with PALACE v1.0 as a reference.
 
 Changes: `tools/nightsky/build_airglow_asset.py` copies the numbers without change, drops everything outside 360 to
 830 nm and the columns that the module does not use (line identification, molecular mass, temperature, instrument

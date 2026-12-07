@@ -18,6 +18,8 @@ class Domain:
     step_km: float = 0.5
     upper_heights_km: tuple = ()
     upper_air: str | None = None
+    # Boundaries of homogeneous air shells (atmosphere/density.py with_layers); empty for a tabulated profile.
+    layer_edges_km: tuple = ()
 
     @property
     def n(self):
@@ -25,6 +27,8 @@ class Domain:
 
     @property
     def air_end(self):
+        if self.layer_edges_km:
+            return self.top_km
         return self.top_km if self.upper_air == 'us76_neff' else min(self.top_km, NORMALIZATION_TOP_KM)
 
     @property
@@ -42,9 +46,12 @@ class Domain:
         )
 
     def identity(self):
-        return dict(top_km=self.top_km, step_km=self.step_km, upper_heights_km=list(self.upper_heights_km),
-                    upper_air=self.upper_air, upper_asset_sha256=UPPER_AIR_ASSET_SHA256 if self.upper_air == 'us76_neff' else None,
-                    air_end_km=self.air_end, lower_end_km=self.lower_end)
+        record = dict(top_km=self.top_km, step_km=self.step_km, upper_heights_km=list(self.upper_heights_km),
+                      upper_air=self.upper_air, upper_asset_sha256=UPPER_AIR_ASSET_SHA256 if self.upper_air == 'us76_neff' else None,
+                      air_end_km=self.air_end, lower_end_km=self.lower_end)
+        if self.layer_edges_km:  # only a layered domain adds the key: every other identity keeps its bytes
+            record['layer_edges_km'] = list(self.layer_edges_km)
+        return record
 
     def defines(self):
         return profile_kernel_defines(self.step_km, self.top_km) + (

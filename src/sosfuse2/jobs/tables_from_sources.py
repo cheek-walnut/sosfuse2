@@ -206,26 +206,13 @@ def live_workers():
 def signature_of(state, backend, reduced, wl, hs, nr, nc, settings=None, external_optics=None):
     """Signature of a batch table: this module's own `contract` dict hashed with the package code hashes."""
     from sosfuse2.jobs.run_state import package_hashes
-    from sosfuse2.jobs.run_state import effective_tol
-    from sosfuse2.atmosphere.components import physics, optics_state, canonical_state, optics_table_hashes
+    from sosfuse2.atmosphere.components import optics_table_hashes
 
     hashes = package_hashes()
     hashes.update(optics_table_hashes(state, external_only=True) if external_optics is None else external_optics)
-    contract = dict(
-        physics=physics(),
-        optics_state=optics_state(state),
-        state=canonical_state(state),
-        backend=backend,
-        reduced=reduced,
-        wavelengths_nm=wl.tolist(),
-        solar_elevation_deg=hs.tolist(),
-        view_shape=[nr, nc],
-        tolerance=effective_tol(settings or {}),
-        code_hashes=hashes,
-    )
-    if settings is not None:
-        contract['settings'] = settings
-    return hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest(), hashes
+    from ..outputs.radiance_table import query_signature
+
+    return query_signature(state, backend, reduced, wl, hs, nr, nc, settings, hashes), hashes
 
 
 def candidates(roots, ids):

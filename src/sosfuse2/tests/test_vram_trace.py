@@ -94,7 +94,7 @@ def test_named_upload_peak_free_and_cached_blocks(monkeypatch):
         t.bind(pool.xp)
         t.chunk, t.stage, t.piece = 2, 'table_transport', 5
         with vt.item('query.table_geometry'):
-            bundle = promote_bundle(SimpleNamespace(arrays=dict.fromkeys(('starts', 'dirs', 'cell_off'))), pool.xp)
+            bundle = promote_bundle(SimpleNamespace(arrays=dict.fromkeys(('starts', 'targets', 'dirs', 'cell_off'))), pool.xp)
         alias = bundle.arrays['dirs']
         del bundle
         assert pool.used == MIB

@@ -60,7 +60,7 @@ from sosfuse2.solve.configuration import (  # noqa: F401
     CONTRACT_VERSION, ANDERSON_TOLERANCE, AUTO_FLAGS, CHI_STEPS_DEG, H_REFINE_ALIASES, SH_L,
     _H_RULE, _chi_window, effective_state, effective_tol, execution_domain, extra_contract,
     grid_metadata, height_rule, kernel_settings, parse_elevations, read_states,
-    refined_chi, refined_heights, resolve_settings, settings_for,
+    refined_chi, refined_heights, refraction_metadata, resolve_settings, settings_for,
 )
 from . import run_storage as storage
 # Names that moved to jobs/run_storage.py stay importable from run_state for existing callers.
@@ -344,7 +344,7 @@ def signed_contract(state, cfg, backend, reduced, polarization_model, derived=No
         polarization_model=polarization_model,
         tolerance=effective_tol(cfg),
         code_hashes=hashes,
-        grid=grid_metadata(cfg),
+        grid=grid_metadata(cfg, state=state),
     )
     # M3: a table derived from a stored source signs its own mode; ordinary jobs keep the old signed input bytes.
     if derived is not None:
@@ -904,6 +904,7 @@ def _run_metadata(job, a, peak, first_meta, optics):
     )  # ③ 0(b): gl/exact PROFILE columns of sun table+ground, None = no PROFILE
     meta = dict(
         **_table_grid(a),
+        **refraction_metadata(job.cfg),
         **first_meta,
         **vram_trace.metadata(job.service_traces),
         density=job.table_density,
@@ -1191,6 +1192,7 @@ def run_extra(a):
         meta = dict(
             **_table_grid(a),
             **first_meta,
+            **refraction_metadata(cfg),
             **vram_trace.metadata(),
             density=table_density,
             numerical_environment=query_environment,

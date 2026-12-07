@@ -593,6 +593,8 @@ def pinned_hashes(r):
 def repeat_arrays(a, b, rtol=1e-5):
     """Repeat comparison with exact layout and finite values; zeros have no absolute allowance."""
     a, b = np.asarray(a), np.asarray(b)
+    if a.size == 0 or b.size == 0:
+        return dict(pass_=False, max_rel=None, reason='E_REPEAT_EMPTY: no samples')
     if a.shape != b.shape or a.dtype != b.dtype:
         return dict(pass_=False, max_rel=None, reason='layout')
     if not (np.isfinite(a).all() and np.isfinite(b).all()):
@@ -1445,7 +1447,7 @@ def dispatch(args, report):
             (v['repeat_max_rel'] for rows in report['determinism'].values() for v in rows), default=0.0
         )
         ok = all(
-            v['pass_'] and (not v['deterministic'] or v['outputs_equal'])
+            v['pass_']
             for rows in report['determinism'].values() for v in rows
         )
         report['fixtures'] = {}

@@ -102,6 +102,9 @@ def promote_solver(s, geometry, backend, block_size, threads):
     from ..solve.source_solver import Kernel
 
     old = s.kernel
+    if 'layers' in (getattr(s, 'density_optics', None) or {}):
+        raise ValueError('E_LAYERS_BACKEND: homogeneous shells are not promoted from a CPU-prepared solver; '
+                         'create the solver on the CUDA backend')
     from ..atmosphere.density import kernel_kwargs
 
     kernel = Kernel(
@@ -138,7 +141,7 @@ def captured_queries(s, hs, part, ee, aa, dummy):
 
     capture = lambda: [_capture(s, hs[j], ee, aa, dummy) for j in part]
     root = getattr(s, 'host_cache_root', None)
-    if root is None or not host_cache.enabled():
+    if root is None or not host_cache.enabled() or getattr(s, 'observer_refraction', False):
         return capture()
     from ..precompute.endpoint_contract import identity as geometry_identity
 
@@ -234,7 +237,8 @@ def prepare_tables(s, hs, el, az, group, batch):
         bundle.sizes = sizes
         prepare_bundle(s.kernel, s, bundle)
         prepared.append(dict(part=part, captured=captured, flat=flat, bundle=bundle))
-    return dict(batches=prepared, ee=ee, aa=aa, hs=hs, group=group, shape=(len(hs), len(el), len(az), s.W))
+    return dict(batches=prepared, ee=ee, aa=aa, hs=hs, group=group,
+                curved_view=getattr(s, 'observer_refraction', False), shape=(len(hs), len(el), len(az), s.W))
 
 
 def evaluate_tables(s, field, prepared, *, paired=False):
@@ -244,6 +248,8 @@ def evaluate_tables(s, field, prepared, *, paired=False):
     xp = s.kernel.xp
     import numpy as np
 
+    if prepared.get('curved_view', False) != getattr(s, 'observer_refraction', False):
+        raise ValueError('E_REFRACTION_VIEW: prepared table uses a different observer path')
     device_field = np.ascontiguousarray(field, 'f4') if xp is np else field
     results = []
     for b in prepared['batches']:
@@ -325,6 +331,8 @@ def device_payload(s, geometry):
     """
     from types import SimpleNamespace
 
+    if hasattr(s, 'solar_beams'):
+        raise ValueError('E_REFRACTION_BACKEND: resident transport cannot restore refracted beams')
     constants = {}
     for (_, nq), original in s.kernel.constants.items():
         c = {k: v for k, v in original.items() if k != 'strato_old'}
@@ -370,6 +378,8 @@ def install_constants(kernel, s, constants):
     """Prepared constants installed without setup() (payload restore, persistent service): each PROFILE table is checked
     against the kernel's PROFILE_N first; setup() checks again on every later read."""
     for c in constants.values():
+        if 'solar_beams' in c:
+            raise ValueError('E_REFRACTION_BACKEND: resident transport cannot restore refracted beams')
         if c.get('domain', kernel.domain) != kernel.domain:
             raise RuntimeError('E_PROFILE_N_MISMATCH: installed execution domain differs from kernel')
         if 'density_optics' in c:

@@ -3,6 +3,42 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.13.0
+
+- **Opt-in refraction.** The settings `solar_refraction` and `observer_refraction` (default `false`) bend the direct
+  solar beam to every scattering point and to the ground, and the observer's line of sight. Paths between scattering
+  points stay straight. One device thread follows each ray and wavelength lane in FP32 (`backends/refracted.cu`,
+  `solve/refracted_transport.py`); the shadow boundary is searched on the device and view rays of one class share
+  their knots. Tables and sources carry a `refraction` record, and a stored source is queried only with the same
+  refraction settings. The opt-in needs US Standard Atmosphere air without an external profile and the standalone
+  NumPy or default CUDA transport (no MLX, persistent service, kernel flags or split-transport switches); other
+  combinations stop with `E_REFRACTION_*`. With both settings off,
+  results are unchanged. Measured effects are in the README, *Limitations*.
+- **Homogeneous shells in the default solver.** An external profile with `kind: 'layers'`
+  (`atmosphere.density.with_layers`) keeps air constant inside each shell. The device divides every path piece at the
+  shell boundaries and at the solar tangent points, the solar column is a sum of chords, the emitting point takes the
+  air of its shell, and source heights include the shell boundaries. The warm passes run the direct kernels of
+  sections 14–16. The setting `query_n` sets the observer nodes per path piece. Shells need one wavelength, pure
+  Rayleigh air, a black surface and the same transports as refraction; other states stop with `E_LAYERS_*`.
+- **IPRT case E1 with the default solver.** In a pre-registered run with the case-E1 shells, the default solver passes
+  all four limits at SZA 93° against SMART-G and at SZA 96° against a new unguided Monte Carlo run
+  ([Validation](VALIDATION.md#default-solver-with-homogeneous-shells-1130)). `tools/iprt_e1/e1_default.py` runs the case
+  with `default_settings.json` and scores SZA 93°.
+- **Launch division.** Warm cell-range launches put cells side by side up to the multiprocessor count when their blocks
+  fit, so one slow cell no longer serialises a launch. Radiance and source arrays are unchanged.
+- **Repeat checks.** `gate --stage` in deterministic mode passes on the repeat tolerance (`rtol = 1e-5`) and records
+  whether output hashes agree as a diagnostic. Anchor rows of extended runs are checked at `1e-5`. A repeat comparison of
+  empty arrays fails with `E_REPEAT_EMPTY`.
+- **Refusals before preparation.** Queue modes that cannot run a state stop before preparation: shells with
+  `--gpu-lock` or `--persistent`, refraction with `--persistent`. `profile_mean` ozone temperature with shells stops
+  with `E_LAYERS_OZONE_PROFILE`. `LAYERED_AIR` is an automatic kernel flag and cannot be set in a configuration.
+- **Known limit.** Within about 1e-7 rad of the solar axis, the FP32 ray constants of the shell walk do not fix the
+  solar tangent cut. With an air density ratio of 10⁶ between two shells, first-order radiance of such rays differs
+  from NumPy by up to 0.5 %; with case-E1 densities it stays within the test tolerance (`docs/KERNEL.md`).
+- **Upgrading an output folder.** The code identity of a table changes with the version. Rerunning a state in an output
+  folder written by an earlier release stops with `E_OUTPUT_IDENTITY`; choose a new output folder.
+  [Release test results](TESTED.md#release-1130)
+
 ## 1.12.1
 
 - **Night-sky time check.** `nightsky.geometry.julian_date` and `mean_solar_time` checked only that a datetime had a

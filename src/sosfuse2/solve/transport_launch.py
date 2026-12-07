@@ -29,7 +29,10 @@ from ..backends.sh_layout import FastTransport, combined_aux, combined_aux_waves
 from ..backends.sh_layout import live_sh_cells as _live_sh_cells
 from ..foundation.timers import stage
 from .fast_transport import _FastResourceError, _transport_resource_error
-from .launch_budget import TABLE_WORK_RATE, _bounded_end, _budget_seconds, _first_ray_spans, _work_seconds
+from .launch_budget import (
+    LAYER_FIRST_BLOCK_RATE, LAYER_FIRST_RATE, LAYER_WARM_BLOCK_RATE, LAYER_WARM_RATE, TABLE_WORK_RATE, _bounded_end,
+    _budget_seconds, _first_ray_spans, _work_seconds, layer_block_cap,
+)
 from .sh_sidecar import sh_aux_pair, sh_aux_waves
 
 SECTION_CLOCK_NAMES = ('point', 'ground', 'sh_basis', 'transport', 'attenuation', 'projection', 'barrier', 'total')
@@ -89,7 +92,8 @@ class _TransportLaunch:
         # the launch order
         'mode', 'step', 'lpt_index', 'split_count', 'flux_only', 'fast_vprod', 'section_buffer', 'lpt_order',
         # the kernels of the pass
-        'warm_work', 'phase', 'fast_first', 'ray_sync', 'ray_mode', 'ray_spans', 'co_h', 'ray_rads', 'rs',
+        'warm_work', 'warm_rate', 'layer_work', 'phase', 'fast_first', 'ray_sync', 'ray_mode', 'ray_spans', 'co_h',
+        'ray_rads', 'rs',
         'variant', 'kind', 'fv_kernels', 'raws', 'raw', 'hg_pages',
         # the chunk loops over cells or ray ranges
         'cum', 'report', 'pcum', 'fixed_args', 'ctx', 'part', 'nsplit', 'grid_y', 'block', 'shared',
@@ -172,6 +176,10 @@ def _allocate_transport_outputs(kernel, launch, s, field, first, phase, boundary
 
 
 def _assemble_transport_arguments(kernel, launch, bundle, s, first, phase, boundary):
+    if kernel.config(launch.W).layered:
+        kernel.layer_rays(bundle)
+    elif bundle.arrays['ray_geometry'].shape[1] != 3:
+        raise RuntimeError('E_LAYERS_BUNDLE: these ray constants were widened for homogeneous shells; build a new bundle')
     launch.names = (
         'cell_off',
         'starts',
@@ -304,11 +312,16 @@ def _use_fast_vprod(kernel, first, phase, W, ks):
 
 
 def _transport_geometry(kernel, bundle):
+    if kernel.config().layered:
+        kernel.layer_work_key(bundle)
     meta = getattr(bundle, '_fast_vprod_meta', None)
     if meta is None:
         co = np.asarray(kernel.host(bundle.arrays['cell_off']), 'i8')
         edges = np.asarray(kernel.host(bundle.arrays['edge_off'][co]), 'i8')
-        meta = bundle._fast_vprod_meta = co, (edges - co) * int(bundle.nq)
+        pieces = edges - co
+        if kernel.config().layered:
+            pieces = pieces + kernel.layer_pieces(bundle)[0][co - co[0]]
+        meta = bundle._fast_vprod_meta = co, pieces * int(bundle.nq)
     return meta
 
 
@@ -318,6 +331,7 @@ def _transport_limits(kernel, launch, bundle, angular, resident):
         *_transport_geometry(kernel, bundle), len(launch.c['h']) * len(launch.c['chi']), kernel.K, launch.W,
         not angular, launch.flux_only, launch.step if launch.mode == 'fixed' else None,
         _work_seconds(profile), kernel.ksplit_memory(), resident, budget=_budget_seconds(profile),
+        records=not kernel.config(launch.W).layered,
     )
 
 
@@ -344,6 +358,14 @@ def _prepare_fast_transport(kernel, launch, bundle, phase, allow_table):
     # Radiance tables interpolate directions. Observer monitors contract them directly.
     # The same direction can therefore differ between the two uses.
     modes = (launch.table_query,) if phase == 2 else (True, False)
+    if cfg.layered:
+        # Homogeneous shells divide the stored segments on the device, so the points of a ray have no number a
+        # record could carry. The state has no aerosol (configuration.layer_scope), whose SH source rows are zero:
+        # the warm passes run the direct kernels without point records (kernel.cu sos_fast_slim under LAYERED_AIR,
+        # fast_transport.fast_vprod_launch). The samples in pcum include the shell pieces (_transport_geometry).
+        if np.any(launch.c['asca']):
+            raise ValueError('E_LAYERS_COMPONENTS: homogeneous shells need pure Rayleigh air (aerosol scattering found)')
+        modes = (False,)
     for angular in modes:
         zero = False
         resident = 0
@@ -450,6 +472,15 @@ def _select_transport_kernels(kernel, launch, bundle, first, phase, boundary, _k
     launch.ray_sync = None
     launch.ray_mode = False
     launch.ray_spans = None
+    launch.layer_work = None
+    if kernel.config(launch.W).layered and first:
+        # The device divides every stored segment at the shell boundaries, so the stored edges understate the work.
+        # First order gets a static cap per ray range or cell before anything was measured, and never one launch
+        # for the whole grid.
+        launch.layer_work = kernel.layer_first_work(bundle)
+        layer_block_cap(launch.layer_work[1], LAYER_FIRST_BLOCK_RATE, kernel.device()[1], 'first order')
+        if launch.mode == 'single' and phase == 0:
+            launch.mode, launch.step = 'fixed', launch.ncell
     if phase == 0 and ((kernel.config().split_first and first) or (kernel.config().split_warm and not first)):
         # FL_RAYSPLIT private scratch: per-ray rad rows and [ray queue, per-cell done] counters (zeroed).
         # Cell-subset launches (split profile): the kernel reads rays cell_off[0]..cell_off[cells] and indexes ray_rads
@@ -537,9 +568,15 @@ def _select_transport_kernels(kernel, launch, bundle, first, phase, boundary, _k
         kernel.L, cfg, first, phase, boundary is not None, launch.ray_mode, ground_sh_l=launch.ground_sh_l
     )
     launch.fast_first = layout.role == 'first'
+    launch.warm_rate = vram_budget.FAST_WORK_RATE
     if layout.role == 'warm' and kernel.backend == 'cupy' and not launch.ks:
         co, pc = _transport_geometry(kernel, bundle)
         launch.warm_work = (pc - pc[0]).astype('f8') * (4 * kernel.K) + (co - co[0]) * float(kernel.K)
+        if cfg.layered:
+            # Samples, shell pieces included (_transport_geometry), against the rates measured for shells.
+            launch.warm_work = (pc - pc[0]).astype('f8') + (co - co[0])
+            launch.warm_rate = LAYER_WARM_RATE
+            layer_block_cap(launch.warm_work, LAYER_WARM_BLOCK_RATE, kernel.device()[1], 'a warm pass')
         if launch.mode == 'single':
             launch.mode, launch.step = 'fixed', launch.ncell
     if (layout.hg and not kernel.deterministic and abs(launch.c['g']) <= 0.8
@@ -617,6 +654,9 @@ def _launch_ray_ranges(kernel, launch, bundle, *, cell_span=None):
                 launch.kind, q0, nrays, initial if launch.mode == 'fixed' else None, cum, initial
             )
         )
+        if launch.layer_work is not None:
+            # Static only: the measured prediction of this kind counts stored edges, not samples.
+            q1 = _bounded_end(launch.layer_work[0][ray_base:], q0, q1, 1, LAYER_FIRST_RATE, profile)
         if ground_cost is not None:
             if launch.mode == 'fixed':
                 # A ray range starting inside a cell still touches at most step cells.
@@ -759,8 +799,13 @@ def _launch_cell_ranges(kernel, launch, bundle, s, phase, boundary, _ksplit):
     while c0 < launch.ncell:
         c1 = kernel.next_chunk_end(launch.kind + launch.raws[0][0], c0, launch.ncell, launch.step, launch.cum)
         if launch.warm_work is not None:
-            c1 = _bounded_end(launch.cum, c0, c1, 1, vram_budget.FAST_WORK_RATE, kernel.device()[1],
+            c1 = _bounded_end(launch.cum, c0, c1, 1, launch.warm_rate, kernel.device()[1],
                               kernel=kernel, kind=launch.kind)
+            # One block per cell: cells that have a multiprocessor each end with the largest of them.
+            c1 = kernel.side_by_side_end(launch.kind, c0, c1, launch.ncell, launch.step, launch.cum,
+                                         launch.nsplit * launch.grid_y, launch.warm_rate)
+        if launch.layer_work is not None:
+            c1 = _bounded_end(launch.layer_work[1], c0, c1, 1, LAYER_FIRST_RATE, kernel.device()[1])
         if launch.ks and not _ksplit:
             c1 = kernel.ksplit_chunk(launch.kb, c0, c1)
         launch.part = list(launch.args)
@@ -826,7 +871,7 @@ def _dispatch_transport(kernel, launch, bundle, s, first, phase, boundary, _kspl
         launch.report = None
         if launch.fast_vprod:
             kernel.fast_vprod_launch(launch, bundle, s, boundary is not None)
-        elif launch.mode == 'single' and not launch.ray_mode:
+        elif launch.mode == 'single' and not launch.ray_mode and launch.layer_work is None:
             seconds = kernel.timed_launch(
                 launch.kind,
                 launch.raw,

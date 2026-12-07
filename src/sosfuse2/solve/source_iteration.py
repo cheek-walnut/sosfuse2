@@ -461,11 +461,13 @@ class Solver:
                 else:
                     from .ray_geometry import Bundle
 
-                    self.geometry.bundle = Bundle([self.geometry.cell(i) for i in range(s.geo.ns)], xp)
+                    self.geometry.bundle = Bundle([self.geometry.cell(i) for i in range(s.geo.ns)], xp,
+                                                  refraction=hasattr(s, 'solar_beams'))
             if self.geometry.ground_bundle is None:
                 from .ray_geometry import Bundle
 
-                self.geometry.ground_bundle = Bundle([self.geometry.cell(i) for i in range(len(s.geo.chi))], xp)
+                self.geometry.ground_bundle = Bundle([self.geometry.cell(i) for i in range(len(s.geo.chi))], xp,
+                                                     refraction=hasattr(s, 'solar_beams'))
             bundles = [(self.geometry.ground_bundle, 1), (self.geometry.bundle, 0)]
             from .bundle_queries import prepare_bundle
 
@@ -554,7 +556,8 @@ class Solver:
         kernel = self.kernel
         dummy = np.empty(0, 'f4')
         with stage('observer_fixed'):
-            if self._box_rays is None:
+            curved = getattr(s, 'observer_refraction', False)
+            if self._box_rays is None or self._box_rays[0][0].get('curved_view', False) != curved:
                 raws = []
 
                 def record(raw, solver, _field, first=False):

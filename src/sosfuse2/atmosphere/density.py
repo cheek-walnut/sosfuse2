@@ -16,6 +16,12 @@ column as given. A caller that replaces only q_eff keeps the air table, air mask
                           air_surface_number_density_m3=base['meta']['o4']['n0'])   # O4 (on by default) needs it: E_O4_N0
 
 The external API remains two columns; NO2 is supplied from its packaged shape. Errors are E_PROFILE_* codes.
+
+Homogeneous shells (with_layers) are a second kind of external profile, version 2: boundaries from the surface to the
+calculation boundary and one air value per shell, constant inside it. The transport then evaluates air per shell
+(kernel symbol LAYERED_AIR, backends/numpy_reference.py split_layers) and the solar column in closed form; the table
+only samples the shells for host by-products. The state must be pure Rayleigh over a black surface
+(solve/configuration.py layer_scope). Errors are E_LAYERS_* codes.
 """
 
 import copy
@@ -107,6 +113,9 @@ STEP_OF_N = {n: step for step, n in PROFILE_STEPS.items()}
 # kernel.cu profile_value literals (inverse spacing, last interval) per node count.
 KERNEL_LITERALS = {n: top.profile_kernel_constants(step) for step, n in PROFILE_STEPS.items()}
 EXTERNAL_KEYS = ('version', 'z_km', 'table', 'mask', 'normalize_ozone', 'scale')
+LAYER_KEYS = ('version', 'kind', 'edges_km', 'air', 'scale')
+MAX_LAYERS = 128
+MIN_LAYER_KM = 1e-6  # the device skips path pieces of 1e-8 km and less
 
 
 def options(state):
@@ -211,12 +220,113 @@ def _validated(z_km, table, mask, normalize_ozone, scale):
     return z, t, mask, bool(normalize_ozone), float(scale)
 
 
+def _is_layers(ext):
+    return isinstance(ext, dict) and ext.get('kind') == 'layers'
+
+
+def _validated_layers(edges_km, air, scale):
+    """Checked FP64 copies of homogeneous air shells; every failure is a stable code that names the value."""
+    try:
+        edges, values = np.asarray(edges_km), np.asarray(air)
+    except (TypeError, ValueError) as e:
+        raise ValueError('E_LAYERS_AXIS: edges_km and air must be numeric') from e
+    if edges.ndim != 1 or edges.dtype.kind not in 'fiu' or not 2 <= len(edges) <= MAX_LAYERS + 1:
+        raise ValueError(f'E_LAYERS_AXIS: edges_km needs 2 to {MAX_LAYERS + 1} real boundaries (got shape {edges.shape})')
+    edges = np.array(edges, 'f8')
+    if not np.isfinite(edges).all() or edges[0] != 0:
+        raise ValueError(f'E_LAYERS_AXIS: boundaries must be finite and start at 0 km (first is {edges[0]!r})')
+    with np.errstate(over='ignore'):
+        bad = (np.diff(edges) <= 0) | ~(np.diff(edges.astype('f4')) > 0)
+    if bad.any():
+        i = int(np.argmax(bad))
+        raise ValueError(
+            f'E_LAYERS_AXIS: boundaries must increase and stay distinct in FP32 ({edges[i]!r}, {edges[i + 1]!r} at {i})'
+        )
+    if np.diff(edges).min() < MIN_LAYER_KM:
+        i = int(np.argmin(np.diff(edges)))
+        raise ValueError(f'E_LAYERS_AXIS: a shell must be at least {MIN_LAYER_KM} km thick (shell {i} is {edges[i + 1] - edges[i]!r})')
+    if values.ndim != 1 or values.dtype.kind not in 'fiu' or len(values) != len(edges) - 1:
+        raise ValueError(f'E_LAYERS_AIR: one real air value per shell required ({len(edges) - 1}; got shape {values.shape})')
+    values = np.array(values, 'f8')
+    if not np.isfinite(values).all() or np.any(values < 0):
+        i = int(np.argmax(~np.isfinite(values) | (values < 0)))
+        raise ValueError(f'E_LAYERS_AIR: finite non-negative values required (shell {i} is {values[i]!r})')
+    tiny = np.finfo(np.float32).tiny
+    with np.errstate(over='ignore'):
+        v32 = values.astype('f4')
+    if not np.isfinite(v32).all() or np.any((values > 0) & (v32 < tiny)) or v32[0] < tiny:
+        raise ValueError('E_LAYERS_AIR: values must survive the FP32 upload and the lowest shell must be positive')
+    if (
+        isinstance(scale, (bool, np.bool_))
+        or not isinstance(scale, (int, float, np.integer, np.floating))
+        or not np.isfinite(scale)
+        or scale <= 0
+    ):
+        raise ValueError('E_PROFILE_SCALE: finite positive Rayleigh scale required')
+    return edges, values, float(scale)
+
+
+def layers(state):
+    """Validated homogeneous-shell payload dict(edges, air, scale) of a state, or None for every other state."""
+    raw = state.get('density', {})
+    if not isinstance(raw, dict) or not _is_layers(raw.get('external_profile')):
+        return None
+    ext = raw['external_profile']
+    if set(ext) != set(LAYER_KEYS) or ext['version'] != 2:
+        raise ValueError('E_PROFILE_PAYLOAD: a layers external_profile needs exactly ' + ', '.join(LAYER_KEYS) + ' (version 2)')
+    edges, values, scale = _validated_layers(ext['edges_km'], ext['air'], ext['scale'])
+    return dict(edges=edges, air=values, scale=scale)
+
+
+def layer_values(h, lay):
+    """Air of the shell that holds each height: a boundary belongs to the shell above it, the top to the last shell."""
+    h = np.asarray(h, float)
+    index = np.clip(np.searchsorted(lay['edges'], h, side='right') - 1, 0, len(lay['air']) - 1)
+    return np.where(h > lay['edges'][-1], 0.0, lay['air'][index])
+
+
+def layer_domain(state, base=None):
+    """Calculation domain of a layered state: the shells own the air up to the boundary, so no upper-air model applies.
+    base supplies the boundary and source heights chosen by the settings; without it they follow the shells."""
+    lay = layers(state)
+    edges = lay['edges']
+    step = profile_step_km(state)
+    if base is None:
+        # The settings rules for a calculation boundary apply to the last shell boundary (top.resolve).
+        lower = top.Domain().lower_end
+        last = float(edges[-1])
+        settings = dict(top_km=last)
+        if last > lower:
+            settings['upper_heights_km'] = [float(x) for x in edges if x > lower]
+        try:
+            base = top.resolve(settings, step)
+        except ValueError as exc:
+            raise ValueError(f'E_LAYERS_TOP: the last boundary {last!r} km is not a valid calculation boundary') from exc
+    if base.top_km != edges[-1]:
+        raise ValueError(f'E_LAYERS_TOP: the last boundary {edges[-1]!r} km must equal top_km {base.top_km!r}')
+    return top.Domain(base.top_km, float(step), base.upper_heights_km, None, tuple(float(x) for x in edges))
+
+
+def layer_buffer(optics):
+    """FP32 tail the transport reads after the solar-table heights: shell count, boundaries, air per shell, and for
+    each boundary the part of its FP64 value that the FP32 boundary drops. The differences of boundaries on the
+    device add that part, so the thickness of a shell is the FP64 thickness also when its boundaries are not FP32
+    numbers; it is zero for boundaries that are."""
+    lay = optics['layers']
+    edges = np.asarray(lay['edges'], 'f8')
+    return np.concatenate([[len(lay['air'])], edges, lay['air'], edges - edges.astype('f4')]).astype('f4')
+
+
 def external(state):
-    """Validated external payload (z, FP64 table, mask, normalize_ozone, scale) or None."""
+    """Validated external payload (z, FP64 table, mask, normalize_ozone, scale) or None. A layers payload (version 2)
+    is validated here too and returns None: layers() reads it."""
     raw = state.get('density', {})
     if not isinstance(raw, dict) or 'external_profile' not in raw:
         return None
     ext = raw['external_profile']
+    if _is_layers(ext):
+        layers(state)
+        return None
     if (
         not isinstance(ext, dict)
         or set(ext) - {'air_surface_number_density_m3'} != set(EXTERNAL_KEYS)
@@ -245,6 +355,8 @@ def profile_step_km(state):
         raise ValueError('E_DENSITY_OPTIONS')
     explicit = 'profile_step_km' in raw
     n = profile_n(raw['profile_step_km']) if explicit else None
+    if _is_layers(raw.get('external_profile')):
+        return STEP_OF_N[n] if explicit else DEFAULT_STEP  # shells carry no grid of their own
     if 'external_profile' in raw:
         ext = raw['external_profile']
         z = ext.get('z_km') if isinstance(ext, dict) else None
@@ -315,6 +427,27 @@ def with_profile(state, *, z_km, table, mask, normalize_ozone=False, scale=1.0, 
     state['density'] = raw
     options(state)
     external(state)
+    json.dumps(state, allow_nan=False)
+    return state
+
+
+def with_layers(state, *, edges_km, air, scale=1.0):
+    """Deep-copied JSON-serializable state whose air is constant inside spherical shells (see module doc).
+
+    edges_km are the shell boundaries from 0 km to the calculation boundary (settings top_km), air the value of each
+    shell in the units of the air table (extinction = air x Rayleigh coefficient x scale). At most 128 shells."""
+    edges, values, scale = _validated_layers(edges_km, air, scale)
+    state = copy.deepcopy(state)
+    raw = state.get('density', {})
+    if not isinstance(raw, dict):
+        raise ValueError('E_DENSITY_OPTIONS')
+    state['density'] = dict(
+        dict(raw, **options(state)),
+        external_profile=dict(version=2, kind='layers', edges_km=edges.tolist(), air=values.tolist(), scale=scale),
+    )
+    options(state)
+    profile_step_km(state)
+    layers(state)
     json.dumps(state, allow_nan=False)
     return state
 
@@ -422,6 +555,8 @@ def _minor_columns(optics, step, state):
     ext = external(state)
     if ext is not None:
         n0 = ext.get('air_surface_number_density_m3')
+    elif layers(state) is not None:
+        n0 = None  # O4 is refused for shells (solve/configuration.py layer_scope)
     elif options(state)['density_profile'] == 'usstd76':
         n0 = load_asset()[0]['air_sea_level_number_density_m3']
     else:
@@ -457,9 +592,29 @@ def domain_of(optics):
 
 def build(state, domain=None):
     options(state)
+    lay = layers(state)
+    if lay is not None and domain is None:
+        domain = layer_domain(state)
     domain = domain or top.Domain(step_km=profile_step_km(state))
     if domain.step_km != profile_step_km(state):
         raise ValueError('E_SETTINGS_TOP: PROFILE spacing differs from the execution domain')
+    if lay is not None or domain.layer_edges_km:
+        if lay is None or domain.layer_edges_km != tuple(float(x) for x in lay['edges']) or domain.top_km != lay['edges'][-1]:
+            raise ValueError('E_LAYERS_TOP: the execution domain does not carry the shell boundaries of this state')
+        optics = _build_lower(state)
+        table = np.zeros((domain.n, 3), 'f8')
+        table[:len(optics['table'])] = optics['table']
+        table[:, 0] = layer_values(np.arange(domain.n) * domain.step_km, lay)
+        optics = dict(optics, table=table, domain=domain, meta=dict(optics['meta']),
+                      layers=dict(edges=lay['edges'].copy(), air=lay['air'].copy()))
+        for values in optics['layers'].values():
+            values.flags.writeable = False
+        from .rayleigh import coefficient
+
+        optics['meta'].update(domain=domain.identity(), profile_step_km=domain.step_km,
+                              rayleigh_tau550=float(lay['air'] @ np.diff(lay['edges'])) * optics['scale'] * float(coefficient(550.0)))
+        optics['meta']['profile_identity'] = profile_identity(optics)['sha256']
+        return _freeze(optics)
     if domain.top_km > top.NORMALIZATION_TOP_KM:
         raw = state.get('density', {})
         if raw.get('density_profile') != 'usstd76' or 'external_profile' in raw:
@@ -494,6 +649,9 @@ def _build_lower(state):
     ext = external(state)
     if ext is not None:
         return _minor_columns(_external(opt, step, ext), step, state)
+    lay = layers(state)
+    if lay is not None:
+        return _minor_columns(_layered(opt, step, lay), step, state)
     if opt == LEGACY:
         z = grid(PROFILE_STEPS[step])
         optics = dict(
@@ -581,6 +739,29 @@ def _external(opt, step, ext):
     return optics
 
 
+def _layered(opt, step, lay):
+    """Lower-range optics of homogeneous shells. The table samples the shells on the PROFILE grid for host by-products
+    (node densities, end columns, ground preparation); the transport reads the shells themselves."""
+    z = grid(PROFILE_STEPS[step])
+    return dict(
+        table=np.column_stack([layer_values(z, lay), np.zeros_like(z)]),
+        mask=3,
+        scale=lay['scale'],
+        meta=dict(
+            **opt,
+            asset_sha256=None,
+            origin='layers',
+            profile_step_km=step,
+            interpolation='homogeneous shells; the table samples them for host by-products only',
+            normalization='none: shell values used as given',
+            layers=dict(count=len(lay['air']), edges_sha256=_sha(lay['edges']), air_sha256=_sha(lay['air']),
+                        air_integral_km=float(lay['air'] @ np.diff(lay['edges']))),
+            ozone_column='none: ozone is refused for shells',
+            note='density/ozone/rayleigh strings are metadata only; air and scale come from the shells',
+        ),
+    )
+
+
 def profile_identity(optics):
     """What every PROFILE consumer (host sun/endpoint/ground, device memo, column tables, strato memo) must key on:
     grid, interpolation, mask, scale, normalization, origin and the effective FP64 table bytes (after validation and
@@ -604,6 +785,10 @@ def profile_identity(optics):
     )
     if 'domain' in optics:
         fields['domain'] = domain_of(optics).identity()
+    if 'layers' in optics:
+        lay = optics['layers']
+        fields['layers'] = dict(count=len(lay['air']), edges_sha256=_sha(np.asarray(lay['edges'], 'f8')),
+                                air_sha256=_sha(np.asarray(lay['air'], 'f8')))
     return dict(fields, sha256=hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest())
 
 

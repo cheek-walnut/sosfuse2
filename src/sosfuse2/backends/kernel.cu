@@ -103,6 +103,18 @@ typedef unsigned char uint8_t;
 #ifndef FW
 #define FW 15
 #endif
+#ifdef LAYERED_AIR
+// Homogeneous air shells (-DLAYERED_AIR, section "Profile evaluation and optical-depth integration")
+// exist for pure Rayleigh air at one wavelength, in the general first-order kernel, the FAST_WARM
+// kernel and the warm passes of the fast transport without point records (sos_vprod_y, sos_fast_slim
+// and sos_slim_proj: a state with shells has no aerosol, so no kernel numbers the points of a ray).
+#if defined(STRATO) || defined(AEROSOL_2L) || defined(TROPO_MIE) || defined(SINV) ||               \
+    defined(FAST_FIRST) || defined(SH_ANGLE_BINS) || defined(WARM_RAYSPLIT) ||                     \
+    defined(EXP_SECTION_CLOCKS) || FW != 1 || (!K_FIRST && !defined(FAST_WARM)) ||                 \
+    (defined(FAST_VPROD_ON) && K_PHASE == 2)
+#error E_LAYERED_AIR_ROLE
+#endif
+#endif
 // Aerosol record row stride: FW padded to a multiple of 4 floats (16 for FW 15) so VPROD stores one
 // float4 per thread fills 32 B sectors. The pad lane is written as 0 by VPROD,
 // never written by PROD and never read.
@@ -522,15 +534,218 @@ struct ProfileParams {
     int mask;
     float air_surface;
     float st_center = 0.f, st_sigma = 1.f, st_norm = 1.f;
+#ifdef LAYERED_AIR
+    float layer_air = 0.f;
+#endif
 };
 struct ExtinctionParams {
     ProfileParams profile;
     const float *ext;
     const float *st_ext = nullptr;
 };
+#ifdef LAYERED_AIR
+// Homogeneous air shells (atmosphere/density.py with_layers, opt-in by state; without -DLAYERED_AIR
+// nothing here exists). The host appends [count, count + 1 boundaries in km, air per shell, the part
+// of each FP64 boundary that its FP32 value drops] to sun_h[0..nsh) in the same device allocation
+// (source_solver.Kernel.constants_device, density.layer_buffer), as the two-layer aerosol does, so
+// the launch arguments do not change. Air is constant inside a shell: integrate_segments divides
+// every ray at the shell boundaries, profile_at returns the air of the current piece, and first
+// order takes the solar column in closed form.
+// backends/sh_layout.py FastTransport.select chooses the roles.
+struct AirLayers {
+    const float *edge, *air, *fine;
+    int count;
+    // Boundary j minus boundary i, of the FP64 boundaries: the thickness of a shell does not depend
+    // on how its two boundaries round to FP32.
+    __device__ __forceinline__ float between(int i, int j) const {
+        return (edge[j] - edge[i]) + (fine[j] - fine[i]);
+    }
+};
+__device__ __forceinline__ AirLayers air_layers(const float *tail) {
+    const int n = (int)tail[0];
+    return {tail + 1, tail + n + 2, tail + 2 * n + 2, n};
+}
+// z * z + (e - h) * (12742 + e + h) for the boundary e + fine: the squared half chord of the solar
+// ray through a point at height h, z along the solar axis, inside the ball of the boundary. The
+// terms cancel when the ray grazes the ball, so nothing is rounded before the sum: both products
+// are exact inside the fused operations, and the rounding errors of the difference e - h and of the
+// sum 12742 + e + h, which the error-free additions below give exactly, enter to first order
+// together with the dropped part of the boundary (a chord of 0.25 km came out as zero when only the
+// sum was rounded).
+__device__ __forceinline__ float grazing_square(float e, float fine, float h, float z) {
+    const float a = e - h, t = a - e;
+    const float a_low = ((e - (a - t)) - (h + t)) + fine;
+    const float s = 12742.f + e, b = s + h;
+    const float b_low = ((e - (s - 12742.f)) + (h - (b - s))) + fine;
+    const float square = z * z;
+    return fmaf(a, b, square) + (fmaf(z, z, -square) + (a * b_low + a_low * b));
+}
+// Air column from height h toward the Sun, z the coordinate along the solar axis: the length of the
+// solar ray inside each shell times the air of the shell (numpy_reference.py layer_sun_column, same
+// FP32 order). g is the half chord of the solar ray inside the ball of a boundary; the length in a
+// shell is a difference of two half chords, taken as a quotient so that a thin shell between two
+// large balls keeps its relative accuracy.
+__device__ float layer_sun_column(float h, float z, const AirLayers &layers) {
+    float column = 0.f;
+    float d_lo = ((layers.edge[0] - h) + layers.fine[0]) * ((12742.f + layers.edge[0]) + h);
+    float g_lo = grazing_square(layers.edge[0], layers.fine[0], h, z);
+    g_lo = g_lo > 0.f ? sqrtf(g_lo) : 0.f;
+    for (int i = 0; i < layers.count; ++i) {
+        const float lo = layers.edge[i], hi = layers.edge[i + 1];
+        const float d_hi = ((hi - h) + layers.fine[i + 1]) * ((12742.f + hi) + h);
+        float g_hi = grazing_square(hi, layers.fine[i + 1], h, z);
+        g_hi = g_hi > 0.f ? sqrtf(g_hi) : 0.f;
+        if (g_hi > 0.f) {
+            const float full =
+                g_lo > 0.f ? layers.between(i, i + 1) * ((12742.f + hi) + lo) / (g_hi + g_lo)
+                           : g_hi;
+            float length;
+            if (d_hi <= 0.f)  // the point is above the shell: crossed twice by a descending ray
+                length = z < 0.f ? 2.f * full : 0.f;
+            else if (d_lo > 0.f)  // the point is below the shell
+                length = full;
+            else if (z >= 0.f)  // inside, the ray leaves upward
+                length = d_hi / (g_hi + z);
+            else  // inside, the ray first descends
+                length = g_lo > 0.f ? full - d_lo / (g_lo - z) : g_hi - z;
+            column += layers.air[i] * length;
+        }
+        d_lo = d_hi;
+        g_lo = g_hi;
+    }
+    return column;
+}
+// Pieces of one ray that each lie in one shell, from the start to the top or the ground. The host
+// gives per ray, from FP64, the start shell, the first boundary above the tangent height of the
+// line with its distance `gap` above that height, and the length of the first piece
+// (ray_geometry.layer_paths): FP32 cannot place a tangent within millimetres of a boundary nor a
+// start inside a shell thinner than the spacing of FP32 heights, so neither the order of the
+// shells nor the first length depends on an FP32 discriminant or start height. A ray that the host
+// ends on the ground has the ground as that boundary (above = 0), also when it only touches the
+// ground, so the walk never passes its tangent point. With u the distance from the tangent point,
+// boundary j lies at |u| = half_chord(j). The length of a whole shell is a difference of two half
+// chords taken as a quotient, with the FP64 differences of the boundaries (AirLayers::between), so
+// a shell of any thickness keeps its length wherever the ray starts; positions are sums of those
+// lengths. A ray that starts on the ground horizontally or a rounding below it, and that the host
+// does not end there, has the first boundary above the ground as the one above its tangent and
+// passes the tangent point. A stored edge (shadow crossing, extra shell)
+// only cuts a piece in two whose lengths add up to the shell's; an edge within a few FP32 steps of
+// the end of a piece (and never more than 1e-4 of the piece) is that end, not a cut. No tolerance
+// drops a piece or moves it to another shell. With solar = true (first order) a piece also ends
+// where the solar ray through the path point grazes a boundary on the night side: the solar
+// optical depth has a square-root kink there (numpy_reference.py split_layers).
+struct LayerWalk {
+    AirLayers layers;
+    float pd, h0, r0, px, py, z0, dx, dy, dz, gap;
+    float t = 0.f, rem;
+    int above, k, lane;
+    bool out, solar, done = false;
+    __device__ LayerWalk(const AirLayers &shells, const float *p, const float *d, float pd_,
+                         float gap_, float code, float first_, bool solar_, int lane_)
+        : layers(shells), pd(pd_), h0(p[3]), r0(p[4]), px(p[0]), py(p[1]), z0(p[2]), dx(d[0]),
+          dy(d[1]), dz(d[2]), gap(gap_), rem(first_), above((int)code & 255), k((int)code >> 8),
+          lane(lane_), out(pd_ >= 0.f), solar(solar_) {}
+    // Distance from the tangent point to boundary j, for j >= above.
+    __device__ float half_chord(int j) const {
+        const float w = layers.between(above, j) + gap;
+        return sqrtf(w * ((12742.f + 2.f * layers.edge[j]) - w));
+    }
+    __device__ float whole(int shell) const {
+        const float lo = layers.edge[shell], hi = layers.edge[shell + 1];
+        return layers.between(shell, shell + 1) * ((12742.f + hi) + lo) /
+               (half_chord(shell + 1) + half_chord(shell));
+    }
+    // Cross the boundary, or pass the tangent point, at the end of the current length.
+    __device__ void advance() {
+        if (out) {
+            if (++k >= layers.count)
+                done = true;
+            else
+                rem = whole(k);
+        } else if (k >= above) {
+            if (--k < 0)
+                done = true;
+            else
+                rem = k >= above ? whole(k) : half_chord(above);
+        } else {
+            out = true;
+            rem = half_chord(above);
+        }
+    }
+    // First night-side grazing point of the solar ray strictly inside (from, to), or `to`. The
+    // squared distance from the solar axis minus a squared boundary radius is a t^2 + 2 b t + c.
+    __device__ float solar_cut(float from, float to) const {
+        float cut = to;
+        if (lane == 0) {
+            const float a = dx * dx + dy * dy, b = px * dx + py * dy, tol = 1e-4f * (to - from);
+            for (int i = 0; i <= layers.count; ++i) {
+                const float e = layers.edge[i];
+                const float c = (h0 - e) * ((6371.f + e) + r0) - z0 * z0;
+                const float disc = b * b - a * c;
+                if (disc <= 0.f)
+                    continue;
+                const float q = b < 0.f ? sqrtf(disc) - b : -(b + sqrtf(disc));
+#pragma unroll
+                for (int root = 0; root < 2; ++root) {
+                    if (root ? !(a > 1e-20f) : q == 0.f)
+                        continue;
+                    const float x = root ? q / a : c / q;
+                    if (x > from + tol && x < cut - tol && z0 + x * dz < 0.f)
+                        cut = x;
+                }
+            }
+        }
+        return __shfl_sync(0xffffffffu, cut, 0);
+    }
+    // Next piece [from, from + length] of `shell`, ending at or before the stored edge `stop`;
+    // false when the stored segment is used up. `last` marks the last stored segment of the ray:
+    // the walk then ends at the top or the ground whatever the stored end.
+    __device__ bool next(float stop, bool last, float &from, float &length, int &shell,
+                         bool &outward) {
+        while (!done) {
+            if (!(rem > 1e-8f)) {
+                advance();
+                continue;
+            }
+            const float snap = fminf(1e-4f * rem, 2e-6f * fmaxf(1.f, t + rem));
+            float size = rem;
+            bool whole_piece = true;
+            if (!last && t + rem > stop + snap) {
+                size = stop - t;
+                whole_piece = false;
+                if (size <= snap)
+                    return false;
+            }
+            if (solar) {
+                const float cut = solar_cut(t, t + size);
+                if (cut < t + size) {
+                    size = cut - t;
+                    whole_piece = false;
+                }
+            }
+            from = t;
+            length = size;
+            shell = k;
+            outward = out;
+            t += size;
+            if (whole_piece)
+                advance();
+            else
+                rem -= size;
+            return true;
+        }
+        return false;
+    }
+};
+#endif
 // Geometry is in km. The origin row is [x, y, z, height, radius].
 struct RayGeometry {
     float pd, shadow_begin, shadow_end;
+#ifdef LAYERED_AIR
+    // Host FP64 (launch_budget.LaunchBudgetMixin.layer_rays): the first boundary above the tangent height minus
+    // that height, 256 * start shell + the index of that boundary, and the length of the first piece.
+    float tangent_gap, shells, first_piece;
+#endif
 };
 struct PathEdge {
     float t, signed_length;
@@ -603,6 +818,10 @@ __device__ __forceinline__ void profile_at(float h, const ProfileParams &profile
     float frac = x - (float)idx;
     if (ext_air) {
         prof[0] = 0.f;
+#ifdef LAYERED_AIR
+    } else if (true) {
+        prof[0] = profile.layer_air;
+#endif
     } else if (profile.mask & 1) {
         float t0 = profile.table[idx * 3];
         prof[0] = t0 + frac * (profile.table[(idx + 1) * 3] - t0);
@@ -667,13 +886,14 @@ __device__ __forceinline__ float simpson_piece(const PathSegment &path, float x0
 // ---- Quadrature point geometry ----
 
 #define POINT_INLINE __noinline__
-template <class Record>
+template <bool Refracted = false, class Record>
 __device__ POINT_INLINE void
 point(Record &s, const float *p, const float *d, const float *B, const float *dl, float st,
       const PathSegment &path, float gu, float gw, const float *hgrid, int nh,
       const float *chi, int nc, ProfileParams profile, const float *sun_h, int nsh,
-      const float *sun_col, int nsx, bool first, const float *st_sun_col = nullptr) {
-    const PathPoint pt = path_point(p, d, path, gu);
+      const float *sun_col, int nsx, bool first, const float *st_sun_col = nullptr,
+      const PathPoint *refracted_point = nullptr) {
+    const PathPoint pt = Refracted ? *refracted_point : path_point(p, d, path, gu);
     const float sh = pt.h, rho = pt.rho, cx = pt.cx, sx = pt.sx;
     s.h = sh;
     s.ds = (2.f * path.length) * ((path.lower ? gu : 1.f - gu) * gw);
@@ -727,6 +947,7 @@ point(Record &s, const float *p, const float *d, const float *B, const float *dl
         s.mu = dot[2];
         s.exd = dot[0];
         s.eyd = dot[1];
+        if constexpr (Refracted) return;  // Solar columns follow the wavelength-specific beam.
         s.lit = path.lit(pt.x);
         float x = s.lit ? solar_coordinate(sh, pt.z) : 0.f;
         int ih = search(sun_h, nsh, s.h);
@@ -741,6 +962,9 @@ point(Record &s, const float *p, const float *d, const float *B, const float *dl
             col += (ar * br) * sun_col[((ih + 1) * nsx + ic + 1) * NCOMP + k];
             s.sc[k] = col;
         }
+#ifdef LAYERED_AIR
+        s.sc[0] = layer_sun_column(sh, pt.z, air_layers(sun_h + nsh));
+#endif
         if constexpr (ProfilePolicy::strato) {
             float col = ((1.f - ar) * (1.f - br)) * st_sun_col[ih * nsx + ic];
             col += (ar * (1.f - br)) * st_sun_col[(ih + 1) * nsx + ic];
@@ -2762,7 +2986,12 @@ template <class Record> struct Transport : TransportInputs {
 #pragma unroll
                     for (int k = 0; k < 4; ++k)
                         rm[k] = src[((int64_t)cc * TransportPolicy::source_rows + k) * FW + GW(w)];
+#ifdef LAYERED_AIR
+                    // The air of the emitting point's shell; the tensor rows carry no density.
+                    float density = view.sample.prof[0];
+#else
                     float density = support_value(view.height(), hr[ir], true);
+#endif
                     float aero = sk_a ? support_value(view.height(),
                                                       TransportPolicy::combined_sh ? own_aero : own_aero * ha[ir],
                                                       false)
@@ -3171,12 +3400,30 @@ template <class Record> struct Transport : TransportInputs {
     // Each segment restarts the one-sided Simpson panel; ray optical depth and
     // Fourier caches persist across segments. Batch tails keep the same GL order.
     __device__ __forceinline__ void integrate_segments(RayState &r, int64_t ray) {
+#ifdef LAYERED_AIR
+        LayerWalk walk(air_layers(sun_h + nsh), r.p, r.d, ray_geometry[ray].pd,
+                       ray_geometry[ray].tangent_gap, ray_geometry[ray].shells,
+                       ray_geometry[ray].first_piece, first, lane);
+#endif
         for (uint32_t seg = edge_off[ray]; seg + 1 < edge_off[ray + 1]; seg++) {
             float length = fabsf(edges[seg].signed_length);
             if (length <= 1e-8f)
                 continue;
             bool low = (lower[ray] >> (seg - edge_off[ray])) & 1;
+#ifdef LAYERED_AIR
+            bool last_stored = true;
+            for (uint32_t later = seg + 1; later + 1 < edge_off[ray + 1]; later++)
+                last_stored = last_stored && fabsf(edges[later].signed_length) <= 1e-8f;
+            float piece_from, piece_length;
+            int shell;
+            while (walk.next(edges[seg + 1].t, last_stored, piece_from, piece_length, shell, low)) {
+            profile.layer_air = optics.profile.layer_air = walk.layers.air[shell];
+            const PathSegment path = {low ? piece_from : piece_from + piece_length, piece_length,
+                                      r.p[3], r.p[4], ray_geometry[ray], low,
+                                      edges[seg].signed_length < 0.f};
+#else
             const PathSegment path = path_segment(r.p, ray_geometry[ray], edges + seg, low);
+#endif
             // Simpson prefix: beta(a) is evaluated anew for every segment (never carried over a
             // skipped b-a<=1e-8 segment).
             r.sp_t = path.start();
@@ -3291,6 +3538,9 @@ template <class Record> struct Transport : TransportInputs {
                     kah(r.tau_lane, r.tc_lane, r.sp_acc);
                 }
             }
+#ifdef LAYERED_AIR
+            }
+#endif
         }
     }
 
@@ -5405,12 +5655,17 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
                                , st_center, st_sigma, st_norm
 #endif
     };
+#ifdef LAYERED_AIR
+    // The air of the current shell is set per piece; profile_at of ProfileParams returns it.
+    ProfileParams profile = params;
+#else
 #if SLIM_FASTMATH
     const FastProfileParams profile{1.f / params.height, params.aer2, params.table, params.mask,
                                     1.f / params.air_surface, params.st_center,
                                     1.f / params.st_sigma, 1.f / params.st_norm};
 #else
     const ProfileParams &profile = params;
+#endif
 #endif
     int cell = 0;
     if (lane == 0) {
@@ -5482,12 +5737,33 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
     float lane_rad[4] = {}, lane_rc[4] = {};
     float tau_lane = 0.f, tc_lane = 0.f;
     const uint32_t sb = edge_off[ray], se = edge_off[ray + 1];
+#ifdef LAYERED_AIR
+    // Every lane walks the shells of the warp's ray (Transport::integrate_segments, without the
+    // solar cuts of first order).
+    LayerWalk walk(air_layers(sun_h + nsh), p, d, ray_geometry[ray].pd,
+                   ray_geometry[ray].tangent_gap, ray_geometry[ray].shells,
+                   ray_geometry[ray].first_piece, false, lane);
+#endif
     for (uint32_t seg = sb; slim_aero && seg + 1 < se; ++seg) {
         const float length = fabsf(edges[seg].signed_length);
         if (length <= 1e-8f)
             continue;
+#ifdef LAYERED_AIR
+        bool low = (lower[ray] >> (seg - sb)) & 1;
+        bool last_stored = true;
+        for (uint32_t later = seg + 1; later + 1 < se; later++)
+            last_stored = last_stored && fabsf(edges[later].signed_length) <= 1e-8f;
+        float piece_from, piece_length;
+        int shell;
+        while (walk.next(edges[seg + 1].t, last_stored, piece_from, piece_length, shell, low)) {
+        profile.layer_air = walk.layers.air[shell];
+        const PathSegment path = {low ? piece_from : piece_from + piece_length, piece_length,
+                                  p[3], p[4], ray_geometry[ray], low,
+                                  edges[seg].signed_length < 0.f};
+#else
         const bool low = (lower[ray] >> (seg - sb)) & 1;
         const PathSegment path = path_segment(p, ray_geometry[ray], edges + seg, low);
+#endif
         float sp_t = path.start();
         float sp_acc = 0.f, sp_b = 0.f, seg_be = 0.f;
         float end_p[NCOMP] = {}, end_st = 0.f;
@@ -5544,8 +5820,13 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
                 for (int k = 0; k < 4; ++k)
                     pt.trace[k] = (pt.T[k] + pt.T[4 + k]) + pt.T[8 + k];
                 const int ir0 = pt.ir;
+#ifdef LAYERED_AIR
+                // The air of the emitting point's shell; the tensor rows carry no density.
+                pt.dens[0] = pt.dens[1] = support_value(node_h, profile.layer_air, true);
+#else
                 pt.dens[0] = support_value(node_h, hr_grid[ir0], true);
                 pt.dens[1] = support_value(node_h, hr_grid[ir0 + 1], true);
+#endif
                 if constexpr (!TransportPolicy::combined_sh) {
                     pt.dens[2] = 0.5f * ha_grid[ir0];
                     pt.dens[3] = 0.5f * ha_grid[ir0 + 1];
@@ -5635,6 +5916,9 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
                         }
                     }
 #else
+#ifdef LAYERED_AIR
+                    // No aerosol and no point records: the pieces of a ray have no stored number.
+#else
                     const int live_flags = pt.ir;
                     const bool live0 = (live_flags & 1) != 0, live1 = (live_flags & 2) != 0;
                     const int64_t pt_slot = (int64_t)(seg - ray) * nq + (step0 + my_bi) - slim_base;
@@ -5643,6 +5927,7 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
                         if ((c < 2) ? live0 : live1)
                             aero_pre[c] = slim_aero[(pt_slot * 4 + c) * AERO_W + w];
                     }
+#endif
 #endif
                     const float4 puv = *(const float4 *)pu;
                     const float trace_p = (puv.x + puv.y) + puv.z;
@@ -5791,6 +6076,9 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
                 kah(tau_lane, tc_lane, sp_acc);
             }
         }
+#ifdef LAYERED_AIR
+        }
+#endif
     }
     if constexpr (K_BOUNDARY) {
         if (lane < TW) {

@@ -16,6 +16,7 @@ encoding and add their runtime inputs, such as grids, profiles and arrays.
 from functools import cache
 
 CUDA_SOURCE = 'backends/kernel.cu'
+REFRACTED_CUDA_SOURCE = 'backends/refracted.cu'
 LAYERED_CUDA_SOURCE = 'solve/layered_rayleigh.cu'
 NATIVE_SOURCE = 'backends/native/sh_cpu.cpp'
 
@@ -57,6 +58,8 @@ FILES = {
     ),
     'outputs/pack_state.py': dict(host_module=2, engine_extra=1),
     'atmosphere/air_wavelength.py': {},
+    'rays/solar_refraction.py': {},
+    'rays/observer_refraction.py': {},
     'backends/arithmetic.py': {},
     'jobs/cache_store.py': {},
     'precompute/column_cache.py': {},
@@ -89,10 +92,12 @@ FILES = {
     'solve/launch_budget.py': {},
     'solve/fast_transport.py': {},
     'solve/transport_launch.py': {},
+    'solve/refracted_transport.py': {},
     'solve/source_iteration.py': {},
     'solve/layered_observer.py': {},
     'solve/layered_rayleigh.py': {},
     LAYERED_CUDA_SOURCE: {},
+    REFRACTED_CUDA_SOURCE: {},
     'checks/gate.py': dict(gate_exclude=0),
     'checks/kernel_diagnostics.py': {},
     'asset_tools/generate_density_profile.py': {},
