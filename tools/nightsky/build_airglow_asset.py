@@ -26,6 +26,8 @@ def read_table(path):
         header = {}
         while True:
             block = data[pos:pos+2880]
+            if len(block) != 2880:
+                raise ValueError(f'E_FITS_HEADER: truncated header or missing END in {path}')
             pos += 2880
             cards = [block[i:i+80].decode('ascii') for i in range(0, 2880, 80)]
             for card in cards:

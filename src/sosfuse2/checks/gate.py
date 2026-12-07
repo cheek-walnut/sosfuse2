@@ -1499,6 +1499,11 @@ def baselines_writable():
     return os.access(d, os.W_OK)
 
 
+def source_checkout():
+    root = paths.PKG.parent.parent
+    return (root / 'pyproject.toml').is_file() and (root / '.git').exists()
+
+
 def main(argv=None):
     os.environ.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
     p = argparse.ArgumentParser(description=__doc__)
@@ -1580,6 +1585,8 @@ def run_main(p, args, argv):
             report['deterministic'] = deterministic()
         except ValueError as e:
             raise GateError('E_DETERMINISTIC', str(e)) from e
+        if RECORDS is None and not source_checkout():
+            raise GateError('E_GATE_CONFIG', 'baseline updates require a source checkout')
         if (
             RECORDS is None and not baselines_writable()
         ):  # --bless/--bless-numpy/--record-baselines write the package's own files

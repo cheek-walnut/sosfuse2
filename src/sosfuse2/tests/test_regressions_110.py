@@ -1139,3 +1139,27 @@ def test_replay_first_order_outputs_and_connection_lanes(tmp_path, monkeypatch, 
         with pytest.raises(SystemExit) as exc:
             radiance_table.main()
         assert exc.value.code == 2
+
+
+def test_source_rejects_extra_wavelength_and_corrupt_archive(tmp_path):
+    path = tmp_path / 'source.npz'
+    solver, settings, arrays, contract = _source_fixture(path)
+    arrays['source'] = np.ones((1, 571, 2), 'f4')
+    np.savez(path, **arrays, source_contract=np.array(json.dumps(contract)))
+    with pytest.raises(ValueError, match='E_SOURCE_SHAPE'):
+        radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
+    path.write_bytes(b'not an archive')
+    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+        radiance_table.restored_settings(path, solver.fuse_state, True, 'numpy')
+    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+        radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
+
+
+def test_source_npy_is_not_an_archive(tmp_path):
+    path = tmp_path / 'array.npy'
+    np.save(path, np.ones(1))
+    solver = SimpleNamespace(fuse_state={})
+    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+        radiance_table.load_source(path, solver, [550.])
+    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+        radiance_table.restored_settings(path, {}, True, 'numpy')

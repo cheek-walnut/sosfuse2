@@ -378,7 +378,7 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
     from sosfuse2.solve.configuration import settings_for
 
     cfg = settings_for(SimpleNamespace(reduced=True, settings_json=None))
-    base = dict(source=np.zeros(1), h=np.array([0.0]), chi=np.array([0.0]), wavelength_nm=np.array([550.0]))
+    base = dict(source=np.zeros((1, 1, 1)), h=np.array([0.0]), chi=np.array([0.0]), wavelength_nm=np.array([550.0]))
     np.savez(tmp_path / 'source_old.npz', **base)
     np.savez(
         tmp_path / 'source_new.npz',
@@ -393,7 +393,7 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
         radiance_table.load_source(tmp_path / 'source_old.npz', s, [550.0])
     assert radiance_table.load_source(
         tmp_path / 'source_new.npz', s, [550.0], settings=cfg, backend='numpy', full_settings=True
-    ).shape == (1,)
+    ).shape == (1, 1, 1)
 
 
 def test_sun_table_identity_rebuilds_stale_and_reuses_current(tmp_path, monkeypatch):

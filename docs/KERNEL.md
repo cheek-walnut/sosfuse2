@@ -257,7 +257,10 @@ Repeat the searches below and confirm with the maintainer before relying on this
   solar tangent cuts tens of kilometres apart, so the device cut differs from the FP64 NumPy cut. In
   `tests/test_layered_default.py::test_cuda_solar_grazing_against_numpy` (expected failure) first-order radiance then
   differs by up to 0.5 % with an air density ratio of 10⁶ between two shells, and stays within the test tolerance with
-  the case-E1 densities; rays at 1e-6 rad and wider agree.
+  the case-E1 densities; rays at 1e-6 rad and wider agree. In a representative case-E1 shell-grid probe with a smooth
+  density approximation, actual 12 × 16 incident directions within 1e-4 rad of the solar axis had solar-transmission
+  differences of about 1e-5 or less and a maximum out-of-tolerance ray weight fraction below 1e-10; the related CUDA
+  regression is `tests/test_layered_default.py::test_cuda_e1_near_solar_axis_transmission`.
 - **Apple silicon MLX backend (Metal strings; `docs/ENVIRONMENT.md`):** in `backends/mlx_warm_kernels.py`, `density` and
   `strato_density` in `HEADER` implement table and analytic profiles called by `PARALLEL_GEOMETRY` and
   `FIRST_INTEGRATE`; `INTEGRATE` and `FIRST_INTEGRATE` multiply extinction by columns, and `FIRST_INTEGRATE` reads the

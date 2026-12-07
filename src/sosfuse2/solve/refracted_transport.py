@@ -248,7 +248,7 @@ class _Rays:
         metrics = self.kernel.metrics
         metrics['refracted_largest_window'] = max(metrics.get('refracted_largest_window', 0), end - begin)
         return self.kernel.timed_launch('refracted_rays', self.raw, (-(-threads // block),), (block,), args, 0,
-                                        end - begin)
+                                        end - begin, cum=(0, end - begin))
 
     def grow(self, seconds):
         if seconds < self.target / 4:
@@ -336,6 +336,9 @@ def launch(kernel, bundle, s, field, first, phase, boundary, *, timed=False, tab
         raise ValueError('E_REFRACTION_BACKEND: the bundle needs device ray constants')
     metric = 'refracted_view_rays' if curved else 'refracted_solar_rays'
     kernel.metrics[metric] = kernel.metrics.get(metric, 0) + bundle.rays
+    if timed:
+        begin_event, end_event = kernel.xp.cuda.Event(), kernel.xp.cuda.Event()
+        begin_event.record()
     if curved:
         try:
             values = _view_rays(kernel, bundle, s, field, first)
@@ -345,17 +348,25 @@ def launch(kernel, bundle, s, field, first, phase, boundary, *, timed=False, tab
         kernel.metrics['launches'] += 1
         kernel.metrics['query_launches'] += 1
         kernel.memory()
+        if timed:
+            end_event.record()
+            end_event.synchronize()
+            kernel.cuda_events.append(float(kernel.xp.cuda.get_elapsed_time(begin_event, end_event) / 1000))
         return None, None, values
     # Straight rays: the ordinary transport with the direct beam switched off supplies the
     # ground-reflected first-order terms and any boundary light; the direct beam is added here.
     try:
-        ground = kernel.launch(bundle, s, field, first, phase, boundary, timed, table_query=table_query,
+        ground = kernel.launch(bundle, s, field, first, phase, boundary, False, table_query=table_query,
                                _direct_sun=False)
         result = _direct_rays(kernel, bundle, s, field, phase, ground)
     except BaseException:
         release_fields(kernel, s)
         raise
     kernel.memory()
+    if timed:
+        end_event.record()
+        end_event.synchronize()
+        kernel.cuda_events.append(float(kernel.xp.cuda.get_elapsed_time(begin_event, end_event) / 1000))
     if phase != 2:
         release_fields(kernel, s)  # the source iteration follows; view queries keep the table between bundles
     return result

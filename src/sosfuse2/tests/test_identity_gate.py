@@ -126,6 +126,7 @@ def test_config_prose_is_notes():
 
 
 def test_stage_toolkey_fields_and_old_staged_rejection(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, 'source_checkout', lambda: True)
     F = gate.load_fixtures()
     meta = dict(device=dict(cc='8.6', nvrtc='12', profile='default'),
                 config=dict(flags=[], stage1=[], async_=0, L=16, block=256),
@@ -155,6 +156,7 @@ def test_old_staged_error_is_recorded(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, 'run_all', lambda *a, **kw: {'FX-C3': {'meta': {'code_identity': 'old'}}})
     monkeypatch.setattr(gate, 'code_identity', lambda: 'current')
     monkeypatch.setattr(gate, 'baselines_writable', lambda: True)
+    monkeypatch.setattr(gate, 'source_checkout', lambda: True)  # an installed package stands in for a checkout
     rc = gate.main(['--bless', '--staged', str(tmp_path / 'staged'), '--out', str(tmp_path / 'out'),
                     '--fixtures', 'FX-C3'])
     report = json.loads((tmp_path / 'out/gate.json').read_text())

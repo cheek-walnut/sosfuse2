@@ -112,6 +112,7 @@ def home(tmp_path, monkeypatch):
     (g / 'baselines/numpy').mkdir(parents=True)
     shutil.copy(REAL / 'fixtures.json', g)
     monkeypatch.setattr(gate, 'GATE', g)
+    monkeypatch.setattr(gate, 'source_checkout', lambda: True)  # the temporary home stands in for a checkout
     monkeypatch.setattr(
         gate, 'RECORDS', None
     )  # main() sets it per call and restores it; a stale value must not leak between tests
@@ -776,3 +777,14 @@ def test_failed_solve_child_always_has_a_reason():
     assert gate.child_reason(-9, None, []) == 'E_GATE_CHILD: rc -9, empty log'
     assert gate.child_reason(1, 'E_VRAM_FREE', tail) == 'E_VRAM_FREE'
     assert gate.child_reason(0, None, tail) is None
+
+
+@pytest.mark.parametrize('mode', ['--bless', '--bless-numpy', '--record-baselines'])
+def test_baseline_updates_refuse_installed_package(tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(gate, 'source_checkout', lambda: False)
+    monkeypatch.setattr(gate, 'baselines_writable', lambda: True)
+    args = [mode, '--out', str(tmp_path / 'out')]
+    if mode == '--record-baselines':
+        args.insert(0, '--all')
+    assert gate.main(args) == 2
+    assert json.loads((tmp_path / 'out/gate.json').read_text())['code'] == 'E_GATE_CONFIG'

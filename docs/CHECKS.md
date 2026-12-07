@@ -79,7 +79,7 @@ Two additional installed CUDA test modules verify extended domains and option co
 
 Install the `gpu` extra rather than CuPy alone: it provides the CUDA 12 runtime libraries loaded by CuPy (`NVRTC`, CUDA runtime, `cuBLAS`, `cuSOLVER`, `cuSPARSE`, and `nvJitLink`). The Anderson step forms products on the GPU or host depending on history placement, configuration, deterministic mode, and free memory, and solves the small regularised Gram system in 64-bit floating-point (FP64) on the host.
 
-Fixtures (`checks/gate_data/fixtures.json`) and baselines (`checks/gate_data/baselines/`) ship with the package. `--bless` moves no fixed reference; it records the SHA-256 digest, difference, GPU toolchain/configuration key, and verdict. Only `--bless`, `--bless-numpy`, and `--record-baselines` write to `checks/gate_data/baselines/`, requiring a writable checkout (`E_GATE_CONFIG` on a read-only install).
+Fixtures (`checks/gate_data/fixtures.json`) and baselines (`checks/gate_data/baselines/`) ship with the package. `--bless` moves no fixed reference; it records the SHA-256 digest, difference, GPU toolchain/configuration key, and verdict. Only `--bless`, `--bless-numpy`, and `--record-baselines` write to `checks/gate_data/baselines/`, requiring a writable source checkout (`E_GATE_CONFIG` on an installed package or read-only checkout).
 
 Every top-level run writes its report to `<out>/gate.json` and execution records (such as `manifest.json` and `BASELINE_LOG.md` from a passing `G-F` run) under `<out>/records/`. Because `gate.code_identity()` hashes the generated `usstd76` density asset, the first run on a host downloads pinned SHA-256 IPRT inputs unless already cached in the work root.
 
@@ -87,7 +87,7 @@ See [Reproducing CUDA results](CUDA_REPRODUCTION.md) for manual CI setup and two
 
 ## 3. Full-grid CUDA comparison and optional research tests
 
-See [the G-F bundle guide](../tools/gf/README.md) to stage and run a standalone reference bundle supplying the pipeline arguments expected by the release 1.13.0 checker. The reference NumPy zipped archive (NPZ) is supplied separately (omitted from wheel and source distribution [`sdist`]), with its radiance SHA-256 pinned in `checks/gate_data/baselines/manifest.json`.
+See [the G-F bundle guide](../tools/gf/README.md) to stage and run a standalone reference bundle supplying the pipeline arguments expected by the release 1.13.1 checker. The reference NumPy zipped archive (NPZ) is supplied separately (omitted from wheel and source distribution [`sdist`]), with its radiance SHA-256 pinned in `checks/gate_data/baselines/manifest.json`.
 
 Alternatively, supply the pipeline template from an upstream research checkout:
 

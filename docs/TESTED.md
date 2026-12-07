@@ -2,6 +2,18 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `gate --all`, `gate --stage`, and `gate --gf`. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.13.1
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Full pytest suite | Candidate source tree, macOS arm64, Python 3.14 | 1,728 passed, 143 skipped, 0 failed. | Released code; one test changed afterwards (next row). |
+| Installed-package pytest | All tests except names matching `persistent` or `r17`, in file order and two random orders, macOS arm64, Python 3.14 | 1,700 passed, 156 skipped, 1 failed in each order: `test_old_staged_error_is_recorded` reached the source-checkout refusal before the check it tests. The test now stands in for a checkout; with it, `test_identity_gate.py` and `test_gate.py` pass from the wheel (78 passed, 3 skipped). | 1.13.1 wheel. |
+| CUDA regression | `gate --all` | Passed, including G-T, G-H, and G-PS. | 1.13.1 candidate. |
+| Full-grid CUDA comparison | `gate --gf` vs fixed radiance table (`rtol = 1e-3`) | Maximum relative difference `7.944e-6`; 8, 7, and 7 source evaluations across the three chunks. | Identical cold and warm radiance and source arrays. |
+| CUDA tests of the new paths | `test_solar_refraction`, `test_layered_default`, `test_upper_air`, `test_option_combinations` on CUDA, Linux x86_64 | 101 passed, 4 skipped (3 need `clang++`, 1 slow case), 1 expected failure (grazing solar rays, `docs/KERNEL.md`). | 1.13.1 candidate, including `test_cuda_e1_near_solar_axis_transmission`. |
+| IPRT case E1, default solver | `tools/iprt_e1/e1_default.py run` with `default_settings.json` on CUDA | `engine93.npz` and `engine96.npz` byte-identical to the scored run of [Validation](VALIDATION.md#default-solver-with-homogeneous-shells-1130). | Solver code of 1.13.1, including the layered first-order launch cap. |
+| IPRT case E1, SZA 96° scoring | `e1_default.py judge --reference tools/iprt_e1/mc_sza96.csv` on the 1.13.0 engine output | +0.0239 / 0.2959 / 0.4096 / 0.1155 %, χ² 351.41 on 324 degrees of freedom; same values as the registered scoring. | Distributed judge and MC reference. |
+
 ## Release 1.13.0
 
 | Check | Case or reference | Result | Coverage |

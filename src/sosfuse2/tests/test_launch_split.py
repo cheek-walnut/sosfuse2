@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+import pytest
 from sosfuse2.backends import device_profile
 from sosfuse2.solve.source_solver import Kernel
 
@@ -252,3 +253,16 @@ def test_launch_cells_non_ascii_digit_is_coded(monkeypatch):
     monkeypatch.setenv('SOSFUSE2_LAUNCH_CELLS', '\u00b2')
     with pytest.raises(ValueError, match='^E_LAUNCH_CELLS'):
         device_profile.select()
+
+
+def test_layered_ray_split_caps_each_launch():
+    from sosfuse2.solve.launch_budget import layer_block_cap, LAYER_FIRST_BLOCK_RATE
+    from sosfuse2.solve.transport_launch import _layer_ray_end
+
+    profile = dict(launch_budget_seconds=1, launch_target_seconds=1)
+    rays = np.array([0, 700_000, 1_400_000], dtype='f8')
+    with pytest.raises(RuntimeError, match='E_LAUNCH_BUDGET'):
+        layer_block_cap(np.array([0, 1_400_000]), LAYER_FIRST_BLOCK_RATE, profile, 'first order')
+    layer_block_cap(rays, LAYER_FIRST_BLOCK_RATE, profile, 'first order')
+    assert _layer_ray_end(rays, np.array([0, 2]), 0, 2, profile) == 1
+    assert _layer_ray_end(rays, np.array([0, 1, 2]), 0, 2, profile) == 2

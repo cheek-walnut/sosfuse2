@@ -2,6 +2,7 @@
 
   python tools/iprt_e1/e1_default.py run --out DIR [--settings default_settings.json] [--work DIR] [--source NPZ]
   python tools/iprt_e1/e1_default.py judge --out DIR --smartg iprt_phase3_e1.nc
+  python tools/iprt_e1/e1_default.py judge --out DIR --reference mc_sza96.csv
 
 `run` needs a CUDA device. It reads the official optical depth file through sosfuse2.atmosphere.iprt, builds the
 state with sosfuse2.atmosphere.density.with_layers (120 km top, one wavelength, pure Rayleigh, black surface, observer
@@ -13,13 +14,15 @@ stops with E_E1_SOURCE.
 
 `judge` scores SZA 93 deg against the SMART-G result file with the four limits of e1_layered.py and prints one JSON
 report. The exit status is 0 for PASS, 1 for FAIL and 2 when the inputs are incomplete (UNDECIDED), which includes a
-reference file that is not the published one (SHA-256): nothing is scored then. SZA 96 deg is not scored here: the
-stored SMART-G values of that angle are too noisy for these limits (docs/VALIDATION.md).
+reference file that is not the published one (SHA-256): nothing is scored then. With --reference it scores SZA 96 deg
+against the published backward Monte Carlo cells instead of the stored SMART-G values (docs/VALIDATION.md).
 """
 
 import argparse
+import csv
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -36,6 +39,9 @@ from e1_layered import ANTI, LIMITS, SMARTG_SHA256, UNIQUE, score, smartg  # noq
 EDGES = np.r_[np.arange(26), np.arange(27.5, 50.1, 2.5), np.arange(55, 121, 5)]
 TAU_TOTAL = 0.221504345734962
 SZAS = (93, 96)
+MC_SHA256 = 'f7eb986d609a76af6ea9c50e3b17fa2b68483db20d74a23e67cbdbe55063a864'
+MC_SE_MAX = 0.002
+SIMULTANEOUS_C = 3.784
 
 
 def shells():
@@ -213,6 +219,90 @@ def judge(out, reference):
     return dict(PASS=0, FAIL=1, UNDECIDED=2)[report['verdict']]
 
 
+def mc_reference(path):
+    """Load the published 96-degree cells in case order, checking the registered precision requirement."""
+    with path.open(newline='') as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames != ['vza_deg', 'vaa_deg', 'pi_l_over_e0', 'se_pi_l_over_e0']:
+            raise ValueError('E_E1_REFERENCE: unexpected MC columns')
+        rows = list(reader)
+    table = {}
+    for row in rows:
+        key = (float(row['vza_deg']), float(row['vaa_deg']))
+        if key in table:
+            raise ValueError('E_E1_REFERENCE: repeated MC direction')
+        table[key] = (float(row['pi_l_over_e0']), float(row['se_pi_l_over_e0']))
+    if len(rows) != 324 or set(table) != set(UNIQUE):
+        raise ValueError('E_E1_REFERENCE: the 324 MC directions are required once each')
+    values, se = np.asarray([table[k] for k in UNIQUE], dtype=float).T
+    if (not np.isfinite(values).all() or not np.isfinite(se).all() or np.any(values <= 0)
+            or np.any(se <= 0) or np.any(se / values > MC_SE_MAX)):
+        raise ValueError('E_E1_REFERENCE: invalid MC value or relative standard error above 0.20%')
+    return values, se
+
+
+def chi2_sf(x, k):
+    """Chi-square upper tail via the regularized incomplete gamma function."""
+    if x == 0:
+        return 1.0
+    a, z = k / 2, x / 2
+    factor = math.exp(-z + a * math.log(z) - math.lgamma(a))
+    if z < a + 1:
+        term = total = 1 / a
+        n = a
+        while abs(term) > 1e-16 * abs(total):
+            n += 1
+            term *= z / n
+            total += term
+        return 1 - total * factor
+    b, c, d = z + 1 - a, 1e300, 1 / (z + 1 - a)
+    h = d
+    for i in range(1, 10000):
+        an = -i * (i - a)
+        b += 2
+        d = an * d + b
+        d = 1 / d if d else 1e300
+        c = b + an / c if c else b
+        delta = d * c
+        h *= delta
+        if abs(delta - 1) < 1e-16:
+            break
+    return factor * h
+
+
+def judge_mc(out, reference):
+    """Score SZA 96 against the registered MC reference; uncertainty reports do not change the verdict."""
+    report = dict(limits_percent=LIMITS, directions=len(UNIQUE), sza=96, verdict='UNDECIDED')
+    try:
+        digest = hashlib.sha256(reference.read_bytes()).hexdigest()
+        report.update(reference_sha256=digest, reference_is_published_file=digest == MC_SHA256)
+        if digest != MC_SHA256:
+            raise ValueError('E_E1_REFERENCE: not the published MC file (SHA-256 differs); nothing is scored')
+        values, se = mc_reference(reference)
+        engine_path = out / 'engine96.npz'
+        report['engine_sha256'] = hashlib.sha256(engine_path.read_bytes()).hexdigest()
+        engine = load_engine(engine_path)
+        with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+            r = 100 * (engine / values - 1)
+            chi2 = float(np.sum(((engine - values) / se) ** 2))
+        if not np.isfinite(r).all() or not math.isfinite(chi2):
+            raise ValueError('E_E1_OUTPUT: non-finite comparison statistics')
+        result = score(engine, values)
+        over = []
+        for i in np.flatnonzero(np.abs(r) > LIMITS['maximum']):
+            lo = 100 * (engine[i] / (values[i] + SIMULTANEOUS_C * se[i]) - 1)
+            hi = 100 * (engine[i] / (values[i] - SIMULTANEOUS_C * se[i]) - 1)
+            over.append(dict(vza_vaa=UNIQUE[i], r=float(r[i]), interval=[float(lo), float(hi)],
+                             beyond_with_uncertainty=bool(lo > 1 or hi < -1)))
+        result.update(chi2=chi2, chi2_dof=len(r), chi2_upper_p=chi2_sf(chi2, len(r)), over_max=over)
+        report.update({'96': result, 'verdict': 'PASS' if result['passed'] else 'FAIL'})
+    except (OSError, KeyError, TypeError, ValueError, UnicodeError, csv.Error, BadZipFile, zlib.error,
+            NotImplementedError) as exc:
+        report['reason'] = f'E_E1_INPUT: {type(exc).__name__}: {exc}'
+    print(json.dumps(report, indent=1, allow_nan=False))
+    return dict(PASS=0, FAIL=1, UNDECIDED=2)[report['verdict']]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument('step', choices=('run', 'judge'))
@@ -220,14 +310,19 @@ def main():
     p.add_argument('--settings', type=Path, default=HERE / 'default_settings.json')
     p.add_argument('--work', type=Path, help='preparation and geometry cache folder (run; default DIR/work)')
     p.add_argument('--source', type=Path, help='source.npz of an earlier run on the same grid: query it again (run)')
-    p.add_argument('--smartg', type=Path, help='SMART-G result file of case E1 (judge)')
+    p.add_argument('--smartg', type=Path, help='SMART-G result file of case E1 (judge SZA 93)')
+    p.add_argument('--reference', type=Path, help='published MC CSV (judge SZA 96)')
     a = p.parse_args()
     if a.step == 'run':
         a.out.mkdir(parents=True, exist_ok=True)
         run(a.out, a.settings, a.work or a.out / 'work', a.source)
         return 0
+    if a.reference is not None and a.smartg is not None:
+        p.error('E_E1_INPUT: choose either --smartg or --reference')
+    if a.reference is not None:
+        return judge_mc(a.out, a.reference)
     if a.smartg is None:
-        p.error('judge needs --smartg')
+        p.error('E_E1_INPUT: judge needs --smartg or --reference')
     return judge(a.out, a.smartg)
 
 

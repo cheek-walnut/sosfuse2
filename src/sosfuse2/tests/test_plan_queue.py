@@ -48,10 +48,18 @@ COLUMN_KEY_UPDATES = {
     'b2bdf15dce7ed85f2aad75aebf52f353cf65299e3201494bf71620eb4e7d35f8': '62858e595ed75be0f77adf04d04e43940e3e0717f390b71d049e15de213df9e2',
 }
 
-# The logged runs used nr20/nphi64; production now defaults to V14/nphi16, so replay both explicitly
-# (same packed geometry endpoints_bab3478c3f15b4d62418).
+# The logged runs used nr20/nphi64; replay that grid with the current geometry identity.
+def geometry_signature():
+    from types import SimpleNamespace
+    from sosfuse2.foundation.top import Domain
+    from sosfuse2.precompute.endpoint_contract import identity
+    from sosfuse2.rays.shell_segments import grids
+    from sosfuse2.solve.configuration import refined_chi
 
-SIGNATURE = 'endpoints_bab3478c3f15b4d62418'
+    h, chi = grids(1)
+    geo = SimpleNamespace(h=h, chi=refined_chi(chi, .5, None), cfg=dict(nmu=12, nphi=64, path_n=12))
+    return 'endpoints_' + identity(SimpleNamespace(geo=geo, kernel=SimpleNamespace(domain=Domain())))[1]
+
 LUT2 = paths.FIXTURES / 'states_lutv2_strato_usstd.json'
 _SKY = testkit.sky_sos_root()
 def data_root():
@@ -65,7 +73,7 @@ def data_root():
         config = json.loads(manifest.read_text()).get('plan_queue')
         if config:
             inputs = {k: root / config[k] for k in ('geometry_cache', 'run_logs', 'cache_root')}
-            if not (inputs['geometry_cache'] / SIGNATURE / 'packed/dirs.bin').is_file() or not inputs['run_logs'].is_dir():
+            if not (inputs['geometry_cache'] / geometry_signature() / 'packed/dirs.bin').is_file() or not inputs['run_logs'].is_dir():
                 continue
             inputs['cost_profile'] = config['cost_profile']
             if _SKY is not None and config.get('secondary_states') and config.get('secondary_logs'):
@@ -498,6 +506,21 @@ def test_cost_profile_default_split_and_former_name(tmp_path):
     with pytest.raises(SystemExit) as exc:
         plan_queue.parser().parse_args(base + ['--cost-profile', 'retired-profile'])
     assert exc.value.code == 2
+
+
+def test_data_root_uses_current_geometry_signature(tmp_path, monkeypatch):
+    from sosfuse2.tests import test_plan_queue as module
+
+    root = tmp_path
+    geometry = root / 'geometry' / module.geometry_signature() / 'packed'
+    geometry.mkdir(parents=True)
+    (geometry / 'dirs.bin').touch()
+    (root / 'logs').mkdir()
+    (root / '.sosfuse2-test-inputs.json').write_text(json.dumps(dict(plan_queue=dict(
+        geometry_cache='geometry', run_logs='logs', cache_root='cache', cost_profile='split'))))
+    monkeypatch.setenv('SADDLE_DATA_ROOT', str(root))
+    monkeypatch.setattr(module, '_SKY', None)
+    assert module.data_root()['geometry_cache'] == root / 'geometry'
 
 
 if __name__ == '__main__':

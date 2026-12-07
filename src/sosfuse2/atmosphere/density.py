@@ -1028,6 +1028,23 @@ def replace(base, corrected, optics):
 def attach(s, scope, defer_ground=False):
     if hasattr(s, 'density_optics'):
         return s.density_optics
+    ext = s.ext[0].copy()
+    sun_col = s.geo.sun.col
+    saved = {name: getattr(s, name) for name in ('hr', 'density_sun_method') if hasattr(s, name)}
+    try:
+        return _attach(s, scope, defer_ground)
+    except BaseException:
+        s.ext[0] = ext
+        s.geo.sun.col = sun_col
+        for name in ('hr', 'density_sun_method'):
+            if name in saved:
+                setattr(s, name, saved[name])
+            elif hasattr(s, name):
+                delattr(s, name)
+        raise
+
+
+def _attach(s, scope, defer_ground):
     optics = build(s.fuse_state, getattr(scope, 'domain', None))
     old = scope.b.sh.old
     sun = s.geo.sun

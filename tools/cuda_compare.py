@@ -124,7 +124,7 @@ def chromaticity(xyz):
     return np.stack((4 * x / den, 9 * y / den), axis=-1)
 
 
-def compare(reference, trial):
+def compare(reference, trial, rtol=1e-3):
     with np.load(reference / 'table.npz') as a, np.load(trial / 'table.npz') as b:
         ref, test = a['radiance'], b['radiance']
         axes = table_axes(a)
@@ -147,7 +147,7 @@ def compare(reference, trial):
         location = [float(axes[name][i]) for name, i in zip(TABLE_AXES[1:], pos, strict=True)]
         rows.append({'sun_deg': float(deg), 'max_abs': float(delta[pos]), 'peak_reference': float(peak),
                      'max_abs_over_peak': float(delta[pos] / peak) if peak else None, 'location': location,
-                     'failed_cells': int(np.count_nonzero(delta > 1e-3 * np.abs(r)))})
+                     'failed_cells': int(np.count_nonzero(delta > rtol * np.abs(r)))})
         xyz, candidate = r @ weights, t @ weights
         y = xyz[:, :, 1]
         mean_y = np.average(y, weights=cw)
@@ -184,7 +184,7 @@ def judge(a, b, output):
             raise ValueError('E_PROFILE_CHANGED')
         for i, j in [('default', 'repeat'), ('00', '10'), ('00', '01'), ('00', '11'),
                      ('10', '11'), ('01', '11'), (native, 'default')]:
-            pairs[f'{label}_{i}_{j}'] = compare(path / i, path / j)
+            pairs[f'{label}_{i}_{j}'] = compare(path / i, path / j, rtol=1e-5 if (i, j) == ('default', 'repeat') else 1e-3)
     for arm in ARMS:
         pairs[f'A_B_{arm}'] = compare(a / arm, b / arm)
     output.write_text(json.dumps(pairs, indent=2, allow_nan=False) + '\n')

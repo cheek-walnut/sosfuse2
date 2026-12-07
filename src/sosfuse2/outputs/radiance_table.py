@@ -331,7 +331,7 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     try:
         with np.load(path) as f:
             data = {k: f[k] for k in f.files}
-    except (EOFError, zipfile.BadZipFile, zlib.error, ValueError) as exc:
+    except (EOFError, zipfile.BadZipFile, zlib.error, ValueError, TypeError) as exc:
         raise ValueError(f'E_SOURCE_CONTRACT: unreadable source archive ({type(exc).__name__})') from exc
     # A source is re-queried by this solver: its physics must be this code's (a source without the field is legacy, so
     # E_PHYSICS_MIXED; components.check_current).
@@ -365,6 +365,8 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     wl = np.asarray(wl)
     if source_wl.shape != wl.shape or not np.allclose(source_wl, wl, rtol=0, atol=1e-9):
         raise ValueError('E_SOURCE_WAVELENGTH')
+    if data['source'].ndim != 3 or data['source'].shape[-1] != source_wl.size:
+        raise ValueError(f"E_SOURCE_SHAPE: {data['source'].shape}")
     if not (np.array_equal(data['h'], s.geo.h) and np.array_equal(data['chi'], s.geo.chi)):
         raise ValueError('E_SOURCE_GRID')
     from ..atmosphere.components import canonical_state
@@ -436,7 +438,9 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
                     raise ValueError('settings missing')
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError('E_SOURCE_CONTRACT: ' + str(exc)) from exc
-    except (EOFError, zipfile.BadZipFile, zlib.error) as exc:
+    except (EOFError, zipfile.BadZipFile, zlib.error, ValueError, TypeError) as exc:
+        if str(exc).startswith('E_SOURCE_CONTRACT:'):
+            raise
         raise ValueError(f'E_SOURCE_CONTRACT: unreadable source archive ({type(exc).__name__})') from exc
     check_source_density(contract, state)
     if external_optics is None:

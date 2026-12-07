@@ -3,6 +3,28 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.13.1
+
+- **SZA 96° scoring for IPRT case E1 is now distributed.** `tools/iprt_e1/mc_sza96.csv` holds the unguided Monte Carlo
+  values and standard errors for the 324 directions (CC0 1.0), and `e1_default.py judge --reference` scores SZA 96°
+  with the registered limits and reports χ². Applied to the 1.13.0 engine output it gives the published values
+  (+0.024 / 0.296 / 0.410 / 0.116 %, χ² 351.4 on 324 degrees of freedom). The judge reports an undecided result (exit
+  status 2) when a cell's relative SE exceeds 0.20 % or the file does not match its SHA-256.
+- **Grazing solar rays with homogeneous shells.** The known FP32 limit within about 1e-7 rad of the solar axis is
+  unchanged. A probe on the case-E1 shell grid bounds its effect there (solar-transmission differences of about 1e-5
+  or less), and a CUDA test covers near-axis incoming directions under both compile option sets (`docs/KERNEL.md`).
+- **Layered first-order launches.** Ray-mode launches now cap the first-order work in each shell cell they cross, as
+  cell-range launches already did, so one launch stays within the time budget. Case-E1 output checks are in
+  [Tested configurations](TESTED.md).
+- **Refusals and records.** Baseline writes (`--bless`, `--bless-numpy`, `--record-baselines`) are refused outside a
+  writable source checkout. A stored source whose array does not match its wavelength axis, or a damaged source
+  archive, stops with `E_SOURCE_CONTRACT`. Truncated FITS headers are refused. A failed density attach restores the
+  previous state. Timed refraction launches record their windows in the kernel events.
+- **Tests.** Two layered tests that failed on Linux CI in 1.13.0 now check the legacy profile digest only on the
+  platform that recorded it and compare a near-zero path length with an absolute tolerance; no solver output changed.
+  Gate tests run from an installed package. Same-device CUDA comparisons use the repeat tolerance `rtol = 1e-5`
+  (`docs/CUDA_REPRODUCTION.md`). The MC reference file is kept byte-exact on checkout (`.gitattributes`).
+
 ## 1.13.0
 
 - **Opt-in refraction.** The settings `solar_refraction` and `observer_refraction` (default `false`) bend the direct

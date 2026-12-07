@@ -229,6 +229,7 @@ def test_aero_host_peak_below_three_windows(points, monkeypatch, capsys):
     k.host = lambda x: x.copy()  # include real D2H allocation, not np.asarray
     k.ksplit_aero = device.ravel()
     k._verify_tolerances = (1e-5, 1e-7)
+    np.ma  # Load the lazy module before measuring allocations.
     tracemalloc.start()
     try:
         k._vprod_snap = device.ravel().copy()  # include the retained pinned snapshot

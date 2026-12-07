@@ -478,7 +478,6 @@ def _select_transport_kernels(kernel, launch, bundle, first, phase, boundary, _k
         # First order gets a static cap per ray range or cell before anything was measured, and never one launch
         # for the whole grid.
         launch.layer_work = kernel.layer_first_work(bundle)
-        layer_block_cap(launch.layer_work[1], LAYER_FIRST_BLOCK_RATE, kernel.device()[1], 'first order')
         if launch.mode == 'single' and phase == 0:
             launch.mode, launch.step = 'fixed', launch.ncell
     if phase == 0 and ((kernel.config().split_first and first) or (kernel.config().split_warm and not first)):
@@ -515,6 +514,9 @@ def _select_transport_kernels(kernel, launch, bundle, first, phase, boundary, _k
         with vram_trace.item('transport.ray_radiance'):
             launch.ray_rads = launch.xp.empty((max(ray_alloc, 1), 4 * launch.W), 'f4')
         launch.args += [launch.ray_rads, launch.ray_sync]
+    if launch.layer_work is not None:
+        work = launch.layer_work[0] if launch.ray_mode else launch.layer_work[1]
+        layer_block_cap(work, LAYER_FIRST_BLOCK_RATE, kernel.device()[1], 'first order')
     if phase == 0 and not launch.fast_vprod and not launch.ray_mode and hasattr(launch, 'moment_error_index'):
         launch.args[launch.moment_error_index] = launch.xp.empty_like(launch.moments)
     launch.rs = bool(kernel.device()[1].get('requires_split'))
@@ -593,6 +595,19 @@ def _select_transport_kernels(kernel, launch, bundle, first, phase, boundary, _k
             warnings.warn(f'HG table fallback ({type(exc).__name__}): {exc}', RuntimeWarning)
 
 
+def _layer_ray_end(work, offsets, start, end, profile):
+    """Cap the work in each cell intersected by a ray launch."""
+    first = np.searchsorted(offsets, start, side='right') - 1
+    last = np.searchsorted(offsets, end - 1, side='right') - 1
+    starts = np.maximum(offsets[first:last + 1], start)
+    ends = np.minimum(offsets[first + 1:last + 2], end)
+    excess = np.flatnonzero(work[ends] - work[starts] > LAYER_FIRST_BLOCK_RATE * _budget_seconds(profile))
+    if excess.size:
+        cell = int(excess[0])
+        return _bounded_end(work, int(starts[cell]), int(ends[cell]), 1, LAYER_FIRST_BLOCK_RATE, profile)
+    return end
+
+
 def _launch_ray_ranges(kernel, launch, bundle, *, cell_span=None):
     if cell_span is None:
         launch.cum = kernel.ray_work(bundle)
@@ -637,6 +652,9 @@ def _launch_ray_ranges(kernel, launch, bundle, *, cell_span=None):
     )
     profile = kernel.device()[1]
     ground_cost = None
+    if launch.layer_work is not None:
+        layer_offsets = np.asarray(kernel.host(bundle.arrays['cell_off']), 'i8')
+        layer_offsets = layer_offsets - layer_offsets[0]
     if launch.fast_first:
         owners = np.diff(launch.c['goff'])
         samples = 16 if getattr(launch, 'hg_pages', None) else 2 * int(owners.max(initial=0))
@@ -657,6 +675,7 @@ def _launch_ray_ranges(kernel, launch, bundle, *, cell_span=None):
         if launch.layer_work is not None:
             # Static only: the measured prediction of this kind counts stored edges, not samples.
             q1 = _bounded_end(launch.layer_work[0][ray_base:], q0, q1, 1, LAYER_FIRST_RATE, profile)
+            q1 = _layer_ray_end(launch.layer_work[0], layer_offsets, ray_base + q0, ray_base + q1, profile) - ray_base
         if ground_cost is not None:
             if launch.mode == 'fixed':
                 # A ray range starting inside a cell still touches at most step cells.
