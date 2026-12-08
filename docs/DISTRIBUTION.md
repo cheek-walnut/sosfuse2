@@ -1,6 +1,6 @@
 # Distribution and proposed support policy
 
-For release 1.14.0, install from a tagged checkout or a locally built distribution. On a Unix host with the Python `build` frontend installed, verify a candidate build in a fresh virtual environment against a wheelhouse holding runtime dependencies:
+For release 1.14.1, install from a tagged checkout or a locally built distribution. On a Unix host with the Python `build` frontend installed, verify a candidate build in a fresh virtual environment against a wheelhouse holding runtime dependencies:
 
 ```sh
 python -m build --outdir dist

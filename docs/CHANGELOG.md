@@ -3,6 +3,21 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.14.1
+
+- **Log-blended against linear source interpolation.** `docs/VALIDATION.md` adds a section that compares the engine's
+  log-blended source interpolation with linear interpolation for state A at 555.8 nm on three grids that halve every
+  height and `χ` interval (44 × 75, 87 × 149 and 173 × 297). The difference between the two rules shrinks by a factor of
+  about four per refinement (observed order 1.77–2.06 at the Figure 1 pixel and seven monitoring directions). At SZA
+  99°–108° it is −2.0 % to −5.1 % on the default grid, where log-blended radiance lies 0.24–0.81 % below the finest grid
+  and linear radiance 1.6–4.2 % above it. Table 23 of `docs/VALIDATION.md` is new; the table of engine versions is now
+  Table 24. The data are in `docs/validation/interp_rule_grid_556nm.csv`.
+- **Nonlinear interpolation in the model description.** `docs/MODEL.md` (*Iteration*) separates the two reasons why
+  iterates are not scattering orders and states three leading-order properties of the log blend: positive homogeneity,
+  its interpolation error, and the excess when two sources are interpolated together. *Scattering orders in twilight*
+  notes the error of the third-and-higher share.
+- Apart from the version number, the package code is unchanged.
+
 ## 1.14.0
 
 - **Stokes output changed format (breaking for direct readers).** `stokes` now stores `I`, `Q` and `U` as float32

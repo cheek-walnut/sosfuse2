@@ -306,8 +306,9 @@ where the Earth's night-side shadow cylinder meets the shells at 0, 1.2, 8, 25, 
 ### Iteration
 
 The converged source field is the fixed point of this transport operator. Because log-blended interpolation makes the
-discrete operator nonlinear, applying it to a sum of sources differs from summing separate applications, so successive
-iterates do not strictly isolate scattering orders.
+discrete operator nonlinear, applying it to a sum of sources differs from summing separate applications. This is one of
+two reasons why successive iterates do not strictly isolate scattering orders; the other, Anderson mixing (below), would
+mix orders even with linear interpolation.
 
 A standalone test quantified this nonlinearity for second-order radiance in state S (defined below, 80 km top): the
 molecular source and combined aerosol source were integrated separately at grid corners from the same singly scattered
@@ -315,6 +316,23 @@ field and extinction, then interpolated along a line of sight (six points per cr
 elevation −12°, 2° sunward view elevation and 0.1 km observer altitude, log-blended interpolation of the sum exceeded the
 sum of separately interpolated parts by 1.217 % on 44 × 75, 0.337 % on 87 × 125 and 0.088 % on 173 × 225, whereas linear
 interpolation agreed within 10⁻¹² %.
+
+The nonlinearity is a discretisation error of second order in the cell width. For a positive scalar source `J` with all
+corners valid, take one dimension and a cell of width `h`; at the cell midpoint:
+
+1. The blend is positively homogeneous: scaling every corner value by `c > 0` scales the result by `c` as long as all
+   corners stay valid, so radiance scales with solar irradiance and with units up to rounding.
+2. Its leading interpolation error is `(h²/8) J (ln J)″`, against `(h²/8) J″` for linear interpolation.
+3. For two sources `A` and `B`, interpolating the sum exceeds the sum of the interpolated parts by
+   `(h²/8) A B / (A + B) · ((ln A)′ − (ln B)′)²` to leading order. The excess is never negative and vanishes when
+   `A` and `B` are proportional.
+
+These forms do not cover corners below `FLT_MIN` (where `W < 1`) or the cross terms of interpolation in two dimensions.
+For the full solution at one sunward pixel (20.25° elevation), uniform refinement of the height and `χ` grids for state
+A at 555.8 nm shows the same behaviour: the difference between log-blended and linear interpolation fell by a factor of
+about four per halving of the cell width, and on the default grid log-blended radiance at SZA 99°–108° lay 0.24–0.81 %
+below the finest grid tested, against 1.6–4.2 % above it for linear interpolation (`docs/VALIDATION.md`, *Log-blended
+against linear source interpolation (1.14.1)*).
 
 The production runner accelerates fixed-point iteration per wavelength using Anderson mixing (Anderson 1965) of depth 4.
 From evaluation 2 onward, a wavelength converges when both its relative source change
@@ -333,8 +351,11 @@ field along its lines of sight.
 
 Observer radiance equals single scattering plus the line-of-sight integral of the converged source. Applying the
 transport operator once to a zero source yields first-scattering sources whose line-of-sight integral estimates second
-order; subtracting first and second orders from the converged solution gives third and higher orders (subject to the
-nonlinear interpolation above). Figures 1–3 decompose 1.9.2 solutions for three black-surface states derived from
+order; subtracting first and second orders from the converged solution gives third and higher orders. The three shares
+add up by construction, but the third-and-higher share carries the grid error of both the converged solution and the
+second-order estimate, so its relative error grows as the share shrinks. Further applications would split third from
+fourth order only approximately, because the line-of-sight integral of a log-blended sum differs from the sum of the
+separate integrals (property 3 above). Figures 1–3 decompose 1.9.2 solutions for three black-surface states derived from
 `clear_33` with `usstd76`/`usstd76`/`usstd`: R (molecules only), T (plus tropospheric aerosol) and S (plus stratospheric
 sulfate), solved in band mode with the 200 km settings under *Finer and taller grids together*. These are internal
 engine diagnostics rather than independent checks; `docs/VALIDATION.md` checks second order against direct quadrature.

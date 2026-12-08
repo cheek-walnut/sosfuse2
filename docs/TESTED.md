@@ -2,6 +2,14 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `gate --all`, `gate --stage`, and `gate --gf`. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.14.1
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Installed-package pytest | All tests except names matching `persistent` or `r17`, in file order and two random orders, macOS arm64, Python 3.14 | 1,723 passed, 158 skipped, 0 failed in each order. | 1.14.1 candidate wheel. |
+| Table 23 data | Table 23 and the values quoted in its section of [Validation](VALIDATION.md#log-blended-against-linear-source-interpolation-1141) recomputed from `docs/validation/interp_rule_grid_556nm.csv` | Identical to the published values. | Data file and documentation. |
+| CUDA checks | Not rerun | The package code is that of 1.14.0 apart from the version string, which is recorded in run metadata and enters no cache or check identity. The CUDA rows of release 1.14.0 apply. | 1.14.0 wheel. |
+
 ## Release 1.14.0
 
 | Check | Case or reference | Result | Coverage |
