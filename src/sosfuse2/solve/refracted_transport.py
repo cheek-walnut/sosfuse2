@@ -6,7 +6,6 @@ import numpy as np
 
 from ..backends.sh_layout import FastTransport, combined_coefficients, kernel_source
 from ..foundation import dependencies, paths
-from ..rays.observer_refraction import ObserverPath
 from ..rays.shell_segments import R
 
 # Rays of one launch. The first window of a kind of launch is small; it grows while launches stay
@@ -23,6 +22,7 @@ _VIEWS = {}
 # The large field table is one of the device constants of its solver, so whatever releases those
 # constants (the end of a solve, a failed run) releases it too. Only first-order launches read it.
 FIELD_TABLE = 'refracted_fields'
+COMBINED_TABLE = 'refracted_combined'
 # ObserverPath takes its tangent limit at the start of a ray below this zenith cosine.
 TANGENT_COSINE = 1e-12
 RADIUS_TOLERANCE, COSINE_TOLERANCE = 1e-9, 1e-11
@@ -71,12 +71,17 @@ def device_tables(kernel, s, c, fields):
 
 
 def release_fields(kernel, s):
-    """Take the field table of this solver off the device; the next first-order launch loads it again."""
+    """Take the field and combined tables of this solver off the device; the next launch loads them again."""
     kernel.device_constants.pop((id(s), FIELD_TABLE), None)
+    kernel.device_constants.pop((id(s), COMBINED_TABLE), None)
 
 
 def _groups(values, tolerance):
     """Labels of values that lie within the tolerance above the smallest value of their group."""
+    if not len(values):
+        return np.empty(0, np.int64)
+    if float(values.max() - values.min()) <= tolerance:
+        return np.zeros(len(values), np.int64)
     order = np.argsort(values, kind='stable')
     ordered = values[order]
     label = np.empty(len(values), np.int64)
@@ -88,19 +93,17 @@ def _groups(values, tolerance):
     return label
 
 
-def view_classes(bundle):
-    """Rays with the same start radius and zenith cosine share one view path at each wavelength.
-
-    A ray that starts on the tangent limit of the path formulas never shares with one that does not.
-    Returns the class of every ray, one member ray of each class, the unit rotation axes, and the
-    start and direction of every ray.
-    """
+def _ray_geometry_host(bundle):
+    """Per-ray start radius, outward zenith cosine, unit rotation axis, cell starts, counts and dirs."""
     coords = bundle.host_coordinates
     offsets = np.asarray(coords['cell_off'], 'i8')
-    starts = np.repeat(np.asarray(coords['starts'], 'f8'), np.diff(offsets), axis=0)
-    d = np.asarray(coords['dirs'], 'f8')[: len(starts)]
-    radius = np.linalg.norm(starts, axis=1)
-    up = starts / radius[:, None]
+    counts = np.diff(offsets)
+    cell_starts = np.asarray(coords['starts'], 'f8')
+    cell_radius = np.linalg.norm(cell_starts, axis=1)
+    cell_up = cell_starts / cell_radius[:, None]
+    radius = np.repeat(cell_radius, counts)
+    up = np.repeat(cell_up, counts, axis=0)
+    d = np.asarray(coords['dirs'], 'f8')[: len(radius)]
     cosine = np.einsum('ni,ni->n', up, d)
     if (cosine < -1e-10).any():
         raise ValueError('E_REFRACTION_VIEW: expected an outward sky direction')
@@ -108,9 +111,44 @@ def view_classes(bundle):
     axis = np.cross(up, d)
     length = np.linalg.norm(axis, axis=1)
     axis = np.divide(axis, length[:, None], out=np.zeros_like(axis), where=length[:, None] > 1e-14)
-    key = np.column_stack((_groups(radius, RADIUS_TOLERANCE), cosine > TANGENT_COSINE, _groups(cosine, COSINE_TOLERANCE)))
+    return radius, cosine, axis.astype('f4'), cell_starts, counts, d
+
+
+def _classify_rays(radius, cosine):
+    key = np.column_stack(
+        (_groups(radius, RADIUS_TOLERANCE), cosine > TANGENT_COSINE, _groups(cosine, COSINE_TOLERANCE))
+    )
     _, members, label = np.unique(key, axis=0, return_index=True, return_inverse=True)
-    return label.reshape(-1).astype('i4'), members, axis.astype('f4'), starts, d
+    return label.reshape(-1).astype('i4'), members
+
+
+def view_classes(bundle):
+    """Rays with the same start radius and zenith cosine share one view path at each wavelength.
+
+    A ray that starts on the tangent limit of the path formulas never shares with one that does not.
+    Returns the class of every ray, one member ray of each class, the unit rotation axes, and the
+    start and direction of every ray.
+    """
+    radius, cosine, axis, cell_starts, counts, d = _ray_geometry_host(bundle)
+    label, members = _classify_rays(radius, cosine)
+    starts = np.repeat(cell_starts, counts, axis=0)
+    return label, members, axis, starts, d
+
+
+def _same_ray_classes(entry, xp, radius, cosine):
+    """True when every ray of a bundle maps to the exact same cached view class and backend."""
+    if entry.get('xp') is not xp:
+        return False
+    label = entry.get('ray_label_host')
+    if label is None or len(label) != len(radius) or not len(radius):
+        return False
+    r_ref = entry['radius'][label]
+    c_ref = entry['cosine'][label]
+    return (
+        float(np.abs(radius - r_ref).max()) <= RADIUS_TOLERANCE
+        and float(np.abs(cosine - c_ref).max()) <= COSINE_TOLERANCE
+        and np.array_equal(cosine > TANGENT_COSINE, c_ref > TANGENT_COSINE)
+    )
 
 
 def view_tables(kernel, bundle, tables, beams):
@@ -121,41 +159,121 @@ def view_tables(kernel, bundle, tables, beams):
     """
     xp = kernel.xp
     held = bundle.__dict__.get('_refracted_view')
-    if held is not None and held['key'] == tables['key']:
+    if held is not None and held['key'] == tables['key'] and held['knots'].get('xp') is xp:
         return held
-    label, members, axis, starts, d = view_classes(bundle)
-    radius = np.linalg.norm(starts[members], axis=1)
-    cosine = np.maximum(np.einsum('ni,ni->n', starts[members] / radius[:, None], d[members]), 0)
-    # Another bundle with the same view classes (a table at the next solar elevation) reuses the knots.
-    knots = next((v for v in _VIEWS.get(tables['key'], ()) if len(v['radius']) == len(radius)
-                  and np.abs(v['radius'] - radius).max() <= RADIUS_TOLERANCE
-                  and np.abs(v['cosine'] - cosine).max() <= COSINE_TOLERANCE
-                  and np.array_equal(v['cosine'] > TANGENT_COSINE, cosine > TANGENT_COSINE)), None)
+    radius, cosine, axis, cell_starts, counts, d = _ray_geometry_host(bundle)
+    cached = _VIEWS.get(tables['key'], ())
+    # Another bundle with identical per-ray (radius, cosine) layout (next solar elevation in make_table)
+    # reuses both the knot tables and the device class-label array; only the rotated axis is uploaded.
+    knots = next((v for v in cached if _same_ray_classes(v, xp, radius, cosine)), None)
+    if knots is not None:
+        held = dict(key=tables['key'], label=knots['ray_label'], axis=xp.asarray(axis), knots=knots)
+        bundle._refracted_view = held
+        return held
+    label, members = _classify_rays(radius, cosine)
+    radius_m = radius[members]
+    cosine_m = cosine[members]
+    # Another bundle with the same view classes in a different ray order or count reuses the knots.
+    knots = next((v for v in cached if v.get('xp') is xp and len(v['radius']) == len(radius_m)
+                  and float(np.abs(v['radius'] - radius_m).max()) <= RADIUS_TOLERANCE
+                  and float(np.abs(v['cosine'] - cosine_m).max()) <= COSINE_TOLERANCE
+                  and np.array_equal(v['cosine'] > TANGENT_COSINE, cosine_m > TANGENT_COSINE)), None)
+    label_device = xp.asarray(label)
     if knots is None:
+        starts = np.repeat(cell_starts, counts, axis=0)
         height = next(iter(beams)).height
-        first_row = np.searchsorted(height, np.clip(radius - R, 0, height[-1]) + 1e-9, side='right') - 1
+        first_row = np.searchsorted(height, np.clip(radius_m - R, 0, height[-1]) + 1e-9, side='right') - 1
         count = len(height) - first_row
         knots = dict(
-            classes=len(members), width=int(count.max()), radius=radius, cosine=cosine,
+            xp=xp, classes=len(members), width=int(count.max()), radius=radius_m, cosine=cosine_m,
             start=starts[members], direction=d[members],
             count=xp.asarray(count.astype('i4')), first_row=xp.asarray(first_row.astype('i4')),
+            ray_label_host=label, ray_label=label_device,
         )
-        _VIEWS[tables['key']] = [*_VIEWS.get(tables['key'], ())[-1:], knots]  # the latest two sets of classes
-    held = dict(key=tables['key'], label=xp.asarray(label), axis=xp.asarray(axis), knots=knots)
+        _VIEWS[tables['key']] = [*cached[-1:], knots]  # the latest two sets of classes
+    held = dict(key=tables['key'], label=label_device, axis=xp.asarray(axis), knots=knots)
     bundle._refracted_view = held
     return held
 
 
 def knot_table(knots, beams, lo, count):
     """Knots [t, arc shift, turn, stretch, index] of the classes lo .. lo + count - 1 at every distinct
-    wavelength table: single precision [table, class, knot, 5]. One path is alive at a time."""
+    wavelength table: single precision [table, class, knot, 5]."""
     beams = list(dict.fromkeys(beams))
     out = np.zeros((len(beams), count, knots['width'], 5), 'f4')
+    if count <= 0:
+        return out
+    starts = np.asarray(knots['start'][lo : lo + count], 'f8')
+    dirs = np.asarray(knots['direction'][lo : lo + count], 'f8')
+    r0 = np.linalg.norm(starts, axis=1)
+    up = starts / r0[:, None]
+    mu0 = np.clip(np.einsum('ni,ni->n', up, dirs), -1.0, 1.0)
+    if (mu0 < -1e-10).any():
+        raise ValueError('E_REFRACTION_VIEW: expected an outward sky direction')
+    mu0 = np.maximum(mu0, 0.0)
+    cosine_el = np.linalg.norm(np.cross(up, dirs), axis=1)
     for row, beam in zip(out, beams):
-        for k in range(count):
-            path = ObserverPath(knots['start'][lo + k], knots['direction'][lo + k], None, beam)
-            row[k, : len(path.t)] = np.column_stack((path.t, path.arc_shift, path.turn, path.stretch, path.n))
+        bh = beam.height
+        h0_all = np.clip(r0 - R, 0.0, bh[-1])
+        beam_deriv = (
+            beam.optical_radius_derivative()
+            if hasattr(beam, 'optical_radius_derivative')
+            else np.gradient((bh + R) * (beam.index - 1.0), bh, edge_order=2)
+        )
+        unique_h0, inverse = np.unique(h0_all, return_inverse=True)
+        for g_idx, h0 in enumerate(unique_h0):
+            members = np.flatnonzero(inverse == g_idx)
+            h = np.concatenate(([h0], bh[bh > h0 + 1e-9]))
+            m = len(h)
+            n = np.interp(h, bh, beam.index)
+            r = R + h
+            g = r * n
+            derivative = np.interp(h, bh, beam_deriv)
+            jac = n / (1.0 + derivative)
+            mid_jac = 0.5 * (jac[1:] + jac[:-1]) - 1.0
+            root_jac = np.sqrt(jac)
+            c_el = cosine_el[members, None]
+            m0 = mu0[members, None]
+            b = g[0] * c_el
+            gap = (h - h0) * n + r[0] * (n - n[0]) + g[0] * (m0 * m0) / (1.0 + c_el)
+            mu = np.sqrt(np.maximum(0.0, gap * (g + b))) / g
+            theta = np.arctan2(mu, b / g)
+            gap0 = (h - h0) + r[0] * (m0 * m0) / (1.0 + c_el)
+            mu_straight = np.sqrt(gap0 * (r + r[0] * c_el)) / r
+            theta0 = np.arctan2(mu_straight, (r[0] * c_el) / r)
+            turn = np.zeros((len(members), m), 'f8')
+            if m > 1:
+                turn[:, 1:] = np.cumsum((theta[:, 1:] - theta[:, :-1]) * mid_jac, axis=1)
+            arc_shift = turn + theta - theta0
+            stretch = np.divide(mu_straight, mu, out=np.broadcast_to(root_jac, mu.shape).copy(), where=mu > 1e-12)
+            t = r * mu_straight - r[0] * m0
+            t[:, 0] = 0.0
+            row[members, :m, 0] = t
+            row[members, :m, 1] = arc_shift
+            row[members, :m, 2] = turn
+            row[members, :m, 3] = stretch
+            row[members, :m, 4] = n
     return out
+
+
+def _combined_table(kernel, s, c, source, table_query):
+    """Combined SH source plane; cached on the solver across batches of a table query."""
+    xp = kernel.xp
+    skip_thin = c['sh_combine_skip']
+    if not table_query:
+        return combined_coefficients(source, c, kernel.L, xp, skip_thin=skip_thin)
+    slot = kernel.device_constants.setdefault((id(s), COMBINED_TABLE), {})
+    if (
+        slot.get('source') is source
+        and slot.get('xp') is xp
+        and slot.get('L') == kernel.L
+        and slot.get('skip_thin') == skip_thin
+    ):
+        return slot['combined']
+    slot.clear()
+    combined = combined_coefficients(source, c, kernel.L, xp, skip_thin=skip_thin)
+    slot.update(source=source, xp=xp, L=kernel.L, skip_thin=skip_thin, combined=combined)
+    return combined
 
 
 def compile_options(kernel, W, first):
@@ -176,7 +294,7 @@ def ray_program(kernel, W, first):
 class _Rays:
     """Arguments shared by the launches of one transport call."""
 
-    def __init__(self, kernel, bundle, s, field, first, curved, direct_only):
+    def __init__(self, kernel, bundle, s, field, first, curved, direct_only, *, table_query=False):
         xp = kernel.xp
         c = kernel.setup(s, bundle.nq)
         dc = kernel.constants_device(s, bundle.nq)
@@ -187,8 +305,10 @@ class _Rays:
         null = np.uint64(0)
         source = xp.ascontiguousarray(field, dtype='f4')
         combined = null
+        skip_thin = False
         if c.get('sh_combine') and not first:
-            combined = combined_coefficients(source, c, kernel.L, xp, skip_thin=c['sh_combine_skip'])
+            combined = _combined_table(kernel, s, c, source, table_query)
+            skip_thin = bool(c.get('sh_combine_skip') and len(c['h']) <= 128)
         profile = c.get('density_optics', {})
         layer = c.get('strato_profile', {})
         aer2 = dc['sun_h'][len(c['sun_h']):] if 'aer2' in c else null
@@ -196,7 +316,7 @@ class _Rays:
         self.geometry = (a['cell_off'], I(bundle.cells), a['starts'], a['targets'], a['dirs'], a['ray_geometry'],
                          a['edge_off'], a['edges'], a['lower'])
         self.view = view_tables(kernel, bundle, tables, c['solar_beams']) if curved else None
-        self.mode = I(int(curved) + 2 * int(direct_only))
+        self.mode = I(int(curved) + 2 * int(direct_only) + 4 * int(skip_thin))
         self.medium = (
             I(bundle.nq), dc['u'], dc['wu'], I(len(c['h'])), I(len(c['chi'])),
             *(dc[k] for k in ('h', 'chi', 'hr', 'ha', 'aa', 'bb', 'dd', 'ext', 'asca', 'gm', 'goff', 'gdir', 'gval')),
@@ -260,10 +380,10 @@ class _Rays:
         self.kernel._refracted_windows[self.kind] = self.limit
 
 
-def _view_rays(kernel, bundle, s, field, first):
+def _view_rays(kernel, bundle, s, field, first, *, table_query=False):
     """First-order or source radiance along curved observer paths."""
     xp = kernel.xp
-    rays = _Rays(kernel, bundle, s, field, first, True, False)
+    rays = _Rays(kernel, bundle, s, field, first, True, False, table_query=table_query)
     values = xp.empty((bundle.rays, s.W, 4), 'f4')
     groups = rays.groups()
     if len(groups) > 1:
@@ -341,7 +461,7 @@ def launch(kernel, bundle, s, field, first, phase, boundary, *, timed=False, tab
         begin_event.record()
     if curved:
         try:
-            values = _view_rays(kernel, bundle, s, field, first)
+            values = _view_rays(kernel, bundle, s, field, first, table_query=table_query)
         except BaseException:
             release_fields(kernel, s)
             raise

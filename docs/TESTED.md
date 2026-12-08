@@ -2,6 +2,20 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `gate --all`, `gate --stage`, and `gate --gf`. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.14.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Installed-package pytest | Full suite in file order, macOS arm64, Python 3.12, fresh caches | 1,721 passed, 160 skipped, 0 failed. | 1.14.0 candidate wheel; the release adds one exception type to the table command's source pre-read (next row). |
+| Installed-package pytest, changed paths | `test_stokes`, `test_identity_runner`, `test_review_followups`, `test_asset_identity`, `test_extended_top`, macOS arm64, Python 3.12 | 141 passed, 4 skipped. | 1.14.0 release wheel. |
+| CUDA regression | `gate --all` | Passed, including G-T, G-H, and G-PS. | 1.14.0 wheel. |
+| Full-grid CUDA comparison | `gate --gf` vs fixed radiance table (`rtol = 1e-3`) | Maximum relative difference `7.944e-6`; 8, 7, and 7 source evaluations across the three chunks. | Identical cold and warm radiance and source arrays. |
+| CUDA tests of the changed paths | `test_solar_refraction`, `test_review_followups`, `test_layered_default`, `test_stokes` on CUDA, Linux x86_64 | 83 passed, 9 skipped, 1 expected failure (grazing solar rays, `docs/KERNEL.md`). | 1.14.0 wheel. |
+| Refraction off and on | `clear_89`, 45 bands, 200 km settings of [Performance](PERFORMANCE.md#release-1140), two runs each, vs 1.13.1 | Refraction off: identical tables. Refraction on: maximum relative difference `4.18e-6`. | 1.14.0 wheel. |
+| Stokes on CUDA | Same source, 25 solar elevations × 18,000 sightlines × 45 bands, default, `--exact` and `--storage quantized --compress zstd`, read with `load_stokes` | Default (tabulated) against `--exact`: maximum `I`, `Q`, `U` difference 1.6e-6 of the peak `I`, DoLP difference 2.2e-6. Quantized against lossless: `I` relative error 6.8e-5, `Q/I` and `U/I` error 1.54e-5. | 1.14.0 wheel. |
+| README Stokes example | Reduced NumPy run, `stokes` command and `load_stokes` snippet as written, macOS arm64, Python 3.12 | Completed; `I`, `Q`, `U`, `DoLP`, `AoLP_deg` of shape (2, 2, 1). | 1.14.0 wheel. |
+| README full-grid command | `python -m sosfuse2 run_state --backend cupy --work-root ./work-cuda` on a 10 GB GPU, cold then warm | Both completed (130 s and 73 s); identical tables. | 1.14.0 wheel. |
+
 ## Release 1.13.1
 
 | Check | Case or reference | Result | Coverage |

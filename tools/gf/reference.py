@@ -1,4 +1,4 @@
-"""Assemble or verify the fixed 1.10.6 full-grid reference for the 1.13.1 checker."""
+"""Assemble or verify the fixed 1.10.6 full-grid reference for the 1.14.0 checker."""
 
 import argparse
 import hashlib

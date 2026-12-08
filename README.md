@@ -106,16 +106,26 @@ radiance = t['radiance']  # W m^-2 sr^-1 nm^-1; axes: solar elevation, view elev
 print(t['solar_elevation_deg'], t['view_elevation_deg'], t['relative_azimuth_deg'], t['wavelength_nm'])
 ```
 
-To extract linear Stokes spectra (intensity I and linear polarisation components Q, U, plus degree and angle of linear
-polarisation) at the zenith and a second sightline, query the saved source on the CPU:
+To extract linear Stokes spectra (intensity I and linear polarisation components Q, U) at the zenith and a second
+sightline, query the saved source on the CPU:
 
 ```bash
 python -m sosfuse2 stokes --source work/tmp/clear_34/source.npz --prepare work/stokes-prep \
     --sun -3 -6 --view 90 0 --view 35 50 --out sky-stokes.npz
 ```
 
-Each `--view` specifies elevation and relative azimuth in degrees; the archive's `meta` field records axes, reference
-frame and scattering assumptions.
+Each `--view` specifies elevation and relative azimuth in degrees (`--view-file` reads many pairs from a text file);
+the archive's `meta` field records axes, reference frame and scattering assumptions. Read the archive with
+`load_stokes`, which also derives the degree and angle of linear polarisation:
+
+```python
+from sosfuse2.outputs.stokes import load_stokes
+
+s = load_stokes('sky-stokes.npz')  # I, Q, U, DoLP, AoLP_deg; axes: solar elevation, sightline, wavelength
+```
+
+A source solved on CUDA is queried on the GPU when CUDA is available; options for exact directions, storage and compression are listed in
+[Model](docs/MODEL.md#the-radiance-table).
 
 Full-resolution tables require CUDA and the `gpu` extra: `python -m sosfuse2 run_state --backend cupy --work-root
 ./work-cuda` solves `clear_34` on the full grid. A separate work root is required because `meta.json` signs the backend

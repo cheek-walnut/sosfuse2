@@ -545,3 +545,137 @@ def test_unset_refraction_solution(tmp_path):
     values = sum(s.query(-6., [3., 80.], [.5, 45.], f, first)[:, 0, 0]
                  for f, first in ((s.dummy, True), (s.ms, False)))
     np.testing.assert_allclose(values, [0.0009810916028800876, 7.6470169249248e-06], rtol=1e-5, atol=0)
+
+
+def test_vacuum_cache_key_and_reuse(monkeypatch):
+    """Changing any single vacuum-table input changes its key; identical inputs reuse one cached table."""
+    h = np.array([0.0, 0.05, 1.0, 10.0, 50.0, 100.0])
+    zeros = np.zeros_like(h)
+    shapes = np.column_stack([np.exp(-h / 8.0), np.exp(-h / 1.2), zeros, zeros, zeros, zeros])
+    x = np.linspace(0.0, 1.0, 17)
+    ends = [100.0, 100.0, 100.0, 100.0, 100.0, 100.0]
+    base = solar_refraction._vacuum_key(h, shapes, x, ends)
+    h_mod = h.copy()
+    h_mod[2] += 1e-4
+    shapes_mod = shapes.copy()
+    shapes_mod[1, 0] += 1e-4
+    x_mod = x.copy()
+    x_mod[4] += 1e-4
+    ends_mod = list(ends)
+    ends_mod[0] = 80.0
+    for variant in (
+        solar_refraction._vacuum_key(h_mod, shapes, x, ends),
+        solar_refraction._vacuum_key(h, shapes_mod, x, ends),
+        solar_refraction._vacuum_key(h, shapes, x_mod, ends),
+        solar_refraction._vacuum_key(h, shapes, x, ends_mod),
+        solar_refraction._vacuum_key(h, shapes, x, ends, radius=solar_refraction.R + 1.0),
+    ):
+        assert variant != base
+    monkeypatch.setattr(solar_refraction, '_VACUUM_CACHE', {})
+    calls = []
+    real_family = solar_refraction._family
+
+    def counted(*args):
+        calls.append(1)
+        return real_family(*args)
+
+    monkeypatch.setattr(solar_refraction, '_family', counted)
+    first_cols = solar_refraction._vacuum_columns(h, shapes, x, ends)
+    second_cols = solar_refraction._vacuum_columns(h, shapes, x, ends)
+    assert second_cols is first_cols and len(calls) == 1
+    third_cols = solar_refraction._vacuum_columns(h, shapes, x, ends_mod)
+    assert third_cols is not first_cols and len(calls) == 2
+
+
+def test_view_tables_reuse_across_solar_elevations_and_key_invalidation(molecular, monkeypatch):
+    """Rotating rays to another solar elevation reuses knots and labels; changing any input invalidates."""
+    from sosfuse2.foundation.harmonics import count as sh_count
+    from sosfuse2.solve import refracted_transport
+
+    beam = molecular.solar_beams[0]
+    r0 = 6371.0 + 2.635
+    elevation = np.deg2rad([0.45, 0.45, 1.35, 30.0, 90.0])
+    azimuth = np.deg2rad([0.0, 110.0, 45.0, 170.0, 0.0])
+    start0 = np.array([0.0, 0.0, r0])
+    d0 = np.column_stack((np.cos(elevation) * np.cos(azimuth), np.cos(elevation) * np.sin(azimuth), np.sin(elevation)))
+    # Rotate observer frame to a twilight solar zenith: starts, dirs and axes change, (radius, cosine) stay.
+    chi = np.deg2rad(96.0)
+    rot = np.array([[np.cos(chi), 0.0, np.sin(chi)], [0.0, 1.0, 0.0], [-np.sin(chi), 0.0, np.cos(chi)]])
+    start1 = rot @ start0
+    d1 = d0 @ rot.T
+
+    monkeypatch.setattr(refracted_transport, '_VIEWS', {})
+    classify_calls = []
+    real_classify = refracted_transport._classify_rays
+
+    def counted_classify(radius, cosine):
+        classify_calls.append(1)
+        return real_classify(radius, cosine)
+
+    monkeypatch.setattr(refracted_transport, '_classify_rays', counted_classify)
+    kernel = SimpleNamespace(xp=np, L=16, device_constants={})
+    tables = dict(key=('chunk-a',))
+    view0 = refracted_transport.view_tables(kernel, _view_bundle(start0, d0), tables, [beam])
+    view1 = refracted_transport.view_tables(kernel, _view_bundle(start1, d1), tables, [beam])
+    assert len(classify_calls) == 1
+    assert view1['knots'] is view0['knots'] and view1['label'] is view0['label']
+    assert not np.allclose(view1['axis'], view0['axis'])
+    _assert_own_knots(view1, start1, d1, beam)
+
+    # Changing the wavelength-table key forces a new entry.
+    view_other_key = refracted_transport.view_tables(kernel, _view_bundle(start1, d1), dict(key=('chunk-b',)), [beam])
+    assert len(classify_calls) == 2 and view_other_key['knots'] is not view0['knots']
+
+    # Changing one ray's elevation cosine invalidates the ray-layout fast path.
+    el_mod = elevation.copy()
+    el_mod[2] += np.deg2rad(0.5)
+    d_mod = np.column_stack((np.cos(el_mod) * np.cos(azimuth), np.cos(el_mod) * np.sin(azimuth), np.sin(el_mod)))
+    d_mod = d_mod @ rot.T
+    view_el = refracted_transport.view_tables(kernel, _view_bundle(start1, d_mod), tables, [beam])
+    assert len(classify_calls) == 3 and view_el['knots'] is not view0['knots']
+    _assert_own_knots(view_el, start1, d_mod, beam)
+
+    # Changing observer altitude invalidates reuse.
+    start_alt = start1 * ((r0 + 0.5) / r0)
+    view_alt = refracted_transport.view_tables(kernel, _view_bundle(start_alt, d1), tables, [beam])
+    assert len(classify_calls) == 4 and view_alt['knots'] is not view0['knots']
+    _assert_own_knots(view_alt, start_alt, d1, beam)
+
+    # Combined SH table reuses one buffer for the same source in table_query mode and rebuilds on change.
+    K = sh_count(kernel.L)
+    c = dict(ha=np.ones(2, 'f4'), strato_density=np.ones(2, 'f4'), hr=np.ones(2, 'f4'), chi=np.zeros(2, 'f4'),
+             sh_combine_skip=True)
+    src_a = np.ones((4, 10 + 2 * K, 1), 'f4')
+    src_b = np.full((4, 10 + 2 * K, 1), 2.0, 'f4')
+    s_token = SimpleNamespace()
+    comb0 = refracted_transport._combined_table(kernel, s_token, c, src_a, True)
+    comb1 = refracted_transport._combined_table(kernel, s_token, c, src_a, True)
+    comb2 = refracted_transport._combined_table(kernel, s_token, c, src_b, True)
+    comb3 = refracted_transport._combined_table(kernel, s_token, c, src_b, False)
+    assert comb1 is comb0 and comb2 is not comb0 and comb3 is not comb2
+
+
+def test_refracted_ground_skips_redundant_straight_set_ground(tmp_path, monkeypatch):
+    """Positive-albedo refracted builds defer straight set_ground; refraction-off keeps its path."""
+    from sosfuse2.atmosphere import stratosphere
+
+    state = next(s for s in json.loads((ASSETS / 'states_v2.json').read_text())['states'] if s['id'] == 'clear_89')
+    state['density'] = {'density_profile': 'usstd76', 'ozone_profile': 'usstd76', 'rayleigh_column': 'usstd'}
+    assert state['parameters']['albedo'] > 0 and stratosphere.tau_of(state) > 0
+    calls = []
+    real_set_ground = stratosphere.set_ground
+
+    def counted_set_ground(s, rows):
+        calls.append(hasattr(s, 'solar_beams'))
+        return real_set_ground(s, rows)
+
+    monkeypatch.setattr(stratosphere, 'set_ground', counted_set_ground)
+    shared = tmp_path / 'shared'
+    cfg_on = settings_for(SimpleNamespace(settings_json=None, reduced=True))
+    cfg_on['solar_refraction'] = True
+    create_configured(tmp_path / 'on', cfg_on, [550.0], 'numpy', state, geometry_cache=shared, sun_scale=1)
+    assert calls == [True]
+    calls.clear()
+    cfg_off = settings_for(SimpleNamespace(settings_json=None, reduced=True))
+    create_configured(tmp_path / 'off', cfg_off, [550.0], 'numpy', state, geometry_cache=shared, sun_scale=1)
+    assert calls == [False]

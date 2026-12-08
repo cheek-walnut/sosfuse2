@@ -7,7 +7,9 @@ surface. The final shell at the air boundary joins vacuum (n = 1).
 """
 
 from dataclasses import dataclass, field
+import hashlib
 from itertools import count
+import math
 
 import numpy as np
 
@@ -15,59 +17,123 @@ from ..atmosphere import air_wavelength, density, rayleigh, stratosphere, tropo_
 from .shell_segments import R
 
 
+def _gradient_1d(y, x, dx=None):
+    """Second-order 1D derivative matching numpy.gradient(y, x, edge_order=2) for len(x) >= 3."""
+    if len(x) < 3:
+        return np.gradient(y, x, edge_order=1)
+    if dx is None:
+        dx = x[1:] - x[:-1]
+    slope = (y[1:] - y[:-1]) / dx
+    out = np.empty_like(y, dtype='f8')
+    dx0, dx1 = dx[:-1], dx[1:]
+    out[1:-1] = (dx1 * slope[:-1] + dx0 * slope[1:]) / (dx0 + dx1)
+    d0, d1 = dx[0], dx[1]
+    out[0] = ((2.0 * d0 + d1) * slope[0] - d0 * slope[1]) / (d0 + d1)
+    dm2, dm1 = dx[-2], dx[-1]
+    out[-1] = ((dm2 + 2.0 * dm1) * slope[-1] - dm1 * slope[-2]) / (dm2 + dm1)
+    return out
+
+
 def _family(h, n, shapes, x, ends):
     """Both branches of b=nr sin(zeta). Integrate in w=sqrt((nr)^2-b^2), regular at a tangent."""
+    nh = len(h)
+    ncomp = shapes.shape[-1]
     r = R + h
     g = n * r
-    gp = np.diff(g) / np.diff(h)
-    if np.any(gp <= 0):
+    dg = g[1:] - g[:-1]
+    dh = h[1:] - h[:-1]
+    if np.any(dg / dh <= 0):
         raise ValueError('E_REFRACTION_DUCT: nonmonotone optical radius')
-    inverse_slope = 1 / np.gradient(g, h, edge_order=2)
+    inverse_slope = 1.0 / _gradient_1d(g, h, dh)
     angular_jacobian = n * inverse_slope
+    inv_dg = 1.0 / dg
+    inv_slope0 = inverse_slope[:-1]
+    d_inv_slope = inverse_slope[1:] - inverse_slope[:-1]
+    ang_jac0 = angular_jacobian[:-1] - 1.0
+    d_ang_jac = angular_jacobian[1:] - angular_jacobian[:-1]
+    # Per-component vertical support; rows with h[:-1] >= ends[k] contribute zero.
+    comp_specs = []
+    for k in range(ncomp):
+        hi = int(np.searchsorted(h[:-1], ends[k], side='left'))
+        if hi > 0:
+            s0 = shapes[:hi, k]
+            sd = shapes[1 : hi + 1, k] - s0
+            if np.any(s0) or np.any(sd):
+                comp_specs.append((k, hi, s0, sd))
     # One ray turns at every shell. Other rays reach the ground above its horizon.
     below = g[0] * np.sin(np.linspace(0, np.pi / 2, 400, endpoint=False))
-    b = np.r_[below, g]
+    b = np.concatenate((below, g))
     offset = len(below)
-    bend = np.empty((len(h), len(b)))
-    col = np.empty((len(h), len(b), shapes.shape[-1]))
+    bend = np.zeros((nh, len(b)))
+    col = np.zeros((nh, len(b), ncomp))
     for j in range(0, len(b), 48):
-        s = slice(j, j + 48)
+        j_end = min(j + 48, len(b))
+        # Columns j >= offset are only read at rows i >= j - offset; rows below the turning point are zero.
+        m0 = max(0, j - offset)
+        if m0 >= nh - 1:
+            continue
+        s = slice(j, j_end)
         impact = b[s]
-        w = np.sqrt(np.maximum(0, (g[:, None] - impact) * (g[:, None] + impact)))
-        mid = np.hypot(impact, (w[1:] + w[:-1]) / 2)
-        frac = (1 + 4 * np.clip((mid - g[:-1, None]) / np.diff(g)[:, None], 0, 1)) / 6
+        gm = g[m0:, None]
+        w = np.sqrt(np.maximum(0.0, (gm - impact) * (gm + impact)))
+        w_mid = 0.5 * (w[1:] + w[:-1])
+        mid = np.sqrt(impact * impact + w_mid * w_mid)
+        frac = (1.0 + 4.0 * np.clip((mid - g[m0:-1, None]) * inv_dg[m0:, None], 0.0, 1.0)) * (1.0 / 6.0)
         # dchi-dzeta = (n/g' - 1) d atan(w/b). Outside the atmosphere n=1.
-        ds = np.diff(w, axis=0) * (inverse_slope[:-1, None] + frac * np.diff(inverse_slope)[:, None])
-        angle = np.diff(np.arctan2(w, impact), axis=0) * (
-            angular_jacobian[:-1, None] - 1 + frac * np.diff(angular_jacobian)[:, None]
-        )
-        bend[-1, s] = 0
-        bend[:-1, s] = np.cumsum(angle[::-1], axis=0)[::-1]
-        col[-1, s] = 0
-        for k, shape in enumerate(shapes.T):
-            section = ds * (shape[:-1, None] + np.diff(shape)[:, None] * frac)
-            section[h[:-1] >= ends[k]] = 0
-            col[:-1, s, k] = np.cumsum(section[::-1], axis=0)[::-1]
-    limits = np.empty(len(h))
-    table = np.empty((len(h), len(x), 2 + shapes.shape[-1]))
-    rows = np.arange(len(h))
+        ds = (w[1:] - w[:-1]) * (inv_slope0[m0:, None] + frac * d_inv_slope[m0:, None])
+        theta = np.arctan2(w, impact)
+        angle = (theta[1:] - theta[:-1]) * (ang_jac0[m0:, None] + frac * d_ang_jac[m0:, None])
+        bend[m0:-1, s] = np.cumsum(angle[::-1], axis=0)[::-1]
+        ds_frac = ds * frac
+        for k, hi, s0, sd in comp_specs:
+            if m0 >= hi:
+                continue
+            span = hi - m0
+            section = ds[:span] * s0[m0:, None] + ds_frac[:span] * sd[m0:, None]
+            col[m0:hi, s, k] = np.cumsum(section[::-1], axis=0)[::-1]
+    limits = np.empty(nh)
+    table = np.empty((nh, len(x), 2 + ncomp))
+    rows = np.arange(nh)
     turn = bend[rows, offset + rows]
     tangent_col = col[rows, offset + rows]
-    for i in rows:
+    x2 = x * x
+    max_len = offset + 2 * nh - 1
+    z_buf = np.empty(max_len)
+    sin_z_buf = np.empty(max_len)
+    defl_buf = np.empty(max_len)
+    vals_buf = np.empty((max_len, 2 + ncomp))
+    for i in range(nh):
         stop = offset + i
-        z = np.arcsin(np.minimum(1, b[: stop + 1] / g[i]))
-        z = np.r_[z, np.pi - z[offset:-1][::-1]]
-        deflection = np.r_[bend[i, : stop + 1], (2 * turn[:i] - bend[i, offset:stop])[::-1]]
-        chi = z + deflection
-        if np.any(np.diff(chi) <= 0):
+        m = stop + 1 + i
+        ratio = np.minimum(1.0, b[: stop + 1] / g[i])
+        z0 = np.arcsin(ratio)
+        z = z_buf[:m]
+        z[: stop + 1] = z0
+        sin_z = sin_z_buf[:m]
+        sin_z[: stop + 1] = ratio
+        defl = defl_buf[:m]
+        defl[: stop + 1] = bend[i, : stop + 1]
+        vals = vals_buf[:m]
+        vals[: stop + 1, 2:] = col[i, : stop + 1]
+        if i:
+            z[stop + 1 :] = np.pi - z0[offset:stop][::-1]
+            sin_z[stop + 1 :] = ratio[offset:stop][::-1]
+            defl[stop + 1 :] = (2.0 * turn[:i] - bend[i, offset:stop])[::-1]
+            vals[stop + 1 :, 2:] = (2.0 * tangent_col[:i] - col[i, offset:stop])[::-1]
+        chi = z + defl
+        dchi = chi[1:] - chi[:-1]
+        if np.any(dchi <= 0):
             raise ValueError('E_REFRACTION_MULTIPATH: solar angle folds')
-        limits[i] = np.cos(chi[-1])
-        angles = np.arccos(np.clip(limits[i] + (1 - limits[i]) * x * x, -1, 1))
-        jac = 1 - np.gradient(deflection, chi, edge_order=2)
-        dilution = n[i] ** 2 * jac * np.divide(np.sin(z), np.sin(chi), out=jac.copy(), where=chi != 0)
-        columns = np.vstack([col[i, : stop + 1], (2 * tangent_col[:i] - col[i, offset:stop])[::-1]])
-        for k, field in enumerate((deflection, dilution, *columns.T)):
-            table[i, :, k] = np.interp(angles, chi, field)
+        lim = math.cos(float(chi[-1]))
+        limits[i] = lim
+        angles = np.arccos(np.clip(lim + (1.0 - lim) * x2, -1.0, 1.0))
+        jac = 1.0 - _gradient_1d(defl, chi, dchi)
+        dilution = (n[i] * n[i]) * jac * np.divide(sin_z, np.sin(chi), out=jac.copy(), where=chi != 0)
+        vals[:, 0] = defl
+        vals[:, 1] = dilution
+        idx = np.clip(np.searchsorted(chi, angles, side='right') - 1, 0, m - 2)
+        t = np.clip((angles - chi[idx]) / dchi[idx], 0.0, 1.0)[:, None]
+        table[i] = vals[idx] + t * (vals[idx + 1] - vals[idx])
     return limits, table
 
 
@@ -86,12 +152,54 @@ def _bilinear(table, h_axis, h, x, *, cosine_axis=False):
     )
 
 
-def _linear(row, x, *, cosine_axis=False):
+def _linear(row, x, *, cosine_axis=False, diff=None):
     """One height row of _bilinear."""
     f = x * (len(row) - 1)
-    j = f.astype(int).clip(0, len(row) - 2)
+    j = f.astype(np.intp).clip(0, len(row) - 2)
     b = ((f * f - j * j) / (2 * j + 1) if cosine_axis else f - j)[:, None]
-    return (1 - b) * row[j] + b * row[j + 1]
+    if diff is None:
+        diff = np.diff(row, axis=0)
+    out = row[j]
+    delta = b * diff[j]
+    if out.dtype == delta.dtype:
+        out += delta
+        return out
+    return out + delta
+
+
+# Single-entry in-memory cache for the wavelength-independent n=1 column table.
+_VACUUM_CACHE = {}
+
+
+def _vacuum_key(h, shapes, x, ends, radius=R):
+    """Hash every input of the n=1 column table so any change forces a fresh table."""
+    digest = hashlib.sha256()
+    for name, arr in (
+        ('h', h),
+        ('shapes', shapes),
+        ('x', x),
+        ('ends', np.asarray(ends, 'f8')),
+        ('radius', np.asarray([float(radius)], 'f8')),
+    ):
+        data = np.ascontiguousarray(arr, 'f8')
+        digest.update(name.encode())
+        digest.update(str(data.shape).encode())
+        digest.update(data.tobytes())
+    return digest.hexdigest()
+
+
+def _vacuum_columns(h, shapes, x, ends):
+    """In-memory cache of the n=1 column table, shared across wavelength chunks."""
+    key = _vacuum_key(h, shapes, x, ends, R)
+    cached = _VACUUM_CACHE.get(key)
+    if cached is not None:
+        return cached
+    _, vacuum = _family(h, np.ones_like(h), shapes, x, ends)
+    columns = np.ascontiguousarray(vacuum[:, :, 2:])
+    columns.flags.writeable = False
+    _VACUUM_CACHE.clear()
+    _VACUUM_CACHE[key] = columns
+    return columns
 
 
 @dataclass(eq=False)
@@ -105,9 +213,24 @@ class SolarBeam:
     # Distinguishes tables in device caches without keeping this object alive.
     serial: int = field(default_factory=count().__next__, init=False)
 
+    def _root_height(self):
+        root = self.__dict__.get('_cached_root_height')
+        if root is None:
+            root = np.sqrt(self.height)
+            self._cached_root_height = root
+        return root
+
+    def optical_radius_derivative(self):
+        """d((h + R) * (n - 1)) / dh on self.height, cached once per wavelength table."""
+        deriv = self.__dict__.get('_cached_opt_deriv')
+        if deriv is None:
+            deriv = _gradient_1d((self.height + R) * (self.index - 1.0), self.height)
+            self._cached_opt_deriv = deriv
+        return deriv
+
     def limb(self, h):
         h = np.clip(h, 0, self.height[-1])
-        return vacuum_limb(h) + np.interp(np.sqrt(h), np.sqrt(self.height), self.limb_shift)
+        return vacuum_limb(h) + np.interp(np.sqrt(h), self._root_height(), self.limb_shift)
 
     def coordinates(self, h, mu):
         limit = self.limb(h)
@@ -134,14 +257,25 @@ class SolarBeam:
             beam, _, local = self.sample(0.0, mu, ext)
             return beam * np.maximum(0, local)
         out = np.zeros(mu.shape)
-        limit = self.limb(0.0)
+        limit = float(self.limb_shift[0])
         lit = np.flatnonzero(mu >= limit)
-        mu = mu[lit]
-        x = np.sqrt(np.clip((mu - limit) / (1 - limit), 0, 1))
-        fields = _linear(self.fields[0], x, cosine_axis=True)
-        columns = np.maximum(0, _linear(self.base_columns[0], x) + fields[:, 2:])
-        local = np.cos(np.arccos(np.clip(mu, -1, 1)) - fields[:, 0])
-        out[lit] = fields[:, 1] * np.exp(-(columns @ ext)) * np.maximum(0, local)
+        if not len(lit):
+            return out
+        mu_lit = np.clip(mu[lit], -1.0, 1.0)
+        x = np.sqrt(np.clip((mu[lit] - limit) / (1.0 - limit), 0.0, 1.0))
+        fdiff = self.__dict__.get('_fields0_diff')
+        if fdiff is None:
+            fdiff = np.diff(self.fields[0], axis=0)
+            self._fields0_diff = fdiff
+        bdiff = self.__dict__.get('_base0_diff')
+        if bdiff is None:
+            bdiff = np.diff(self.base_columns[0], axis=0)
+            self._base0_diff = bdiff
+        fields = _linear(self.fields[0], x, cosine_axis=True, diff=fdiff)
+        columns = np.maximum(0.0, _linear(self.base_columns[0], x, diff=bdiff) + fields[:, 2:])
+        bend = fields[:, 0]
+        local = mu_lit * np.cos(bend) + np.sqrt(np.maximum(0.0, 1.0 - mu_lit * mu_lit)) * np.sin(bend)
+        out[lit] = fields[:, 1] * np.exp(-(columns @ ext)) * np.maximum(0.0, local)
         return out
 
 
@@ -181,12 +315,12 @@ def build(s, strength=1.0):
     x = np.linspace(0, 1, 401)
     base = np.dstack((sun.col, layer['sun_col'] if layer else np.zeros(sun.col.shape[:2])))
     ends = [domain.air_end] + [domain.lower_end] * 5
-    _, vacuum = _family(h, np.ones_like(h), shapes, x, ends)
+    vacuum_columns = _vacuum_columns(h, shapes, x, ends)
     beams = {}
     for wave in np.unique(s.wl):
         n = 1 + strength * ratio * (air_wavelength.standard_n(rayleigh.vacuum_nm(wave)) - 1)
         limb, fields = _family(h, n, shapes, x, ends)
-        fields[:, :, 2:] -= vacuum[:, :, 2:]
+        fields[:, :, 2:] -= vacuum_columns
         beams[wave] = SolarBeam(h, n, limb - vacuum_limb(h), fields, sun.h, base)
     return [beams[wave] for wave in s.wl]
 

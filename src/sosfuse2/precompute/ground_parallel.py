@@ -208,24 +208,72 @@ def prepare_refracted_ground(s, scope):
     layer = getattr(s, 'strato', None)
     ext = np.vstack((s.ext, layer['ext'] if layer else np.zeros(s.W)))
     geometry = refracted_ground_geometry(s, scope, layer)
+    scale = albedo / np.pi
+    empty_loc = np.empty((0, 3), 'f8')
+    empty_val = np.empty((0, s.W), 'f8')
+    # Group lanes sharing the same beam and extinction vector (for example, padded tail wavelengths).
+    lane_groups = {}
+    for j, beam in enumerate(s.solar_beams):
+        ext_j = np.ascontiguousarray(ext[:, j], 'f8')
+        key = (beam.serial, ext_j.tobytes())
+        lane_groups.setdefault(key, (beam, ext_j, []))[2].append(j)
+    unique_lanes = list(lane_groups.values())
 
     def rows():
         # The bent beam is evaluated for rays that reach the ground only, many cells in one call.
         # Rays below the geometric horizon stay: refraction can still light their ground point.
         for lo in range(0, len(geometry), 128):
             part = geometry[lo : lo + 128]
+            lengths = [len(g[4]) for g in part]
             cosine = np.concatenate([g[4] for g in part])
-            reached = np.flatnonzero(np.concatenate([g[5] for g in part]))
-            direct = np.zeros((len(cosine), s.W))
-            if len(reached):
-                for j, beam in enumerate(s.solar_beams):
-                    direct[reached, j] = beam.ground(cosine[reached], ext[:, j])
-            start = 0
-            for loc, w, col, st, mu, hit in part:
-                optical = col @ s.ext
-                if layer:
-                    optical += st[:, None] * layer['ext']
-                yield loc, albedo / np.pi * direct[start : start + len(mu)] * np.exp(-optical) * (w * hit)[:, None]
-                start += len(mu)
+            hit_all = np.concatenate([g[5] for g in part])
+            reached = np.flatnonzero(hit_all)
+            if not len(reached):
+                for _ in part:
+                    yield empty_loc, empty_val
+                continue
+            direct_reached = np.zeros((len(reached), s.W))
+            mu_reached = cosine[reached]
+            for beam, ext_j, lanes in unique_lanes:
+                values = beam.ground(mu_reached, ext_j)
+                for j in lanes:
+                    direct_reached[:, j] = values
+            lit_mask = np.any(direct_reached > 0, axis=1)
+            if not np.any(lit_mask):
+                for _ in part:
+                    yield empty_loc, empty_val
+                continue
+            # Evaluate optical depth and exponential only for ground-hitting, sunlit rays.
+            lit_in_reached = np.flatnonzero(lit_mask)
+            lit_global = reached[lit_in_reached]
+            direct_lit = direct_reached[lit_in_reached]
+            offsets = np.cumsum([0, *lengths])
+            loc_parts, w_parts, col_parts, st_parts = [], [], [], []
+            cell_counts = []
+            for idx, (loc, w, col, st, _, _) in enumerate(part):
+                a, b = int(offsets[idx]), int(offsets[idx + 1])
+                c0 = int(np.searchsorted(lit_global, a, side='left'))
+                c1 = int(np.searchsorted(lit_global, b, side='left'))
+                cell_counts.append(c1 - c0)
+                if c1 > c0:
+                    local = lit_global[c0:c1] - a
+                    loc_parts.append(loc[local])
+                    w_parts.append(w[local])
+                    col_parts.append(col[local])
+                    if layer:
+                        st_parts.append(st[local])
+            col_lit = np.concatenate(col_parts, axis=0)
+            optical = col_lit @ s.ext
+            if layer:
+                optical += np.concatenate(st_parts)[:, None] * layer['ext']
+            val_lit = scale * direct_lit * np.exp(-optical) * np.concatenate(w_parts)[:, None]
+            loc_lit = np.concatenate(loc_parts, axis=0)
+            pos = 0
+            for count in cell_counts:
+                if count:
+                    yield loc_lit[pos : pos + count], val_lit[pos : pos + count]
+                    pos += count
+                else:
+                    yield empty_loc, empty_val
 
     set_ground(s, rows())

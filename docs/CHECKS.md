@@ -87,7 +87,7 @@ See [Reproducing CUDA results](CUDA_REPRODUCTION.md) for manual CI setup and two
 
 ## 3. Full-grid CUDA comparison and optional research tests
 
-See [the G-F bundle guide](../tools/gf/README.md) to stage and run a standalone reference bundle supplying the pipeline arguments expected by the release 1.13.1 checker. The reference NumPy zipped archive (NPZ) is supplied separately (omitted from wheel and source distribution [`sdist`]), with its radiance SHA-256 pinned in `checks/gate_data/baselines/manifest.json`.
+See [the G-F bundle guide](../tools/gf/README.md) to stage and run a standalone reference bundle supplying the pipeline arguments expected by the release 1.14.0 checker. The reference NumPy zipped archive (NPZ) is supplied separately (omitted from wheel and source distribution [`sdist`]), with its radiance SHA-256 pinned in `checks/gate_data/baselines/manifest.json`.
 
 Alternatively, supply the pipeline template from an upstream research checkout:
 

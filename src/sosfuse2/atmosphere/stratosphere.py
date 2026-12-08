@@ -408,7 +408,7 @@ def _ground_geometry(s, scope, old, profile):
     return suncol, geom
 
 
-def attach(s, scope):
+def attach(s, scope, defer_ground=False):
     """Call once after fuse_state is assigned, before kernels/ground are used.
 
     The accepted solver owns immutable state during a solve. Reassigning state
@@ -425,23 +425,24 @@ def attach(s, scope):
     old = scope.b.sh.old
     profile = optics['profile']
     suncol, geom = _ground_geometry(s, scope, old, profile)
-    # Recompute first-ground values with additional sun->ground and ground->cell
-    # extinction. Preserve accepted angular rule and Rayleigh tensor contraction.
-    def values():
-        for loc, w, sc, lit, col, st, ssc, ec, re in geom:
-            od = (sc + col) @ s.ext + (st + ssc)[:, None] * optics['ext']
-            value = (
-                s.fuse_state['parameters']['albedo']
-                / np.pi
-                * np.maximum(0, np.cos(ec))[:, None]
-                * np.exp(-od)
-                * lit[:, None]
-                * (re < 6371.0 + 1e-5)[:, None]
-                * w[:, None]
-            )
-            yield loc, value
+    if not defer_ground:
+        # Recompute first-ground values with additional sun->ground and ground->cell
+        # extinction. Preserve accepted angular rule and Rayleigh tensor contraction.
+        def values():
+            for loc, w, sc, lit, col, st, ssc, ec, re in geom:
+                od = (sc + col) @ s.ext + (st + ssc)[:, None] * optics['ext']
+                value = (
+                    s.fuse_state['parameters']['albedo']
+                    / np.pi
+                    * np.maximum(0, np.cos(ec))[:, None]
+                    * np.exp(-od)
+                    * lit[:, None]
+                    * (re < 6371.0 + 1e-5)[:, None]
+                    * w[:, None]
+                )
+                yield loc, value
 
-    set_ground(s, values())
+        set_ground(s, values())
     optics.update(sun_col=suncol, old=old)
     s.strato = optics
     return optics

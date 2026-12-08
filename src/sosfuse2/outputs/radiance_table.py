@@ -292,6 +292,25 @@ def check_source_density(contract, state):
         raise ValueError(f'E_SOURCE_DENSITY: source {brief(density)} vs requested {brief(want)}')
 
 
+def with_source_density(path, state):
+    """A bundled state without a density block takes the density options its source was solved with.
+
+    run_state adds --density-profile, --ozone-profile and --rayleigh-column to the state; the bundled states file has
+    none, so without this a source solved with an extended top could not be queried again (E_SETTINGS_TOP).
+    A state that names its own density keeps it, and check_source_density still compares the two."""
+    if 'density' in state:
+        return state
+    try:
+        with np.load(path) as data:
+            contract = json.loads(str(data['source_contract'])) if 'source_contract' in data.files else None
+    except (OSError, EOFError, zipfile.BadZipFile, zlib.error, ValueError, TypeError):
+        return state  # the source readers report a damaged archive as E_SOURCE_CONTRACT
+    saved = contract.get('state') if isinstance(contract, dict) else None
+    if not isinstance(saved, dict) or saved.get('id') != state.get('id') or not isinstance(saved.get('density'), dict):
+        return state
+    return dict(state, density=dict(saved['density']))
+
+
 def check_source_tol(contract, requested):
     from ..solve.configuration import effective_tol
 
@@ -670,6 +689,7 @@ def main():
     state = next((s for s in read_states(a.states, True) if s['id'] == a.id), None)
     if state is None:
         p.error(f'E_STATE_ID: no state {a.id!r} in {a.states}')
+    state = with_source_density(a.source, state)
     settings = restored_settings(a.source, state, a.reduced, a.backend)
     if a.observer_refraction is not None:
         if a.observer_refraction and not (settings or {}).get('solar_refraction'):

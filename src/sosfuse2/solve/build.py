@@ -81,8 +81,10 @@ def create_configured(
         spec = spectral.spec_table(cfg['spectral'], cfg['wavelengths_nm'], state)
     from sosfuse2.atmosphere import tropo_profile
 
+    refract_ground = bool(cfg.get('solar_refraction')) and state.get('parameters', {}).get('albedo', 0) > 0
     output.mkdir(parents=True, exist_ok=True)
     # With fast_host, density.attach prepares the ground below, after the wavelength Solver.
+    # With solar refraction and positive albedo, prepare_refracted_ground builds the ground arrays directly.
     initial, scope, _ = engine.create(
         state,
         output,
@@ -94,7 +96,7 @@ def create_configured(
         grid=grid,
         spec=spec,
         sun_geometry=sun_geometry,
-        prepare_ground=not fast_host,
+        prepare_ground=not (fast_host or refract_ground),
         aerosol=tropo_profile.engine_hooks(state),
         domain=domain,
     )
@@ -108,18 +110,19 @@ def create_configured(
         # Final observer queries only: the monitors of the iteration keep geo.monitor_n.
         s.geo.query_n = cfg['query_n']
     tropo_profile.attach(s)
-    if fast_host:
+    if fast_host or refract_ground:
         scope.prepare_ground = True
     if geometry_cache is not None:
         s.host_cache_root = Path(geometry_cache)
     from sosfuse2.atmosphere.density import attach as attach_density
     from sosfuse2.atmosphere.stratosphere import tau_of
 
-    # attach() immediately replaces all first-ground arrays when the layer is on.
-    attach_density(s, scope, defer_ground=tau_of(state) > 0)
+    # attach() immediately replaces all first-ground arrays when the layer is on;
+    # prepare_refracted_ground() replaces them when solar refraction and albedo are on.
+    attach_density(s, scope, defer_ground=tau_of(state) > 0 or refract_ground)
     from sosfuse2.atmosphere.stratosphere import attach
 
-    attach(s, scope)
+    attach(s, scope, defer_ground=refract_ground)
     from sosfuse2.atmosphere.tropo_mie import attach as attach_tropo
 
     attach_tropo(s)

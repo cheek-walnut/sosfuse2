@@ -33,9 +33,12 @@ class ObserverPath:
         theta0 = np.arctan2(mu_straight, r[0] * cosine_el / r)
         # The ray plane is fixed. d(arc) = (n/g') d(theta), so direction
         # turns by integral (n/g' - 1)d(theta) relative to its initial direction.
-        derivative = np.interp(
-            self.h, beam.height, np.gradient((beam.height + R) * (beam.index - 1), beam.height, edge_order=2)
+        beam_deriv = (
+            beam.optical_radius_derivative()
+            if hasattr(beam, 'optical_radius_derivative')
+            else np.gradient((beam.height + R) * (beam.index - 1), beam.height, edge_order=2)
         )
+        derivative = np.interp(self.h, beam.height, beam_deriv)
         jac = n / (1 + derivative)
         self.turn = np.r_[0.0, np.cumsum(np.diff(theta) * (0.5 * (jac[1:] + jac[:-1]) - 1))]
         self.arc_shift = self.turn + theta - theta0

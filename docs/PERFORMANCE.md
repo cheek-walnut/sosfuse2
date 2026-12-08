@@ -1,5 +1,33 @@
 # Performance
 
+## Release 1.14.0
+
+On GPU A (below), whole-process `run_state` wall times for `clear_89` with 45 wavelength bands on 200 km settings
+(`upper_air = "us76_neff"`, `h_refine = "b2a6"`, `L = 24`, refined `χ` near the terminator, observer at 2.635 km,
+`anderson_tol = 2e-4`), with warm caches:
+
+| Refraction | 1.13.1 | 1.14.0 |
+|---|---:|---:|
+| off | ~73 s | ~72 s |
+| on (`solar_refraction` and `observer_refraction`) | ~162 s | ~135 s |
+| on / off | 2.2 | 1.9 |
+
+Refraction-off tables are identical to 1.13.1; refraction-on tables differ by at most 4.2e-6 relative.
+
+Stokes output for the same stored source on the full product grid (25 solar elevations × 18,000 sightlines × 45
+bands, one `--view-file`), with a filled stratospheric attach cache (`--attach-cache DIR`):
+
+| Option | Source preparation | Query | Write | Archive |
+|---|---:|---:|---:|---:|
+| default (tabulated directions, float32 `I`, `Q`, `U`) | ~6 s | ~4.5–6.5 s | 0.2 s | 243 MB |
+| `--exact` | ~6 s | ~20 s | 0.2 s | 243 MB |
+| `--storage quantized --compress zstd` | ~6 s | ~4.5–5 s | 0.9 s | 37 MB |
+
+Without a filled cache, preparing the stratospheric columns took 60 s instead of 6 s for this source; `stokes`
+keeps no disk attach cache unless `--attach-cache` is given, so every query without it pays this. In 1.13.1 the NumPy observer took 231 s for
+5 sightlines and 743 s for 50 at the same 25 solar elevations; the full grid was not run. For comparison, the
+radiance table (`I` only) of this source takes about 18 s to query.
+
 ## Release 1.10.0
 
 On GPU A, a 10 GB NVIDIA graphics processing unit (GPU; described below), whole-process wall times with warm caches on the full `state200` production grid (`top_km = 200`, `h_refine = "b2a6"`, `nchi = 109`, Legendre degree `L = 24`, `anderson_tol = 2e-4`; see [Finer and taller grids together](MODEL.md#finer-and-taller-grids-together)) were:

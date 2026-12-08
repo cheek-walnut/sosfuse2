@@ -21,11 +21,26 @@ Reflection symmetry across the solar plane allows storing only one half of the h
 at bin centres (not pixel averages) for an observer 0.1 km above the ground. See
 [angle notation](ARCHITECTURE.md#angle-notation) for reference directions.
 
-The optional `stokes` command reads a stored source archive and evaluates selected sightlines with the NumPy observer.
-It outputs linear Stokes spectra `I` (total radiance), `Q` and `U` (linear polarisation components, in
-W m⁻² sr⁻¹ nm⁻¹), degree of linear polarisation `DoLP`, and angle of linear polarisation `AoLP_deg` on axes
-`(solar_elevation, paired_view, wavelength)`. Its JavaScript Object Notation (JSON) `meta` member records the model and
-reference frame; repeat the source run's kernel settings when querying.
+The optional `stokes` command reads a stored source archive and evaluates selected sightlines. A source solved on CUDA
+without refraction is queried on the GPU when CUDA is available on the querying host (`--observer-backend auto`);
+other sources, other hosts, or `--observer-backend numpy` use the NumPy observer. On the GPU the default query uses
+the tabulated angular approximation of the radiance table where the radiance table would use it, and `--exact`
+evaluates each direction directly. The archive holds linear Stokes spectra `I` (total radiance), `Q`
+and `U` (linear polarisation components, in W m⁻² sr⁻¹ nm⁻¹) on axes `(solar_elevation, paired_view, wavelength)`;
+`load_stokes` returns them with the degree of linear polarisation `DoLP` and angle of linear polarisation
+`AoLP_deg`. Storage options:
+
+| Option | Stored values |
+|---|---|
+| default (`--storage lossless --dtype f4`) | float32 `I`, `Q`, `U`, uncompressed |
+| `--dtype f8` | float64 `I`, `Q`, `U` |
+| `--compress zlib` or `zstd` | the same values compressed (`zstd` needs the `zstd` program, Python 3.14 `compression.zstd` or the `zstandard` package) |
+| `--storage quantized` | `stokes_q/1`: `ln(I)` in 16 bits per solar elevation (relative rounding error ≤ 2e-4), `Q/I` and `U/I` in 16 bits (rounding error ≤ 1.5e-5), zlib by default |
+
+`load_stokes` also reads the five-array archives of 1.13.1 and earlier. The JavaScript Object Notation (JSON) `meta`
+member records the model, reference frame, requested observer direction mode (`observer_directions`) and storage
+format; repeat the source run's kernel
+settings when querying.
 
 ## Geometry
 

@@ -3,6 +3,35 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.14.0
+
+- **Stokes output changed format (breaking for direct readers).** `stokes` now stores `I`, `Q` and `U` as float32
+  without compression by default and no longer stores `DoLP` or `AoLP_deg`. Read every archive with
+  `sosfuse2.outputs.stokes.load_stokes(path)`, which returns `I`, `Q`, `U`, `DoLP` and `AoLP_deg` in one shape for
+  the new formats and for archives written by 1.13.1 and earlier. Scripts that call `np.load(out)['DoLP']` must
+  switch to `load_stokes`. `--dtype f8` keeps double precision, `--compress zlib|zstd` compresses (`zstd` uses the
+  `zstd` program, Python 3.14 `compression.zstd` or the `zstandard` package, and stops with `E_ZSTD_MISSING` without
+  one), and `--storage quantized` writes the `stokes_q/1` encoding: `ln(I)` in 16 bits per solar elevation (relative
+  rounding error at most 2e-4) and `Q/I`, `U/I` in 16 bits (rounding error at most 1.5e-5), zlib by default. A slice
+  whose `ln(I)` range is too wide for that bound stops with `E_STOKES_Q_RANGE`; use the default lossless format there.
+- **Stokes queries on CUDA.** A source solved on CUDA without refraction is now queried on the GPU when CUDA is
+  available on the querying host (`--observer-backend auto`, the default; `numpy` keeps the NumPy observer, which also serves refracted sources).
+  By default the GPU uses the tabulated angular approximation that the radiance table already uses; `--exact`
+  evaluates each direction directly. Against the exact query the tabulated one differed by at most 6.9e-6 of the
+  peak `I` in four bundled states. Sightlines are prepared in blocks, ray bundles are built with array operations
+  and reused across wavelength chunks, and `--view-file` reads one `EL AZ` pair per line (many `--view` options
+  parse slowly). `--view` is no longer required when `--view-file` is given. `--geometry-cache` and `--batch` set the
+  shared geometry folder and the solar elevations per query bundle. Times are in [Performance](PERFORMANCE.md).
+- **Faster refraction.** With `solar_refraction` and `observer_refraction` on, the host reuses view-ray classes,
+  knots and combined coefficients across solar elevations within a chunk and builds the refracted ground values only
+  for lit rays. The device skips shadow-boundary probes on segments that are wholly lit or dark, shares the
+  wavelength-independent straight-ray geometry across lanes with a secant search, and builds one rotation per curved
+  sightline node. Refraction-off tables are unchanged; refraction-on tables moved by at most a few parts in 1e6.
+- **Tables from extended-top sources.** `python -m sosfuse2.outputs.radiance_table` on a stored source solved with
+  density options (for example a 200 km top) stopped with `E_SETTINGS_TOP`, because the bundled state has no
+  `density` block. A bundled state without one now takes the density options its source was solved with; a state
+  that names its own density keeps it and is still compared with the source.
+
 ## 1.13.1
 
 - **SZA 96° scoring for IPRT case E1 is now distributed.** `tools/iprt_e1/mc_sza96.csv` holds the unguided Monte Carlo

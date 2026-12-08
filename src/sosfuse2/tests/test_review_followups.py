@@ -58,7 +58,7 @@ def test_refracted_timing_covers_direct_and_curved(monkeypatch):
     cuda = NS(Event=Event, get_elapsed_time=lambda a, b: 250.)
     kernel = NS(xp=NS(cuda=cuda), metrics={'launches': 0, 'query_launches': 0}, cuda_events=[],
                 memory=lambda: None, launch=lambda *a, **kw: (None, None, None))
-    monkeypatch.setattr(rt, '_view_rays', lambda *a: 'curved')
+    monkeypatch.setattr(rt, '_view_rays', lambda *a, **kw: 'curved')
     monkeypatch.setattr(rt, '_direct_rays', lambda *a: ('direct', None, None))
     monkeypatch.setattr(rt, 'release_fields', lambda *a: None)
     bundle = NS(curved_view=True, rays=1, host_coordinates={}, arrays={'ray_geometry': None})
