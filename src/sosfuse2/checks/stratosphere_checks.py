@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local D2 measurements, with strict thresholds and explicit unverified gates."""
 
-import argparse, copy, hashlib, json, os, sys, time
+import argparse, contextlib, copy, fcntl, hashlib, json, os, sys, time, zipfile, zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -35,50 +35,241 @@ SELFTEST_VALUES = 'selftest_values.npz'
 FULL_VALUES = 'full_35_values.npz'
 
 
-def prepare_zero(current, baseline, full_source):
-    """Generate missing zero-layer measurements for comparison with the fixed pair."""
+ZERO_RECORD = 'zero_identity.json'
+ZERO_LOCK_WAIT = 3600.0  # seconds a run waits for another run on the same measurements before E_ZERO_LOCK
+
+
+def zero_identity():
+    """Identity of the code that computes the zero-layer measurements: sha256 over the sorted package hashes. The
+    hashing matches `gate.code_identity`; the entries differ (no gate exclusions or fixtures), so the values do too."""
+    from ..foundation.content_identity import package_hashes
+
+    return hashlib.sha256(json.dumps(sorted(package_hashes().items())).encode()).hexdigest()
+
+
+def _file_sha(path):
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise RuntimeError(f'E_ZERO_IO: cannot read {path}: {exc}') from exc
+
+
+def _aliased(current, baseline):
+    """Why `baseline` cannot be compared with the measurements in `current`, or None: the same folder (by path, or by
+    identity when both exist, as for names that differ only in letter case), or a baseline file that is either
+    measurement file (a symlink to it, or a hard link)."""
     names = (SELFTEST_VALUES, FULL_VALUES)
-    missing = [name for name in names if not (current / name).is_file()]
-    if not missing or not all((baseline / name).is_file() for name in names):
+    try:
+        if current.resolve() == baseline.resolve() or (
+            current.is_dir() and baseline.is_dir() and current.samefile(baseline)
+        ):
+            return f'E_BASELINE_SAME_PATH: --baseline is the measurement folder {current}'
+        for a in (current / name for name in names):
+            for b in (baseline / name for name in names):
+                if a.resolve() == b.resolve() or (a.exists() and b.exists() and a.samefile(b)):
+                    return f'E_BASELINE_SAME_PATH: --baseline file {b} is the measurement {a}'
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop before Python 3.13
+        return f'E_ZERO_IO: cannot resolve the measurement and baseline files: {exc}'
+    return None
+
+
+def _resolved(current):
+    """The folder that `current` resolves to, with its device and inode (None while that folder is missing)."""
+    if os.path.lexists(current) and not current.is_dir():
+        raise RuntimeError(f'E_ZERO_IO: {current} is not a folder or a symlink to one')
+    try:
+        folder = current.resolve()
+        info = os.stat(folder) if folder.is_dir() else None
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop before Python 3.13
+        raise RuntimeError(f'E_ZERO_LOCK: cannot resolve {current}: {exc}') from exc
+    return folder, info and (info.st_dev, info.st_ino)
+
+
+@contextlib.contextmanager
+def zero_lock(current):
+    """Exclusive lock for the measurements in `current`, held from the reuse check to the comparison so that runs on
+    one folder take turns. It belongs to the folder that `current` resolves to: the lock file `<folder>.lock` sits
+    next to that folder, so paths through symlinks share it. Yields the resolved folder, which the run then uses.
+
+    An existing `current` must be a folder or a symlink to one; anything else, such as a broken symlink, fails with
+    E_ZERO_IO before the lock file is made. Missing folders are made only along the path as given, so a broken
+    symlink above `current` fails with E_ZERO_LOCK and nothing is made where it points. A run that waits more than
+    ZERO_LOCK_WAIT seconds fails with E_ZERO_LOCK, as does a lock that cannot be opened or taken. Once the lock is
+    held, `current` is checked again: if it now resolves to another folder, or the folder it named was replaced, the
+    run fails with E_ZERO_LOCK (E_ZERO_IO if it is no longer a folder or a symlink to one). A change after that check
+    is not detected. Two hosts share the lock only where the file system supports `flock` across hosts."""
+    try:
+        current.parent.mkdir(parents=True, exist_ok=True)  # along the path as given, not where a symlink points
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop before Python 3.13
+        raise RuntimeError(f'E_ZERO_LOCK: cannot resolve {current}: {exc}') from exc
+    folder, identity = _resolved(current)
+    if not folder.name:
+        raise RuntimeError(f'E_ZERO_LOCK: {current} resolves to the file system root, which has no lock name')
+    path = folder.with_name(folder.name + '.lock')
+    try:
+        lock = path.open('a')
+    except OSError as exc:
+        raise RuntimeError(f'E_ZERO_LOCK: cannot open {path}: {exc}') from exc
+    with lock:
+        deadline = time.monotonic() + ZERO_LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    reason = f'E_ZERO_LOCK: waited {ZERO_LOCK_WAIT:g} s for {path}, held by another run'
+                    raise RuntimeError(reason) from None
+                time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+            except OSError as exc:
+                raise RuntimeError(f'E_ZERO_LOCK: cannot lock {path}: {exc}') from exc
+        now, found = _resolved(current)
+        if now != folder or (identity is not None and found != identity):  # a folder made meanwhile is the same one
+            raise RuntimeError(f'E_ZERO_LOCK: {current} changed while the run took {path}')
+        yield folder
+
+
+def _reusable(current, code):
+    """Measurements in `current` that its record lists for code identity `code` with unchanged bytes, and the record."""
+    try:
+        record = json.loads((current / ZERO_RECORD).read_text())
+    except (OSError, ValueError):
+        return set(), {}
+    if not isinstance(record, dict) or record.get('code_identity') != code or not isinstance(record.get('files'), dict):
+        return set(), {}
+    files = record['files']
+    keep = {name for name in (SELFTEST_VALUES, FULL_VALUES)
+            if (current / name).is_file() and files.get(name) == _file_sha(current / name)}
+    return keep, record
+
+
+def prepare_zero(current, baseline, full_source, regenerate=False, *, locked=False):
+    """Compute the zero-layer measurements for comparison with the fixed pair, under `zero_lock(current)` (`locked`:
+    the caller holds it, as `check_zero` does to compare under the same lock).
+
+    A measurement in `current` is reused only when the record there names this code identity and its bytes and, for
+    the full measurement, the content of an explicit `full_source`; any other file is computed again. `regenerate`
+    computes both. A baseline that is the measurement folder or shares a file with it fails before any write."""
+    if not locked:
+        with zero_lock(current) as folder:
+            return prepare_zero(folder, baseline, full_source, regenerate, locked=True)
+    reason = _aliased(current, baseline)
+    if reason is not None:
+        raise RuntimeError(reason)
+    names = (SELFTEST_VALUES, FULL_VALUES)
+    if not all((baseline / name).is_file() for name in names):
         return
     from . import validate
 
-    current.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=current) as tmp:
-        stage = Path(tmp)
-        if FULL_VALUES in missing:
-            validate.full_queries(stage, 'numpy', 128, full_source)
-        if SELFTEST_VALUES in missing:
-            validate.reduced(stage, 'numpy', 128)
-        for name in missing:
-            (stage / name).replace(current / name)
+    code = zero_identity()
+    keep, record = (set(), {}) if regenerate else _reusable(current, code)
+    source_sha = record.get('full_source_sha256') if FULL_VALUES in keep else None
+    if FULL_VALUES in keep and full_source is not None:
+        if source_sha != validate.full_source_sha256(validate.full_source_path(full_source)):
+            keep.discard(FULL_VALUES)  # recorded for other content than the explicit full source
+            source_sha = None
+    missing = [name for name in names if name not in keep]
+    if not missing:
+        return
+    try:
+        current.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=current) as tmp:
+            stage = Path(tmp)
+            if FULL_VALUES in missing:
+                result = validate.full_queries(stage, 'numpy', 128, full_source)
+                if isinstance(result, dict) and result.get('source_sha256'):
+                    source_sha = result['source_sha256']  # the source it read, also from SOSFUSE2_FULL_SOURCE
+            if SELFTEST_VALUES in missing:
+                validate.reduced(stage, 'numpy', 128)
+            for name in missing:
+                (stage / name).replace(current / name)
+        record = dict(code_identity=code, full_source_sha256=source_sha,
+                      files={name: _file_sha(current / name) for name in names})
+        # Written beside the record and moved over it like the measurements: a link at the record path is replaced,
+        # never written through (it could name a baseline file).
+        part = current / f'.{ZERO_RECORD}.part'
+        part.unlink(missing_ok=True)
+        part.write_text(json.dumps(record, indent=2) + '\n')
+        part.replace(current / ZERO_RECORD)
+    except OSError as exc:
+        raise RuntimeError(f'E_ZERO_IO: cannot compute or store the measurements in {current}: {exc}') from exc
 
 
-def zero_bytes(current, baseline):
+def _npz(path):
+    z = np.load(path, allow_pickle=False)
+    if not isinstance(z, np.lib.npyio.NpzFile):
+        raise ValueError(f'{path.name} is not an NPZ archive')
+    return z
+
+
+def zero_bytes(current, baseline, error=None):
+    """Compare the measurements with the fixed pair. `error`, from a failed computation, fails every file with it.
+
+    A file that cannot be read, is not an NPZ archive or holds an entry that is not an array or does not decompress
+    fails its row with E_ZERO_IO; a baseline file that is the measurement file fails it with E_BASELINE_SAME_PATH."""
     report = {}
     for name in (SELFTEST_VALUES, FULL_VALUES):
         a = current / name
         b = baseline / name
+        if error is not None:
+            report[name] = dict(pass_=False, reason=error)
+            continue
         if not a.exists() or not b.exists():
             report[name] = dict(pass_=False, reason='E_BASELINE_MISSING')
             continue
-        with np.load(a, allow_pickle=False) as az, np.load(b, allow_pickle=False) as bz:
-            # A key on one side only (e.g. 'record') is a mismatch, not a KeyError.
-            arrays = {}
-            for k in sorted(set(az.files) | set(bz.files)):
-                if k not in az.files or k not in bz.files:
-                    arrays[k] = False
-                    continue
-                actual = az[k]
-                arrays[k] = actual.size > 0 and within_tol(actual, bz[k], rtol=1e-5)
+        try:
+            if a.samefile(b):
+                reason = f'E_BASELINE_SAME_PATH: --baseline file {b} is the measurement {a}'
+                report[name] = dict(pass_=False, reason=reason)
+                continue
+            with _npz(a) as az, _npz(b) as bz:
+                # A key on one side only (e.g. 'record') is a mismatch, not a KeyError.
+                arrays = {}
+                for k in sorted(set(az.files) | set(bz.files)):
+                    values = [z[k] for z in (az, bz) if k in z.files]
+                    if not all(isinstance(v, np.ndarray) for v in values):
+                        raise ValueError(f'{k} is not an array')  # an entry that is not an NPY file loads as bytes
+                    if len(values) < 2:
+                        arrays[k] = False
+                        continue
+                    actual, expected = values
+                    arrays[k] = actual.size > 0 and within_tol(actual, expected, rtol=1e-5)
+            archive_sha256 = hashlib.sha256(b.read_bytes()).hexdigest()
+            sha256 = hashlib.sha256(a.read_bytes()).hexdigest()
+        except (OSError, ValueError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
+            report[name] = dict(pass_=False, reason=f'E_ZERO_IO: cannot read {name}: {type(exc).__name__}: {exc}')
+            continue
         report[name] = dict(
             pass_=bool(arrays) and all(arrays.values()),  # a pair of empty files compares nothing
             arrays=arrays,
-            archive_sha256=hashlib.sha256(b.read_bytes()).hexdigest(),
-            sha256=hashlib.sha256(a.read_bytes()).hexdigest(),
+            archive_sha256=archive_sha256,
+            sha256=sha256,
             baseline=str(b),
         )
     return dict(pass_=all(v['pass_'] for v in report.values()), files=report)
+
+
+def check_zero(current, baseline, full_source, regenerate=False):
+    """V1 under `zero_lock`: reuse or compute the measurements in `current`, then compare them with the fixed pair.
+
+    The checks that need no lock come first: a baseline that is the measurement fails V1 and every file row with
+    E_BASELINE_SAME_PATH, and a missing baseline file fails its row with E_BASELINE_MISSING without a computation.
+    Then a measurement path that is not a folder or a symlink to one (E_ZERO_IO, before the lock file is made), a lock
+    that cannot be taken (E_ZERO_LOCK) or measurements that cannot be computed or stored (E_FULL_SOURCE_INPUT,
+    E_ZERO_IO, ...) fail V1 and every file row with that reason. The other checks still run."""
+    try:
+        reason = _aliased(current, baseline)
+        if reason is not None:
+            raise RuntimeError(reason)
+        if not all((baseline / name).is_file() for name in (SELFTEST_VALUES, FULL_VALUES)):
+            return zero_bytes(current, baseline)
+        with zero_lock(current) as folder:
+            prepare_zero(folder, baseline, full_source, regenerate, locked=True)
+            return zero_bytes(folder, baseline)
+    except RuntimeError as exc:
+        error = str(exc)
+        print('V1', error, flush=True)
+        return dict(zero_bytes(current, baseline, error), reason=error)
 
 
 def query_geometry(s, hs, el, az):
@@ -308,7 +499,7 @@ def main():
         _configure_process()
     p = argparse.ArgumentParser()
     p.add_argument('--out', type=Path, required=True,
-                   help='output directory (existing measurements in val_zero/ are reused)')
+                   help='output directory (measurements in val_zero/ are reused only when this code recorded them)')
     p.add_argument(
         '--baseline',
         type=Path,
@@ -317,22 +508,16 @@ def main():
     )
     p.add_argument(
         '--full-source', type=Path,
-        help='converged source NPZ for generating a missing val_zero/full_35_values.npz '
-             '(defaults to SOSFUSE2_FULL_SOURCE)',
+        help='converged source NPZ for computing val_zero/full_35_values.npz (defaults to SOSFUSE2_FULL_SOURCE); '
+             'when given, a recorded measurement is reused only if it was computed from this content',
     )
+    p.add_argument('--regenerate-zero', action='store_true',
+                   help='compute the val_zero/ measurements again even when this code recorded them')
     p.add_argument('--skip-timing', action='store_true')
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     current = a.out / 'val_zero'
-    try:
-        prepare_zero(current, a.baseline, a.full_source)
-        zero_error = None
-    except RuntimeError as exc:  # e.g. E_FULL_SOURCE_INPUT: V1 fails with this reason and the other checks still run
-        zero_error = str(exc)
-        print('V1', zero_error, flush=True)
-    report = dict(V1=zero_bytes(current, a.baseline))
-    if zero_error is not None:
-        report['V1']['reason'] = zero_error
+    report = dict(V1=check_zero(current, a.baseline, a.full_source, a.regenerate_zero))
     report['V2'], s, scope, g = thin_case(a.out)
     print('V2', json.dumps(report['V2']), flush=True)
     report['V3'] = energy()

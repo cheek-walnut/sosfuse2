@@ -191,6 +191,28 @@ def test_original_reproduction_optional(tmp_path):
         assert M.load('o4', path=path)['meta']['source']['sha256'] == G.CIA_SHA
 
 
+def test_fine_grid_mismatch_is_a_value_error(tmp_path, monkeypatch):
+    """The loader raises ValueError (callers that catch Exception see it); the generator stops with the same message."""
+    doc = json.loads((M.paths.ASSETS / 'spectra_fine.json').read_text())
+    doc['wavelength_nm'] = doc['wavelength_nm'][:-1]
+    (tmp_path / 'spectra_fine.json').write_text(json.dumps(doc))
+    monkeypatch.setattr(M.paths, 'ASSETS', tmp_path)
+    with pytest.raises(ValueError, match='^E_FINE_GRID'):
+        M.fine_grid()
+    with pytest.raises(SystemExit, match='^E_FINE_GRID'):
+        G.fine_grid()
+    # Other errors of the file keep their type in both.
+    (tmp_path / 'spectra_fine.json').write_text('{"wavelength_nm": [')
+    for read in (M.fine_grid, G.fine_grid):
+        with pytest.raises(json.JSONDecodeError):
+            read()
+    doc['wavelength_nm'] = ['three hundred sixty'] + doc['wavelength_nm'][1:]
+    (tmp_path / 'spectra_fine.json').write_text(json.dumps(doc))
+    for read in (M.fine_grid, G.fine_grid):
+        with pytest.raises(ValueError, match='could not convert string to float'):
+            read()
+
+
 def synthetic_cia(tmp_path, monkeypatch):
     lines = []
     for lo, hi, temp, ref in ((20000, 33670, 293, 54), (16645, 29800, 293, 32), (15290, 16664, 287, 32)):

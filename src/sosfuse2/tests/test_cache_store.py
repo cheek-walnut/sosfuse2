@@ -663,6 +663,83 @@ def test_manifest_rows_have_a_name_a_size_and_a_sha256(rows):
     assert caught.value.code == 'E_CACHE_MANIFEST'
 
 
+def manifest_json(names, **changes):
+    rows = [[name, 3, 'a' * 64] for name in names]
+    document = dict(format=cs.FORMAT, key='geometry/endpoints_' + SIG, files=rows,
+                    content_sha256=cs.hashlib.sha256(json.dumps(rows).encode()).hexdigest())
+    return json.dumps(dict(document, **changes))
+
+
+@pytest.mark.parametrize('names', [['packed/layout.json', 'packed/layout.json'], ['packed/..'], ['packed/a..b']])
+def test_manifest_names_are_unique_and_stay_inside_the_folder(names):
+    with pytest.raises(cs.CacheStoreError) as caught:
+        cs._manifest_json(manifest_json(names))
+    assert caught.value.code == 'E_CACHE_MANIFEST'
+    assert cs._manifest_json(manifest_json(['packed/layout.json', 'packed/starts.bin']))['format'] == cs.FORMAT
+
+
+@pytest.mark.parametrize('fault,changes,names', [
+    ('format', dict(format='sky-cache-endpoints/0'), ['packed/layout.json']),
+    ('digest', dict(content_sha256='0' * 64), ['packed/layout.json']),
+    ('other folder', {}, ['other/layout.json']),
+    ('absolute name', {}, ['/etc/layout.json']),
+    ('nested name', {}, ['packed/sub/layout.json']),
+])
+def test_manifest_format_digest_and_member_names_are_checked(fault, changes, names):
+    with pytest.raises(cs.CacheStoreError) as caught:
+        cs._manifest_json(manifest_json(names, **changes))
+    assert caught.value.code == 'E_CACHE_MANIFEST', fault
+
+
+def test_extracted_archive_is_bound_to_the_requested_key(tmp_path):
+    root = tmp_path / 'cache'
+    actual = endpoints(root, SIG)
+    unit = cs.scan(root)[0][actual]
+    tar = tmp_path / 'one.tar'
+    cs.write_tar(root, unit, cs.manifest(root, unit), tar)
+    with tar.open('rb') as stream:
+        cs.extract_tar(stream, actual, tmp_path / 'same')
+    assert (tmp_path / 'same' / actual / 'packed/layout.json').is_file()
+    with tar.open('rb') as stream, pytest.raises(cs.CacheStoreError) as caught:
+        cs.extract_tar(stream, f'geometry/endpoints_{SIG2}', tmp_path / 'other')
+    assert caught.value.code == 'E_CACHE_MANIFEST'
+    assert not (tmp_path / 'other').exists()
+
+
+def test_pack_for_remote_refuses_a_column_without_its_endpoints(tmp_path, store):
+    src = tmp_path / 'cache'
+    e = tree(src)
+    out = tmp_path / 'remote/cache.tar'
+    with pytest.raises(cs.CacheStoreError) as caught:
+        cs.pack_for_remote([f'{e}/aerosol/H_0x1.3333333333333p+0.f4'], out, local=src)
+    assert caught.value.code == 'E_CACHE_ORPHAN'
+    assert not out.exists()
+
+
+def test_pull_keeps_a_local_height_record_that_differs_and_publishes_nothing_of_that_build(tmp_path, store):
+    src = tmp_path / 'cache'
+    e = tree(src)
+    cs.push(src)
+    mirror = tmp_path / 'mirror'
+    put(mirror, f'{e}/source_height.json', b'{"other": 1}')
+    row = cs.pull(mirror)
+    assert row['failed'][e] == 'E_CACHE_CONFLICT' and 'E_CACHE_CONFLICT' in row['codes']
+    assert (mirror / e / 'source_height.json').read_bytes() == b'{"other": 1}'  # kept, never overwritten or combined
+    assert not (mirror / e / 'identity.json').exists() and not (mirror / e / 'packed').exists()
+
+
+def test_pull_reports_a_local_build_that_lost_its_completion_marker(tmp_path, store):
+    src = tmp_path / 'cache'
+    e = tree(src)
+    cs.push(src)
+    mirror = tmp_path / 'mirror'
+    cs.pull(mirror)
+    (mirror / e / 'packed/complete.json').unlink()
+    row = cs.pull(mirror)
+    assert row['failed'][e] == 'E_CACHE_LOCAL_PARTIAL' and row['published'] == 0
+    assert not (mirror / e / 'packed/complete.json').exists()  # reported, never replaced
+
+
 def test_pull_reports_a_mirror_build_that_kept_only_its_marker(tmp_path, store):
     src = tmp_path / 'cache'
     e = tree(src)

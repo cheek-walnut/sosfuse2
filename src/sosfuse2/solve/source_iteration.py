@@ -650,6 +650,14 @@ class Solver:
             raise RuntimeError(f'E_NONFINITE_SOURCE: {nonfinite} values after evaluation {iteration}')
         return ss
 
+    @staticmethod
+    def _check_observer(iteration, values, when):
+        """Fail on a non-finite stopping box value: such a box never meets the tolerance and the solve would run
+        to E_NOT_CONVERGED with the cause lost. Recorded boxes do not stop the iteration and are not checked."""
+        nonfinite = int(np.count_nonzero(~np.isfinite(values)))
+        if nonfinite:
+            raise RuntimeError(f'E_NONFINITE_OBSERVER: {nonfinite} values {when} evaluation {iteration}')
+
     def _host_source_change(self, g, x):
         """Relative source change of each wavelength; g already equals x where a wavelength has converged."""
         xp = self.xp
@@ -689,6 +697,7 @@ class Solver:
                     trace.iteration = iteration
                 evaluation_start = time.perf_counter()
                 old = boxes(x)
+                self._check_observer(iteration, old[: len(self.monitor_sets['stop'])], 'before')
                 old_query_seconds = time.perf_counter() - evaluation_start
                 apply_start = time.perf_counter()
                 g = self.apply(x)
@@ -699,6 +708,7 @@ class Solver:
                         g = xp.where(xp.asarray(done)[None, None, :], x, g)
                 query_start = time.perf_counter()
                 new = boxes(g)
+                self._check_observer(iteration, new[: len(self.monitor_sets['stop'])], 'after')
                 query_seconds = old_query_seconds + time.perf_counter() - query_start
                 stop_count = len(self.monitor_sets['stop'])
                 stop_old, stop_new = old[:stop_count], new[:stop_count]

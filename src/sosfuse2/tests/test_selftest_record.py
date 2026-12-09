@@ -56,7 +56,10 @@ def test_record_is_pinned_with_decision_and_provenance():
     assert digest == v.RECORD_SHA256
     meta = json.loads(v.RECORD_META.read_text())
     assert v.paths.SRC / meta['record']['file'] == v.RECORD
-    assert meta.keys().isdisjoint({'generated_utc', 'env', 'platform', 'worktree_changes_vs_commit'})
+    assert meta.keys().isdisjoint(
+        {'generated_utc', 'env', 'platform', 'worktree_changes_vs_commit', 'generated_commit'}
+    )  # numerical_sha256 identifies the source files
+    assert set(meta['previous']) == {'sha256'}  # the earlier record is named by its SHA-256 only
     rec = v.load_record()
     assert meta['decision'] == rec['contract']['decision'] == v.DECISION == 'b2-s2-gatev2-20261105'
     settings = rec['contract']['settings']['selftest']
@@ -70,7 +73,7 @@ def test_record_is_pinned_with_decision_and_provenance():
     changed = v.record_identity(rec, 'selftest', settings, {})
     assert changed['mismatch'] == ['sha256'] and changed['record_id'] is None
     assert meta['record']['sha256'] == digest and meta['numerical_files_equal_commit'] is True
-    assert meta['numpy'] and meta['generated_commit'] and meta['command']['argv']
+    assert meta['numpy'] and meta['command']['argv']
     for key in ('selftest_radiance', 'full_35_single', 'full_35_multiple', 'spectral_15_first', 'spectral_15_multiple'):
         assert np.isfinite(rec['arrays'][key]).all() and meta['record']['arrays'][key]['sha256'] == gate.sha(
             rec['arrays'][key]

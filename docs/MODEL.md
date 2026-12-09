@@ -23,23 +23,30 @@ at bin centres (not pixel averages) for an observer 0.1 km above the ground. See
 
 The optional `stokes` command reads a stored source archive and evaluates selected sightlines. A source solved on CUDA
 without refraction is queried on the GPU when CUDA is available on the querying host (`--observer-backend auto`);
-other sources, other hosts, or `--observer-backend numpy` use the NumPy observer. On the GPU the default query uses
+other sources, other hosts, or `--observer-backend numpy` use the NumPy observer. For such a source, a host whose CUDA
+check is unclear stops `auto` with `E_BACKEND_AUTO`, as `run_state --backend auto` does
+([environment](ENVIRONMENT.md)); the message names `--observer-backend cupy` or `numpy`, or, when `nvidia-smi` names a
+device and CuPy is missing, the `gpu` extra or `numpy`. On the GPU the default query uses
 the tabulated angular approximation of the radiance table where the radiance table would use it, and `--exact`
 evaluates each direction directly. The archive holds linear Stokes spectra `I` (total radiance), `Q`
-and `U` (linear polarisation components, in W m⁻² sr⁻¹ nm⁻¹) on axes `(solar_elevation, paired_view, wavelength)`;
-`load_stokes` returns them with the degree of linear polarisation `DoLP` and angle of linear polarisation
-`AoLP_deg`. Storage options:
+and `U` (linear polarisation components, in W m⁻² sr⁻¹ nm⁻¹) on axes solar elevation, view and wavelength
+(`meta['axes']`: `solar_elevation_deg`, `view`, `wavelength_nm`; each view is one requested pair of view elevation and
+relative azimuth, stored in the archive arrays `view_elevation_deg` and `relative_azimuth_deg` in the order of the view
+axis, with the two names listed in `meta['view_coordinates']`); `load_stokes` returns them
+with the degree of linear polarisation `DoLP` and angle of linear polarisation `AoLP_deg`. Storage options:
 
 | Option | Stored values |
 |---|---|
 | default (`--storage lossless --dtype f4`) | float32 `I`, `Q`, `U`, uncompressed |
 | `--dtype f8` | float64 `I`, `Q`, `U` |
 | `--compress zlib` or `zstd` | the same values compressed (`zstd` needs the `zstd` program, Python 3.14 `compression.zstd` or the `zstandard` package) |
-| `--storage quantized` | `stokes_q/1`: `ln(I)` in 16 bits per solar elevation (relative rounding error ≤ 2e-4), `Q/I` and `U/I` in 16 bits (rounding error ≤ 1.5e-5), zlib by default |
+| `--storage quantized` | `stokes_q/1`: `ln(I)` in 16 bits per solar elevation (relative rounding error ≤ 2e-4), `Q/I` and `U/I` in 16 bits (absolute rounding error ≤ 0.5/32767 ≈ 1.53e-5 in the ratio after clipping to [−1, 1]; for float32 decoding see [Tested configurations](TESTED.md#release-1140)), zlib by default |
 
-`load_stokes` also reads the five-array archives of 1.13.1 and earlier. The JavaScript Object Notation (JSON) `meta`
-member records the model, reference frame, requested observer direction mode (`observer_directions`) and storage
-format; repeat the source run's kernel
+`--storage quantized` does not take `--dtype f8` (`E_STOKES_DTYPE`). A solar elevation whose `ln(I)` values span more
+than 26.2 stops with `E_STOKES_Q_RANGE` when the archive is written, after the query has run; use the lossless format
+there. `load_stokes` also reads the five-array archives of 1.13.1 and earlier. The JavaScript Object Notation (JSON)
+`meta` member records the model, reference frame, requested observer direction mode (`observer_directions`; `exact`
+whenever the NumPy observer is used) and storage format; repeat the source run's kernel
 settings when querying.
 
 ## Geometry
@@ -59,11 +66,15 @@ altitude `h` and angular distance `χ` from the sub-solar point. An observer at 
 ### Calculation boundary
 
 The top-level `top_km` key in `--settings-json` extends the full grid above 80 km up to 200 km, provided `top_km` is a
-multiple of the vertical profile spacing (`density.profile_step_km`). Extended-top runs require an explicit `density`
-block in each `--states` entry with `density_profile` set to `usstd76` (for example,
-`{"density":{"density_profile":"usstd76","ozone_profile":"usstd76","rayleigh_column":"usstd"}}`) and do not support
-external profiles. When `top_km` is a multiple of 10 km, default upper height nodes sit every 10 km from 90 km to
-`top_km`; otherwise `upper_heights_km` must give a strictly increasing list above 80 km ending at `top_km`.
+multiple of the vertical profile spacing (`density.profile_step_km`). Extended-top runs require a `density`
+block with `density_profile` set to `usstd76`, either in the `--states` entry (for example,
+`{"density":{"density_profile":"usstd76","ozone_profile":"usstd76","rayleigh_column":"usstd"}}`) or from the
+options `--density-profile usstd76 --ozone-profile usstd76 --rayleigh-column usstd`, and do not support a tabulated
+external profile (`atmosphere.density.with_profile`). A state with homogeneous shells
+(`atmosphere.density.with_layers`) is not held to the `usstd76` rule: its last shell boundary is the calculation
+boundary and must equal `top_km`. When `top_km` is a multiple of 10 km, default upper height nodes sit every 10 km
+from 90 km to `top_km`; otherwise `upper_heights_km` must give a strictly increasing list above 80 km ending at
+`top_km`.
 
 For example, with `density.profile_step_km` set to `0.125`, pass `{"top_km":80.125,"upper_heights_km":[80.125]}` in
 `settings.json`, and precompile with
@@ -72,7 +83,8 @@ defaults to 0.5 km spacing).
 
 Above 80 km, the default `upper_air: us76_neff` extends molecular Rayleigh scattering with a tabulated effective air
 density matched at 80 km, whereas `upper_air: vacuum` leaves the extension empty; all other constituents end at or below
-80 km.
+80 km. A state with homogeneous shells takes its air from the shells up to the last boundary and uses no upper-air
+table; `upper_air: vacuum` is refused for it (`E_LAYERS_TOP`).
 
 Because the stratospheric scattering source is stored per height node to conserve the layer column over grid cells, the
 80 km node changes when a cell is added above it. An empty extension reproduces the 80 km result only when the layer has
@@ -102,10 +114,14 @@ where `β_R` is the molecular scattering coefficient, `ρ_R(h)` is the dimension
 Rayleigh cross section of Bodhaine et al. (1999) (their equations 18, 19, 5, 6, 23 and 22 with 360 parts per million
 (ppm) CO₂) evaluated at the vacuum wavelength `λ_vac` corresponding to standard-air wavelength `λ` (Ciddor 1996).
 Including refractive-index dispersion and the King factor departs from a pure power law
-(`src/sosfuse2/atmosphere/rayleigh.py`). `β₄₅₀` retains the 1.0.0 coefficient at 450 nm; relative to the 1.0.0 law
-`β₅₅₀ (550 nm / λ)⁴`, the Bodhaine scaling is 1.037× at 360 nm, 1.000× at 450 nm, 0.973× at 600 nm and 0.958× at
-830 nm. The phase-function depolarisation factor stays at 0.03 (*Rayleigh scattering and polarisation*). The vertical
-profile `ρ_R` follows the density configuration:
+(`src/sosfuse2/atmosphere/rayleigh.py`). `β₄₅₀` = 0.030255 km⁻¹ is the 1.0.0 coefficient at 450 nm; relative to the
+1.0.0 law `β₅₅₀ (550 nm / λ)⁴`, the Bodhaine scaling is 1.037× at 360 nm, 1.000× at 450 nm, 0.973× at 600 nm and
+0.958× at 830 nm. The phase-function depolarisation factor stays at 0.03 (*Rayleigh scattering and polarisation*). The
+vertical profile `ρ_R` follows the density configuration. It is scaled so that its 0–80 km column equals that of
+`exp(−h / 8 km)` (7.9996 km), so `ρ_R(0)` is 1 for `exp8` and 0.946 for `usstd76`. With `rayleigh_column` set to
+`keep`, `β₄₅₀` is used as written; with `usstd` it is multiplied by 0.9152, the ratio of the two 450 nm columns in the
+table (0.2215 / 0.2420). The three options are independent; for example `usstd76`/`triangle`/`keep` is a valid
+combination.
 
 | option | profile | Rayleigh optical depth, 0 to 80 km, at 450 nm / 550 nm |
 |---|---|---|
@@ -240,7 +256,9 @@ Only `--polarization-model depolarizing` is implemented; selecting `preserving` 
 For Stokes output, let **d** point from observer to sky (opposite photon propagation), **x** point toward increasing
 view elevation in the viewing meridian (at the zenith, the supplied azimuth selects the limiting meridian), and
 **z** = **x** × **d** point toward increasing azimuth, so (**x**, **d**, **z**) is right-handed and
-(**x**, **z**, −**d**) is right-handed along photon propagation. The observer projects direct and multiple-scattering
+(**x**, **z**, −**d**) is right-handed along photon propagation. Positive relative azimuth is counterclockwise from the
+Sun as seen from above, so a sightline at relative azimuth `φ` has the compass bearing of the Sun minus `φ`. The
+observer projects direct and multiple-scattering
 terms into this basis before summing: `I = Jxx + Jzz`, `Q = Jxx − Jzz` (positive along the meridian), and `U = 2 Jxz`
 (positive for a linear analyser at +45° from **x** toward **z**). `DoLP = hypot(Q, U) / I`, and
 `AoLP = 0.5 * atan2(U, Q)` in degrees, in `[−90°, +90°]` (periodic modulo 180°). Both are `NaN` (not a number) when
@@ -265,11 +283,7 @@ truncation because the four-component tensor represents its quadratic angular de
 Truncated Henyey–Greenstein develops a negative lobe near backward scattering (167°–173°) once `g` exceeds about 0.762
 (`L = 16`), 0.810 (`L = 24`) or 0.841 (`L = 32`). Because bundled states span `g ∈ [0.65, 0.80]`, states with
 `g > 0.762` require `L ≥ 24` for a strictly positive multiple-scattering phase function. Even when positive, truncation
-shifts high-`g` radiances: for `clear_37` (`g = 0.797`, release 1.6.1, 80 km top, tolerance `2e-4`), `L = 16` gave
-2.198 % less all-order radiance than `L = 24` at solar elevation −7°, view elevation 10.35°, relative azimuth 179.5° and
-824.125 nm. In a single-cell test of `clear_37` (2 km altitude, 555.833 nm, solar elevation −9°, black surface,
-singly scattered incident field), the tropospheric second-order source in that direction differed from the untruncated
-phase function by −13.280 %, +3.996 % and −0.00155 % for `L = 16`, 24 and 32, respectively.
+shifts high-`g` radiances.
 
 ## Solving the transport
 
@@ -278,7 +292,8 @@ phase function by −13.280 %, +3.996 % and −0.00155 % for `L = 16`, 24 and 32
 Singly scattered sunlight is integrated along each line of sight. Solar slant optical depth to each scattering point is
 interpolated from a precomputed slant-column table over height and solar angle, while line-of-sight optical depth is
 integrated with Simpson's rule between quadrature nodes. Lines of sight are cut where they cross the 10, 25 and 40 km
-spheres, the Earth's limb, the shadow boundary and the ground, with 12 Gauss–Legendre nodes per piece (or 24 for
+spheres (and the 80 km sphere on extended grids), the Earth's limb, the shadow boundary and the ground, with 12
+Gauss–Legendre nodes per piece (or 24 for
 output-table lines of sight). Direct sunlight reflected once by the ground belongs to first order and scatters with
 untruncated phase functions.
 
@@ -300,8 +315,10 @@ geometric and arithmetic means of corner traces ≥ `FLT_MIN` (smallest normal p
 total weight. With all corners valid, the trace equals the geometric mean; as `W → 0`, the blend returns smoothly to
 linear interpolation. Incident polar intervals are bounded by the limb, local horizon, shadow boundary and directions to
 where the Earth's night-side shadow cylinder meets the shells at 0, 1.2, 8, 25, 40 and 80 km on the default grid (plus
-`top_km` on extended grids). Within each polar interval, 12 Gauss–Legendre nodes are mapped through an `arcsinh` stretch
-(`a = 4.0`) clustered around the Earth's limb cosine `mg = −√(1 − (R / r)²)`, where `r = R + h`.
+`top_km` on extended grids). Fixed extra cuts sit at ±0.0061 and ±0.05234 in cosine around the limb and, for azimuths
+within 30° of the Sun, at ±0.012 around the polar angle closest to the Sun. Within each polar interval, 12
+Gauss–Legendre nodes are mapped through an `arcsinh` stretch (`a = 4.0`) clustered around the Earth's limb cosine
+`mg = −√(1 − (R / r)²)`, where `r = R + h`.
 
 ### Iteration
 
@@ -309,13 +326,6 @@ The converged source field is the fixed point of this transport operator. Becaus
 discrete operator nonlinear, applying it to a sum of sources differs from summing separate applications. This is one of
 two reasons why successive iterates do not strictly isolate scattering orders; the other, Anderson mixing (below), would
 mix orders even with linear interpolation.
-
-A standalone test quantified this nonlinearity for second-order radiance in state S (defined below, 80 km top): the
-molecular source and combined aerosol source were integrated separately at grid corners from the same singly scattered
-field and extinction, then interpolated along a line of sight (six points per crossed cell). At 553.875 nm, solar
-elevation −12°, 2° sunward view elevation and 0.1 km observer altitude, log-blended interpolation of the sum exceeded the
-sum of separately interpolated parts by 1.217 % on 44 × 75, 0.337 % on 87 × 125 and 0.088 % on 173 × 225, whereas linear
-interpolation agreed within 10⁻¹² %.
 
 The nonlinearity is a discretisation error of second order in the cell width. For a positive scalar source `J` with all
 corners valid, take one dimension and a cell of width `h`; at the cell midpoint:
@@ -329,20 +339,22 @@ corners valid, take one dimension and a cell of width `h`; at the cell midpoint:
 
 These forms do not cover corners below `FLT_MIN` (where `W < 1`) or the cross terms of interpolation in two dimensions.
 For the full solution at one sunward pixel (20.25° elevation), uniform refinement of the height and `χ` grids for state
-A at 555.8 nm shows the same behaviour: the difference between log-blended and linear interpolation fell by a factor of
-about four per halving of the cell width, and on the default grid log-blended radiance at SZA 99°–108° lay 0.24–0.81 %
-below the finest grid tested, against 1.6–4.2 % above it for linear interpolation (`docs/VALIDATION.md`, *Log-blended
-against linear source interpolation (1.14.1)*).
+A (defined in `docs/VALIDATION.md`) at 555.8 nm shows the same behaviour: the difference between log-blended and linear
+interpolation fell by a factor of about four per halving of the cell width, and on the default grid log-blended radiance
+at solar zenith angle (SZA) 99°–108° lay 0.24–0.81 % below the finest grid tested, against 1.6–4.2 % above it for linear
+interpolation (`docs/VALIDATION.md`, *Log-blended against linear source interpolation (1.14.1)*).
 
 The production runner accelerates fixed-point iteration per wavelength using Anderson mixing (Anderson 1965) of depth 4.
 From evaluation 2 onward, a wavelength converges when both its relative source change
 `max|g − x| / max(max|g|, 1e-30)` (global max-norm over cells and components for evaluated source `g` and iterate `x`)
 and its relative observer change `max(|I_new − I_old| / max(|I_new|, 1e-30))` over the monitoring boxes are at most
-`anderson_tol` (default `1e-3`, allowed `1e-6` to `1e-2` inclusive). Default monitoring evaluates 35 radiances—seven
-viewing directions (sunward at 2°, 10° and 30° view elevation; antisolar at 10° and 30°; side at 10° elevation and 90°
-relative azimuth; zenith at 89°) at five solar elevations (+2°, −3°, −6°, −9° and −12°), each averaged over a 2° × 2°
-box. Failing to converge within the evaluation limit (default 64) stops with `E_NOT_CONVERGED`. Because Anderson mixing
-combines prior iterates, the count in `meta.json` records evaluations rather than scattering orders.
+`anderson_tol` (default `1e-3`, allowed `1e-6` to `1e-2` inclusive). Default monitoring evaluates 35 radiances of the
+current source field alone (no single scattering)—seven viewing directions (sunward at 2°, 10° and 30° view elevation;
+antisolar at 10° and 30°; side at 10° elevation and 90° relative azimuth; zenith at 89°) at five solar elevations (+2°,
+−3°, −6°, −9° and −12°), each averaged over a 2° × 2° box. Failing to converge within the evaluation limit (default 64)
+stops with `E_NOT_CONVERGED`. A NaN or infinite value in a stopping box stops the solve with `E_NONFINITE_OBSERVER`
+(recorded boxes of the extended top are not checked). Because Anderson mixing combines prior iterates, the count in
+`meta.json` records evaluations rather than scattering orders.
 
 Once converged, every table row is obtained by integrating the single-scattering term and the shared converged source
 field along its lines of sight.
@@ -367,10 +379,11 @@ in states R, T and S at the zenith and at 10° sunward and antisolar elevation. 
 `docs/validation/scattering_orders.csv`. Script: `docs/validation/plot_deep_twilight.py`.
 
 At SZA 90°, single scattering supplies 71–86 % of 553.875 nm radiance in these directions. As the Earth's shadow rises,
-single scattering vanishes antisolar by SZA 96°, at the zenith between 96° and 99°, and at 10° sunward elevation between
-102° and 105°. Second-order scattering supplies 62–82 % of zenith radiance from 99° to 105°. By SZA 108°, third and
-higher orders contribute 29 % (R) to 49 % (S) at the zenith and 56–74 % at 10° antisolar elevation; aerosols, especially
-stratospheric sulfate, increase the higher-order share.
+the single-scattering share falls below 1 % antisolar at SZA 95° (zero from 96°), below 3 % at the zenith at 99°, and to
+3–5 % at 10° sunward elevation at 105°, where it stays at 3–7 % up to 108° (in state S, its mean last-scattering
+altitude there is 136–176 km, `docs/validation/light_height.csv`). Second-order scattering supplies 62–82 % of zenith
+radiance from 99° to 105°. By SZA 108°, third and higher orders contribute 29 % (R) to 49 % (S) at the zenith and
+56–74 % at 10° antisolar elevation; aerosols, especially stratospheric sulfate, increase the higher-order share.
 
 ![Share of third and higher scattering orders over wavelength and solar zenith angle for three states and three directions](validation/scattering_orders_map.png)
 
@@ -424,19 +437,26 @@ Optional `--settings-json` keys:
 | key | effect |
 |---|---|
 | `solar_refraction` | Boolean, default `false`; bend direct sunlight. Requires US Standard Atmosphere air without an external profile. |
-| `observer_refraction` | Boolean, default `false`; bend observer paths. Requires `solar_refraction: true`. |
-| `query_n` | Integer from 1 to 128; nodes per observer segment. When absent, the engine uses 24 on the full grid and 6 on the reduced grid. |
+| `observer_refraction` | Boolean, default `false`; bend observer paths. Requires `solar_refraction: true`. When `radiance_table` reads a stored refracted source, `--observer-refraction` or `--no-observer-refraction` selects the view path; `solar_refraction` must match the source. |
+| `query_n` | Integer from 1 to 128; nodes per observer segment of output tables and Stokes queries. When absent, the engine uses 24 on the full grid and 6 on the reduced grid. The convergence monitors of the source iteration keep 24 or 6 whatever `query_n` is. With homogeneous shells, the final outputs and the monitors both launch cells of observer sightlines, so a lower `query_n` shortens only the cells of the final outputs: an `E_LAUNCH_BUDGET` for a monitor cell does not depend on it. |
 
 Settings `h_refine`, `nr`, `chi_step_deg`, `chi_refine_deg` and `nchi` modify the height and `χ` axes; extended grids
 append upper height nodes to the refined 0–80 km grid. `h_refine` accepts `b<m>a<k>` (splitting intervals ≤ 13 km into
 `m` parts and intervals > 13 km into `k` parts) or `b<m>a<k1>.<k2>.<k3>.<k4>.<k5>` (separate counts for the five
 intervals above 13 km), with `m, k ∈ [1, 12]`. Aliases `none`, `mid` and `below13mid_above13thirds` map to `b1a1`,
-`b2a2` and `b2a3` (44 nodes); `b2a6` yields 59 nodes.
+`b2a2` and `b2a3` (20, 39 and 44 nodes); `b2a6` yields 59 nodes.
 
 `chi_step_deg` takes 0.5 (default), 0.25 or 0.125. Optional `chi_refine_deg` takes one `[lo, hi]` pair or a nonempty list
 of pairs and sequentially inserts midpoints between adjacent nodes in each range; endpoints must be distinct existing
 nodes with `85 ≤ lo < hi ≤ 110` (e.g., `[88, 100]` on the 0.5° grid gives 99 `χ` nodes). Omitted `nr` and `nchi` are
-derived automatically and validated when supplied. The reduced grid is fixed.
+derived automatically and validated when supplied. The reduced grid is fixed. An unknown key in `--settings-json` stops
+with `E_SETTINGS_KEYS`.
+
+The spectral treatment (*Spectral treatment and colour*) is selected by `spectral_mode` (`band`, `point` or `legacy`),
+`bin_edges_nm`, `wavelengths` or `wavelengths_nm`, `ozone_temperature` (`profile_mean` or `233K`) and
+`ozone_temperature_K` (213, 233 or 253). A settings file that changes the wavelengths or bins must name `spectral_mode`
+(`E_SPECTRAL_MODE`). On the full grid, naming `ozone_temperature_K` alone keeps the default 45-band grid and uses that fixed ozone
+column; the reduced grid's default `legacy` mode takes no `ozone_temperature_K` (`E_SPECTRAL_MODE`).
 
 Direct Python calls to `Solver.solve()` default to `max_eval=16` and `tolerance=0.005`, whereas `run_state` passes
 `--max-eval` (default 64) and resolved `anderson_tol` (default 0.001). To match the runner in Python, call
@@ -458,8 +478,10 @@ step to 0.25° on 88°–104.5° and inserting 104.125°), with `upper_air` defa
 resolved grid; as under *Calculation boundary*, the extended top adds −15° to stopping/acceleration monitors and records
 −18°.
 
-Because `states_v2.json` omits the required `density` block, the script below writes a standalone copy of its 64 states
-with `density` added (dropping `parent`, which referenced `states_v1.json`) and solves `clear_80`:
+`states_v2.json` has no `density` block. The script below writes a standalone copy of its 64 states with `density`
+added (dropping `parent`, which referenced `states_v1.json`) and solves `clear_80`; passing `--density-profile usstd76
+--ozone-profile usstd76 --rayleigh-column usstd` to `run_state` with the bundled states supplies the same block
+without the copy:
 
 ```sh
 python - <<'EOF'
@@ -485,15 +507,18 @@ Invalid combinations stop with these errors:
 
 | case | error |
 |---|---|
-| `top_km` above 80 for a state without a `density` block, with a `density_profile` other than `usstd76` or with an external profile | `E_SETTINGS_TOP` |
+| `top_km` above 80 for a state that is not made of homogeneous shells and has no `density` block (from the states file or the three density options), or has a `density_profile` other than `usstd76` or a tabulated external profile | `E_SETTINGS_TOP` |
+| homogeneous shells whose last boundary is not `top_km`, or, with a valid extended top (`top_km` above 80), `upper_air` set to `vacuum` | `E_LAYERS_TOP` |
 | `top_km` above 80 with the reduced grid (`--reduced`) | `E_SETTINGS_TOP` |
 | `nr` or `nchi` given with a value other than the counts above | `E_SETTINGS_GRID` |
 | `SOSFUSE2_KSPLIT=2` or `3` with `L` above 16 | `E_KSPLIT_FLAGS` |
 | `SOSFUSE2_GROUND_SH_L` set to a nonzero order for a state with an enabled `troposphere_phase` block or without an enabled stratospheric layer of nonzero optical depth | `E_GROUND_SH_PHASE` |
 | a wavelength that has not converged within the evaluation limit | `E_NOT_CONVERGED` |
+| a NaN or infinite value in a stopping box of the convergence monitor, before or after an evaluation (recorded boxes of the extended top, at −18°, are not checked) | `E_NONFINITE_OBSERVER` |
 
 With `L > 16` and `SOSFUSE2_KSPLIT` unset, the solver uses the unsplit kernel (`ksplit_effective` = 0 in `meta.json`).
-The grid settings in `settings.json` can also be used alone (`top_km > 80` still requires the `density` block). The queue runner
+The grid settings in `settings.json` can also be used alone (`top_km > 80` still requires the `density` block or the
+three density options, or shells that end at `top_km`). The queue runner
 `python -B -m sosfuse2.jobs.pipeline` accepts `--settings-json`, and its workers inherit both environment variables.
 
 Verify that a run applied the requested configuration by checking `meta.json`:
@@ -550,8 +575,7 @@ reference band width. Single-wavelength tables produce monochrome previews.
 
 ## Processes not modelled
 
-- Absorbers beyond O₃, NO₂ and O₄: no water vapour, no monomer O₂ lines and no O₂–O₂ A- or B-band CIA (vertical optical
-  depths up to ~2.2e-3 in A and ~1.7e-4 in B in the reference profile).
+- Absorbers beyond O₃, NO₂ and O₄: no water vapour, no monomer O₂ lines and no O₂–O₂ A- or B-band CIA.
 - Temperature dependence of NO₂ and O₄ cross sections, NO₂ photochemistry and twilight variation; the NO₂ vertical shape
   is fixed with only its column configurable.
 - Aerosol polarisation: Mie tables supply only the scalar phase function.

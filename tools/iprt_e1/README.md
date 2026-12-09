@@ -24,7 +24,8 @@ python tools/iprt_e1/e1_layered.py judge --out e1 --smartg iprt_phase3_e1.nc
 The report gives, for each solar zenith angle, the mean of r = engine / SMART-G − 1, the 95th percentile and the
 largest value of |r|, and the mean |r| over the antisolar horizon, all in percent. Each value is shown with its
 limit, and the report records whether the file matches the published digest. The exit status is 0 only when both
-angles meet all four limits. With the published file it is 1, because SZA 96° does not meet them.
+angles meet all four limits. With the published file it is 1, because SZA 96° does not meet them. Any other file is
+not scored: the report gives `verdict: UNDECIDED` with reason `E_E1_REFERENCE`, and the exit status is 2.
 
 ## The default source iteration with homogeneous air layers
 

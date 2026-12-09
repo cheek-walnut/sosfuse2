@@ -700,6 +700,16 @@ def test_reused_all_lists_the_checks_it_does_not_run(home):
     assert rc == 0 and g['not_run'] == {'H': '--reuse', 'PS': '--reuse'} and 'H' not in g['gates']
 
 
+def test_reused_run_with_a_failed_solve_fails_the_gate(home):
+    fixture = home / 'base/FX-A'
+    solve = json.loads((fixture / 'solve.json').read_text())
+    gate.jdump(fixture / 'solve.json', dict(solve, rc=1, reason='E_TEST_SOLVE'))
+
+    rc, report = run_gate(home, fixture.parent, '--fixtures', 'FX-A')
+    assert rc != 0
+    assert report['gates']['solve']['FX-A'] == dict(pass_=False, code='E_GATE_SOLVE', reason='E_TEST_SOLVE')
+
+
 def test_reused_numpy_run_cannot_pass_a_cuda_only_fixture(home):
     fixture = home / 'base/FX-A'
     meta = json.loads((fixture / 'fixed.json').read_text())

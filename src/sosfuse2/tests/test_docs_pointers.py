@@ -140,6 +140,13 @@ def test_every_environment_variable_in_the_code_is_documented(texts):
 
 def test_cache_research_setup_points_to_script_settings(texts):
     guide = (ROOT / 'docs/CHECKS.md').read_text()
-    for variable in ('SOSFUSE2_TEST_BAKE_DRIVER', 'SOSFUSE2_TEST_BAKE_PLANNER'):
+    for variable in ('SOSFUSE2_TEST_BAKE_DRIVER', 'SOSFUSE2_TEST_BAKE_PLANNER', 'SOSFUSE2_TEST_DATA_ROOT'):
         assert variable in guide and variable in texts['docs/ENVIRONMENT.md']
     assert '(ENVIRONMENT.md#variables-of-the-tests-only)' in guide
+
+
+def test_sdist_carries_tools_and_the_test_extra_needs_pytest_9(texts):
+    tomllib = pytest.importorskip('tomllib')
+    config = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    assert 'tools' in config['tool']['hatch']['build']['targets']['sdist']['only-include']
+    assert config['project']['optional-dependencies']['test'] == ['pytest>=9']

@@ -11,6 +11,8 @@ import json
 import os
 from pathlib import Path
 import time
+import zipfile
+import zlib
 import numpy as np
 from ..solve.source_solver import Solver, load_engine
 from ..solve.ray_geometry import create, TransientGeometry, normal_state
@@ -357,18 +359,57 @@ def full_source_path(path=None):
     return source
 
 
+def full_source_sha256(path):
+    """sha256 of the full source, read in blocks; a read error is E_FULL_SOURCE_INPUT."""
+    try:
+        with open(path, 'rb') as handle:
+            return hashlib.file_digest(handle, 'sha256').hexdigest()
+    except OSError as exc:
+        raise RuntimeError(f'E_FULL_SOURCE_INPUT: cannot read the full source: {exc}') from exc
+
+
+def read_full_source(artifact):
+    """The `source`, `h` and `chi` arrays of the full source and the sha256 of the bytes they were read from.
+
+    The file is read once, so a file replaced during the run cannot pair its new hash with the old arrays. A file that
+    cannot be read or is not an NPZ archive, or whose `source`, `h` or `chi` is missing, damaged (a compressed entry
+    that does not decompress) or not a numeric array (an entry that is not an NPY file loads as bytes), stops with
+    E_FULL_SOURCE_INPUT."""
+    try:
+        data = artifact.read_bytes()
+    except OSError as exc:
+        raise RuntimeError(f'E_FULL_SOURCE_INPUT: cannot read the full source: {exc}') from exc
+    sha256 = hashlib.sha256(data).hexdigest()
+    try:
+        z = np.load(io.BytesIO(data), allow_pickle=False)
+        if not isinstance(z, np.lib.npyio.NpzFile):
+            raise ValueError('not an NPZ archive')
+        with z:
+            missing = [key for key in ('source', 'h', 'chi') if key not in z.files]
+            if missing:
+                raise RuntimeError(f'E_FULL_SOURCE_INPUT: the full source lacks {", ".join(missing)}')
+            arrays = {key: z[key] for key in ('source', 'h', 'chi')}
+    except (ValueError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
+        raise RuntimeError(f'E_FULL_SOURCE_INPUT: cannot load the full source: {type(exc).__name__}: {exc}') from exc
+    odd = [key for key, value in arrays.items()
+           if not isinstance(value, np.ndarray) or not np.issubdtype(value.dtype, np.number)]
+    if odd:
+        raise RuntimeError(f'E_FULL_SOURCE_INPUT: the full source has no numeric array for {", ".join(odd)}')
+    return arrays, sha256
+
+
 def full_queries_values(output, backend, block_size, full_source=None):
     """35 queries on the accepted converged source: fused values and the original CPU transport (historical); no comparison."""
     artifact = full_source_path(full_source)
     tt = time.perf_counter()
+    arrays, source_sha256 = read_full_source(artifact)  # before the geometry is built
     s, scope, settings = create(
         output / 'full_query_geometry', 'full', [550.0], backend, block_size,
         state=dict(normal_state(), density=dict(DENSITY_LEGACY)),
     )
-    with np.load(artifact, allow_pickle=False) as z:
-        field = z['source']
-        if not np.array_equal(z['h'], s.geo.h) or not np.array_equal(z['chi'], s.geo.chi):
-            raise RuntimeError('E_REFERENCE_GRID: full source grid differs')
+    field = arrays['source']
+    if not np.array_equal(arrays['h'], s.geo.h) or not np.array_equal(arrays['chi'], s.geo.chi):
+        raise RuntimeError('E_REFERENCE_GRID: full source grid differs')
     cpu = original_kernel(output)
     kernel = s.kernel
     fuse_pack = s.geo.pack
@@ -393,7 +434,7 @@ def full_queries_values(output, backend, block_size, full_source=None):
         el=el,
         az=az,
         hs=np.array(hs, float),
-        source_sha256=hashlib.sha256(artifact.read_bytes()).hexdigest(),
+        source_sha256=source_sha256,
         seconds=time.perf_counter() - tt,
     )
 

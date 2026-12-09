@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from sosfuse2.jobs import pipeline as pl  # noqa: E402
 from sosfuse2.foundation.host_limits import default_workers  # noqa: E402
 
@@ -207,6 +209,209 @@ def test_service_that_exits_before_ready_is_a_start_error_and_is_released(tmp_pa
             raise AssertionError('start returned although the process could not be created')
     failed.stop()
     assert failed.process is None and failed.log.closed and not Path(failed.session.name).exists()
+
+
+FAKE_SERVICE = (
+    'import sys, time\n'
+    'from pathlib import Path\n'
+    'root, mode = Path(sys.argv[1]), sys.argv[2]\n'
+    'if mode in ("lost", "stopped"):\n'
+    '    (root / "ready").touch()\n'
+    'if mode == "lost":\n'  # exit once the state process has started, not after a fixed delay
+    '    deadline = time.monotonic() + 30\n'
+    '    while not (root / "state-started").exists() and time.monotonic() < deadline:\n'
+    '        time.sleep(0.01)\n'
+    'if mode in ("hang", "stopped"):\n'
+    '    time.sleep(60)\n'
+    'print("E_TEST_SERVICE_OOM: out of device memory", flush=True)\n'
+    'sys.exit(3)\n'
+)
+STATE_RUNNER = (
+    'import os, sys, time\n'
+    'from pathlib import Path\n'
+    '(Path(os.environ["SOS_PERSISTENT_ROOT"]) / "state-started").write_text(str(os.getpid()))\n'
+    'Path(sys.argv[0]).with_suffix(".started").write_text(str(os.getpid()))\n'
+    'time.sleep(0 if os.environ.get("TEST_STATE_SUCCEEDS") else 30)\n'
+)
+
+
+def persistent_queue(tmp_path, monkeypatch, mode):
+    """Run a one-state persistent queue with a fake service; return the summary and the state's recorded pid."""
+    import subprocess
+    import sys
+
+    states = tmp_path / 'states.json'
+    states.write_text(json.dumps(dict(states=[dict(id='S0', runnable=True)])))
+    runner = tmp_path / 'runner.py'
+    runner.write_text(STATE_RUNNER)
+    popen = subprocess.Popen
+
+    def start(cmd, **kwargs):
+        if 'sosfuse2.jobs.pipeline_execution' in cmd:
+            cmd = [sys.executable, '-c', FAKE_SERVICE, cmd[cmd.index('sosfuse2.jobs.pipeline_execution') + 1], mode]
+        return popen(cmd, **kwargs)
+
+    monkeypatch.setattr(pl.subprocess, 'Popen', start)
+    if mode == 'hang':
+        monkeypatch.setattr(pl, 'SERVICE_START_SECONDS', 1.0, raising=False)
+    if mode == 'stopped':
+        monkeypatch.setenv('TEST_STATE_SUCCEEDS', '1')
+    args = ['--states', str(states), '--ids', 'S0', '--work-root', str(tmp_path / 'work'), '--workers', '1',
+            '--backend', 'numpy', '--reduced', '--runner', str(runner), '--persistent']
+    code = pl.run_queue(pl.validate(pl.parser().parse_args(args)))
+    summary = json.loads((tmp_path / 'work' / 'pipeline_summary.json').read_text())
+    started = runner.with_suffix('.started')
+    return code, summary, int(started.read_text()) if started.exists() else None
+
+
+@pytest.mark.parametrize(('mode', 'reason', 'failure'), [
+    ('exit', 'E_PERSISTENT_SERVICE_START',
+     dict(stage='start', cause='exit', exit_code=3, reason='E_TEST_SERVICE_OOM')),
+    ('hang', 'E_PERSISTENT_SERVICE_START_TIMEOUT', dict(stage='start', cause='timeout', exit_code=None, reason=None)),
+    ('lost', 'E_PERSISTENT_SERVICE_LOST', dict(stage='run', cause='exit', exit_code=3, reason='E_TEST_SERVICE_OOM')),
+])
+def test_service_failure_reaches_the_summary(tmp_path, monkeypatch, mode, reason, failure):
+    """A service that exits before ready, never gets ready or exits while a state runs leaves its exit code and its
+    last error code in the summary."""
+    code, summary, pid = persistent_queue(tmp_path, monkeypatch, mode)
+    assert code == 1
+    assert summary['reason'] == reason and summary['states'][0]['reason'] == reason
+    assert summary.get('service_failure') == failure
+    # Only the lost service had a state process; the queue recorded that process.
+    assert pid == (summary['states'][0].get('pid') if mode == 'lost' else None)
+    assert mode != 'lost' or pid is not None
+
+
+def test_service_stopped_by_the_queue_is_not_a_failure(tmp_path, monkeypatch):
+    code, summary, pid = persistent_queue(tmp_path, monkeypatch, 'stopped')
+    assert code == 0 and summary['reason'] is None and summary['states'][0]['status'] == 'succeeded'
+    assert summary['service_failure'] is None and pid == summary['states'][0]['pid']
+
+
+def test_service_exit_while_the_last_state_is_collected_is_kept(tmp_path, monkeypatch):
+    """The service exits after the loop's last check, while its last state is collected: the queue's stop sees the
+    exit before it signals the service, so the summary keeps the service's own exit and reason."""
+    import subprocess
+    import sys
+
+    states = tmp_path / 'states.json'
+    states.write_text(json.dumps(dict(states=[dict(id='S0', runnable=True)])))
+    runner = tmp_path / 'runner.py'
+    runner.write_text('raise RuntimeError("E_PERSISTENT_SERVICE_LOST")\n')
+    script = (
+        'from pathlib import Path\nimport sys, time\n'
+        'd = Path(sys.argv[1])\n(d / "ready").touch()\n'
+        'while not (d / "finish").exists(): time.sleep(0.01)\n'
+        'print("E_TEST_SERVICE_OOM", flush=True)\nsys.exit(3)\n'
+    )
+    popen, poll = subprocess.Popen, pl.Children.poll
+    service = []
+
+    def start(cmd, **kwargs):
+        if 'sosfuse2.jobs.pipeline_execution' in cmd:
+            root = Path(cmd[cmd.index('sosfuse2.jobs.pipeline_execution') + 1])
+            service.append((root, popen([sys.executable, '-c', script, str(root)], **kwargs)))
+            return service[-1][1]
+        return popen(cmd, **kwargs)
+
+    def collect(children, samples, sampled):
+        root, process = service[0]
+        if children.active and process.poll() is None:  # after the loop's check that the service is alive
+            for proc, _, _ in children.active.values():
+                assert proc.wait(timeout=10) == 1
+            (root / 'finish').touch()
+            assert process.wait(timeout=10) == 3
+        return poll(children, samples, sampled)
+
+    monkeypatch.setattr(pl.subprocess, 'Popen', start)
+    monkeypatch.setattr(pl.Children, 'poll', collect)
+    args = ['--states', str(states), '--ids', 'S0', '--work-root', str(tmp_path / 'work'), '--workers', '1',
+            '--backend', 'numpy', '--reduced', '--runner', str(runner), '--persistent']
+    assert pl.run_queue(pl.validate(pl.parser().parse_args(args))) == 1
+    summary = json.loads((tmp_path / 'work' / 'pipeline_summary.json').read_text())
+    assert summary['states'][0]['reason'] == 'E_PERSISTENT_SERVICE_LOST'
+    assert summary['service_failure'] == dict(stage='run', cause='exit', exit_code=3, reason='E_TEST_SERVICE_OOM')
+
+
+@pytest.mark.parametrize('signal_reaches', [False, True])
+def test_service_exit_just_before_the_stop_signal_is_kept(tmp_path, monkeypatch, signal_reaches):
+    """The service exits after the last look of `stop` and before its signal. The signal then finds no live process,
+    or (as on Linux, before the exit is collected) reaches only the exited one; either way the status 3 is not the
+    signal's, so the exit is the service's own and is kept."""
+    import subprocess
+    import sys
+
+    finish = tmp_path / 'finish'
+    service = pl.ServiceProcess()
+    service.log = (tmp_path / 'GPU_SERVICE.log').open('w')
+    service.process = subprocess.Popen(
+        [sys.executable, '-c', 'import pathlib, sys, time\n'
+         'while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.01)\n'
+         'print("E_TEST_SERVICE_OOM", flush=True)\nsys.exit(3)\n', str(finish)],
+        stdout=service.log, stderr=subprocess.STDOUT, start_new_session=True)
+    kill = pl.kill_group
+
+    def exit_first(pid, signum):
+        finish.touch()
+        assert service.process.wait(timeout=10) == 3
+        return True if signal_reaches else kill(pid, signum)
+
+    monkeypatch.setattr(pl, 'kill_group', exit_first)
+    service.stop()
+    assert service.failure == dict(stage='run', cause='exit', exit_code=3, reason='E_TEST_SERVICE_OOM')
+
+
+def exited_unreaped(pid, limit=10.0):
+    """Wait until `pid` has exited without collecting it (os.waitid with WNOWAIT where Python has it, as on Linux and
+    from Python 3.13 on macOS; otherwise until `ps` shows the zombie)."""
+    import subprocess
+    import time
+
+    if hasattr(os, 'waitid'):
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        return
+    deadline = time.monotonic() + limit
+    while 'Z' not in subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout:
+        assert time.monotonic() < deadline, f'process {pid} did not exit'
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize('kill_reaches', [False, True])
+def test_service_killed_by_another_after_the_grace_is_kept(tmp_path, monkeypatch, kill_reaches):
+    """The service outlives the grace after SIGTERM. A SIGKILL of `stop` that reaches it is the queue's own stop; when
+    another process killed the service first, so that the SIGKILL of `stop` finds no live process, the -9 is kept."""
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    ready = tmp_path / 'ready'
+    service = pl.ServiceProcess()
+    service.log = (tmp_path / 'GPU_SERVICE.log').open('w')
+    service.process = subprocess.Popen(
+        [sys.executable, '-c', 'import pathlib, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+         'pathlib.Path(sys.argv[1]).touch()\ntime.sleep(60)\n', str(ready)],
+        stdout=service.log, stderr=subprocess.STDOUT, start_new_session=True)
+    deadline = time.monotonic() + 10
+    while not ready.exists():
+        assert service.process.poll() is None and time.monotonic() < deadline
+        time.sleep(0.01)
+    kill, sent = pl.kill_group, []
+
+    def killed_first(pid, signum):
+        sent.append(signum)
+        if signum == signal.SIGKILL and not kill_reaches:
+            os.kill(pid, signal.SIGKILL)  # another process ends the service; the queue has not collected it yet
+            exited_unreaped(pid)
+            return False  # what kill_group gives when no live process is left (macOS: EPERM for a zombie group)
+        return kill(pid, signum)
+
+    monkeypatch.setattr(pl, 'TERMINATE_GRACE', 0.2)
+    monkeypatch.setattr(pl, 'kill_group', killed_first)
+    service.stop()
+    assert sent == [signal.SIGTERM, signal.SIGKILL] and service.process.returncode == -signal.SIGKILL
+    assert service.failure == (None if kill_reaches else
+                               dict(stage='run', cause='exit', exit_code=-9, reason='E_CHILD_SIGNAL'))
 
 
 if __name__ == '__main__':

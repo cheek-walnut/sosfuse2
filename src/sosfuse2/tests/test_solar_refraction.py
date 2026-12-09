@@ -113,10 +113,13 @@ def _assert_own_knots(view, start, directions, beam):
         assert count == len(path.t)
         expected = np.column_stack((path.t, path.arc_shift, path.turn, path.stretch, path.n))
         np.testing.assert_allclose(table[0, k, :count], expected, rtol=1e-6, atol=1e-10)
+        # The kernel divides by the gap between neighbouring knots in single precision.
+        assert np.all(np.diff(table[0, k, :count, 0]) > 0)
         np.testing.assert_allclose(view['axis'][i], path.axis, atol=1e-6)
-        # Knot k >= 1 sits on the height row first_row + k of the beam table.
+        # Above the start ladder, knot j sits on the height row first_row + j of the beam table.
         row = int(knots['first_row'][k])
-        np.testing.assert_array_equal(path.h[1:], beam.height[row + 1 : row + count])
+        j = max(np.flatnonzero(~np.isin(path.h, beam.height)), default=0) + 1
+        np.testing.assert_array_equal(path.h[j:], beam.height[row + j : row + count])
 
 
 def test_view_classes_share_the_knots_of_each_ray(molecular):
@@ -329,9 +332,10 @@ def _probe_crossings(raw, beam, curved=False):
 
 
 def test_cuda_limb_crossings_and_radiance_of_grazing_rays(cuda15, monkeypatch):
-    """Rays that leave and re-enter the direct beam, one crossing next to a path edge, and curved view rays:
-    the device finds the crossings of the host search on every ray and wavelength, and the first-order
-    radiance of the same rays matches NumPy (rtol 1e-3)."""
+    """Straight rays that leave and re-enter the direct beam (one crossing next to a path edge), then curved view
+    rays, on wavelength lanes 0, 7 and 14. Straight rays: the device finds the crossings of the host search on the
+    rays whose probes stay more than 1e-6 from the limb, and the first-order radiance of every ray matches NumPy
+    (rtol 1e-3). Curved rays: only the crossing counts are compared, with the same margin."""
     from sosfuse2.solve.ray_geometry import Bundle
     from sosfuse2.solve.refracted_transport import limb_crossings
 

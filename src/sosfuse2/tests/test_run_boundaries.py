@@ -35,6 +35,45 @@ def test_state_settings_without_output(monkeypatch):
     assert cfg == run_state.resolve_settings(run_state.settings_for(a), state)
 
 
+@pytest.mark.parametrize('case', ['unknown', 'duplicate', 'not_runnable'])
+def test_state_settings_needs_exactly_one_runnable_state(tmp_path, case):
+    from sosfuse2.solve import configuration
+
+    document = json.loads((paths.ASSETS / 'states_v2.json').read_text())
+    state = next(s for s in document['states'] if s['id'] == 'clear_34')
+    states = dict(unknown=[], duplicate=[state, dict(state)], not_runnable=[dict(state, runnable=False)])[case]
+    path = tmp_path / 'states.json'
+    path.write_text(json.dumps(dict(document, states=states, parent=None)))
+    a = SimpleNamespace(states=path, id='clear_34', reduced=True, settings_json=None)
+    with pytest.raises(ValueError, match="E_STATE_ID: exactly one runnable state 'clear_34' required in"):
+        configuration.state_settings(a)
+
+
+def test_table_command_stops_on_an_unknown_state_id(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from sosfuse2.outputs import radiance_table
+
+    arguments = ['radiance_table', '--id', 'no_such_state', '--source', str(tmp_path / 'source.npz'),
+                 '--prepare', str(tmp_path / 'prepare'), '--out', str(tmp_path / 'table.npz')]
+    monkeypatch.setattr(sys, 'argv', arguments)
+    with pytest.raises(SystemExit) as stopped:
+        radiance_table.main()
+    assert stopped.value.code == 2
+    assert "E_STATE_ID: no state 'no_such_state'" in capsys.readouterr().err
+    assert not (tmp_path / 'table.npz').exists()
+
+
+@pytest.mark.parametrize('name', ['', '../source', 'a/b', 'a b', None])
+def test_extra_contract_needs_a_plain_source_name(name):
+    from sosfuse2.solve import configuration
+
+    cfg = dict(solar_elevation_deg=[-3.0, -6.0])
+    with pytest.raises(ValueError, match='E_EXTRA_SOURCE: safe source_out_name required'):
+        configuration.extra_contract(cfg, '-4', name)
+    assert configuration.extra_contract(cfg, '-4', 'source')['mode'] == 'extra_elevations'
+
+
 @pytest.mark.parametrize('entry', ['run', 'run_extra', 'geometry_only'])
 def test_modes_use_configuration_before_output(entry, monkeypatch):
     from sosfuse2.solve import configuration

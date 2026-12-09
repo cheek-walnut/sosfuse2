@@ -140,7 +140,8 @@ def test_rejected_optics_preserves_previous_settings(tmp_path, monkeypatch, top,
     assert read(work / 'settings.json') == read(out / 'optics.json')['settings'] == previous
 
 
-@pytest.mark.parametrize('fault', [None, 'missing_worker', 'missing_timing', 'extra_timing', 'wrong_order'])
+@pytest.mark.parametrize('fault', [None, 'missing_worker', 'missing_timing', 'extra_timing', 'wrong_order',
+                                   'config_order', 'numpy_backend'])
 def test_engine_checks_timing_for_each_solve(monkeypatch, fault):
     import extract_engine
     from sosfuse2.atmosphere import density, stratosphere
@@ -165,15 +166,20 @@ def test_engine_checks_timing_for_each_solve(monkeypatch, fault):
     if fault is None:
         assert extract_engine.validate(meta, state, settings, contract)['signature'] == 'signature'
         return
+    code = 'E_ENGINE_GROUND_SH'
     if fault == 'missing_worker':
         meta['timings'][1] = dict(ground_sh_order=0)
     elif fault == 'missing_timing':
         meta['timings'].pop()
     elif fault == 'extra_timing':
         meta['timings'].append(dict(solve_worker={}, ground_sh_order=24))
+    elif fault == 'config_order':
+        settings = meta['settings'] = dict(settings, kernel={'ground_sh': {'order': 16}})
+    elif fault == 'numpy_backend':
+        meta['backend'], code = 'numpy', 'E_ENGINE_BACKEND'
     else:
         meta['timings'][1]['ground_sh_order'] = 0
-    with pytest.raises(ValueError, match='E_ENGINE_GROUND_SH'):
+    with pytest.raises(ValueError, match=code):
         extract_engine.validate(meta, state, settings, contract)
 
 
@@ -209,13 +215,21 @@ def test_engine_rejects_mismatched_observer(tmp_path, monkeypatch, stage):
             extract_engine.extract(tmp_path, config, {'settings': settings}, overrides, 'A0', [])
 
 
-@pytest.mark.parametrize('mode', ['short_solar_grid', 'optimized_missing_coverage', 'zero_standard_error'])
+PUBLIC_CSV_ERRORS = dict(
+    short_solar_grid='E_PUBLIC_GRID', wrong_node_count='E_PUBLIC_GRID', wrong_view_shape='E_PUBLIC_GRID',
+    optimized_missing_coverage='E_ENGINE_COVERAGE', mean_off='E_ESTIMATE_MEAN', se_off='E_ESTIMATE_SE',
+)
+
+
+@pytest.mark.parametrize('mode', [*PUBLIC_CSV_ERRORS, 'zero_standard_error', 'spread_ok'])
 def test_public_csv_validates_records(tmp_path, monkeypatch, mode):
+    import math
+
     import make_csv
 
     script = Path(make_csv.__file__)
     ns = {'__name__': make_csv.__name__}
-    exec(compile(script.read_text(), str(script), 'exec', optimize=int(mode != 'zero_standard_error')), ns)
+    exec(compile(script.read_text(), str(script), 'exec', optimize=int(mode in PUBLIC_CSV_ERRORS)), ns)
     config = read(DEFAULT_CONFIG)
     cases = {
         f'{sid}_i{p["i"]}_j{p["j"]}_sza{sza:g}': (sid, p, sza)
@@ -226,6 +240,18 @@ def test_public_csv_validates_records(tmp_path, monkeypatch, mode):
                     spectral=dict(mode='point', ozone_column='ozone_233K'), kernel=dict(ground_sh=dict(order=24)))
     if mode == 'short_solar_grid':
         settings['solar_elevation_deg'] = [-3, -6]
+    if mode == 'wrong_node_count':
+        settings['nr'] = 43
+    if mode == 'wrong_view_shape':
+        settings['view_shape'] = [100, 179]
+    # The sixteen Monte Carlo seeds of a spectral value: equal, or in two groups so that the standard error is not zero.
+    assert len(config['seed_ids']) == 16
+    spread = mode in ('spread_ok', 'mean_off', 'se_off')
+    values = [1.0 + 0.001 * (k % 2 if spread else 0) for k in range(16)]
+    mean = math.fsum(values) / 16
+    se = math.sqrt(math.fsum((x - mean) ** 2 for x in values) / 15) / 4
+    mean *= 1 + 1e-4 * (mode == 'mean_off')  # 1e-4 apart: the records are accepted to 1e-6 relative
+    se *= 1 + 1e-4 * (mode == 'se_off')
     profile = dict(aod550=0.1, angstrom=1, ssa=0.9, scale_height_km=1, g=0.6, ozone_du=300, albedo=0.2, stratosphere_tau550=0.01)
     states = {sid: dict(solar=[1.0] * 30, state=dict(parameters=profile)) for sid in config['state_ids']}
     docs = {
@@ -244,27 +270,27 @@ def test_public_csv_validates_records(tmp_path, monkeypatch, mode):
     for cid, (sid, p, sza) in cases.items():
         entry = dict(case_id=cid, engine_config_id='A0', state_id=sid, sza_deg=sza,
                      view_elev_deg=p['elevation_deg'], view_azim_deg=p['azimuth_deg'])
-        estimate_row = dict(entry, status='OK', n='16', discarded_seeds='0', mean='1', se='0', ci_low='1', ci_high='1')
+        estimate_row = dict(entry, status='OK', n='16', discarded_seeds='0', mean=repr(mean), se=repr(se),
+                             ci_low='1', ci_high='1')
         comparisons.append(dict(estimate_row, metric='Y_ratio'))
         for wave in config['wavelength_nm']:
             engine.append(dict(entry, wavelength_nm=wave, status='ok', radiance=1))
             comparisons.append(dict(estimate_row, metric='spectral_ratio', wavelength_nm=wave))
-            mc.extend(dict(case_id=cid, wavelength_nm=wave, seed=seed, status='ok', radiance=1)
-                      for seed in config['seed_ids'])
+            mc.extend(dict(case_id=cid, wavelength_nm=wave, seed=seed, status='ok', radiance=values[k])
+                      for k, seed in enumerate(config['seed_ids']))
     if mode == 'optimized_missing_coverage':
         engine.pop()
     csvs = {'full.csv': mc, 'engine.csv': engine, 'compare_long.csv': comparisons}
     ns.update(read=lambda path: docs[path.name], sha256=lambda path: 'sha', read_csv=lambda path: csvs[path.name])
     output = tmp_path / 'result.csv'
     monkeypatch.setattr(sys, 'argv', ['make_csv', '--work', str(tmp_path), '--out', str(output)])
-    if mode == 'zero_standard_error':
-        ns['main']()
-        assert output.is_file()
-    else:
-        reason = 'E_PUBLIC_GRID' if mode == 'short_solar_grid' else 'E_ENGINE_COVERAGE'
-        with pytest.raises(ValueError, match=reason):
+    if mode in PUBLIC_CSV_ERRORS:
+        with pytest.raises(ValueError, match=PUBLIC_CSV_ERRORS[mode]):
             ns['main']()
         assert not output.exists()
+    else:
+        ns['main']()
+        assert output.is_file()
 
 
 def test_scheduler_retries_failed_jobs_and_keeps_attempts(tmp_path, monkeypatch):

@@ -43,12 +43,23 @@ LAYER_WARM_BLOCK_RATE = 1 << 19
 LAYER_CHUNK_RAYS = 1 << 16
 
 
-def layer_block_cap(work, rate, profile, kind):
-    """Refuse, before any launch, a cell whose samples alone exceed the launch budget in one block."""
+# E_LAUNCH_BUDGET of layer_block_cap: the samples of one cell exceed the pre-launch cap. A RuntimeError, so callers that
+# catch RuntimeError see it as before.
+class CellBudgetError(RuntimeError):
+    pass
+
+
+def layer_block_cap(work, rate, profile, kind, query=False):
+    """Refuse, before any launch, a cell whose samples alone exceed the launch budget in one block.
+
+    In an observer query (phase 2) a cell is a group of sightlines: the final outputs and the convergence monitors of
+    the iteration both launch phase 2, so the remedy names the work of the cell, not a setting of one caller."""
     largest = float(np.max(np.diff(work), initial=0.0))
     if largest > rate * _budget_seconds(profile):
-        raise RuntimeError(f'E_LAUNCH_BUDGET: {largest:.3g} samples in one cell of {kind} exceed the pre-launch cap '
-                           f'({rate * _budget_seconds(profile):.3g}); use fewer incoming directions or path nodes')
+        remedy = ('use fewer path nodes per sightline or fewer sightlines per cell' if query
+                  else 'use fewer incoming directions or path nodes')
+        raise CellBudgetError(f'E_LAUNCH_BUDGET: {largest:.3g} samples in one cell of {kind} exceed the pre-launch cap '
+                              f'({rate * _budget_seconds(profile):.3g}); {remedy}')
 
 
 FIRST_RAY_SPAN_CAP = 2_000_000

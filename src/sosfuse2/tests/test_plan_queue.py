@@ -1,7 +1,7 @@
 """plan_queue.py against the keys the calculator actually used, and pipeline.py --plan.  CPU only, no CUDA.
 
 Ground truth consists of PHASE events from full-grid runs, together with state and column cache files.
-The packed geometry cache and run logs are supplied through SADDLE_DATA_ROOT or SOSFUSE2_SKY_SOS_ROOT;
+The packed geometry cache and run logs are supplied through SOSFUSE2_TEST_DATA_ROOT or SOSFUSE2_SKY_SOS_ROOT;
 the corresponding tests skip when those inputs are absent.
 
 Run with python -B -m pytest -q --pyargs sosfuse2.tests.test_plan_queue
@@ -63,7 +63,7 @@ def geometry_signature():
 LUT2 = paths.FIXTURES / 'states_lutv2_strato_usstd.json'
 _SKY = testkit.sky_sos_root()
 def data_root():
-    candidates = [Path(os.environ['SADDLE_DATA_ROOT'])] if os.environ.get('SADDLE_DATA_ROOT') else []
+    candidates = [Path(os.environ['SOSFUSE2_TEST_DATA_ROOT'])] if os.environ.get('SOSFUSE2_TEST_DATA_ROOT') else []
     if _SKY is not None:
         candidates += [_SKY] + ([_SKY.parents[1]] if _SKY.parent.name == '.worktrees' else [])
     for root in candidates:
@@ -119,7 +119,7 @@ def run_plan(out, states, **extra):
     return plan_queue.plan_queue(a)
 
 
-@unittest.skipIf(DATA is None, 'packed full-grid geometry cache and run logs not found (set SADDLE_DATA_ROOT)')
+@unittest.skipIf(DATA is None, 'packed full-grid geometry cache and run logs not found (set SOSFUSE2_TEST_DATA_ROOT)')
 class PlanQueueTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -419,6 +419,45 @@ def test_resources_counts_every_gpu_against_the_cpu_budget(monkeypatch):
     assert 2 * auto['workers'] * auto['column_workers'] <= 8  # the automatic choice never trips its own check
 
 
+def test_resources_warns_and_uses_the_pipeline_budget_when_the_cpu_probe_fails(monkeypatch):
+    import pytest
+    from types import SimpleNamespace
+    from sosfuse2.foundation import available_cpus
+
+    monkeypatch.setattr(pipeline, 'cpu_budget', lambda: 8)
+
+    def failing():
+        raise OSError('no cpu list')
+
+    monkeypatch.setattr(available_cpus, 'cores', failing)
+    with pytest.warns(RuntimeWarning, match=r'^W_PLAN_CPU_PROBE: OSError$'):
+        found = plan_queue.resources(SimpleNamespace(gpus=1, workers_per_gpu=None, column_workers=None), 4)
+    assert found['workers'] * found['column_workers'] <= 8
+
+
+def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path):
+    from types import SimpleNamespace
+
+    a = SimpleNamespace(
+        work_root=tmp_path / 'work', states=tmp_path / 'states.json', geometry_cache=tmp_path / 'geometry',
+        geometry_layers=1, settings_json=None, stratosphere=None, density_profile=None, ozone_profile=None,
+        rayleigh_column=None,
+    )
+    res = dict(workers=2, column_workers=2)
+    pair = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
+    plan_queue.commands(a, pair, None, None, tmp_path / 'plan.json', res)
+    locks = []
+    for g in pair:
+        words = g['command'].split()
+        lock = words[words.index('--gpu-lock') + 1]
+        assert lock == str(pipeline.default_gpu_lock(g['gpu'])) and f'CUDA_VISIBLE_DEVICES={g["gpu"]}' in words
+        locks.append(lock)
+    assert locks[0] != locks[1]
+    single = [dict(gpu=0, ids=['a'])]
+    plan_queue.commands(a, single, None, None, tmp_path / 'plan.json', res)
+    assert '--gpu-lock' not in single[0]['command'] and 'CUDA_VISIBLE_DEVICES' not in single[0]['command']
+
+
 def test_planner_records_the_ground_keys_the_producer_asks_for(tmp_path, monkeypatch):
     import numpy as np
     import pytest
@@ -518,7 +557,7 @@ def test_data_root_uses_current_geometry_signature(tmp_path, monkeypatch):
     (root / 'logs').mkdir()
     (root / '.sosfuse2-test-inputs.json').write_text(json.dumps(dict(plan_queue=dict(
         geometry_cache='geometry', run_logs='logs', cache_root='cache', cost_profile='split'))))
-    monkeypatch.setenv('SADDLE_DATA_ROOT', str(root))
+    monkeypatch.setenv('SOSFUSE2_TEST_DATA_ROOT', str(root))
     monkeypatch.setattr(module, '_SKY', None)
     assert module.data_root()['geometry_cache'] == root / 'geometry'
 

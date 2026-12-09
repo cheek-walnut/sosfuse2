@@ -8,11 +8,14 @@ the solver settings in settings.json next to this file. `judge` reads the SMART-
 NetCDF; needs h5py or netCDF4) and compares pi L / E0 at ground level in 324 directions (VZA 0-89 deg, VAA 0-180 deg in
 10 deg steps, the zenith once) with r = engine / SMART-G - 1. The limits, in percent: |mean r| <= 0.20, linear 95th
 percentile of |r| <= 0.50, largest |r| <= 1.00, mean |r| over the 24 antisolar horizon directions (VZA >= 78, VAA >= 150)
-<= 0.50. See docs/VALIDATION.md, section "IPRT spherical test case E1".
+<= 0.50. See docs/VALIDATION.md, section "IPRT spherical test case E1". The exit status of `judge` is 0 when both
+angles meet all four limits, 1 when one does not, and 2 (UNDECIDED, nothing scored) when the SMART-G file is not the
+published one (SHA-256).
 """
 
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -52,14 +55,21 @@ def run(out):
     (out / 'solve.json').write_text(json.dumps(dict(source=meta, seconds=perf_counter() - start), indent=1) + '\n')
 
 
-def smartg(path, sza):
+def _open(source):
+    """The SMART-G result file at a path, or the same file from bytes already read."""
     try:
-        import h5py as reader
-        open_file = reader.File
+        import h5py
     except ImportError:
-        import netCDF4 as reader
-        open_file = reader.Dataset
-    with open_file(path, 'r') as f:
+        import netCDF4
+        if isinstance(source, bytes):
+            return netCDF4.Dataset('smartg', 'r', memory=source)
+        return netCDF4.Dataset(source, 'r')
+    return h5py.File(io.BytesIO(source) if isinstance(source, bytes) else source, 'r')
+
+
+def smartg(path, sza):
+    """pi L / E0 of SMART-G at one solar zenith angle in case order; `path` is the file's path or its bytes."""
+    with _open(path) as f:
         angles = [float(x) for x in np.asarray(f['e1_sza'][:])]
         values = np.asarray(f['radiance_e1'][0, angles.index(sza), 0, :, :, 0], dtype=float)
         vza, vaa = (np.asarray(f[name][:], dtype=float) for name in ('e1_vza', 'e1_vaa'))
@@ -76,13 +86,20 @@ def score(engine, reference):
 
 
 def judge(out, reference):
-    digest = hashlib.sha256(reference.read_bytes()).hexdigest()
+    snapshot = reference.read_bytes()  # the digest and both angles are read from these bytes
+    digest = hashlib.sha256(snapshot).hexdigest()
     report = dict(limits_percent=LIMITS, directions=len(UNIQUE), smartg_sha256=digest,
                   smartg_is_published_file=digest == SMARTG_SHA256)
+    if digest != SMARTG_SHA256:
+        # As in e1_default.py: another file is not the registered reference, so nothing is scored.
+        report.update(verdict='UNDECIDED',
+                      reason='E_E1_REFERENCE: not the published SMART-G file (SHA-256 differs); nothing is scored')
+        print(json.dumps(report, indent=1))
+        return 2
     for sza in (93, 96):
         with np.load(out / f'engine{sza}.npz') as data:
             got = dict(zip(zip(data['vza'].tolist(), data['vaa'].tolist()), data['piL']))
-        report[str(sza)] = score([got[float(v), float(a)] for v, a in UNIQUE], smartg(reference, sza))
+        report[str(sza)] = score([got[float(v), float(a)] for v, a in UNIQUE], smartg(snapshot, sza))
     print(json.dumps(report, indent=1))
     return 0 if all(report[s]['passed'] for s in ('93', '96')) else 1
 

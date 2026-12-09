@@ -263,3 +263,17 @@ def test_housekeeping_does_not_warn_for_fresh_other_key(tmp_path):
         hc.cached(tmp_path, dict(key=1), lambda: {'a': np.array([1.0])})
         hc.cached(tmp_path, dict(key=2), lambda: {'a': np.array([2.0])})
     assert not any('HOST_CACHE_STALE' in str(w.message) for w in caught)
+
+
+def test_housekeeping_counts_only_old_files_of_other_keys(tmp_path):
+    hc.cached(tmp_path, dict(key=1), lambda: {'a': np.array([1.0])})
+    (entry,) = tmp_path.glob('*.hcache')
+    entry.write_bytes(b'damaged')
+    os.utime(entry, (time.time() - 7200,) * 2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        arrays = hc.cached(tmp_path, dict(key=1), lambda: {'a': np.array([1.0])})  # rebuilt over its own damaged entry
+    messages = [str(w.message) for w in caught]
+    assert any('E_HOST_CACHE_CORRUPT' in m for m in messages)
+    assert not any('HOST_CACHE_STALE' in m for m in messages)  # an entry of the same key is not another generation
+    np.testing.assert_array_equal(arrays['a'], [1.0])

@@ -4,6 +4,23 @@ import numpy as np
 
 from .shell_segments import R
 
+# Knot heights above the start of a path, km, a factor sqrt(2) apart. Near a horizontal start the
+# stretch rises from 1 to its tangent value within a few r0 mu0^2 / 2 above the start, often far below
+# the next table rows; these knots follow that rise at any elevation. The lowest one bounds the change
+# between a start just above the horizontal and the tangent limit at mu0 = 0.
+START_LADDER = 1e-9 * 2.0 ** (np.arange(57) / 2)
+
+
+def knot_heights(h0, height):
+    """Knot heights of a path from h0: the start, the table rows above it and the ladder heights below
+    the top that are not within a tenth of their height above h0 of a row."""
+    above = height[height > h0 + 1e-9]
+    ladder = START_LADDER[START_LADDER < height[-1] - h0]
+    if len(above) and len(ladder):
+        nearest = np.abs(h0 + ladder[:, None] - above[None, :]).min(axis=1)
+        ladder = ladder[nearest > 0.1 * ladder]
+    return np.unique(np.r_[h0, h0 + ladder, above])
+
 
 class ObserverPath:
     def __init__(self, p, d, target, beam):
@@ -18,7 +35,7 @@ class ObserverPath:
         cosine_el = np.linalg.norm(axis)
         self.axis = axis / cosine_el if cosine_el > 1e-14 else np.zeros(3)
         h0 = np.clip(self.r0 - R, 0, beam.height[-1])
-        self.h = np.r_[h0, beam.height[beam.height > h0 + 1e-9]]
+        self.h = knot_heights(h0, beam.height)
         n = np.interp(self.h, beam.height, beam.index)
         self.n = n
         r = R + self.h

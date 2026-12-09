@@ -68,6 +68,17 @@ def test_malformed_direct_url_warns_and_falls_back_to_git(monkeypatch, tmp_path)
         assert content_identity.package_info() == dict(package_version='9.8.7', package_commit=COMMIT)
 
 
+def test_unreadable_distribution_record_warns_and_leaves_the_version_unset(monkeypatch):
+    monkeypatch.setenv('SOSFUSE2_PACKAGE_COMMIT', COMMIT)
+
+    def broken(name):
+        raise OSError('unreadable record')
+
+    monkeypatch.setattr(importlib.metadata, 'distribution', broken)
+    with pytest.warns(RuntimeWarning, match=r'^W_PACKAGE_METADATA: OSError$'):
+        assert v3.package_info() == dict(package_version=None, package_commit=COMMIT)
+
+
 def test_without_env_or_distribution_the_commit_is_a_git_hash_or_none(monkeypatch):
     monkeypatch.delenv('SOSFUSE2_PACKAGE_COMMIT', raising=False)
 

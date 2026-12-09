@@ -73,15 +73,32 @@ def test_full_layered_source_restores(tmp_path):
 
 def test_layered_signature_grid_matches_output(tmp_path, monkeypatch):
     from sosfuse2.jobs import run_state
-    from sosfuse2.rays.shell_segments import grids
+    from sosfuse2.precompute import host_cache
+    from sosfuse2.solve import engine_core
 
     state = shells()
     cfg = configuration.resolve_settings(settings(tmp_path, reduced=False), state)
-    heights = configuration.layer_heights(configuration.refined_heights(grids(1)[0], cfg['h_refine']), EDGES)
     signed = []
     original = run_state.grid_metadata
     monkeypatch.setattr(run_state, 'grid_metadata', lambda *a, **kw: signed.append(original(*a, **kw)) or signed[-1])
     run_state.signed_contract(state, cfg, 'numpy', False, 'depolarizing')
+
+    # The heights the solver is built on, which the output records as grid_metadata(cfg, geo.h), taken from the
+    # geometry handed to the solver.
+    class Built(Exception):
+        pass
+
+    def stop(ctx, geo, *args):
+        raise Built(geo.h)
+
+    monkeypatch.setattr(engine_core, 'Solver', stop)
+    monkeypatch.setattr(source_solver, 'Kernel', lambda *a, **kw: None)
+    monkeypatch.setattr(host_cache, 'sun_geometry', lambda *a, **kw: None)
+    monkeypatch.setenv('SOSFUSE2_HOST_CACHE', '0')
+    with pytest.raises(Built) as built:
+        create_configured(tmp_path / 'prepare', cfg, cfg['wavelengths_nm'], 'numpy', state)
+    heights = built.value.args[0]
+    assert set(EDGES) <= set(heights.tolist())
     assert signed[0] == configuration.grid_metadata(cfg, heights)
 
 
@@ -386,6 +403,30 @@ def test_default_product_and_identities_are_unchanged(tmp_path):
     full = shells(np.r_[np.arange(26), np.arange(27.5, 50.1, 2.5), np.arange(55, 121, 5)], np.ones(49))
     cfg = configuration.resolve_settings(settings(tmp_path, dict(top_km=120, query_n=32), reduced=False), full)
     assert (cfg['nr'], cfg['query_n']) == (84, 32) and configuration.resolve_settings(cfg, full) is cfg
+
+
+def test_default_profile_identity_fields_are_unchanged():
+    """The default (usstd76) PROFILE identity on every platform, except the table digest and the scale, which
+    depend on the math library. The same fields in 1.12.1, before homogeneous shells were added. Separate from the
+    test above because the default profile needs the IPRT inputs."""
+    import hashlib
+
+    optics = density.build(dict(density=dict(density.DEFAULTS)))
+    usstd = density.profile_identity(optics)
+    assert sorted(usstd) == ['interpolation', 'mask', 'n', 'normalization', 'origin', 'scale', 'sha256',
+                             'source_sha256', 'step_km', 'table', 'top_km', 'version']
+    assert {k: usstd[k] for k in ('version', 'n', 'step_km', 'top_km', 'interpolation', 'mask', 'origin')} == dict(
+        version=1, n=161, step_km=0.5, top_km=80.0, interpolation='linear', mask=3, origin='asset')
+    assert usstd['source_sha256'] == '05dfeb6e158e97fcccd2af30e3fd55ad1ea11fa0c8a58be51bd214de506c5795'
+    assert usstd['normalization'] == ('asset: air*LEGACY_COLUMN/trapezoid, ozone*15/trapezoid on the 0.5 km asset '
+                                      'nodes')
+    # Both digests recomputed from the table bytes and the other fields (their values depend on the math library).
+    table = np.ascontiguousarray(optics['table'], 'f8')
+    assert usstd['table'] == dict(shape=[161, 3], dtype=np.dtype('f8').str,
+                                  sha256=hashlib.sha256(table.tobytes()).hexdigest())
+    fields = {k: v for k, v in usstd.items() if k != 'sha256'}
+    assert usstd['sha256'] == hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    assert float.fromhex(usstd['scale']) == pytest.approx(float.fromhex('0x1.d493b8a7d81a3p-1'), rel=1e-12)
 
 
 def layered_roles():
@@ -946,6 +987,68 @@ def test_case_tool_judge_rejects_incomplete_inputs(tmp_path, monkeypatch, capsys
     assert 'h5py unavailable' in undecided()
 
 
+def test_layered_case_tool_scores_only_the_published_reference(tmp_path, monkeypatch, capsys):
+    """e1_layered.py judge follows e1_default.py: equal radiances with another file stay UNDECIDED (status 2)."""
+    import hashlib
+    import importlib.util
+    import json
+
+    path = Path(__file__).resolve().parents[3] / 'tools' / 'iprt_e1' / 'e1_layered.py'
+    if not path.is_file():
+        pytest.skip('the repository tools are not beside this installation')
+    spec = importlib.util.spec_from_file_location('e1_layered_tool', path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    vza, vaa = np.asarray(tool.UNIQUE, float).T
+    for sza in (93, 96):
+        np.savez(tmp_path / f'engine{sza}.npz', vza=vza, vaa=vaa, piL=np.ones(324))
+    reference = tmp_path / 'reference.nc'
+    reference.write_bytes(b'another file')
+    monkeypatch.setattr(tool, 'smartg', lambda file, sza: np.ones(324))
+    assert tool.judge(tmp_path, reference) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report['verdict'] == 'UNDECIDED' and 'E_E1_REFERENCE' in report['reason'] and '93' not in report
+    monkeypatch.setattr(tool, 'SMARTG_SHA256', hashlib.sha256(reference.read_bytes()).hexdigest())
+    assert tool.judge(tmp_path, reference) == 0
+    # One snapshot: the angles are scored from the bytes whose digest was checked, also when the file is replaced
+    # after that check (here while the engine output is read).
+    reference.write_bytes(b'1.0')
+    monkeypatch.setattr(tool, 'SMARTG_SHA256', hashlib.sha256(b'1.0').hexdigest())
+    monkeypatch.setattr(tool, 'smartg', lambda source, sza: np.full(
+        324, float(source if isinstance(source, bytes) else Path(source).read_bytes())))
+    load = np.load
+
+    def replaced(*args, **kwargs):
+        reference.write_bytes(b'2.0')
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(tool.np, 'load', replaced)
+    capsys.readouterr()
+    assert tool.judge(tmp_path, reference) == 0, capsys.readouterr().out
+
+
+def test_layered_case_tool_reads_smartg_by_keyword(tmp_path, monkeypatch):
+    """smartg(path=..., sza=...) still works for scripts that import the tool; the file is read through _open."""
+    import contextlib
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / 'tools' / 'iprt_e1' / 'e1_layered.py'
+    if not path.is_file():
+        pytest.skip('the repository tools are not beside this installation')
+    spec = importlib.util.spec_from_file_location('e1_layered_tool', path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    vza, vaa = (np.unique(x) for x in np.asarray(tool.UNIQUE, float).T)
+    radiance = np.zeros((1, 2, 1, vza.size, vaa.size, 1))
+    radiance[0, 1] = 2.0
+    data = dict(e1_sza=np.array([93.0, 96.0]), e1_vza=vza, e1_vaa=vaa, radiance_e1=radiance)
+    opened = []
+    monkeypatch.setattr(tool, '_open', lambda source: opened.append(source) or contextlib.nullcontext(data))
+    reference = tmp_path / 'reference.nc'
+    np.testing.assert_array_equal(tool.smartg(path=reference, sza=96), np.full(324, 2.0))
+    assert opened == [reference]
+
+
 def solve(folder, state, backend, tolerance=1e-5):
     from sosfuse2.solve.ray_geometry import TransientGeometry
     from sosfuse2.solve.source_iteration import Solver
@@ -1165,15 +1268,40 @@ def test_cuda_e1_near_solar_axis_transmission():
         assert bad_weight.max(initial=0.) <= 1e-8, f'E_SOLAR_WEIGHT: {options}, maximum {bad_weight.max()}'
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='E_SOLAR_GRAZING: within about 1e-7 rad of the solar axis the FP32 ray constants do not fix the solar '
-    'tangent cut (docs/KERNEL.md, homogeneous air shells)',
-)
-def test_cuda_solar_grazing_against_numpy(tmp_path):
+# Air of the two grazing cases: a density ratio of 10⁶, then E1's 9--10 and 10--11 km shell densities, extended
+# across the two test shells.
+GRAZING_AIR = (np.array([1000., .001]), np.array([0.3109576224709673, 0.27479166384848464]))
+GRAZING_ANGLES = (1e-8, 1e-7, 1e-6, 1e-5, 1e-4)
+# (case, angle, quantity) outside the tolerance on a CUDA device: the solar tangent cut at 1e-8, 1e-7 and 1e-6 rad with
+# either air, and with the 10⁶ density ratio the column at 1e-8 rad and the first-order radiance at 1e-8 and 1e-7 rad.
+# The other 21 cases agree with NumPy: the column and the radiance at 1e-6 rad and every quantity at 1e-5 and 1e-4 rad,
+# with the case-E1 densities the column and the radiance at 1e-8 and 1e-7 rad, and with the 10⁶ density ratio the
+# column at 1e-7 rad.
+GRAZING_LOST = ({(case, angle, 'cut') for case in range(len(GRAZING_AIR)) for angle in (1e-8, 1e-7, 1e-6)}
+                | {(0, 1e-8, 'column'), (0, 1e-8, 'radiance'), (0, 1e-7, 'radiance')})
+GRAZING_REASON = ('E_SOLAR_GRAZING: within about 1e-6 rad of the solar axis the FP32 ray constants do not fix the '
+                  'solar tangent cut to the test tolerance (docs/KERNEL.md, homogeneous air shells)')
+
+
+def grazing_cell(case, angle, name):
+    if (case, angle, name) in GRAZING_LOST:
+        return pytest.param(case, angle, name, marks=pytest.mark.xfail(strict=True, raises=AssertionError,
+                                                                       reason=GRAZING_REASON))
+    return pytest.param(case, angle, name)
+
+
+@pytest.fixture(scope='module')
+def grazing(tmp_path_factory):
+    """Per (case, angle): {quantity: (device value, NumPy value, absolute tolerance)} of a ray `angle` rad from the
+    solar axis whose solar tangent cut lies 100 km along it."""
     cupy = pytest.importorskip('cupy', reason='CuPy is unavailable')
-    if cupy.cuda.runtime.getDeviceCount() < 1:
-        pytest.skip('no CUDA device')
+    try:
+        if cupy.cuda.runtime.getDeviceCount() < 1:
+            pytest.skip('no CUDA device')
+    except cupy.cuda.runtime.CUDARuntimeError as exc:
+        if exc.status in (35, 100, 803):  # missing or incompatible CUDA driver/device
+            pytest.skip('no usable CUDA device')
+        raise
     from sosfuse2.solve import ray_geometry as gm
 
     # Compile the production shell functions themselves, so the diagnostics use the same device arithmetic.
@@ -1194,16 +1322,16 @@ def test_cuda_solar_grazing_against_numpy(tmp_path):
     '''
     probe = cupy.RawModule(code=code, options=('--std=c++17', '--fmad=false')).get_function('grazing')
     edges = np.array([0., 10., 80.])
-    failures = []
-    # E1's 9--10 and 10--11 km shell densities, extended across the two test shells.
-    for case, air in enumerate((np.array([1000., .001]), np.array([0.3109576224709673, 0.27479166384848464]))):
+    values = {}
+    for case, air in enumerate(GRAZING_AIR):
         state = shells(edges, air)
-        device, _ = solver(tmp_path / f'device{case}', state, 'cupy')
-        reference, _ = solver(tmp_path / f'host{case}', state, 'numpy')
+        folder = tmp_path_factory.mktemp(f'grazing{case}')
+        device, _ = solver(folder / 'device', state, 'cupy')
+        reference, _ = solver(folder / 'host', state, 'numpy')
         tail = density.layer_buffer(dict(layers=dict(edges=edges, air=air)))
         constants = dict(layer_buffer=tail)
         field = np.zeros((device.geo.ns, source_solver.source_size(device), 2), 'f4')
-        for angle in (1e-8, 1e-7, 1e-5, 1e-4):
+        for angle in GRAZING_ANGLES:
             p = np.array([[R + 10. - 100. * angle, 0., -250.]])
             d = np.array([[angle, 0., np.sqrt(1. - angle * angle)]])
             g = reference.geo.pack(p, d, 8)
@@ -1215,16 +1343,19 @@ def test_cuda_solar_grazing_against_numpy(tmp_path):
                                 packed['ray_geometry'][0, 0], out))
             got = out.get()
             cuts = nr.split_layers(g, edges, solar=True)['edges'][0]
-            expected_cut = cuts[np.argmin(abs(cuts - 100.))]
             point = p[0] + 101. * d[0]
             h = np.float32(np.linalg.norm(point) - R)
-            expected_column = nr.layer_sun_column(np.array([h]), np.array([point[2]], 'f4'), constants)[0]
             radiance = device.kernel.transport(device.geo.pack(p, d, 8), device, field, first=True)
             expected_radiance = reference.kernel.transport(g, reference, field, first=True)
-            for name, actual, expected, atol in (
-                    ('cut', got[0], expected_cut, 1e-3),
-                    ('column', got[1], expected_column, 1e-6),
-                    ('radiance', radiance, expected_radiance, 1e-6 * np.max(np.abs(expected_radiance)))):
-                if not np.allclose(actual, expected, rtol=1e-3, atol=atol):
-                    failures.append(f'{case=} {angle=} {name}: {actual} != {expected}')
-    assert not failures, 'E_SOLAR_GRAZING: ' + '\n'.join(failures)
+            values[case, angle] = dict(
+                cut=(got[0], cuts[np.argmin(abs(cuts - 100.))], 1e-3),
+                column=(got[1], nr.layer_sun_column(np.array([h]), np.array([point[2]], 'f4'), constants)[0], 1e-6),
+                radiance=(radiance, expected_radiance, 1e-6 * np.max(np.abs(expected_radiance))))
+    return values
+
+
+@pytest.mark.parametrize('case,angle,name', [grazing_cell(case, angle, name) for case in range(len(GRAZING_AIR))
+                                             for angle in GRAZING_ANGLES for name in ('cut', 'column', 'radiance')])
+def test_cuda_solar_grazing_against_numpy(grazing, case, angle, name):
+    actual, expected, atol = grazing[case, angle][name]
+    assert np.allclose(actual, expected, rtol=1e-3, atol=atol), f'E_SOLAR_GRAZING: {actual} != {expected}'

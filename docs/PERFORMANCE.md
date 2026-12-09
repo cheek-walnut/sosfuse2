@@ -14,6 +14,8 @@ On GPU A (below), whole-process `run_state` wall times for `clear_89` with 45 wa
 
 Refraction-off tables are identical to 1.13.1; refraction-on tables differ by at most 4.2e-6 relative.
 
+The wall times in this table are not directly comparable with the 1.10.0 times below. The states differ (surface albedo 0.61 for `clear_89`, 0.24 for `clear_33`, 0.05 for `clear_02`), the 1.10.0 runs used a 320 W power limit, and no power limit is recorded for the 1.13.1 and 1.14.0 runs (*Earlier GPU measurements*).
+
 Stokes output for the same stored source on the full product grid (25 solar elevations × 18,000 sightlines × 45
 bands, one `--view-file`), with a filled stratospheric attach cache (`--attach-cache DIR`):
 
@@ -35,7 +37,7 @@ On GPU A, a 10 GB NVIDIA graphics processing unit (GPU; described below), whole-
 | State | Stratospheric aerosol | 1.9.2 wall time | 1.10.0 wall time |
 |---|---|---:|---:|
 | `clear_33` | on | ~310 s | ~58–66 s |
-| `clear_02` | off | 130–144 s | ~53 s |
+| `clear_02` (`states_v1.json`) | off | 130–144 s | ~53 s |
 
 The largest bundled state, `clear_80`, also completed on the 10 GB card. Warm phase 0 uses fewer passes per transport point with a centred quadratic angular B-spline lookup (ground and phase-2 table launches retain the cubic lookup), stratospheric first scattering and eligible Anderson history move to the GPU, and phase 2 accelerates table queries on the GPU via angular tables and two-sample first-scattering transport.
 
@@ -45,7 +47,7 @@ On an Apple silicon GPU with experimental MLX, the small-grid stratospheric fixt
 
 ## Earlier GPU measurements
 
-GPU A, GPU B, and GPU C denote three NVIDIA GPUs spanning multiple generations, run at power limits of 180–200 W, 72 W, and 450 W in kernel probes; release timings for 1.6.1, 1.9.0, and 1.10.0 ran GPU A at 320 W. A separate survey across GPU A and two other cards supplied the cross-card scaling fit. The 1.2.0 stall probe under *Stall reasons* measured its `KSPLIT=0` (unsplit) path. Derived figures are marked *estimate*.
+GPU A, GPU B, and GPU C denote three NVIDIA GPUs spanning multiple generations, run at power limits of 180–200 W, 72 W, and 450 W in kernel probes; release timings for 1.6.1, 1.9.0, and 1.10.0 ran GPU A at 320 W (no power limit is recorded for the 1.13.1 and 1.14.0 timings). A separate survey across GPU A and two other cards supplied the cross-card scaling fit. The 1.2.0 stall probe under *Stall reasons* measured its `KSPLIT=0` (unsplit) path. Derived figures are marked *estimate*.
 
 ## Release 1.9.0 on GPU A
 
@@ -53,7 +55,7 @@ Two states on the 200 km settings (`L = 24`, `anderson_tol = 2e-4`, fused multip
 
 | State | Stratosphere | 1.8.0 (s) | 1.9.0 (s) | Speedup |
 |---|---|---:|---:|---:|
-| `clear_02` | off | 1,863 | 136.8 | 13.6 |
+| `clear_02` (`states_v1.json`) | off | 1,863 | 136.8 | 13.6 |
 | `clear_33` | on | 1,239.6 | 277.5 | 4.5 |
 
 Both states matched the reference evaluation counts and convergence masks and agreed within ~`1e-6` of each solar elevation's maximum. In `clear_33`, warm phase 0 fell from 810 s to 23 s on the angular direction-table path, leaving first scattering (~126 s) and Anderson mixing as the main remaining source-solve costs.
@@ -180,9 +182,9 @@ On GPU B (installed release 1.2.1, `KSPLIT=3`, separate one-pass stall-metric ru
 
 ## Headroom
 
-In the pre-1.1.0 profile, `sos_fused` slimray, `sos_vprod`, `sos_slim_proj`, `vp_scatter`, and `sos_vprod_y` accounted for 88.7 % of evaluation GPU time. Pushing each to its own limiting unit would speed evaluation kernel time by 1.72× (1.50× if `sos_slim_proj` is already limited) and wall time by 1.36–1.49× with existing host gaps or 1.9–2.2× with zero gaps (*estimate*). Across cards, state kernel time scaled as `t ∝ (SM count × clock)^−0.67` (~1.6× for 2× SMs at equal clock), though this two-parameter fit over three anchor cards mixes power regimes, `KSPLIT` paths, and small-grid tails and is only indicative.
+In the pre-1.1.0 profile, `sos_fused` slimray, `sos_vprod`, `sos_slim_proj`, `vp_scatter`, and `sos_vprod_y` accounted for 88.7 % of evaluation GPU time. Pushing each to its own limiting unit would speed evaluation kernel time by 1.72× (*estimate*). The last column of *Where the time goes* gives such a limit for four of the five kernels but not for `sos_slim_proj` (nor for the phase-1 ground kernel, which is outside the 88.7 %). Applying the four given limits to the table's time shares (scaled so that the five kernels make up 88.7 %), with `sos_slim_proj` and the remaining 11.3 % unchanged, gives 1.38×; 1.72× corresponds to a limit of about 4.9× for `sos_slim_proj`. With host gaps taking 21 % of wall time, kernel-time speedups of 1.38× and 1.72× give wall-time speedups of 1.28× and 1.49×, or 1.75× and 2.18× with zero gaps (*estimate*). Across cards, state kernel time scaled as `t ∝ (SM count × clock)^−0.67` (~1.6× for 2× SMs at equal clock), though this two-parameter fit over three anchor cards mixes power regimes, `KSPLIT` paths, and small-grid tails and is only indicative.
 
-With two overlapped states, the pre-1.1.0 research kernel averaged 76 s wall time per full state (25 solar elevations, 100 × 180 directions, 45 bands), whereas Monte Carlo required 17× to > 1,800× that time for one solar elevation at matched colour noise (`docs/VALIDATION.md`). Remaining speedup headroom was estimated then at 1.5–1.7×.
+With two overlapped states, the pre-1.1.0 research kernel averaged 76 s wall time per full state (25 solar elevations, 100 × 180 directions, 45 bands). That is wall time per state, a different quantity from the 53–57 s of GPU kernel time per full-grid solve under *How the work is laid out*. Remaining speedup headroom was estimated then at 1.4–1.7×.
 
 ## What was tried
 
@@ -221,7 +223,14 @@ Prepare O₄ in the asset cache per the [quick start](../README.md#quick-start),
 python -B -m sosfuse2.jobs.run_state --id clear_34 --backend cupy --work-root ./work
 ```
 
-Any state ID in `assets/states_v2.json` works identically. The GPU name selects the device profile automatically; add `--device-profile split` to force the profiled configuration on another card (launch environment variables still override it).
+Any state ID in `assets/states_v2.json` works identically. The `clear_02` rows of the 1.9.0 and 1.10.0 tables belong to `assets/states_v1.json` (stratospheric layer `unsupported`, so none is computed unless `--stratosphere on`), which the default `--states` file names as its parent, so `--id clear_02` needs no extra option. Those rows ran the 200 km settings of [Finer and taller grids together](MODEL.md#finer-and-taller-grids-together), with the three density options that an extended top needs (`--id clear_33` gives the stratospheric rows):
+
+```sh
+python -B -m sosfuse2.jobs.run_state --id clear_02 --settings-json settings.json --density-profile usstd76 \
+  --ozone-profile usstd76 --rayleigh-column usstd --backend cupy --work-root ./work
+```
+
+This reproduces the state and the grid (71 height nodes, 109 `χ` nodes), not the benchmark harness, the power limit or the kernel environment variables of the tables, which report warm runs. The GPU name selects the device profile automatically; add `--device-profile split` to force the profiled configuration on another card (launch environment variables still override it).
 
 `work/out/<id>/meta.json` records `elapsed_seconds`, `source_seconds`, `query_seconds`, and `kernel.launch.by_kind` (launch counts and CUDA-event GPU seconds per launch kind in the last chunk whenever the profile sets a launch time limit—true for both default CUDA profiles—or adapts launch size). Tier 2 of `docs/CHECKS.md` runs the same kernels on reduced fixtures. For profiling, wrap the command in `nsys` for timelines and `ncu --target-processes all` (one metric group per run). Check `ksplit_effective` and `ksplit` in `meta.json` for active path, reason, and memory estimates; see [Device memory diagnostics](ENVIRONMENT.md#device-memory-diagnostics) for fallback warnings and CuPy pool tracing.
 

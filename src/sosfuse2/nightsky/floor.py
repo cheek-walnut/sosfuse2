@@ -66,6 +66,8 @@ class Site:
     def __post_init__(self):
         if not (abs(self.latitude_deg) <= 90.0 and np.isfinite(self.longitude_deg) and np.isfinite(self.height_km)):
             raise ValueError(f'E_NIGHTSKY_SITE: latitude {self.latitude_deg}°, longitude {self.longitude_deg}°, height {self.height_km} km')
+        if self.pressure_hpa is not None and not (np.isfinite(self.pressure_hpa) and self.pressure_hpa > 0.0):
+            raise ValueError(f'E_NIGHTSKY_ATMOSPHERE: pressure {self.pressure_hpa} hPa')
 
     def pressure(self):
         if self.pressure_hpa is not None:
@@ -148,7 +150,19 @@ def rayleigh_depth(wavelength_nm, pressure_hpa, height_km):
 def aerosol_depth(wavelength_nm, mag_at_1um=0.014, exponent=-1.38):
     """Vertical aerosol optical depth: a power law above 400 nm and constant below (Patat et al. 2011)."""
     um = np.maximum(np.asarray(wavelength_nm, float) / 1000.0, 0.4)
+    if np.ndim(mag_at_1um) == 0 and mag_at_1um == 0:
+        # No aerosol, whatever the exponent (um**exponent may overflow); a zero exponent keeps the broadcast shape.
+        exponent = np.zeros_like(exponent, dtype=float)
     return 0.4 * np.log(10.0) * mag_at_1um * um**exponent
+
+
+def _check_atmosphere(water_mm, aerosol_mag_1um, aerosol_exponent):
+    """Refuse non-finite values and negative amounts with a reason. Only calls that use them check them (not airglow
+    with atmosphere=False). Zero water, zero aerosol (with any finite exponent) and a zero exponent are allowed."""
+    if not (np.isfinite(water_mm) and water_mm >= 0.0 and np.isfinite(aerosol_mag_1um) and aerosol_mag_1um >= 0.0
+            and np.isfinite(aerosol_exponent)):
+        raise ValueError(f'E_NIGHTSKY_ATMOSPHERE: water {water_mm} mm, aerosol {aerosol_mag_1um} mag at 1 µm, '
+                         f'exponent {aerosol_exponent}')
 
 
 def _absorption(transmission, water_fraction, zenith_deg, water_mm):
@@ -166,6 +180,8 @@ def airglow(zenith_deg, site, *, month=None, local_time_h=None, solar_flux_sfu=1
     """
     if not 0.0 <= zenith_deg < 90.0:
         raise ValueError(f'E_NIGHTSKY_ZENITH: {zenith_deg}')
+    if atmosphere:
+        _check_atmosphere(water_mm, aerosol_mag_1um, aerosol_exponent)
     a = _airglow_asset()
     wl = grid()
     factors = class_factors(month, local_time_h, solar_flux_sfu)
@@ -263,7 +279,7 @@ def starlight_s10(galactic_latitude_deg):
 
 def night_sky(utc, site, altitude_deg, azimuth_deg, *, solar_flux_sfu=100.0, water_mm=2.5, climatology='hour',
               aerosol_mag_1um=0.014, aerosol_exponent=-1.38):
-    """Night-sky components for one time, place and apparent direction.
+    """Night-sky components for one time, place and geometric (unrefracted) direction.
 
     `climatology` selects the airglow bin: 'hour' uses the month and the local mean solar time, 'night' the mean of the
     month and 'year' the annual mean. The airglow climatology describes Cerro Paranal at night; at other sites and

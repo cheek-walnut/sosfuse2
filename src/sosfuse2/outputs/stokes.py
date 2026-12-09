@@ -123,16 +123,21 @@ def _launch(s, field, first, bundle, table_query):
 
 
 def _cuda_available():
+    """flags_env.cuda_device_present with the advice of its E_BACKEND_AUTO messages given for --observer-backend."""
     try:
         return flags_env.cuda_device_present()
     except ValueError as exc:
-        if str(exc).startswith('E_BACKEND_AUTO:'):
-            return False
+        text = str(exc)
+        if text.startswith('E_BACKEND_AUTO:'):
+            raise ValueError(text.replace('--backend', '--observer-backend')) from None
         raise
 
 
 def resolve_observer_backend(source_backend, settings, requested='auto', *, cuda=None):
-    """Select the observer transport backend for one stored source."""
+    """Select the observer transport backend for one stored source.
+
+    'auto' checks for a CUDA device only for an unrefracted source solved on CUDA. Where that check is unclear
+    (E_BACKEND_AUTO, as for run_state --backend auto), it raises instead of choosing the slower NumPy observer."""
     if requested not in ('auto', 'cupy', 'numpy'):
         raise ValueError("E_STOKES_OBSERVER_BACKEND: expected 'auto', 'cupy' or 'numpy'")
     refracted = bool(settings.get('solar_refraction')) if isinstance(settings, dict) else False
@@ -541,7 +546,7 @@ def export_stokes(
     are computed on read by load_stokes). storage='quantized' stores stokes_q/1 (default compress 'zlib').
     """
     source, prepare, out = Path(source), Path(prepare), Path(out)
-    if out.exists():
+    if os.path.lexists(out):  # also a broken symlink
         raise FileExistsError(f'E_STOKES_OUTPUT_EXISTS: {out}')
     if not out.parent.is_dir():
         raise NotADirectoryError(f'E_STOKES_OUTPUT_DIR: {out.parent}')
@@ -635,7 +640,8 @@ def export_stokes(
         dtype=stored_dtype,
         shape=shape,
         reference='x points toward increasing view elevation at the supplied azimuth, including at zenith. '
-                  'z = x cross the observer-to-sky direction. Q = Jxx - Jzz, U = 2 Jxz.',
+                  'z = x cross the observer-to-sky direction. Q = Jxx - Jzz, U = 2 Jxz. '
+                  'Positive relative azimuth is counterclockwise from the Sun as seen from above.',
         angle='AoLP_deg = atan2(U,Q)/2 from x toward z, modulo 180 degrees. NaN at zero I or zero linear amplitude.',
         degree='DoLP = hypot(Q,U)/I, dimensionless and unclipped. NaN at zero I.',
         scattering='First plus multiple scattering. Rayleigh transports linear polarisation at every order '
@@ -683,7 +689,10 @@ def export_stokes(
         archive = Path(staging) / 'stokes.npz'
         with archive.open('xb') as tmp:
             _write_npz(tmp, entries, compress_level=ZLIB_LEVEL if compress == 'zlib' else None)
-        os.link(archive, out)
+        try:
+            os.link(archive, out)
+        except FileExistsError:  # made while the query ran
+            raise FileExistsError(f'E_STOKES_OUTPUT_EXISTS: {out}') from None
     save_seconds = time.monotonic() - started
     summary = dict(
         source_backend=backend,
@@ -721,7 +730,7 @@ def main():
                              '(thousands of repeated --view options are slow to parse)')
     parser.add_argument('--observer-backend', choices=('auto', 'cupy', 'numpy'), default='auto',
                         help='observer transport backend (default: auto; uses cupy for unrefracted cupy sources '
-                             'when CUDA is available)')
+                             'when CUDA is available and stops with E_BACKEND_AUTO when the CUDA check is unclear)')
     parser.add_argument('--geometry-cache', type=Path, default=None,
                         help='shared geometry and sun-table cache folder (default: host_cache.default_root())')
     parser.add_argument('--batch', type=int, default=25, help='solar elevations per CUDA query bundle')
@@ -750,21 +759,26 @@ def main():
     with flags_env.run_options_environment(args, os.environ):
         if os.environ.get('STRATO_ATTACH_CACHE', '').strip().lower() == 'off':
             os.environ.pop('STRATO_ATTACH_CACHE')
-        export_stokes(
-            args.source,
-            args.prepare,
-            args.out,
-            args.sun,
-            views,
-            observer_backend=args.observer_backend,
-            geometry_cache=args.geometry_cache,
-            batch=args.batch,
-            exact=args.exact,
-            storage=args.storage,
-            dtype=args.dtype,
-            compress=args.compress,
-            log=lambda message: print(message, flush=True),
-        )
+        try:
+            export_stokes(
+                args.source,
+                args.prepare,
+                args.out,
+                args.sun,
+                views,
+                observer_backend=args.observer_backend,
+                geometry_cache=args.geometry_cache,
+                batch=args.batch,
+                exact=args.exact,
+                storage=args.storage,
+                dtype=args.dtype,
+                compress=args.compress,
+                log=lambda message: print(message, flush=True),
+            )
+        except ValueError as e:
+            if str(e).startswith('E_BACKEND_AUTO:'):
+                parser.error(str(e))
+            raise
 
 
 if __name__ == '__main__':

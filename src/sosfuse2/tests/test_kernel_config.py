@@ -195,6 +195,15 @@ def test_ksplit_request_reason(monkeypatch, backend, flags, L, W, env, expected)
     assert _ksplit_request(backend, resolve_config(flags, W=W), L) == expected
 
 
+@pytest.mark.parametrize('value', ['4', '-1', '01', '1.0', 'on'])
+def test_ksplit_accepts_only_zero_to_three(monkeypatch, value):
+    from sosfuse2.solve.source_solver import ksplit_setting
+
+    monkeypatch.setenv('SOSFUSE2_KSPLIT', value)
+    with pytest.raises(ValueError, match='E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3'):
+        ksplit_setting('cupy', ('STRATO',), 16)
+
+
 @pytest.mark.parametrize('flags', [('STRATO',), ('STRATO', 'EXP_SECTION_CLOCKS')])
 def test_invalid_ksplit_rejected_by_planning_and_transport(monkeypatch, flags):
     from sosfuse2.solve.source_solver import ksplit_setting

@@ -17,6 +17,15 @@ def _check_extended_profile(c):
     check_consumed(optics, compiled_n=domain.n, where='mlx', domain=domain)
 
 
+def _refuse_layers(constants):
+    """Refuse homogeneous shells in any of `constants`, before a NumPy fallback for another entry could hide them.
+
+    Both entry points call it on all their constants before `_supported` checks each one, so E_LAYERS_BACKEND comes
+    before the errors of those checks (such as E_PROFILE_N_MISMATCH of another constant)."""
+    if any(c.get('layer_buffer') is not None for c in constants):
+        raise ValueError('E_LAYERS_BACKEND: MLX does not read homogeneous shells')
+
+
 def _supported(c, first=False):
     if 'tropo_lut' in c:
         return False
@@ -36,6 +45,7 @@ def evaluate(geometry, s, field, first, phase, ground_only, boundary):
     count = len(s.geo.chi) if ground_only else s.geo.ns
     cells = [geometry.cell(i) for i in range(count)]
     by_order = {n: s.kernel.setup(s, n) for n in {g['nq'] for g in cells}}
+    _refuse_layers(by_order.values())
     if not all(_supported(c, first=first) for c in by_order.values()):
         return None
     constants = [by_order[g['nq']] for g in cells]
@@ -73,6 +83,7 @@ def evaluate(geometry, s, field, first, phase, ground_only, boundary):
 
 def query(packs, constants, field, first):
     """Integrate the four observer tensor components for each input ray."""
+    _refuse_layers(constants)
     if not all(_supported(c, first=first) for c in constants):
         return None
     from .mlx_query import query as query_rays

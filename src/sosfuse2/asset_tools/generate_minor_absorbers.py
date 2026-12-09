@@ -27,7 +27,8 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.atmosphere.air_wavelength import standard_n
-from sosfuse2.atmosphere.minor_absorbers import CIA_SHA, RULES_VERSION as RULES_VERSION, asset_fields, fine_grid  # defined by the loader, which checks them
+from sosfuse2.atmosphere.minor_absorbers import CIA_SHA, RULES_VERSION as RULES_VERSION, asset_fields  # defined by the loader, which checks them
+from sosfuse2.atmosphere import minor_absorbers
 from sosfuse2.foundation import paths
 
 ASSETS = paths.ASSETS
@@ -167,6 +168,17 @@ def finish(grid, pieces, scale):
     rel, n = band_check(grid, cells, pieces, np.asarray(PRODUCT_EDGES, float))
     return [float(f'{v*scale:.7g}') for v in cells], cells, neg, dict(bm45_band_vs_exact_max_rel=rel, bands_checked=n,
                                                                    note='bands above 1 % of the largest band mean')
+
+
+def fine_grid():
+    """The loader's grid check raises ValueError (E_FINE_GRID); this script and the prepare step stop with its message.
+    Other errors of the loader (unreadable JSON, a non-numeric wavelength) pass unchanged, as before."""
+    try:
+        return minor_absorbers.fine_grid()
+    except ValueError as e:
+        if str(e).startswith('E_FINE_GRID'):
+            raise SystemExit(str(e)) from e
+        raise
 
 
 def common(fine):

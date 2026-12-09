@@ -6,6 +6,7 @@ import numpy as np
 
 from ..backends.sh_layout import FastTransport, combined_coefficients, kernel_source
 from ..foundation import dependencies, paths
+from ..rays.observer_refraction import knot_heights
 from ..rays.shell_segments import R
 
 # Rays of one launch. The first window of a kind of launch is small; it grows while launches stay
@@ -154,7 +155,8 @@ def _same_ray_classes(entry, xp, radius, cosine):
 def view_tables(kernel, bundle, tables, beams):
     """Classes and rotation axes of the rays and the description of the knot tables of the classes.
 
-    Knot k >= 1 of a class is the height row first_row + k of the solar table; knot_table() makes the
+    Above the start ladder of observer_refraction.knot_heights, knot k of a class is the height row
+    first_row + k of the solar table, where the kernel starts its knot search; knot_table() makes the
     values for a range of classes.
     """
     xp = kernel.xp
@@ -182,8 +184,10 @@ def view_tables(kernel, bundle, tables, beams):
     if knots is None:
         starts = np.repeat(cell_starts, counts, axis=0)
         height = next(iter(beams)).height
-        first_row = np.searchsorted(height, np.clip(radius_m - R, 0, height[-1]) + 1e-9, side='right') - 1
-        count = len(height) - first_row
+        start = np.clip(radius_m - R, 0, height[-1])
+        unique_start, inverse = np.unique(start, return_inverse=True)
+        count = np.array([len(knot_heights(h0, height)) for h0 in unique_start])[inverse.reshape(-1)]
+        first_row = len(height) - count
         knots = dict(
             xp=xp, classes=len(members), width=int(count.max()), radius=radius_m, cosine=cosine_m,
             start=starts[members], direction=d[members],
@@ -223,7 +227,7 @@ def knot_table(knots, beams, lo, count):
         unique_h0, inverse = np.unique(h0_all, return_inverse=True)
         for g_idx, h0 in enumerate(unique_h0):
             members = np.flatnonzero(inverse == g_idx)
-            h = np.concatenate(([h0], bh[bh > h0 + 1e-9]))
+            h = knot_heights(h0, bh)
             m = len(h)
             n = np.interp(h, bh, beam.index)
             r = R + h

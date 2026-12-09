@@ -408,3 +408,40 @@ def test_query_rebuilds_changed_optics(order):
         c['aer2'] = np.array([1.0, 0.7, 0.9, 1.0, 0.2, 0.35, 1.0], 'f4')
         c['ha'] = profile32(h, c['aer2'])
         field[:, :, 0] *= np.float32(0.75)
+
+
+def test_layered_constants_are_refused():
+    """MLX does not read homogeneous shells: their constants stop with E_LAYERS_BACKEND before any MLX work, also
+    before the error of another constant (an extended domain without density_optics) in either order."""
+    from types import SimpleNamespace as NS
+
+    c = dict(W=1, layer_buffer=np.zeros(4, 'f4'))
+    extended = dict(W=1, domain=NS(top_km=120.0, lower_end=100.0))
+    with pytest.raises(RuntimeError, match='^E_PROFILE_N_MISMATCH'):
+        mlx_ops.query([None], [extended], None, False)
+    for constants in ([c], [extended, c], [c, extended]):
+        with pytest.raises(ValueError, match='^E_LAYERS_BACKEND'):
+            mlx_ops.query([None] * len(constants), constants, None, False)
+
+
+def _layered_beside_a_fallback(layered_first):
+    fallback, layered = dict(W=1, tropo_lut=np.zeros(4, 'f4')), dict(W=1, layer_buffer=np.zeros(4, 'f4'))
+    return [layered, fallback] if layered_first else [fallback, layered]
+
+
+@pytest.mark.parametrize('layered_first', [True, False])
+def test_layered_query_constants_are_refused_beside_a_fallback(layered_first):
+    """A NumPy fallback for one entry (a troposphere table) must not skip the shell check of another."""
+    with pytest.raises(ValueError, match='^E_LAYERS_BACKEND'):
+        mlx_ops.query([None, None], _layered_beside_a_fallback(layered_first), None, False)
+
+
+@pytest.mark.parametrize('layered_first', [True, False])
+def test_layered_source_constants_are_refused_beside_a_fallback(layered_first):
+    from types import SimpleNamespace as NS
+
+    by_order = dict(zip((8, 16), _layered_beside_a_fallback(layered_first)))  # both orders, whatever the set order
+    s = NS(geo=NS(ns=2, chi=[]), kernel=NS(setup=lambda _s, n: by_order[n]))
+    geometry = NS(cell=lambda i: dict(nq=(8, 16)[i]))
+    with pytest.raises(ValueError, match='^E_LAYERS_BACKEND'):
+        mlx_ops.evaluate(geometry, s, None, False, 0, False, None)

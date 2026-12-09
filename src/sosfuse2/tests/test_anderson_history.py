@@ -156,3 +156,76 @@ def test_nonfinite_source_of_a_converged_wavelength_is_reported(monkeypatch):
     solver.observer = lambda x: np.broadcast_to(x[0, 0], (7, 7, 3)).copy()
     with pytest.raises(RuntimeError, match='E_NONFINITE_SOURCE: 1 values after evaluation 4'):
         solver.solve(max_eval=24, tolerance=1e-5)
+
+
+def test_nonfinite_observer_box_is_reported(monkeypatch):
+    """A non-finite stopping box with a finite source stops at once instead of running to E_NOT_CONVERGED."""
+    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'device')
+    forcing, contraction = problem(3)
+    solver = Solver(SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel()), None, prepared=True)
+    calls = []
+    boxes = []
+
+    def apply(x):
+        calls.append(1)
+        return forcing + contraction * x
+
+    def observer(x):
+        boxes.append(1)
+        out = np.broadcast_to(x[0, 0], (7, 7, 3)).copy()
+        if len(boxes) >= 2:  # from the boxes of the first evaluated source on
+            out[2, 3, 1] = np.nan
+        return out
+
+    solver.apply = apply
+    solver.observer = observer
+    with pytest.raises(RuntimeError, match='E_NONFINITE_OBSERVER: 1 values after evaluation 1'):
+        solver.solve(max_eval=24, tolerance=1e-5)
+    assert len(calls) == 1
+
+
+def _monitored_solver(observer, calls):
+    forcing, contraction = problem(3)
+
+    def apply(x):
+        calls.append(1)
+        return forcing + contraction * x
+
+    solver = Solver(SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel()), None, prepared=True)
+    solver.apply = apply
+    solver.observer = observer
+    return solver
+
+
+def test_nonfinite_stopping_box_before_the_first_evaluation_is_reported(monkeypatch):
+    """An infinite stopping box of the initial source stops before the first evaluation."""
+    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'device')
+    calls = []
+
+    def observer(x):
+        out = np.broadcast_to(x[0, 0], (7, 7, 3)).copy()
+        out[0, 0, 2] = np.inf
+        return out
+
+    with pytest.raises(RuntimeError, match='E_NONFINITE_OBSERVER: 1 values before evaluation 1'):
+        _monitored_solver(observer, calls).solve(max_eval=24, tolerance=1e-5)
+    assert calls == []
+
+
+def test_nonfinite_record_box_does_not_stop_the_iteration(monkeypatch):
+    """The recorded box of the extended top (the last row, -18 deg) is a diagnostic: a NaN there neither stops the
+    solve nor keeps it from converging, and the record keeps the NaN."""
+    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'device')
+    calls = []
+
+    def observer(x):
+        out = np.broadcast_to(x[0, 0], (7, 7, 3)).copy()
+        out[6, 4, 1] = np.nan
+        return out
+
+    solver = _monitored_solver(observer, calls)
+    assert len(solver.monitor_sets['stop']) == 6 and solver.monitor_sets['record'] == [-18]
+    with np.errstate(invalid='ignore'):
+        _, stats = solver.solve(max_eval=24, tolerance=1e-5)
+    assert all(stats['converged']) and len(calls) < 24
+    assert np.isnan(stats['history'][-1]['record_observer_relative'][0][1])  # [record row][wavelength]

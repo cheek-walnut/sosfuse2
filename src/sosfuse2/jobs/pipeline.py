@@ -51,6 +51,7 @@ PREP_WORKER_ENV = (
 SAFE_ID = re.compile(r'[A-Za-z0-9_-]+\Z')
 SAMPLE_INTERVAL = 0.1
 TERMINATE_GRACE = 2.0
+SERVICE_START_SECONDS = 30  # wait for the persistent service's ready file
 
 
 def clocks():
@@ -407,7 +408,8 @@ def linux_sample(pid):
         return None
 
 
-def failure_reason(log, code):
+def log_code(log):
+    """The last E_ code in the final 32 KiB of a log, or None."""
     try:
         with log.open('rb') as f:
             f.seek(0, os.SEEK_END)
@@ -417,18 +419,25 @@ def failure_reason(log, code):
             return codes[-1]
     except OSError:
         pass
-    return 'E_CHILD_SIGNAL' if code < 0 else 'E_CHILD_EXIT'
+    return None
+
+
+def failure_reason(log, code):
+    return log_code(log) or ('E_CHILD_SIGNAL' if code < 0 else 'E_CHILD_EXIT')
 
 
 def kill_group(pid, signum):
+    """Signal the process group of `pid`; False when no live process was left to receive it."""
     # start_new_session makes each child PID the process-group identifier.
     try:
         os.killpg(pid, signum)
     except ProcessLookupError:
-        pass
+        return False
     except PermissionError:
         if sys.platform != 'darwin':
             raise  # macOS: EPERM for an all-zombie group (see cleanup)
+        return False
+    return True
 
 
 def queue_environment(a):
@@ -460,10 +469,18 @@ class ServiceProcess:
     """The persistent GPU service of one queue: its process, log stream and session folder.
 
     Every attribute stays None until `start` creates it, so `stop` releases whatever a failed start left behind.
+    `failure` records how a service failed (stage, cause, its own exit code and, after `stop`, the last error code
+    in the final 32 KiB of its log) for the queue summary; it stays None for a service that ran until `stop` ended it. `stop` looks for an
+    exit of the service's own before it sends the signal, so an exit while the last states were collected counts. A
+    later end counts too when it is certain: the service ended with a status other than the signals of `stop` that
+    `kill_group` delivered (the service keeps the default action of SIGTERM), for example a SIGKILL from elsewhere
+    after the grace when the SIGKILL of `stop` found no live process. An end with the status of a delivered signal
+    cannot be told apart from that signal and is not recorded; on Linux a signal is also delivered to a group whose
+    processes have exited but are not yet collected.
     """
 
     def __init__(self):
-        self.process = self.log = self.session = None
+        self.process = self.log = self.session = self.failure = None
 
     def start(self, a, env, logs):
         """Start the service and wait for its ready file. Adds the session root and key to `env` for the children."""
@@ -487,26 +504,44 @@ class ServiceProcess:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + SERVICE_START_SECONDS
         while not (Path(self.session.name) / 'ready').exists():
-            if self.process.poll() is not None or time.monotonic() > deadline:
+            code = self.process.poll()
+            if code is not None:
+                self.failure = dict(stage='start', cause='exit', exit_code=code)
                 raise RuntimeError('E_PERSISTENT_SERVICE_START')
+            if time.monotonic() > deadline:
+                self.failure = dict(stage='start', cause='timeout', exit_code=None)
+                raise RuntimeError('E_PERSISTENT_SERVICE_START_TIMEOUT')
             time.sleep(0.05)
 
     def lost(self):
-        """True once a started service has exited."""
-        return self.process is not None and self.process.poll() is not None
+        """True once a started service has exited; the first exit seen is kept in `failure`."""
+        code = self.process.poll() if self.process is not None else None
+        if code is not None and self.failure is None:
+            self.failure = dict(stage='run', cause='exit', exit_code=code)
+        return code is not None
 
     def stop(self):
         if self.process is not None:
-            kill_group(self.process.pid, signal.SIGTERM)
+            self.lost()  # an exit of its own, seen before this stop signals the service, is a failure
+            delivered = set()  # the signals of this stop that kill_group delivered
+            if kill_group(self.process.pid, signal.SIGTERM):
+                delivered.add(signal.SIGTERM)
             try:
-                self.process.wait(timeout=TERMINATE_GRACE)
+                code = self.process.wait(timeout=TERMINATE_GRACE)
             except subprocess.TimeoutExpired:
-                kill_group(self.process.pid, signal.SIGKILL)
-                self.process.wait()
+                if kill_group(self.process.pid, signal.SIGKILL):
+                    delivered.add(signal.SIGKILL)
+                code = self.process.wait()
+            if self.failure is None and -code not in delivered:
+                # The service ended after the last look, on its own or by a signal this stop did not deliver.
+                self.failure = dict(stage='run', cause='exit', exit_code=code)
         if self.log is not None:
             self.log.close()
+            if self.failure is not None:
+                code, log = self.failure['exit_code'], Path(self.log.name)
+                self.failure['reason'] = log_code(log) if code is None else failure_reason(log, code)
         if self.session is not None:
             self.session.cleanup()
 
@@ -738,6 +773,7 @@ def run_queue(a):
         gpu_active=a.gpu_active,
         logs=str(logs),
         service_pid=service.process.pid if service.process else None,
+        service_failure=service.failure,
         cpu_sampling=dict(
             status='available' if sample_count else 'absent',
             reason=None if sample_count else ('E_CPU_SAMPLES_UNAVAILABLE' if sampled else 'E_CPU_SAMPLES_PLATFORM'),

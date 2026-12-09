@@ -236,7 +236,7 @@ Repeat the searches below and confirm with the maintainer before relying on this
   returns the air of the current piece, `layer_sun_column` replaces the solar-column table for air in `point`, and the
   warm source takes the air of the emitting point instead of the node density `hr`. The walk takes the start shell,
   the first boundary above the tangent height with its distance above that height, and the length of the first piece
-  from three extra floats per ray in `RayGeometry`: `solve/launch_budget.py::layer_rays` computes them in FP64
+  from three extra floats per ray in `RayGeometry`: `solve/launch_budget.py::LaunchBudgetMixin.layer_rays` computes them in FP64
   (`solve/ray_geometry.py::layer_paths`) and widens the bundle's ray constants before the launch. The shell lengths
   are differences of half chords from that distance, never roots of an FP32 discriminant, and a ray that the host
   ends on the ground (the test of `rays/shell_segments.py::boundaries`) has the ground as that boundary, so the walk
@@ -248,19 +248,26 @@ Repeat the searches below and confirm with the maintainer before relying on this
   `layer_sun_column`, `sample`, `SimpsonPrefix.beta` and `_transport`. The warm passes run the direct kernels in sections
   14–16 without point records (`sos_vprod_y`, `sos_fast_slim`, `sos_slim_proj`): the pieces of a ray have no number
   a record could carry, and a state with shells has no aerosol whose records they would hold
-  (`solve/transport_launch.py::_prepare_fast_transport`, `solve/fast_transport.py::fast_vprod_launch`); the query and
+  (`solve/transport_launch.py::_prepare_fast_transport`, `solve/fast_transport.py::FastTransportMixin.fast_vprod_launch`); the query and
   the fallback of the warm passes stay in `sos_fused -DFAST_WARM`. The fast first-light ray, the angular-table and
   query roles of section 15, the split transport, MLX and the native CPU transport do not read shells and are refused
   (`solve/configuration.py::check_layer_backend`, `backends/sh_layout.py::FastTransport.select`, the
   `E_LAYERED_AIR_ROLE` check of `kernel.cu`). Known limit: `solar_cut` and the solar column take the ray start from
   the FP32 ray constants. For a ray within about 1e-7 rad of the solar axis two rays with the same constants can have
-  solar tangent cuts tens of kilometres apart, so the device cut differs from the FP64 NumPy cut. In
-  `tests/test_layered_default.py::test_cuda_solar_grazing_against_numpy` (expected failure) first-order radiance then
-  differs by up to 0.5 % with an air density ratio of 10⁶ between two shells, and stays within the test tolerance with
-  the case-E1 densities; rays at 1e-6 rad and wider agree. In a representative case-E1 shell-grid probe with a smooth
-  density approximation, actual 12 × 16 incident directions within 1e-4 rad of the solar axis had solar-transmission
-  differences of about 1e-5 or less and a maximum out-of-tolerance ray weight fraction below 1e-10; the related CUDA
-  regression is `tests/test_layered_default.py::test_cuda_e1_near_solar_axis_transmission`.
+  solar tangent cuts tens of kilometres apart, so the device cut differs from the FP64 NumPy cut; at 1e-6 rad it still
+  differs by more than the test tolerance. First-order radiance then differs by up to 0.5 % with an air density ratio
+  of 10⁶ between two shells, and stays within the test tolerance with the case-E1 densities.
+  `tests/test_layered_default.py::test_cuda_solar_grazing_against_numpy` compares the solar cut, the solar column past
+  the cut and the first-order radiance with NumPy for each air case and angle. On a CUDA device the cut at 1e-8, 1e-7
+  and 1e-6 rad and, with the density ratio of 10⁶, the column at 1e-8 rad and the radiance at 1e-8 and 1e-7 rad are
+  outside the test tolerance; these 9 cases are strict expected failures, so a case that starts to agree fails the run
+  until it is moved. The other 21 cases agree: the column and the radiance at 1e-6 rad, all three quantities at 1e-5
+  and 1e-4 rad, with the case-E1 densities the column and the radiance at 1e-8 and 1e-7 rad, and with the density
+  ratio of 10⁶ the column at 1e-7 rad. In a representative
+  case-E1 shell-grid probe with a smooth density approximation, actual 12 × 16 incident directions within 1e-4 rad of
+  the solar axis had solar-transmission differences of about 1e-5 or less and a maximum out-of-tolerance ray weight
+  fraction below 1e-10; the related CUDA regression is
+  `tests/test_layered_default.py::test_cuda_e1_near_solar_axis_transmission`.
 - **Apple silicon MLX backend (Metal strings; `docs/ENVIRONMENT.md`):** in `backends/mlx_warm_kernels.py`, `density` and
   `strato_density` in `HEADER` implement table and analytic profiles called by `PARALLEL_GEOMETRY` and
   `FIRST_INTEGRATE`; `INTEGRATE` and `FIRST_INTEGRATE` multiply extinction by columns, and `FIRST_INTEGRATE` reads the

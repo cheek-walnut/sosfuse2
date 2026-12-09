@@ -51,11 +51,12 @@ def test_airglow_matches_the_example_spectrum_of_the_source_model(zenith_glow, l
     # Reference: the example output distributed with PALACE v1.0 (zenith, annual night mean, 100 sfu, 2.5 mm of
     # water, absorption and scattering on), integrated over the same intervals. Above 750 nm that spectrum, which is
     # convolved to a resolving power of 1000, also holds light of lines beyond 830 nm, so the last interval is left out.
-    assert rayleighs(zenith_glow, lo, hi) == pytest.approx(reference, rel=0.01)
+    # docs/NIGHT_SKY.md states agreement within about 0.3 % in each interval and 0.1 % in luminance.
+    assert rayleighs(zenith_glow, lo, hi) == pytest.approx(reference, rel=3.5e-3)
 
 
 def test_airglow_luminance(zenith_glow):
-    assert luminance(WL, zenith_glow) == pytest.approx(1.388e-4, rel=0.01)
+    assert luminance(WL, zenith_glow) == pytest.approx(1.3883e-4, rel=1e-3)
 
 
 def test_band_average_keeps_line_energy_and_a_centre_sample_does_not(zenith_glow):
@@ -153,6 +154,41 @@ def test_coordinates():
         geo.julian_date(datetime(2026, 1, 1))
 
 
+def test_azimuth_runs_from_north_through_east():
+    """The absolute convention, which round trips cannot see: a point on the celestial equator at hour angle −90°
+    (rising) is due east, azimuth 90°, at any latitude, and one at +90° (setting) is due west."""
+    for latitude in (0.0, -24.6, 52.0):
+        assert geo.equatorial_to_horizontal(190.0, 0.0, latitude, 100.0) == pytest.approx((0.0, 90.0), abs=1e-9)
+        assert geo.equatorial_to_horizontal(10.0, 0.0, latitude, 100.0) == pytest.approx((0.0, 270.0), abs=1e-9)
+        assert geo.horizontal_to_equatorial(0.0, 90.0, latitude, 100.0) == pytest.approx((190.0, 0.0), abs=1e-9)
+
+
+def test_atmosphere_inputs_are_checked_where_they_are_used():
+    """airglow with atmosphere=False reads neither water nor aerosol, so it accepts any value as before; the calls that
+    use them refuse non-finite values and negative amounts. Zero water, zero aerosol and a zero exponent are valid
+    inputs, and without aerosol the exponent has no effect, also one whose power law overflows."""
+    bad = dict(water_mm=float('nan'), aerosol_mag_1um=-1.0, aerosol_exponent=float('inf'))
+    emission = floor.airglow(30.0, PARANAL, month=3, local_time_h=2.0, atmosphere=False)
+    np.testing.assert_array_equal(floor.airglow(30.0, PARANAL, month=3, local_time_h=2.0, atmosphere=False, **bad),
+                                  emission)
+    for key, value in bad.items():
+        with pytest.raises(ValueError, match='E_NIGHTSKY_ATMOSPHERE'):
+            floor.airglow(30.0, PARANAL, month=3, local_time_h=2.0, **{key: value})
+    utc = datetime(2005, 3, 10, 4, 30, tzinfo=timezone.utc)
+    for valid in (dict(water_mm=0.0), dict(aerosol_mag_1um=0.0), dict(aerosol_exponent=0.0)):
+        sky = night_sky(utc, PARANAL, 90.0, 0.0, **valid)
+        assert all(np.isfinite(part).all() for part in (sky.airglow, sky.zodiacal, sky.starlight)), valid
+    assert not np.any(floor.aerosol_depth(floor.grid(), 0.0, -1000.0))
+    clear = night_sky(utc, PARANAL, 90.0, 0.0, aerosol_mag_1um=0.0)
+    for exponent in (-1000.0, 1000.0):
+        other = night_sky(utc, PARANAL, 90.0, 0.0, aerosol_mag_1um=0.0, aerosol_exponent=exponent)
+        for name in ('airglow', 'zodiacal', 'starlight'):
+            np.testing.assert_array_equal(getattr(other, name), getattr(clear, name))
+    # A site pressure is checked when the site is made (test_input_errors); a small positive one is valid.
+    thin = Site(latitude_deg=0.0, longitude_deg=0.0, pressure_hpa=1e-6)
+    assert np.isfinite(floor.airglow(30.0, thin, month=3, local_time_h=2.0)).all()
+
+
 def test_zodiacal_table():
     assert floor.ZODIACAL_500NM.shape == (floor.ZODIACAL_LONGITUDE_DEG.size, floor.ZODIACAL_LATITUDE_DEG.size)
     assert floor.zodiacal_500nm(180.0, 0.0) == 230.0 and floor.zodiacal_500nm(90.0, 0.0) == 259.0
@@ -160,16 +196,47 @@ def test_zodiacal_table():
     assert floor.zodiacal_500nm(270.0, 0.0) == 259.0
     assert floor.zodiacal_500nm(97.5, 22.5) == pytest.approx(0.25 * (166 + 147 + 150 + 133))
     assert floor.zodiacal_500nm(33.0, 90.0) == 77.0 == round(60 * 1.28)
-    missing = np.argwhere(np.isnan(floor.ZODIACAL_500NM)).tolist()
-    assert missing == [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [2, 0], [2, 1]]
     assert floor.zodiacal_500nm(10.0, 10.0) == 4740.0 and floor.zodiacal_500nm(0.0, 15.0) == 3140.0
-    # The table changes smoothly: neighbouring cells differ by less than a factor of 2.5 outside the solar vicinity.
-    body = floor.ZODIACAL_500NM[3:]
-    assert (body[:-1] / body[1:]).max() < 2.5 and (body[:, :-1] / body[:, 1:]).max() < 2.5
     with pytest.raises(ValueError, match='E_NIGHTSKY_ZODIACAL_RANGE'):
         floor.zodiacal_500nm(3.0, 2.0)
     with pytest.raises(ValueError, match='E_NIGHTSKY_ZODIACAL_RANGE'):
         floor.zodiacal_500nm(2.0, 12.0)
+
+
+# Table 17 of Leinert et al. (1998), kept as a second copy beside the module table: zodiacal light at 500 nm in
+# 1e-8 W m⁻² sr⁻¹ µm⁻¹, rows by ecliptic longitude from the Sun (0–180°), columns by ecliptic latitude (0–75°).
+# The table leaves the eight cells nearest the Sun empty.
+_N = np.nan
+TABLE_17 = np.array([
+    [_N, _N, _N, 3140, 1610, 985, 640, 275, 150, 100],
+    [_N, _N, _N, 2940, 1540, 945, 625, 271, 150, 100],
+    [_N, _N, 4740, 2470, 1370, 865, 590, 264, 148, 100],
+    [11500, 6780, 3440, 1860, 1110, 755, 525, 251, 146, 100],
+    [6400, 4480, 2410, 1410, 910, 635, 454, 237, 141, 99],
+    [3840, 2830, 1730, 1100, 749, 545, 410, 223, 136, 97],
+    [2480, 1870, 1220, 845, 615, 467, 365, 207, 131, 95],
+    [1650, 1270, 910, 680, 510, 397, 320, 193, 125, 93],
+    [1180, 940, 700, 530, 416, 338, 282, 179, 120, 92],
+    [910, 730, 555, 442, 356, 292, 250, 166, 116, 90],
+    [505, 442, 352, 292, 243, 209, 183, 134, 104, 86],
+    [338, 317, 269, 227, 196, 172, 151, 116, 93, 82],
+    [259, 251, 225, 193, 166, 147, 132, 104, 86, 79],
+    [212, 210, 197, 170, 150, 133, 119, 96, 82, 77],
+    [188, 186, 177, 154, 138, 125, 113, 90, 77, 74],
+    [179, 178, 166, 147, 134, 122, 110, 90, 77, 73],
+    [179, 178, 165, 148, 137, 127, 116, 96, 79, 72],
+    [196, 192, 179, 165, 151, 141, 131, 104, 82, 72],
+    [230, 212, 195, 178, 163, 148, 134, 105, 83, 72],
+])
+
+
+def test_zodiacal_table_holds_every_value_of_table_17():
+    assert floor.ZODIACAL_LONGITUDE_DEG.tolist() == [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 60, 75, 90, 105, 120, 135,
+                                                     150, 165, 180]
+    assert floor.ZODIACAL_LATITUDE_DEG.tolist() == [0, 5, 10, 15, 20, 25, 30, 45, 60, 75, 90]
+    assert np.isfinite(TABLE_17).sum() == 182
+    np.testing.assert_array_equal(floor.ZODIACAL_500NM[:, :-1], TABLE_17)     # empty cells must stay NaN
+    assert (floor.ZODIACAL_500NM[:, -1] == 77.0).all()                         # the value given for the ecliptic pole
 
 
 def test_zodiacal_units_and_colour():
@@ -251,6 +318,13 @@ def test_input_errors():
         floor.class_factors(month=3.5)
     with pytest.raises(ValueError, match='E_NIGHTSKY_SITE'):
         Site(latitude_deg=120.0, longitude_deg=0.0)
+    for pressure in (float('nan'), 0.0, -5.0):
+        with pytest.raises(ValueError, match='E_NIGHTSKY_ATMOSPHERE'):
+            Site(latitude_deg=0.0, longitude_deg=0.0, pressure_hpa=pressure)
+    for bad in (dict(water_mm=float('nan')), dict(water_mm=-3.0), dict(aerosol_mag_1um=float('inf')),
+                dict(aerosol_mag_1um=-0.01), dict(aerosol_exponent=float('nan'))):
+        with pytest.raises(ValueError, match='E_NIGHTSKY_ATMOSPHERE'):
+            night_sky(datetime(2005, 3, 10, 4, 30, tzinfo=timezone.utc), PARANAL, 90.0, 0.0, **bad)
     for cell in ((12.0, 8.0), (9.0, 14.0), (float('nan'), 0.0)):   # interpolation needs every neighbouring cell
         with pytest.raises(ValueError, match='E_NIGHTSKY_ZODIACAL_RANGE'):
             floor.zodiacal_500nm(*cell)

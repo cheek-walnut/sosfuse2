@@ -55,6 +55,15 @@ def test_unknown_config_and_block_size_conflict_are_errors():
     assert environ == {}
 
 
+@pytest.mark.parametrize('value', ['64', '0', 'abc', '128.0'])
+def test_block_size_variable_is_128_or_256(monkeypatch, value):
+    from sosfuse2.solve.configuration import kernel_settings
+
+    monkeypatch.setenv('SOSFUSE2_BLOCK_SIZE', value)
+    with pytest.raises(ValueError, match='E_KERNEL_BLOCK_SIZE: SOSFUSE2_BLOCK_SIZE must be 128 or 256'):
+        kernel_settings()
+
+
 def test_each_option_overrides_its_variable(tmp_path):
     environ = dict.fromkeys(NAMES, 'before')
     args = parse(

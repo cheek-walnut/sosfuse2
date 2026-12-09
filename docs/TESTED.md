@@ -2,11 +2,26 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `gate --all`, `gate --stage`, and `gate --gf`. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.15.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Installed-package pytest | Full suite in one random order, macOS arm64, Python 3.14, fresh caches | 1,872 passed, 192 skipped, 0 failed. | 1.15.0 release wheel. |
+| Installed-package pytest, Python 3.12 | Full suite in one random order, macOS arm64, Python 3.12, fresh caches | 1,867 passed, 192 skipped, 1 failed: a new service-stop test called `os.waitid`, which Python on macOS has only from 3.13; the test now waits for the exited process with `ps` there, and its file passes on Python 3.12 and 3.14. | 1.15.0 candidate wheel; the release has the changed test. |
+| CUDA regression | `gate --all` | Passed, including G-T, G-H, and G-PS. | 1.15.0 candidate wheel. |
+| Full-grid CUDA comparison | `gate --gf` vs fixed radiance table (`rtol = 1e-3`) | Maximum relative difference `7.944e-6`; 8, 7, and 7 source evaluations across the three chunks. | Identical cold and warm radiance and source arrays. |
+| Grazing solar rays on CUDA | `tests/test_layered_default.py::test_cuda_solar_grazing_against_numpy` on CUDA, Linux x86_64 | 21 passed, 9 expected failures (strict), 0 unexpected passes. | 1.15.0 candidate wheel; the 30 cases of [Known failures](KNOWN_FAILURES.md). |
+| CUDA tests of the changed paths | `test_solar_refraction`, `test_review_followups`, `test_layered_default`, `test_layered_observer`, `test_stokes`, `test_direct_table_horizon`, `test_view_path_horizon`, `test_launch_split` on CUDA, Linux x86_64 | 133 passed, 13 skipped, 9 expected failures (the grazing cases above). | 1.15.0 candidate wheel. |
+| Refraction off and on | `clear_89`, 45 bands, 200 km settings of [Performance](PERFORMANCE.md#release-1140), two runs each, vs 1.14.0 (the package code of 1.14.1) | Refraction off: identical tables. Refraction on: maximum relative difference `3.56e-3`, from the refraction change near the local horizontal. | 1.15.0 candidate wheel. |
+| README full-grid command | `python -m sosfuse2 run_state --backend cupy --work-root ./work-cuda` on a 10 GB GPU, cold then warm | Both completed (132 s and 92 s); identical tables. | 1.15.0 candidate wheel. |
+
+The CUDA rows ran the candidate wheel; the release then changed only the V1 record write, the Stokes output check, the V1 checks of one-sided entries and of a measurement folder at the file system root, documentation and tests, none of which the CUDA rows run.
+
 ## Release 1.14.1
 
 | Check | Case or reference | Result | Coverage |
 |---|---|---|---|
-| Installed-package pytest | All tests except names matching `persistent` or `r17`, in file order and two random orders, macOS arm64, Python 3.14 | 1,723 passed, 158 skipped, 0 failed in each order. | 1.14.1 candidate wheel. |
+| Installed-package pytest | Full suite in file order and two random orders, macOS arm64, Python 3.14 | 1,723 passed, 158 skipped, 0 failed in each order. | 1.14.1 candidate wheel. |
 | Table 23 data | Table 23 and the values quoted in its section of [Validation](VALIDATION.md#log-blended-against-linear-source-interpolation-1141) recomputed from `docs/validation/interp_rule_grid_556nm.csv` | Identical to the published values. | Data file and documentation. |
 | CUDA checks | Not rerun | The package code is that of 1.14.0 apart from the version string, which is recorded in run metadata and enters no cache or check identity. The CUDA rows of release 1.14.0 apply. | 1.14.0 wheel. |
 

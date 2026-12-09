@@ -516,7 +516,7 @@ def _select_transport_kernels(kernel, launch, bundle, first, phase, boundary, _k
         launch.args += [launch.ray_rads, launch.ray_sync]
     if launch.layer_work is not None:
         work = launch.layer_work[0] if launch.ray_mode else launch.layer_work[1]
-        layer_block_cap(work, LAYER_FIRST_BLOCK_RATE, kernel.device()[1], 'first order')
+        layer_block_cap(work, LAYER_FIRST_BLOCK_RATE, kernel.device()[1], 'first order', query=phase == 2)
     if phase == 0 and not launch.fast_vprod and not launch.ray_mode and hasattr(launch, 'moment_error_index'):
         launch.args[launch.moment_error_index] = launch.xp.empty_like(launch.moments)
     launch.rs = bool(kernel.device()[1].get('requires_split'))
@@ -578,7 +578,8 @@ def _select_transport_kernels(kernel, launch, bundle, first, phase, boundary, _k
             # Samples, shell pieces included (_transport_geometry), against the rates measured for shells.
             launch.warm_work = (pc - pc[0]).astype('f8') + (co - co[0])
             launch.warm_rate = LAYER_WARM_RATE
-            layer_block_cap(launch.warm_work, LAYER_WARM_BLOCK_RATE, kernel.device()[1], 'a warm pass')
+            layer_block_cap(launch.warm_work, LAYER_WARM_BLOCK_RATE, kernel.device()[1], 'a warm pass',
+                            query=phase == 2)
         if launch.mode == 'single':
             launch.mode, launch.step = 'fixed', launch.ncell
     if (layout.hg and not kernel.deterministic and abs(launch.c['g']) <= 0.8

@@ -503,6 +503,21 @@ def test_extra_elevations_stop_while_a_worker_writes_the_source(run_args, state,
     assert ('.worker.lock', 'r') in opened  # the shared hold was taken on a file opened for reading
 
 
+def test_extra_elevations_output_must_differ_from_the_source(run_args, state, monkeypatch):
+    stale_source(run_args, state, monkeypatch)
+    run_args.out_name = run_args.source_out_name
+    with pytest.raises(ValueError, match='E_EXTRA_SOURCE: output must differ from source'):
+        runner.run_extra(run_args)
+    assert sorted(p.name for p in (run_args.work_root / 'out' / 'source').iterdir()) == ['meta.json']  # left as it was
+
+
+def test_extra_elevations_need_the_source_arrays_beside_the_record(run_args, state, monkeypatch):
+    stale_source(run_args, state, monkeypatch)
+    (run_args.work_root / 'tmp' / 'source' / 'source.npz').unlink()
+    with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: source.npz missing'):
+        runner.run_extra(run_args)
+
+
 def test_extra_elevations_hold_the_source_against_a_rerun(run_args, state, monkeypatch):
     import fcntl
 

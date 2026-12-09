@@ -422,7 +422,7 @@ def test_precompile_uses_resolved_cache_over_environment(tmp_path, monkeypatch):
     assert not env_cache.exists()
 
 
-@pytest.mark.parametrize('damage', ['no-checksum', 'same-length', 'nonfinite'])
+@pytest.mark.parametrize('damage', ['no-checksum', 'same-length', 'nonfinite', 'wrong-length', 'symlink'])
 def test_aerosol_column_repairs_before_prepare_uses_it(tmp_path, damage):
     import hashlib
 
@@ -441,10 +441,19 @@ def test_aerosol_column_repairs_before_prepare_uses_it(tmp_path, damage):
     path = geometry.column_path(3.0)
     path.parent.mkdir()
     bad = np.array([88, np.nan if damage == 'nonfinite' else 99], 'f4')
-    bad.tofile(path)
+    if damage == 'wrong-length':
+        bad = np.array([88, 99, 77], 'f4')  # intact checksum, but a column of three rays for two rays
+    if damage == 'symlink':
+        elsewhere = tmp_path / 'elsewhere.f4'  # a complete, finite, checked column behind a link
+        bad.tofile(elsewhere)
+        path.symlink_to(elsewhere)
+    else:
+        bad.tofile(path)
     side = path.with_suffix('.f4.sha256')
     if damage != 'no-checksum':
-        side.write_text(hashlib.sha256(path.read_bytes() if damage == 'nonfinite' else b'original').hexdigest())
+        intact = damage in ('nonfinite', 'wrong-length', 'symlink')
+        side.write_text(hashlib.sha256(path.read_bytes() if intact else b'original').hexdigest())
     geometry.prepare()
     np.testing.assert_allclose(installed['end_col'][:, 1], [1, 2], rtol=1e-3, atol=0)
     assert side.read_text().strip() == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert not path.is_symlink() and path.stat().st_size == 8

@@ -27,7 +27,7 @@ repos:
         language: system
         pass_filenames: false
   # Public-release identifiers the generic checker does not cover (it skips Markdown and records): session scratch paths,
-  # user home paths, rclone work remotes. Built-in pygrep, every text file including docs (2026-11-03 release review).
+  # user home paths, rclone work remotes. Built-in pygrep, every text file including docs.
   - repo: local
     hooks:
       - id: public-identifiers

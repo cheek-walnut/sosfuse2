@@ -25,9 +25,12 @@ fixed in galactic coordinates, and airglow depends on season, local time and sol
 All components are evaluated on standard-air wavelengths from 360 to 830 nm at 0.02 nm spacing. Because airglow is
 dominated by narrow lines—the 557.7 nm atomic oxygen line supplies about one-fifth of Cerro Paranal V-band brightness
 (Patat 2008)—each line enters its nearest grid cell as integrated radiance divided by 0.02 nm, conserving line energy
-under grid integrals (`band_average`, `luminance`, `magnitude`). Point-sampling cannot represent a band: for an airglow
-spectrum at resolving power 1000, sampling the centres of 45 equal-width bands loses 26 % of luminance, and the band
-containing 557.7 nm has a mean 5.2× its centre value. Table colour weights assume solar spectral shape within bands and
+under grid integrals (`band_average`, `luminance`, `magnitude`). Point-sampling cannot represent a band: for the airglow
+spectrum of the example above (zenith, 2005-03-10 04:30 UTC), sampling the centres of the 45 default spectral bands
+(`docs/MODEL.md`, *Spectral treatment and colour*; 5.875 to 11.75 nm wide) loses 26 % of luminance, and the band
+containing 557.7 nm (548.0–559.75 nm) has a mean 5.4× its centre value. With 45 equal-width bands (10.44 nm) the
+figures are 43 % and 6.0×. Other nights change them; zenith spectra on four more nights through the year give 18–24 % and
+3.8–5.3× for the default bands. Table colour weights assume solar spectral shape within bands and
 do not apply; integrate night-sky colour and photometry directly on the 0.02 nm grid.
 
 ## Airglow
@@ -40,7 +43,8 @@ solar radio flux `F10.7` in solar flux units (`1 sfu = 10⁻²² W m⁻² Hz⁻�
     intensity = reference × relative intensity(month, hour) × [1 + effect(month, hour) × (F10.7 − 100 sfu) / 100 sfu]
 
 `climatology='hour'` selects the month–hour bin, `'night'` the night-weighted monthly mean and `'year'` the annual mean.
-Where the linear solar-cycle fit turns negative (below ~70 sfu or above ~250 sfu), the class is clamped to zero.
+Where the linear solar-cycle fit turns negative, the class is clamped to zero. In the night bins of the model this
+happens only below 76 sfu or above 187 sfu, and only four classes reach zero between 50 and 300 sfu.
 Emitting layers sit at altitude `H` (81–97 km in the mesopause; 250–300 km in the thermosphere, e.g., 630 nm atomic
 oxygen; hydrogen lines have no layer factor). For zenith distance `z` and site altitude `h`, the thin-layer path factor
 is
@@ -68,8 +72,15 @@ wavelength in µm. When `pressure_hpa` is omitted, `Site.pressure()` evaluates t
 is a power law above 400 nm and clamped constant below 400 nm, defaulting to Cerro Paranal values of 0.014 mag at 1 µm
 and exponent −1.38 (Patat et al. 2011), configurable via `aerosol_mag_1um` and `aerosol_exponent`.
 
+Atmosphere inputs are checked where they are used. `night_sky`, and `airglow` unless `atmosphere=False`, refuse a
+non-finite or negative `water_mm` or `aerosol_mag_1um` and a non-finite `aerosol_exponent` with
+`E_NIGHTSKY_ATMOSPHERE`; `airglow(..., atmosphere=False)` does not read them. `Site` refuses a non-finite or
+non-positive `pressure_hpa` when it is created, with the same code. Zero water vapour, zero aerosol and a zero exponent
+are valid, and without aerosol the exponent has no effect. With aerosol, a steep negative exponent (for example −50) can
+give non-finite spectra; such values are not refused.
+
 For the annual zenith night mean, this module reproduces the PALACE example spectrum within ~0.3 % across five intervals
-between 360 and 750 nm and its luminance (1.39 × 10⁻⁴ cd m⁻²) within 0.1 %.
+between 360 and 750 nm and its luminance (1.3883 × 10⁻⁴ cd m⁻², the example integrated over 360–830 nm) within 0.1 %.
 
 Limits:
 
@@ -123,7 +134,8 @@ Time and sky transformations use low-precision formulas: solar ecliptic longitud
 degree, with frames fixed at Julian epoch 2000.0 (J2000) without precession (~0.4° by 2030). Azimuth runs from north
 through east, longitude is positive east, and the input direction is topocentric horizontal altitude and azimuth at the
 site, without atmospheric refraction. `NightSky.geometry` records solar elevation, local mean solar time, ecliptic and
-galactic coordinates, and the interpolated table values.
+galactic coordinates, and the interpolated table values. Tables made with `observer_refraction` index the apparent
+view elevation, which near the horizon lies about half a degree above the geometric altitude used here.
 
 ## Use with measured sky brightness
 

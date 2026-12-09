@@ -38,7 +38,7 @@ def flaky_segments(segments, p, d, n):
     return segments(p, d, n)
 
 
-@unittest.skipIf(tp.DATA is None, 'packed full-grid geometry cache not found (set SADDLE_DATA_ROOT)')
+@unittest.skipIf(tp.DATA is None, 'packed full-grid geometry cache not found (set SOSFUSE2_TEST_DATA_ROOT)')
 class ColumnParallelTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -59,7 +59,7 @@ class ColumnParallelTests(unittest.TestCase):
             cls.p = plan_queue.probe(
                 state, rv.settings_for(options), tp.DATA['geometry_cache'], Path(tmp)
             )
-        host, _ = gm.PackedCache(tp.DATA['geometry_cache'] / tp.SIGNATURE / 'packed').open()
+        host, _ = gm.PackedCache(tp.DATA['geometry_cache'] / tp.geometry_signature() / 'packed').open()
         cls.rays = rays = 404496
         co = np.asarray(host['cell_off'])
         cls.cells = cells = int(np.searchsorted(co, rays))
@@ -99,7 +99,7 @@ class ColumnParallelTests(unittest.TestCase):
                     mock.patch.object(host_cache, 'cached', lambda folder, key, build, compressed=False: build()),
                 ):
                     value = host_cache.endpoint_columns(
-                        self.p.s, self.arrays, self.c['density_optics'], Path(tmp), tp.SIGNATURE
+                        self.p.s, self.arrays, self.c['density_optics'], Path(tmp), tp.geometry_signature()
                     )
         events = [json.loads(line) for line in text.getvalue().splitlines() if '"column_parallel"' in line]
         return np.asarray(value), events

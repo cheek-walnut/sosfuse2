@@ -234,3 +234,50 @@ def test_same_size_grids_stay_apart(tmp_path):
         endpoint_contract.identity(SimpleNamespace(geo=geo_a))[1]
         != endpoint_contract.identity(SimpleNamespace(geo=geo_b))[1]
     )
+
+
+def test_query_n_reaches_the_observer_queries_only(tmp_path):
+    """Through create_configured and the solver's own boxes() and query(), the nodes that reach geo.pack: the
+    convergence monitors keep 24 on the full grid and 6 on the reduced grid, and the query_n setting changes only the
+    observer queries."""
+    from sosfuse2.atmosphere import tropo_profile
+    from sosfuse2.solve import engine_core
+
+    class Built(Exception):
+        def __init__(self, solver):
+            self.solver = solver
+
+    class Stub:  # the state of a solver that create_configured touches before tropo_profile.attach
+        def __init__(self, ctx, geo, *args):
+            self.ctx, self.geo, self.kernel = ctx, geo, SimpleNamespace(K=1)
+            self.active, self.levels, self.af = np.ones(2), [0.0], [0.0]
+
+    def attach(s):
+        raise Built(s)
+
+    engine = source_solver.load_engine()
+    state = ray_geometry.normal_state()
+    for reduced, nodes in ((False, 24), (True, 6)):
+        for raw, query_n in (({}, nodes), ({'query_n': 40}, 40)):
+            cfg = v3.resolve_settings(settings(tmp_path, raw, reduced=reduced), state)
+            with (
+                patch.object(source_solver, 'load_engine', return_value=engine),
+                patch.object(engine_core, 'Solver', Stub),
+                patch.object(source_solver, 'Kernel', return_value=None),
+                patch.object(host_cache, 'sun_geometry', return_value=None),
+                patch.object(tropo_profile, 'attach', attach),
+                patch.dict('os.environ', SOSFUSE2_HOST_CACHE='0'),
+                pytest.raises(Built) as built,
+            ):
+                v3.create_configured(tmp_path / 'prepare', cfg, cfg['wavelengths_nm'][:1], 'numpy', state)
+            seen = []
+            s = engine_core.Solver.__new__(engine_core.Solver)
+            s.ctx, s.geo = built.value.solver.ctx, built.value.solver.geo
+            s.W, s.active, s.solar, s.ms = 1, np.ones(2), np.ones(1), None
+            s.geo.pack = lambda p, d, n: seen.append(n) or dict(rays=len(d))
+            s.kernel = SimpleNamespace(transport=lambda raw, solver, field, first: np.zeros((raw['rays'], 1, 2, 4)))
+            s.boxes(np.zeros(1))
+            assert seen and set(seen) == {nodes}, (reduced, raw)
+            seen.clear()
+            s.query(-3.0, np.zeros(3), np.zeros(3), np.zeros(1))
+            assert seen == [query_n], (reduced, raw)

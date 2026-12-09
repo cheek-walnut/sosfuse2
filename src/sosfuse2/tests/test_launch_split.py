@@ -261,8 +261,37 @@ def test_layered_ray_split_caps_each_launch():
 
     profile = dict(launch_budget_seconds=1, launch_target_seconds=1)
     rays = np.array([0, 700_000, 1_400_000], dtype='f8')
-    with pytest.raises(RuntimeError, match='E_LAUNCH_BUDGET'):
+    with pytest.raises(RuntimeError, match='E_LAUNCH_BUDGET.*incoming directions or path nodes$'):
         layer_block_cap(np.array([0, 1_400_000]), LAYER_FIRST_BLOCK_RATE, profile, 'first order')
+    # A cell of an observer query is a group of sightlines.
+    with pytest.raises(RuntimeError, match='E_LAUNCH_BUDGET.*fewer path nodes per sightline or fewer sightlines per '
+                                           'cell$'):
+        layer_block_cap(np.array([0, 1_400_000]), LAYER_FIRST_BLOCK_RATE, profile, 'first order', query=True)
     layer_block_cap(rays, LAYER_FIRST_BLOCK_RATE, profile, 'first order')
     assert _layer_ray_end(rays, np.array([0, 2]), 0, 2, profile) == 1
     assert _layer_ray_end(rays, np.array([0, 1, 2]), 0, 2, profile) == 2
+
+
+def test_layered_caps_of_observer_queries(monkeypatch):
+    """Both layered caps of the kernel selection give phase 2 (final observer outputs and the convergence monitors)
+    the remedy of a query cell and keep the remedy of the source iteration for the other phases."""
+    from sosfuse2.solve import transport_launch
+
+    profile = dict(launch_budget_seconds=1, launch_target_seconds=1)
+    work = np.array([0.0, 4e7])  # far above both block caps
+    kernel = SimpleNamespace(
+        backend='cupy', L=4, K=1, raw_kernel=lambda *a, **k: None, device=lambda: ('test', profile),
+        config=lambda W=None: SimpleNamespace(layered=True, split_first=False, split_warm=False),
+        layer_first_work=lambda bundle: (work, work))
+    monkeypatch.setattr(transport_launch, 'FastTransport',
+                        SimpleNamespace(select=lambda *a, **k: SimpleNamespace(role='warm', hg=False)))
+    monkeypatch.setattr(transport_launch, '_transport_geometry',
+                        lambda k, b: (np.array([0, 1]), np.array([0, 40_000_000])))
+    for first, kind in ((True, 'first order'), (False, 'a warm pass')):
+        source = 'fewer incoming directions or path nodes'
+        for phase, remedy in ((0, source), (1, source), (2, 'fewer path nodes per sightline or fewer sightlines per cell')):
+            launch = SimpleNamespace(ks=False, mode='fixed', step=1, W=1, ncell=1, fast_vprod=False, ground_sh_l=0)
+            with pytest.raises(RuntimeError, match=f'^E_LAUNCH_BUDGET: .* of {kind} exceed .*; use {remedy}$'):
+                transport_launch._select_transport_kernels(kernel, launch, None, first, phase, None, None)
+
+

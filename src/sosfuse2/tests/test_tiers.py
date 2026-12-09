@@ -17,6 +17,19 @@ def test_heavy_files_exist():
     assert not missing, f'remove from HEAVY_FILES: {missing}'
 
 
+def test_heavy_marker_goes_on_the_items_of_the_listed_files():
+    class Item:
+        def __init__(self, name):
+            self.path, self.marks = Path(name), []
+
+        def add_marker(self, mark):
+            self.marks.append(mark)
+
+    listed, other = Item(sorted(conftest.HEAVY_FILES)[0]), Item('test_tiers.py')
+    conftest.pytest_collection_modifyitems([listed, other])
+    assert [mark.name for mark in listed.marks] == ['heavy'] and other.marks == []
+
+
 def test_this_file_is_not_heavy(request):
     assert Path(__file__).name not in conftest.HEAVY_FILES
     assert request.node.get_closest_marker('heavy') is None

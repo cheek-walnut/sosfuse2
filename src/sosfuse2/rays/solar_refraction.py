@@ -34,6 +34,16 @@ def _gradient_1d(y, x, dx=None):
     return out
 
 
+def _cubic_weights(nodes, at):
+    """Lagrange weights [point, 4] of the cubic through four increasing nodes per point."""
+    weights = np.ones_like(nodes)
+    for j in range(4):
+        for k in range(4):
+            if k != j:
+                weights[:, j] *= (at - nodes[:, k]) / (nodes[:, j] - nodes[:, k])
+    return weights
+
+
 def _family(h, n, shapes, x, ends):
     """Both branches of b=nr sin(zeta). Integrate in w=sqrt((nr)^2-b^2), regular at a tangent."""
     nh = len(h)
@@ -122,6 +132,10 @@ def _family(h, n, shapes, x, ends):
             vals[stop + 1 :, 2:] = (2.0 * tangent_col[:i] - col[i, offset:stop])[::-1]
         chi = z + defl
         dchi = chi[1:] - chi[:-1]
+        # The US76 lapse rate changes at 11 km geopotential height, which kinks the bending near that tangent height.
+        # With height steps of 0.025 km or less chi was seen to fold there (tangent near 11.5 km) and this check
+        # stops; build() samples its regular grid at 0.125 km for every allowed PROFILE spacing (0.5, 0.25 or
+        # 0.125 km), apart from a few fixed heights near the ground.
         if np.any(dchi <= 0):
             raise ValueError('E_REFRACTION_MULTIPATH: solar angle folds')
         lim = math.cos(float(chi[-1]))
@@ -134,6 +148,15 @@ def _family(h, n, shapes, x, ends):
         idx = np.clip(np.searchsorted(chi, angles, side='right') - 1, 0, m - 2)
         t = np.clip((angles - chi[idx]) / dchi[idx], 0.0, 1.0)[:, None]
         table[i] = vals[idx] + t * (vals[idx + 1] - vals[idx])
+        # Near the local horizontal the samples lie about 0.3 degrees apart at the 0.125 km step while the
+        # columns and the bending curve fast; a cubic through four samples follows them where a line was off
+        # by about a column unit. It stays between the two samples it lies between, so a component that
+        # starts or ends at a shell cannot ring below zero. The dilution, a derivative of the samples, stays linear.
+        near = np.clip(idx - 1, 0, m - 4)[:, None] + np.arange(4)
+        cubic = np.einsum('aj,ajc->ac', _cubic_weights(chi[near], angles), vals[near])
+        cubic = np.clip(cubic, np.minimum(vals[idx], vals[idx + 1]), np.maximum(vals[idx], vals[idx + 1]))
+        table[i, :, 0] = cubic[:, 0]
+        table[i, :, 2:] = cubic[:, 2:]
     return limits, table
 
 

@@ -26,7 +26,7 @@ def fine_grid():
     fine = json.loads((paths.ASSETS / 'spectra_fine.json').read_text())
     grid = np.asarray(fine['wavelength_nm'], float)
     if grid.shape != (4801,) or grid[0] != 360.0 or grid[-1] != 840.0:
-        raise SystemExit('E_FINE_GRID: spectra_fine.json must hold 360.0-840.0 nm at 0.1 nm')
+        raise ValueError('E_FINE_GRID: spectra_fine.json must hold 360.0-840.0 nm at 0.1 nm')
     return fine, grid
 
 

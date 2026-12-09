@@ -123,7 +123,7 @@ def test_rayleigh_spectra_and_saved_source(tmp_path, monkeypatch):
     assert loaded['units'] == radiance_table.UNITS
     assert set(('I', 'Q', 'U', 'DoLP', 'AoLP_deg')) <= set(loaded)
     assert {loaded[k].dtype for k in ('I', 'Q', 'U', 'DoLP', 'AoLP_deg')} == {np.dtype('f4')}
-    _assert_stokes_close(np.stack([loaded[k] for k in 'IQU'], axis=-1), total_all)
+    np.testing.assert_array_equal(np.stack([loaded[k] for k in 'IQU'], axis=-1), total_all.astype('f4'), strict=True)
     ref_dolp, ref_aolp = stokes.linear_polarisation(*np.moveaxis(total_all, -1, 0))
     np.testing.assert_allclose(loaded['DoLP'], ref_dolp, rtol=1e-3, atol=1e-3)
     np.testing.assert_allclose(loaded['AoLP_deg'], ref_aolp, rtol=1e-3, atol=1e-2)
@@ -149,6 +149,10 @@ def test_rayleigh_spectra_and_saved_source(tmp_path, monkeypatch):
 
     with pytest.raises(FileExistsError, match='E_STOKES_OUTPUT_EXISTS'):
         stokes.export_stokes(source, prepare, source, [-3.], views)
+    dangling = tmp_path / 'dangling.npz'
+    dangling.symlink_to(tmp_path / 'nowhere')
+    with pytest.raises(FileExistsError, match='E_STOKES_OUTPUT_EXISTS'):  # also a broken symlink, before any query
+        stokes.export_stokes(source, prepare, dangling, [-3.], views)
     with pytest.raises(ValueError, match='E_STOKES_DTYPE'):
         stokes.export_stokes(source, prepare, tmp_path / 'bad_dt.npz', [-3.], views, dtype='f2')
     with pytest.raises(ValueError, match='E_STOKES_DTYPE'):
@@ -222,7 +226,10 @@ def test_storage_formats_and_legacy_roundtrip(tmp_path, monkeypatch):
         np.testing.assert_array_equal(got['view_elevation_deg'], views[:, 0])
         np.testing.assert_array_equal(got['relative_azimuth_deg'], views[:, 1])
         got_iqu = np.stack([got[k] for k in 'IQU'], axis=-1)
-        _assert_stokes_close(got_iqu, ref, rtol=1e-3)
+        if exp_fmt == 'lossless':
+            np.testing.assert_array_equal(got_iqu, ref.astype(kwargs['dtype']), strict=True)
+        else:
+            _assert_stokes_close(got_iqu, ref, rtol=1e-3)
         pos = ref[..., 0] > 0
         np.testing.assert_allclose(got['DoLP'][pos], ref_dolp[pos], rtol=1e-3, atol=1e-3)
         got_f8 = stokes.load_stokes(out, dtype='f8')
@@ -290,6 +297,17 @@ def test_stokes_q_codec_edge_cases(tmp_path):
     assert float(np.max(np.abs(dec_q[pos] / dec_i[pos] - q_arr[pos] / i_arr[pos]))) <= 1.6e-5
     assert float(np.max(np.abs(dec_u[pos] / dec_i[pos] - u_arr[pos] / i_arr[pos]))) <= 1.6e-5
 
+    # The 2e-4 bound on I holds for an ln(I) range of 26.199 (a range of 26.201 is refused below). stokes_q/1 rounds
+    # ln(I) to 65534 equal steps over the range; the last two values sit 0.001 step beside a midpoint between steps.
+    width = 26.199
+    mid = (30000.5 + np.array([-1e-3, 1e-3])) * width / 65534
+    wide = np.exp(np.concatenate([[0.0, width], rng.uniform(0.0, width, 4092), mid]) - width / 2)[None, :, None]
+    h_w, lo_w, hi_w, pl_w = stokes.encode_stokes_q(wide, np.zeros_like(wide), np.zeros_like(wide))
+    assert h_w['width'] == pytest.approx(width, abs=1e-9)
+    dec_w = stokes.decode_stokes_q(lo_w, hi_w, pl_w, wide.shape, dtype='f8')[0]
+    error = np.abs(dec_w - wide) / wide
+    assert float(error.max()) <= 2e-4 and float(error[0, -2:, 0].min()) >= 1.99e-4
+
     # Single-element 1x1x1 edge case.
     h1, lo1, hi1, pl1 = stokes.encode_stokes_q(np.array([[[2.5]]]), np.array([[[1.0]]]), np.array([[[-0.5]]]))
     di1, dq1, du1 = stokes.decode_stokes_q(lo1, hi1, pl1, (1, 1, 1), dtype='f8')
@@ -310,7 +328,7 @@ def test_stokes_q_codec_edge_cases(tmp_path):
     with pytest.raises(ValueError, match='E_STOKES_Q_POLAR'):
         stokes.encode_stokes_q(np.ones((1, 1, 1)), np.full((1, 1, 1), 1.5), np.zeros((1, 1, 1)))
     with pytest.raises(ValueError, match='E_STOKES_Q_RANGE'):
-        stokes.encode_stokes_q(np.array([[[1.0], [np.exp(27.0)]]]), np.zeros((1, 2, 1)), np.zeros((1, 2, 1)))
+        stokes.encode_stokes_q(np.array([[[1.0], [np.exp(26.201)]]]), np.zeros((1, 2, 1)), np.zeros((1, 2, 1)))
 
     # Corrupted header in load_stokes.
     bad = tmp_path / 'bad_q.npz'
@@ -381,6 +399,11 @@ def test_zero_intensity_and_unpolarised_angle():
     np.testing.assert_equal(angle, [np.nan, np.nan, -45.])
 
 
+def _unclear_cuda():
+    raise ValueError('E_BACKEND_AUTO: CuPy is installed but nvidia-smi is not on PATH; '
+                     'pass --backend cupy or --backend numpy')
+
+
 def test_resolve_observer_backend(monkeypatch):
     plain = {}
     refracted = dict(solar_refraction=True)
@@ -396,14 +419,17 @@ def test_resolve_observer_backend(monkeypatch):
     with pytest.raises(ValueError, match='E_STOKES_OBSERVER_BACKEND'):
         stokes.resolve_observer_backend('cupy', plain, 'other')
 
-    def auto_error():
-        raise ValueError('E_BACKEND_AUTO: no usable pair')
+    # An unclear CUDA check stops auto for a CUDA source and names the stokes option; other sources skip the check.
+    monkeypatch.setattr(flags_env, 'cuda_device_present', _unclear_cuda)
+    with pytest.raises(ValueError, match=r'^E_BACKEND_AUTO: CuPy .*; pass --observer-backend cupy or '
+                                         r'--observer-backend numpy$'):
+        stokes.resolve_observer_backend('cupy', plain, 'auto')
+    assert stokes.resolve_observer_backend('numpy', plain, 'auto') == 'numpy'
+    assert stokes.resolve_observer_backend('cupy', refracted, 'auto') == 'numpy'
+    assert stokes.resolve_observer_backend('cupy', plain, 'numpy') == 'numpy'
 
-    monkeypatch.setattr(flags_env, 'cuda_device_present', auto_error)
-    assert stokes.resolve_observer_backend('cupy', plain, 'auto') == 'numpy'
 
-
-def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkeypatch):
+def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('OMP_NUM_THREADS', '1')
     for pool in ('GROUND', 'COLUMN', 'SUN', 'GEOMETRY'):
         monkeypatch.setenv(f'SOSFUSE2_{pool}_WORKERS', '1')
@@ -455,6 +481,17 @@ def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkey
     assert loaded_q['meta']['compression'] == 'zlib'
     assert loaded_q['meta']['dtype'] == 'uint16/int16'
     assert loaded_q['meta']['observer_directions'] == 'exact'
+
+    # An unclear CUDA check stops the CLI with the reason before any output is written.
+    monkeypatch.setattr(flags_env, 'cuda_device_present', _unclear_cuda)
+    out_unclear = tmp_path / 'stokes_unclear.npz'
+    monkeypatch.setattr(sys, 'argv', argv[:6] + [str(out_unclear)] + argv[7:])
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stop:
+        stokes.main()
+    assert stop.value.code == 2
+    assert 'E_BACKEND_AUTO: CuPy is installed but nvidia-smi is not on PATH' in capsys.readouterr().err
+    assert not out_unclear.exists()
 
     # Explicit --observer-backend numpy overrides even when CUDA is reported present.
     monkeypatch.setattr(flags_env, 'cuda_device_present', lambda: True)
@@ -566,7 +603,7 @@ def test_cuda_bundle_path_defaults_exact_and_geometry_reuse(tmp_path, monkeypatc
     exact_actual = stokes.query_stokes(s, field, suns, views, batch=2, table_query=False, geometry=geometry)
     _assert_stokes_close(exact_actual, expected, rtol=1e-3)
     assert bundle_calls == [2 * len(views), len(views)]
-    assert all(call[2] is False for call in launch_calls)
+    assert launch_calls and all(call[2] is False for call in launch_calls)
 
     # export_stokes records tabulated by default on CUDA and exact when exact=True.
     monkeypatch.delenv('SOSFUSE2_COMPILE_CACHE', raising=False)
@@ -652,6 +689,8 @@ def test_cuda_stokes_equivalence(tmp_path, monkeypatch):
     np.testing.assert_allclose(dolp_gpu[positive], dolp_np[positive], atol=1e-3, rtol=1e-3)
 
     # End-to-end export_stokes + load_stokes round-trip across default, exact and quantized modes.
+    # The CUDA runs name cupy, so they do not depend on the host check behind auto; the auto choice has its own
+    # tests (test_resolve_observer_backend and the export tests above).
     source = save_source(tmp_path, s_gpu, field, cfg, state, backend='cupy')
     out_np = tmp_path / 'out_np.npz'
     out_gpu = tmp_path / 'out_gpu.npz'
@@ -660,11 +699,11 @@ def test_cuda_stokes_equivalence(tmp_path, monkeypatch):
     stokes.export_stokes(source, tmp_path / 'run_np', out_np, suns, views,
                          observer_backend='numpy', geometry_cache=cache_dir)
     stokes.export_stokes(source, tmp_path / 'run_gpu', out_gpu, suns, views,
-                         observer_backend='auto', geometry_cache=cache_dir)
+                         observer_backend='cupy', geometry_cache=cache_dir)
     stokes.export_stokes(source, tmp_path / 'run_exact', out_exact, suns, views,
-                         observer_backend='auto', exact=True, geometry_cache=cache_dir)
+                         observer_backend='cupy', exact=True, geometry_cache=cache_dir)
     stokes.export_stokes(source, tmp_path / 'run_quant', out_quant, suns, views,
-                         observer_backend='auto', storage='quantized', geometry_cache=cache_dir)
+                         observer_backend='cupy', storage='quantized', geometry_cache=cache_dir)
     ref_loaded = stokes.load_stokes(out_np)
     ref_iqu = np.stack([ref_loaded[k] for k in 'IQU'], axis=-1)
     assert ref_loaded['meta']['source_backend'] == 'cupy'

@@ -120,7 +120,8 @@ def cuda_device_present():
     CUDA_VISIBLE_DEVICES is set and blank (every device hidden), and when the machine has neither nvidia-smi nor CuPy.
     True when nvidia-smi names the visible device and CuPy is installed. The cases in between are E_BACKEND_AUTO, so
     the choice between a full CUDA table and a reduced NumPy table is not made silently: nvidia-smi without an
-    answering device, CuPy installed without nvidia-smi on PATH, and a device without CuPy."""
+    answering device, CuPy installed without nvidia-smi on PATH, and a device without CuPy. stokes
+    --observer-backend auto runs the same check for an unrefracted source solved on CUDA and stops in the same cases."""
     if sys.platform == 'darwin':
         return False
     visible = os.environ.get('CUDA_VISIBLE_DEVICES')

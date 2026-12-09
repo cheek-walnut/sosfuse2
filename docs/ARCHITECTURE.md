@@ -154,6 +154,7 @@ Proposed Application Programming Interface (API) compatibility policy for 1.x re
 | `sosfuse2.solve.source_iteration` | `Solver`, `Solver.solve` | Wrap the assembled solver and geometry; return the source field and iteration statistics. |
 | `sosfuse2.solve.source_solver` | `Solver` | Compatibility import of the same iteration class. |
 | `sosfuse2.outputs.radiance_table` | `make_table`, `read_table`, `save_table` | Evaluate a converged field on observer axes and read or write radiance arrays. |
+| `sosfuse2.outputs.stokes` | `export_stokes`, `load_stokes` | Query a stored source for linear Stokes spectra and write a new archive (the `stokes` command); with the default `observer_backend='auto'` it stops with `E_BACKEND_AUTO` when the CUDA check is unclear, so name `observer_backend`. `load_stokes` reads any Stokes archive into a dictionary of `I`, `Q`, `U`, their coordinates, `meta` and, by default, `DoLP` and `AoLP_deg` on (solar elevation, view, wavelength) axes. |
 | `sosfuse2.solve.layered_rayleigh` | `solve_layers` | Opt-in, CUDA only: polarised Rayleigh scattering in homogeneous spherical shells over a black surface (International Polarized Radiative Transfer (IPRT) case E1). Takes shell boundaries in km and vertical optical depth per shell; returns the diffuse field on height × solar zenith axes and diagnostics (check `converged`). Unused by default commands. |
 | `sosfuse2.solve.layered_observer` | `query` | Opt-in: single- and multiple-scattering radiance per unit irradiance (sr⁻¹) from a `solve_layers` field. Unused by default commands. |
 | `sosfuse2.nightsky` | `Site`, `night_sky`, `NightSky`, `band_average`, `luminance`, `magnitude` | Post-processing airglow, zodiacal light and faint starlight for one time, place and direction (`docs/NIGHT_SKY.md`). Unused by default commands. |
@@ -166,6 +167,14 @@ whereas `run_state` supplies its own controls.
 
 Section 7 covers supported commands and internal services; [Provenance formats](PROVENANCE_V3.md) define accepted saved
 records. Cache keys, temporary files, private helpers, backend layouts and unlisted internals may change within 1.x.
+
+`sosfuse2.atmosphere.density.with_layers` (homogeneous air shells, see
+[Validation](VALIDATION.md#default-solver-with-homogeneous-shells-1130)) is experimental and outside this policy: its
+signature and checks may change within 1.x. It checks the shell boundaries and air values (`E_LAYERS_AXIS`,
+`E_LAYERS_AIR`) and returns the state. The solver checks the rest when it resolves the calculation domain: it refuses a
+layered state with aerosol, ozone, NO₂, O₄, stratospheric particles, troposphere blocks or a reflecting surface
+(`E_LAYERS_COMPONENTS`), with more than one wavelength per solve (`E_LAYERS_BACKEND`), and with a last boundary other
+than the settings' `top_km` or, with an extended top, `upper_air: vacuum` (`E_LAYERS_TOP`).
 
 ## 7. Commands and settings
 

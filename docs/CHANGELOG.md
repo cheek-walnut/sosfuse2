@@ -3,6 +3,247 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.15.0
+
+Changed behaviour
+
+- **`stokes --observer-backend auto` stops where the CUDA check is unclear.** For a source solved on CUDA without
+  refraction, `auto` now runs the device check of `run_state --backend auto` and stops with `E_BACKEND_AUTO` before the
+  query when `nvidia-smi` names no visible device, CuPy is installed without `nvidia-smi` on `PATH`, or `nvidia-smi`
+  names a device and CuPy is not installed. The command then exits with status 2 and the message, and `export_stokes`
+  raises `ValueError`. Before, it chose the NumPy observer in these cases without saying why; that observer is much
+  slower than the GPU one ([Performance](PERFORMANCE.md)). The message names `--observer-backend cupy` or
+  `--observer-backend numpy`; when `nvidia-smi` names a device and CuPy is missing, it names the `gpu` extra or
+  `--observer-backend numpy` instead. On a Mac, on a host with neither `nvidia-smi` nor CuPy or with an empty
+  `CUDA_VISIBLE_DEVICES`, and for sources solved with NumPy or with refraction, `auto` chooses as before.
+- **Refraction near the local horizontal.** Tables and Stokes output with refraction on change; with both refraction
+  settings off, the changed code is not run. With `observer_refraction`, a curved view path now has knots above its
+  start, a factor √2 apart in height from 1e-9 km up to about 0.27 km, so that the length stretch, which rises within
+  metres to kilometres above a nearly horizontal start, is followed there. With `solar_refraction`, the direct-beam
+  table interpolates its stored bending and columns with a cubic through four samples, held between the two samples it
+  lies between; the dilution stays linear. New tests in exponential air on the 0.125 km height step compare the
+  air-weighted view path and the direct-beam air column with fine integrals along the ray; the stored bending and the
+  dilution are not asserted on their own. The view path is compared from 0.1 km at the elevations 1e-6°, 0.01°, 0.05°
+  and 0.2° up to the third table row, where it agrees to 1e-3 (with knots only on the table rows it was up to 1.8 %
+  short), and a view at 0° (the tangent limit) and one 1e-9° above it agree to 1e-4 (they differed by 1.8 %). At 1 km,
+  the direct-beam air column with and without bending stays within 0.1 column units (km of air at surface density) of
+  the traced ray at the nine directions 0, ±0.1°, ±0.2°, ±0.3° and ±0.45° from the local horizontal (where linear
+  interpolation was off by about one unit); directions between them are not checked.
+- **Existing `val_zero/` folders are measured once more.** A folder without `zero_identity.json`, as written by 1.14.1
+  or earlier, is computed again on the first run of this version whose `--baseline` folder holds both files. That run
+  needs the converged source (`--full-source` or `SOSFUSE2_FULL_SOURCE`), the O₄ asset prepared as in the README quick
+  start and a C++ compiler; without the source, V1 fails with `E_FULL_SOURCE_INPUT` where it passed before, and without
+  the O₄ asset the command stops with `E_O4_ASSET_MISSING`.
+- **Persistent service failures in the queue summary.** A service that does not create its ready file within 30 s now
+  stops the queue with `E_PERSISTENT_SERVICE_START_TIMEOUT` instead of `E_PERSISTENT_SERVICE_START`, which now means
+  only a service that exits before it is ready. `pipeline_summary.json` has a new key `service_failure`: `stage`
+  (`start` or `run`), `cause` (`exit` or `timeout`), the service's own `exit_code` (null after a timeout) and `reason`,
+  the last `E_` code in the final 32 KiB of `GPU_SERVICE.log`; without one, `reason` is `E_CHILD_SIGNAL` or
+  `E_CHILD_EXIT` after an exit and null after a timeout. When the queue sees the service exit while states run, it stops
+  with `E_PERSISTENT_SERVICE_LOST` as before, gives that code to the states it stops and to those not started, and
+  records the exit in `service_failure`. An end of the service after the last states, seen when the queue stops it, sets
+  only `service_failure`: the summary `reason` stays null and the exit code follows the states. The queue counts such an
+  end only when it can tell it from its own stop (SIGTERM, then SIGKILL after 2 s): the service had already exited when
+  the queue looked just before the stop signal, or it ended with a status other than a stop signal that reached it.
+  `service_failure` is null when the queue stopped a running service, when the queue did not use the persistent service,
+  and when no service process could be started (the queue then stops with `E_PIPELINE_CONTROLLER` and the error is in
+  `controller_detail`).
+- **Non-finite observer boxes.** The source iteration stops with `E_NONFINITE_OBSERVER: <n> values before|after
+  evaluation <k>` when a stopping box of the convergence monitor is NaN or infinite. Before, a box that stayed
+  non-finite never met the tolerance, so the solve ran to the evaluation limit and ended with `E_NOT_CONVERGED`; a box
+  that was non-finite in only some evaluations did not stop the solve. Recorded boxes of the extended top (−18°) are not
+  checked and do not stop the solve.
+- **O₄ grid check.** `atmosphere.minor_absorbers.fine_grid` raises `ValueError` (`E_FINE_GRID`) instead of `SystemExit`
+  when `spectra_fine.json` does not hold the 360–840 nm grid at 0.1 nm. The asset generator and
+  `prepare_minor_absorbers` still stop with that message; other errors in reading the file keep their type.
+- **IPRT case E1 tool.** `tools/iprt_e1/e1_layered.py judge` scores only the published SMART-G file, as `e1_default.py`
+  does: another file gives `verdict: UNDECIDED` with `E_E1_REFERENCE` and exit status 2 (before, the limits alone gave 0
+  or 1). The digest and both solar zenith angles come from a single read of the file.
+- **Test data root renamed (test-only).** The optional root for the packed full-grid geometry cache and run logs used by
+  `test_plan_queue` and `test_column_parallel` is now `SOSFUSE2_TEST_DATA_ROOT`. The previous name is no longer read: a
+  run that sets only that name skips those cases unless `SOSFUSE2_SKY_SOS_ROOT` supplies the data, and the skip message
+  names the new variable. `docs/ENVIRONMENT.md` and `docs/CHECKS.md` list the new name.
+- **Upgrading an output folder.** The code identity of a table (`code_hashes`) hashes every production module of the
+  package, and this version changes several of them, so rerunning a state in an output folder written by 1.14.1 or
+  earlier stops with `E_OUTPUT_IDENTITY`; use a separate output root.
+
+Checks
+
+- **Stratosphere V1 reuses only measurements this code recorded.** `checks/stratosphere_checks.py` now writes
+  `val_zero/zero_identity.json` with a code identity, the sha256 of `selftest_values.npz` and `full_35_values.npz` and,
+  for the full measurement, the sha256 of the converged source bytes it was computed from. A later run reuses one of
+  these two files only when the record names the current code identity and the file's bytes and, when `--full-source` is
+  given, the full measurement only when it was computed from a file with the same content; a source given only through
+  `SOSFUSE2_FULL_SOURCE` is not compared. Before, a measurement file in `val_zero/` was reused whatever code or source
+  had written it. Computing the full measurement reads the whole source once; with `--full-source`, a run that could
+  reuse it first reads the whole source to hash it, so a changed source is read twice. The new option
+  `--regenerate-zero` computes both files again. Nothing is computed when the `--baseline` folder lacks either file: V1
+  fails with `E_BASELINE_MISSING` on the row of that file, and a file that the folder has is compared with the one in
+  `val_zero/` as found, without the record or the lock. Other files in `val_zero/` are not read or changed. The code
+  identity is a sha256 over the package entries that provenance hashes (`content_identity.package_hashes`), so most code
+  changes, but not comment changes, cause one new computation. It does not cover the files in `checks/fixtures/` or the
+  selftest reference that `SOSFUSE2_SKY_SOS_ROOT` selects; after changing them, run with `--regenerate-zero`.
+- **Stratosphere V1 runs on one measurement folder take turns.** The reuse check, the computation, the record and the
+  comparison run under an exclusive `flock` on `<name>.lock` next to the folder that `<out>/val_zero` resolves to, where
+  `<name>` is that folder's name (`val_zero.lock` unless `val_zero` is a symlink to a folder of another name). A run
+  waits at most one hour, then fails V1 with `E_ZERO_LOCK`, as it does when the lock cannot be opened or taken. An
+  existing `val_zero` must be a folder or a symlink to one; anything else, such as a broken symlink, fails V1 with
+  `E_ZERO_IO` before any lock file or folder is made. Once the lock is held, V1 resolves `<out>/val_zero` again; when it
+  now names another folder, or the folder it named was replaced, V1 fails with `E_ZERO_LOCK` (`E_ZERO_IO` when it is no
+  longer a folder or a symlink to one) and nothing is measured or recorded. A change after this second check is not
+  detected. The lock covers V1 only; the later checks of the same `--out` do not take it. Runs on different hosts take
+  turns only on file systems whose `flock` works across hosts.
+- **Stratosphere V1 failure reasons.** V1 fails with `E_BASELINE_SAME_PATH` before anything is written in `val_zero`
+  when `--baseline` is the measurement folder (the same path after resolving symlinks, or the same existing folder, as
+  with names that differ only in letter case) or its `selftest_values.npz` or `full_35_values.npz` is one of the two
+  measurement files (a symlink to it or a hard link). The new code `E_ZERO_IO` covers a measurement that cannot be read
+  for the reuse check and an `OSError` while the measurements are computed or they or their record are written; an
+  unreadable record only means the measurements are computed again. A lock or computation failure fails V1 and every
+  file row with its reason, and the other checks still run and write `strato_validation.json`; before, an `OSError`
+  there ended the command. In the comparison, a measurement or baseline file that cannot be read, is not an NPZ archive
+  or has an entry that is not an array or does not decompress fails only its own row with `E_ZERO_IO` instead of ending
+  the command. Other exceptions of the computation still end the command.
+- **Full source checks.** The full-grid check (`validate.full_queries`, used by the stratosphere V1 and by
+  `solver_diagnostics --validate-mac`) reads the converged source once and reports the sha256 of the bytes it loaded, so
+  a source replaced during the run is not recorded with the new file's hash. Its `source`, `h` and `chi` arrays are now
+  read and checked before the geometry is built: a file that is not an NPZ archive, or whose `source`, `h` or `chi` is
+  missing, does not decompress or is not a numeric array (an object array there is refused; other entries of the archive
+  are not read), stops with `E_FULL_SOURCE_INPUT` (`the full source lacks <arrays>` for missing ones) instead of an
+  exception after the geometry is built. A file that cannot be read stops with it before the geometry as before. The
+  file's bytes are held in memory while its arrays are loaded.
+- **Baseline log and selftest record.** `checks/gate_data/baselines/BASELINE_LOG.md` is shortened: earlier entries are
+  omitted and the remaining lines are condensed. Baseline files, `manifest.json` and `anchors.json` are unchanged.
+  `checks/fixtures/selftest_ref_simpson_meta.json` no longer records `generated_commit` or `previous.decision`; the
+  source files of the record are identified by `numerical_sha256`, and the pinned `selftest_ref_simpson.npz` and its
+  identity check are unchanged.
+
+Fixes
+
+- **MLX and homogeneous shells.** When a dispatch reaches the MLX transport, constants of a state with homogeneous
+  shells stop with `E_LAYERS_BACKEND`, also when a solver is built without `create_configured` and also when another
+  constant of the same call would fall back to NumPy, as `docs/ENVIRONMENT.md` states. The shell check comes before the
+  other checks of the constants, so `E_LAYERS_BACKEND` also comes first when another constant of the same call has an
+  error of its own (for example `E_PROFILE_N_MISMATCH`). Without MLX installed the wrappers still stop first with
+  `E_MLX_UNAVAILABLE`.
+- **Launch budget advice.** With homogeneous shells, an `E_LAUNCH_BUDGET` for a cell of observer sightlines (final
+  outputs and convergence monitors) advises fewer path nodes per sightline or fewer sightlines per cell instead of fewer
+  incoming directions.
+- **Night sky.** `Site` refuses a non-finite or non-positive `pressure_hpa`. `night_sky`, and `airglow` unless
+  `atmosphere=False`, refuse a non-finite or negative `water_mm` or `aerosol_mag_1um` and a non-finite
+  `aerosol_exponent` with `E_NIGHTSKY_ATMOSPHERE`. With `aerosol_mag_1um=0` the aerosol optical depth is zero for any
+  finite exponent (before, a steep negative exponent could make it NaN).
+
+Documentation
+
+- **Guides and README.** Stokes output: positive relative azimuth is counterclockwise from the Sun as seen from above
+  (also in `meta.reference`); the quantized `Q/I` and `U/I` bound is an absolute rounding error in the ratio after
+  clipping to [−1, 1]; the axes are named as in `meta['axes']` (`solar_elevation_deg`, `view`, `wavelength_nm`); an
+  existing `--out` stops with `E_STOKES_OUTPUT_EXISTS`. `query_n` changes the observer queries only; the convergence
+  monitors keep 24 nodes on the full grid and 6 on the reduced grid. `radiance_table` can switch the view path of a
+  stored refracted source. `docs/ENVIRONMENT.md` lists the transports and switches refused with refraction, `refraction`
+  as a `KSPLIT` reason and as a reason for the `KSPLIT` default of `0`, the queue modes that refuse shells or refraction
+  (checked on the resolved backend, grid and worker count), `E_PIPELINE_MODE`, `E_RSS_BUDGET` and
+  `E_PIPELINE_RSS_BUDGET`, and the `atmosphere` reader of `SOSFUSE2_OFFLINE`; it no longer says that the pipeline writes
+  `timings-*.json` and `benchmark.json`, which come from `checks/solver_diagnostics.py`. `docs/CHECKS.md`: one `gate
+  --gf` run checks the accumulation mode that `SOSFUSE2_DETERMINISTIC` selects; checking both modes takes two runs. The
+  README gives the case E1 result of the default solver with homogeneous shells (1.13.0) and lists Python 3.11 as
+  unsupported. `docs/MODEL.md`: an extended top takes its `usstd76` density block from the states file or from the three
+  density options, a tabulated external profile cannot extend it, homogeneous shells extend it to their last boundary,
+  which must equal `top_km` (`E_LAYERS_TOP`), and an unknown settings key stops with `E_SETTINGS_KEYS`.
+  `docs/KNOWN_FAILURES.md` names the CUDA test with expected failures since 1.13.0 and how many of its cases are strict,
+  and `docs/KERNEL.md` lists those cases and no longer says that rays at 1e-6 rad agree. `docs/NIGHT_SKY.md` gives the
+  solar-flux range of the solar-cycle clamp from the bundled climatology and the luminance of the PALACE example behind
+  the 0.1 % agreement (1.3883 × 10⁻⁴ cd m⁻², integrated over 360–830 nm), and `night_sky` takes a geometric
+  (unrefracted) direction.
+- **Model description.** `docs/MODEL.md` also names the archive arrays `view_elevation_deg` and `relative_azimuth_deg`
+  of a Stokes archive, says that `--storage quantized` does not take `--dtype f8` (`E_STOKES_DTYPE`) and that
+  `observer_directions` is `exact` whenever the NumPy observer is used, and gives `β₄₅₀` = 0.030255 km⁻¹, the scaling of
+  `ρ_R` to the 0–80 km column of `exp(−h / 8 km)` (`ρ_R(0)` is 0.946 for `usstd76`), the factor 0.9152 that
+  `rayleigh_column` `usstd` applies, the fixed extra polar cuts around the limb, the spectral settings keys
+  (`E_SPECTRAL_MODE`) and the source field alone as what the 35 monitoring radiances evaluate. Its section on scattering
+  orders no longer says that single scattering vanishes at 10° sunward elevation by SZA 105°; it stays at 3–7 % there up
+  to 108°. `docs/MODEL.md` and `docs/CHECKS.md` describe the new `E_NONFINITE_OBSERVER`,
+  `E_PERSISTENT_SERVICE_START_TIMEOUT` and `service_failure`, `docs/CHECKS.md` describes the V1 command of
+  `checks/stratosphere_checks.py`, and `docs/ENVIRONMENT.md` and `docs/MODEL.md` say that the message of
+  `E_BACKEND_AUTO` names what to pass.
+- **Figures in the README and guides.** `docs/PERFORMANCE.md` no longer quotes a Monte Carlo cost multiple that
+  `docs/VALIDATION.md` does not contain, and separates the 76 s wall time per state of the pre-1.1.0 kernel from its
+  53–57 s of GPU kernel time. The headroom estimate lists its assumptions: the table's limits give 1.38× with
+  `sos_slim_proj` unchanged, 1.72× needs a limit of about 4.9× for it, and the earlier 1.50× and the wall-time range
+  built on it are replaced by 1.28–1.49× (1.75–2.18× with zero host gaps). `docs/MODEL.md` drops the measured truncation
+  shifts for `clear_37`, the measured size of the log-blend nonlinearity and the A- and B-band optical depths, and
+  `docs/VALIDATION.md` drops the per-wavelength means over the 48 SZA 93° cases, because their data are not in the
+  repository. The `clear_02` rows are tied to `assets/states_v1.json`, the reproduction section gives the command for
+  the 200 km rows, and the 1.14.0 times are marked as not comparable with the 1.10.0 times. `docs/NIGHT_SKY.md` gives
+  the point-sampling loss and band-mean ratio for the 45 default spectral bands (26 % and 5.4× for the example spectrum)
+  and for 45 equal-width bands (43 % and 6.0×). The README sentence on colour validation now matches
+  `docs/VALIDATION.md` (only the purple-light timing and six chromaticities against unmatched states), and two last
+  digits are corrected: the Korkin benchmark agreement is within 0.28 % (peak 0.2728 %), and the upper end of the Δv′
+  range for NO₂ and O₄ together in Table 4 is +0.0064.
+- **Tested configurations.** The 1.14.1 installed-package row of `docs/TESTED.md` now says that the full suite ran; it
+  listed the `persistent` and `r17` exclusion of earlier releases, but the recorded run deselected no tests.
+- **Public Python API.** The 1.x API table lists `sosfuse2.outputs.stokes` with `export_stokes`, which the `stokes`
+  command calls to write a Stokes archive (the row names `observer_backend` and `E_BACKEND_AUTO`), and `load_stokes`,
+  which reads it. The README writes the archive with the command and reads it in Python with `load_stokes`.
+  `atmosphere.density.with_layers` is experimental and outside the 1.x API policy.
+
+Tests
+
+- **New and changed tests.** A host build of `solve/layered_rayleigh.cu` checks `ray()` and `sunlight()` against FP64
+  evaluations (needs `clang++`), and `layered_observer._source` is checked with an xz component. Also tested: `query_n`
+  from the settings through `create_configured` to the packed sightlines, both digests of the default PROFILE identity,
+  the absolute azimuth convention of the night-sky coordinates and the layered launch caps of each phase. The signature
+  test of layered states compares the signed heights with the heights the solver is built on, and checks that every
+  shell boundary is one of them. The test of the MLX switches also checks that a state run stops on an invalid value
+  before it signs the run, creates its output folder or prepares its grid. The CUDA Stokes comparison names the `cupy`
+  observer for its three CUDA archive writes instead of `auto`, so it does not stop with `E_BACKEND_AUTO` on a CUDA host
+  whose device check is unclear; the `auto` choice keeps its own tests. A test of the direct-beam table checks that
+  components cut at a shell keep no column below zero, refracted or straight, and a column of exactly zero on straight
+  rays that stay above the shell; it does not bound a column from above
+  (`test_direct_table_columns_of_cut_components_are_not_negative`). `test_column_parallel` looked up the packed geometry
+  under a name that `test_plan_queue` does not define; it now uses the current geometry signature, as `test_plan_queue`
+  does. New tests hold rules of earlier releases that no test checked: unknown, duplicate and non-runnable state ids
+  (`E_STATE_ID`), one lock per GPU of a multi-GPU plan, each explicit switch in the recorded numerical environment, the
+  manifest, digest and member-name checks of the cache store, the accepted `SOSFUSE2_KSPLIT` and `SOSFUSE2_BLOCK_SIZE`
+  values, the floor of the numerical comparison, and the input checks of the MYSTIC comparison scripts
+  (`docs/validation/mystic/test_harness.py`).
+- **Grazing-ray test cases.** The CUDA comparison of grazing solar rays with homogeneous shells
+  (`tests/test_layered_default.py::test_cuda_solar_grazing_against_numpy`) now reports each air case, angle and quantity
+  (solar cut, solar column, first-order radiance) on its own, and adds rays 1e-6 rad from the solar axis. On a CUDA
+  device 9 of its 30 cases are outside the tolerance and are strict expected failures: the solar cut at 1e-8, 1e-7 and
+  1e-6 rad with either air, and with the density ratio of 10⁶ the column at 1e-8 rad and the first-order radiance at
+  1e-8 and 1e-7 rad. The other 21 cases are checked: the column and the radiance at 1e-6 rad, every quantity at 1e-5 and
+  1e-4 rad, with the case-E1 densities the column and the radiance at 1e-8 and 1e-7 rad, and with the density ratio of
+  10⁶ the column at 1e-7 rad. Only a failed comparison counts as an expected failure; an error while compiling or
+  preparing the probe is reported as errors and fails the run. Before, the whole test was one strict expected failure; a
+  run without a CUDA device now reports 30 skipped cases where it reported one.
+- **Stokes tests check the stated bounds.** The `stokes_q/1` codec test now checks the 2e-4 relative error of `I` on a
+  slice whose `ln(I)` range is 26.199, just inside the 26.2 limit, including two values next to a midpoint between
+  quantization steps, and that a range of 26.201 is refused; before, it checked a narrow slice only. Lossless archives
+  are compared value for value with the query (`f4` after one cast from `f8`), not within 1e-3 of the peak. The host
+  test of the CUDA path also checks that an exact query with reused ray bundles still launches on the device.
+- **Night-sky tests.** The airglow checks against the PALACE example spectrum hold the agreement stated in
+  `docs/NIGHT_SKY.md`: 0.35 % in each of the five intervals between 360 and 750 nm (stated as about 0.3 %) and 0.1 % in
+  luminance; they allowed 1 % before. The zodiacal table test compares all 182 values of Table 17 of Leinert et al.
+  (1998), its eight empty cells and both table axes with a second copy of the table kept in the test; it replaces a
+  smoothness check that allowed neighbouring cells to differ by up to a factor of 2.5.
+
+Corrections
+
+- **Earlier entries.** 1.14.0, *Stokes output changed format*: the `Q/I` and `U/I` rounding error is an absolute error
+  of at most 0.5/32767 ≈ 1.53e-5 in the ratio after clipping to [−1, 1], not 1.5e-5. 1.13.1, *Refusals and records*: a
+  stored source whose array does not match its wavelength axis stops with `E_SOURCE_SHAPE`, and one whose wavelength
+  axis differs from the wavelengths of the table with `E_SOURCE_WAVELENGTH`, not with `E_SOURCE_CONTRACT`; a damaged
+  source archive stops with `E_SOURCE_CONTRACT` as stated. 1.13.0, *Opt-in refraction*: a stored source is queried with
+  the same `solar_refraction`, and `radiance_table --observer-refraction` or `--no-observer-refraction` selects the view
+  path. Besides MLX, the persistent service and kernel flags, refraction also refuses a ground SH degree and any of
+  `SOSFUSE2_KSPLIT`, `SOSFUSE2_KSPLIT_VERIFY`, `SOSFUSE2_DETERMINISTIC`, `SOSFUSE2_FASTMATH`, `SOSFUSE2_FMAD` and
+  `SOSFUSE2_FL_PROJECT` set to a value other than empty or `0`. 1.13.0, *Refusals before preparation*: `pipeline`
+  refuses shells in every queue mode except the legacy queue with one worker (`--legacy --workers 1`, or `--legacy` when
+  the automatic count is 1), including the GPU lock it takes by default without `--legacy`, not only with `--gpu-lock`
+  or `--persistent`. 1.9.0: the speedup of a 200 km, degree-24 state without the stratosphere is about 14 times, not 13:
+  `docs/PERFORMANCE.md` gives 1,863 s and 136.8 s, a ratio of 13.6.
+
 ## 1.14.1
 
 - **Log-blended against linear source interpolation.** `docs/VALIDATION.md` adds a section that compares the engine's

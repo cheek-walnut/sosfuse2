@@ -52,7 +52,7 @@ quadrature of second-order scattering and SASKTRAN2 for a molecular atmosphere. 
 
 ## Install
 
-`sosfuse2` requires Unix (it uses `resource`), Python ≥ 3.12 (3.11 is untested), NumPy ≥ 2.0, Pillow and `zstd` on
+`sosfuse2` requires Unix (it uses `resource`), Python ≥ 3.12 (3.11 is unsupported), NumPy ≥ 2.0, Pillow and `zstd` on
 `PATH` (missing `zstd` stops state packing as `.tar.zst` with `E_ZSTD_MISSING`). The NumPy reference runs in 32-bit
 floating-point (FP32) flush-to-zero mode, supported on Darwin arm64, Linux arm64 and Linux x86_64; unsupported platforms
 such as macOS x86_64 stop with `E_FTZ_UNSUPPORTED`.
@@ -114,8 +114,9 @@ python -m sosfuse2 stokes --source work/tmp/clear_34/source.npz --prepare work/s
     --sun -3 -6 --view 90 0 --view 35 50 --out sky-stokes.npz
 ```
 
-Each `--view` specifies elevation and relative azimuth in degrees (`--view-file` reads many pairs from a text file);
-the archive's `meta` field records axes, reference frame and scattering assumptions. Read the archive with
+Each `--view` specifies elevation and relative azimuth in degrees (`--view-file` reads many pairs from a text file).
+`--out` must not exist yet (`E_STOKES_OUTPUT_EXISTS` otherwise). The archive's `meta` field records
+axes, reference frame and scattering assumptions. Read the archive with
 `load_stokes`, which also derives the degree and angle of linear polarisation:
 
 ```python
@@ -124,7 +125,7 @@ from sosfuse2.outputs.stokes import load_stokes
 s = load_stokes('sky-stokes.npz')  # I, Q, U, DoLP, AoLP_deg; axes: solar elevation, sightline, wavelength
 ```
 
-A source solved on CUDA is queried on the GPU when CUDA is available; options for exact directions, storage and compression are listed in
+A source solved on CUDA without refraction is queried on the GPU when CUDA is available, and a refracted source uses the NumPy observer; options for exact directions, storage and compression are listed in
 [Model](docs/MODEL.md#the-radiance-table).
 
 Full-resolution tables require CUDA and the `gpu` extra: `python -m sosfuse2 run_state --backend cupy --work-root
@@ -151,7 +152,7 @@ On identical optical inputs at 30 single wavelengths, 1.9.0 tables for eight bun
 agrees within 0.8 % (−0.30 % to +0.77 %) across all 48 state–pixel pairs, with MYSTIC 0.18 % to 0.35 % brighter on
 average up to 20.25° view elevation. At 96°, the 95 % luminance-difference interval excludes 0 in 2 of 48 pairs, as
 expected by chance. This MYSTIC build reproduces the 120 cells of the spherical Rayleigh benchmark of Korkin et al.
-(2020) within 0.27 %, and at the two sunward pixels at 93° our backward MC matches the eight-state mean MYSTIC luminance
+(2020) within 0.28 %, and at the two sunward pixels at 93° our backward MC matches the eight-state mean MYSTIC luminance
 within 0.05 %.
 
 From SZA 99° to 108°, the same eight states and six pixels were compared against the backward MC. The mean relative
@@ -169,9 +170,13 @@ under *Limitations*, a qualitative comparison of stratospheric aerosol input aga
 (Ugolnikov et al. 2004), deeper-twilight partial checks down to −18° (second-order direct quadrature and Rayleigh
 SASKTRAN2), further MYSTIC tests and measured twilight brightness.
 
-In International Polarized Radiative Transfer (IPRT) spherical test case E1 at SZA 93° and 96°, engine 1.2.3's default
-quadrature misses our pre-set error limits (attributed to the case's discrete layers), while the opt-in homogeneous-shell
-solver passes all four limits against SMART-G at 93° and misses 2 of 4 at 96°. The numeric checks in [docs/CHECKS.md](docs/CHECKS.md) verify stability
+In International Polarized Radiative Transfer (IPRT) spherical test case E1 at SZA 93° and 96°, the default solver run
+on the case's homogeneous shells (from 1.13.0) passes all four pre-registered limits, at 93° against SMART-G and at 96°
+against an unguided Monte Carlo run, chosen because SMART-G and MYSTIC differ from each other by more than the limits
+there ([Table 9a](docs/VALIDATION.md#default-solver-with-homogeneous-shells-1130); `tools/iprt_e1/e1_default.py`
+reproduces the run). On a profile table instead of shells, engine 1.2.3's default quadrature misses our pre-set error
+limits (attributed to the case's discrete layers); the separate opt-in homogeneous-shell solver passes all four limits
+against SMART-G at 93° and misses 2 of 4 at 96°. The numeric checks in [docs/CHECKS.md](docs/CHECKS.md) verify stability
 against fixed references across refactors and hardware, not physical accuracy.
 
 ## Limitations
@@ -215,8 +220,11 @@ against fixed references across refactors and hardware, not physical accuracy.
   ([Measured twilight brightness (Koomen et al. 1952; Patat et al. 2006)](docs/VALIDATION.md#measured-twilight-brightness-koomen-et-al-1952-patat-et-al-2006)).
 - **Numerical vs physical error:** Tolerance checks bound changes from fixed model references and
   [docs/VALIDATION.md](docs/VALIDATION.md) quantifies discretisation sensitivity; neither bounds physical error.
-- **Colour validation:** Modelled twilight colours have not been compared with observations (Lee and Hernández-Andrés
-  2003; Lee 2026).
+- **Colour validation:** Modelled twilight colours have not been compared with observations under matched conditions
+  (Lee and Hernández-Andrés 2003; Lee 2026).
+  [docs/VALIDATION.md](docs/VALIDATION.md#timing-of-the-purple-light-lee-and-hernández-andrés-2003) compares only the
+  timing of the purple light (with a state that was fitted to those observations) and six sunward chromaticities read
+  from figures of Lee and Hernández-Andrés (2003) against unmatched bundled states.
 - **External optics digests:** Stored sources record the SHA-256 digest of each active external optics table; reuse with
   a modified table or missing digest raises `E_SOURCE_OPTICS` and an unreadable table raises `E_OPTICS_TABLE_READ`
   ([Optics tables outside the package](docs/PROVENANCE_V3.md#optics-tables-outside-the-package)).
