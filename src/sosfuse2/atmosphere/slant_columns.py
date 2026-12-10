@@ -91,7 +91,7 @@ def _molecular(optics, k):
         air = molecular(optics, 0)
         if air['kind'] == 'exp':
             return descriptor('exp', height=4.0)
-        surface = air['values'][0]
+        surface = optics['air_surface'] if optics is not None and 'absorption_wavelength_nm' in optics else air['values'][0]
         return dict(
             air,
             kind='air_squared',
@@ -679,7 +679,11 @@ def fill(out, kind, starts, cell_off, dirs, old, parameter):
         d = dirs[lo:hi]
         end = old.probe.boundaries(p, d)[:, -1]
         c = coordinates(p, d, end, getattr(old, 'domain', Domain()).top_km)
-        if kind == 'strato':
+        if kind == 'density' and 'absorption_wavelength_nm' in parameter:
+            from .density import exact_profile_columns
+
+            out[lo:hi, list(MOLECULAR_COLUMNS)] = exact_profile_columns(p, d, end, parameter)
+        elif kind == 'strato':
             out[lo:hi] = column(strato(parameter), p, d, end, c)
         else:
             for k, col in enumerate(MOLECULAR_COLUMNS):

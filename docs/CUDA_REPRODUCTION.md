@@ -15,7 +15,7 @@ Before attaching a self-hosted runner, an administrator must restrict its runner
 
 ## Comparing two devices
 
-Select two distinct GPU models with different automatic arithmetic defaults, a shared CUDA 12 software stack, and the same local release 1.15.0 wheel. Place the two IPRT input files and prepared O₄ JSON file from the quick start under `iprt/` and `assets/` inside `"$INPUTS"`, respectively (the solver builds the density asset from these inputs). Run each device with one visible GPU and `PYTHONPATH` unset:
+Select two distinct GPU models with different automatic arithmetic defaults, a shared CUDA 12 software stack, and the same local release 1.16.0 wheel. Place the two IPRT input files and prepared O₄ JSON file from the quick start under `iprt/` and `assets/` inside `"$INPUTS"`, respectively (the solver builds the density asset from these inputs). Run each device with one visible GPU and `PYTHONPATH` unset:
 
 ```sh
 python tools/cuda_compare.py run gpu-a "$INPUTS" --wheel "$WHEEL"

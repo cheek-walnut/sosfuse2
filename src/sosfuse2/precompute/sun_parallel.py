@@ -81,7 +81,7 @@ def _native_rows(old, h, x, radius, n, out, optics, method):
     if optics is None:
         if not shell_segments._standard_binding(getattr(old, 'profiles', None), shell_segments._PROFILES):
             return False
-    elif (ray_columns.replace is not ray_columns._DEFAULT_REPLACE or not column_table._standard_minor_optics(optics)
+    elif ('absorption_wavelength_nm' in optics or ray_columns.replace is not ray_columns._DEFAULT_REPLACE or not column_table._standard_minor_optics(optics)
           or density.exact_profile_columns is not density._DEFAULT_EXACT_PROFILE_COLUMNS
           or type(optics.get('mask')) is not int or not optics['mask'] & 1 or optics['table'].dtype != np.float64):
         return False

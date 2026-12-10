@@ -175,6 +175,25 @@ def test_chi_refine_window(tmp_path):
         settings(tmp_path, {'chi_refine_deg': [88, 100], 'nchi': 98})
 
 
+def test_chi_day_step(tmp_path):
+    base = settings(tmp_path, {'chi_step_deg': .125})
+    assert settings(tmp_path, {'chi_step_deg': .125, 'chi_day_step_deg': None}) == base
+    base_grid = solver_grid(tmp_path, base)
+    old = np.round(np.rad2deg(base_grid.chi), 12)
+    for step, count in ((5, 233), (2.5, 250), (1.25, 284), (.625, 352), (.3125, 488)):
+        cfg = settings(tmp_path, {'chi_step_deg': .125, 'chi_day_step_deg': step})
+        assert cfg['nchi'] == count
+        actual = solver_grid(tmp_path, cfg)
+        np.testing.assert_allclose(np.rad2deg(actual.chi), np.union1d(old, np.arange(0, 85, step)), atol=1e-10)
+    for bad in (True, '5', 0, -5, 1, 10):
+        with pytest.raises(ValueError, match='E_SETTINGS_GRID: chi_day_step_deg'):
+            settings(tmp_path, {'chi_day_step_deg': bad})
+    with pytest.raises(ValueError, match='chi_day_step_deg give 233'):
+        settings(tmp_path, {'chi_step_deg': .125, 'chi_day_step_deg': 5, 'nchi': 225})
+    with pytest.raises(ValueError, match='chi_day_step_deg'):
+        settings(tmp_path, {'chi_day_step_deg': 5}, reduced=True)
+
+
 def test_reduced_grid_is_fixed(tmp_path):
     cfg = settings(tmp_path, reduced=True)
     assert (cfg['nr'], cfg['h_refine'], cfg['chi_step_deg'], cfg['nchi']) == (4, 'none', None, 10)
@@ -197,7 +216,8 @@ def test_saved_source_settings_round_trip(tmp_path):
     from sosfuse2.atmosphere.components import canonical_state
 
     state = next(s for s in json.loads((paths.ASSETS / 'states_v1.json').read_text())['states'] if s.get('runnable'))
-    for raw in ({}, {'chi_refine_deg': None}, {'h_refine': 'b2a6', 'L': 24, 'chi_refine_deg': [88, 100]}):
+    for raw in ({}, {'chi_refine_deg': None}, {'chi_day_step_deg': 2.5},
+                {'h_refine': 'b2a6', 'L': 24, 'chi_refine_deg': [88, 100]}):
         cfg = v3.resolve_settings(
             settings(tmp_path, dict(raw, view_shape=[1, 2], solar_elevation_deg=[-3.0, -6.0])), state
         )

@@ -229,8 +229,17 @@ def layer_arrays(c):
     buf = c.get('layer_buffer')
     if buf is None:
         return None
-    n = int(buf[0])
+    n = abs(int(buf[0]))
     return buf[1:n + 2], buf[n + 2:2 * n + 2], buf[2 * n + 2:3 * n + 3]
+
+
+def _shell_profile(prof, c, shell):
+    air = layer_arrays(c)[1]
+    prof[:, 0] = air[shell]
+    if c['layer_buffer'][0] < 0:
+        # As kernel.cu: an absorbing shell keeps only air and its absorption; aerosol, NO2 and O4 are zero.
+        prof[:, [1, 3, 4]] = 0
+        prof[:, 2] = c['layer_buffer'][-len(air):][shell]
 
 
 def split_layers(g, edges_km, solar=False):
@@ -274,12 +283,14 @@ def split_layers(g, edges_km, solar=False):
     return dict(g, edges=edges, lower=radius2(left) <= radius2(right), layer=layer.astype('i4'))
 
 
-def layer_sun_column(h, z, c):
+def layer_sun_column(h, z, c, values=None):
     """Air column from a point at FP32 height h toward the Sun (+z), z its coordinate along the solar axis: the length
     of the solar ray inside each shell times the air of the shell (kernel.cu layer_sun_column, same FP32 order). The
     length in a shell is a difference of two half chords, taken as a quotient so that a thin shell between two large
     balls keeps its relative accuracy; the thickness in it is the FP64 thickness (density.layer_buffer)."""
     edges, air, fine = layer_arrays(c)
+    if values is not None:
+        air = values
     column = np.zeros(len(h), 'f4')
     exact, h8, z8 = edges.astype('f8') + fine, np.asarray(h, 'f8'), np.asarray(z, 'f8')
 
@@ -344,7 +355,7 @@ class SimpsonPrefix:
             h = support_height(h, ih, domain)
         prof = profile_at(h, self.c)
         if 'layer' in self.g:
-            prof[:, 0] = layer_arrays(self.c)[1][self.g['layer'][:, self.seg]]
+            _shell_profile(prof, self.c, self.g['layer'][:, self.seg])
         beta = extinction_profile(prof, self.c, strato_profile(h, self.c) if 'strato_ext' in self.c else None)
 
         if 'observer_path' in self.g:
@@ -465,7 +476,7 @@ def sample(g, segment, step, constants, st=None):
     if 'layer' in g:
         # Homogeneous shells: the air of the interval's shell, not of the computed height (FP32 heights are
         # ambiguous on a boundary).
-        prof[:, 0] = layer_arrays(constants)[1][g['layer'][:, segment]]
+        _shell_profile(prof, constants, g['layer'][:, segment])
     st_prof = strato_profile(h, constants) if 'strato_ext' in constants else np.zeros_like(h)
     cells = np.stack(
         [
@@ -569,7 +580,11 @@ def sun_columns(q, c):
         st += ((F(1) - a) * b) * c['strato_sun_col'][i, j + 1]
         st += (a * b) * c['strato_sun_col'][i + 1, j + 1]
     if c.get('layer_buffer') is not None:
-        col[:, 0] = layer_sun_column(q['h'], rounded(q['qz_DS']), c)
+        z = rounded(q['qz_DS'])
+        col[:, 0] = layer_sun_column(q['h'], z, c)
+        if c['layer_buffer'][0] < 0:
+            n = -int(c['layer_buffer'][0])
+            col[:, 2] = layer_sun_column(q['h'], z, c, c['layer_buffer'][-n:])
     return col, lit, st
 
 
@@ -858,10 +873,16 @@ def boundary_end_columns(g, c, strat):
             endcol = correct_columns(g['p'], g['d'], endcol, opt['old'], opt, 24, end=g['edges'][:, -1])
         else:
             endcol = np.array(endcol, 'f4')
-            corrected = column_table.integrate(starts, g['d'], opt['old'], optics=opt, edges=g['edges'])[1]
-            for k, col in enumerate(MOLECULAR_COLUMNS):
-                if k >= 2 or opt['mask'] & (1 << k):
-                    endcol[:, col] = corrected[:, k]
+            if 'absorption_wavelength_nm' in opt:
+                # The column table holds no shell absorption; integrate the shells directly (slant_columns.fill).
+                from ..atmosphere.density import exact_profile_columns
+
+                endcol[:, list(MOLECULAR_COLUMNS)] = exact_profile_columns(starts, g['d'], g['edges'][:, -1], opt)
+            else:
+                corrected = column_table.integrate(starts, g['d'], opt['old'], optics=opt, edges=g['edges'])[1]
+                for k, col in enumerate(MOLECULAR_COLUMNS):
+                    if k >= 2 or opt['mask'] & (1 << k):
+                        endcol[:, col] = corrected[:, k]
     stcol = None
     if strat:
         if walk:

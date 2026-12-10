@@ -57,7 +57,7 @@ def create_configured(
                 h = np.r_[h, domain.upper_heights_km]
             if domain.layer_edges_km:
                 h = layer_heights(h, domain.layer_edges_km)
-            ch = refined_chi(ch, cfg['chi_step_deg'], cfg.get('chi_refine_deg'))
+            ch = refined_chi(ch, cfg['chi_step_deg'], cfg.get('chi_refine_deg'), cfg.get('chi_day_step_deg'))
         if len(h) != cfg['nr'] or len(ch) != cfg['nchi']:
             raise ValueError('E_SETTINGS_GRID_COUNT: actual grid disagrees with nr/nchi')
         return h, ch, cfg['nmu'], cfg['nphi'], cfg['path_n']

@@ -2,6 +2,20 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `gate --all`, `gate --stage`, and `gate --gf`. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.16.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Installed-package pytest | Full suite in one random order, macOS arm64, Python 3.14, fresh caches | 1,886 passed, 213 skipped, 0 failed. | 1.16.0 release wheel. |
+| Installed-package pytest, Python 3.12 | Full suite in one random order, macOS arm64, Python 3.12, fresh caches | 1,886 passed, 213 skipped, 0 failed. | 1.16.0 release wheel. |
+| CUDA regression | `gate --all` | Passed, including G-T, G-H, and G-PS. | 1.16.0 release wheel. |
+| Full-grid CUDA comparison | `gate --gf` vs fixed radiance table (`rtol = 1e-3`) | Maximum relative difference `7.944e-6`; 8, 7, and 7 source evaluations across the three chunks. | Identical cold and warm radiance and source arrays. |
+| Grazing solar rays on CUDA | `tests/test_layered_default.py::test_cuda_solar_grazing_against_numpy` on CUDA, Linux x86_64 | 22 passed, 9 expected failures (strict), 0 unexpected passes. | 1.16.0 release wheel; the cases of [Known failures](KNOWN_FAILURES.md). |
+| CUDA tests of the changed paths | `test_solar_refraction`, `test_review_followups`, `test_layered_default`, `test_layered_observer`, `test_stokes`, `test_direct_table_horizon`, `test_view_path_horizon`, `test_launch_split`, `test_grid_rules` on CUDA, Linux x86_64 | 160 passed, 30 skipped, 9 expected failures (the grazing cases above). | 1.16.0 release wheel. |
+| Refraction off and on | `clear_89`, 45 bands, 200 km settings of [Performance](PERFORMANCE.md#release-1140), two runs each, vs 1.15.0 | Identical tables with refraction off and on. | 1.16.0 release wheel. |
+| README full-grid command | `python -m sosfuse2 run_state --backend cupy --work-root ./work-cuda` on a 10 GB GPU, cold then warm | Both completed (156 s and 90 s); identical tables. | 1.16.0 release wheel. |
+| IPRT cases E1 and E2 | The `tools/iprt_e1/README.md` commands on CUDA, Linux x86_64: `run` for E1 and E2, then `judge` against SMART-G (E1, E2), the MC files (E2 93° and 96°, E1 96° Q, U) and SMART-G with the E1 polarization MC | All six judges pass; E2 SZA 80° is reported under `undecided_angles`. Every `engine<SZA>.npz` and `stokes<SZA>.npz` array equals the run behind Tables 9b and 9c of [Validation](VALIDATION.md), and every score equals the published one. | 1.16.0 release wheel and tools. |
+
 ## Release 1.15.0
 
 | Check | Case or reference | Result | Coverage |

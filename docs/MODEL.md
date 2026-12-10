@@ -449,7 +449,10 @@ intervals above 13 km), with `m, k ∈ [1, 12]`. Aliases `none`, `mid` and `belo
 `chi_step_deg` takes 0.5 (default), 0.25 or 0.125. Optional `chi_refine_deg` takes one `[lo, hi]` pair or a nonempty list
 of pairs and sequentially inserts midpoints between adjacent nodes in each range; endpoints must be distinct existing
 nodes with `85 ≤ lo < hi ≤ 110` (e.g., `[88, 100]` on the 0.5° grid gives 99 `χ` nodes). Omitted `nr` and `nchi` are
-derived automatically and validated when supplied. The reduced grid is fixed. An unknown key in `--settings-json` stops
+derived automatically and validated when supplied. The reduced grid is fixed.
+On the full grid, optional `chi_day_step_deg` (5, 2.5, 1.25, 0.625 or 0.3125) adds nodes at that spacing in [0°, 85°),
+keeping existing nodes; the reduced grid refuses it (`E_SETTINGS_GRID`). Omission or `null` gives the original grid.
+An unknown key in `--settings-json` stops
 with `E_SETTINGS_KEYS`.
 
 The spectral treatment (*Spectral treatment and colour*) is selected by `spectral_mode` (`band`, `point` or `legacy`),

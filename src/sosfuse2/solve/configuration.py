@@ -135,16 +135,18 @@ def refined_heights(h, rule):
     )
 
 
-def refined_chi(ch, step, window=None):
+def refined_chi(ch, step, window=None, day_step=None):
     """Solar zenith nodes in radians: the base nodes outside 85-110 deg, `step` deg inside (0.5 = the base nodes), and the
     midpoint of every pair of neighbouring nodes inside `window` = [lo, hi] deg. Built in degrees, converted once.
     The solver's ch is a 1-D CPU float64 array in radians. Reads any stride without modifying
     ch. Refinement produces a contiguous array. Step None or 0.5 without a window returns ch itself."""
     import numpy as np
 
-    if step in (None, 0.5) and window is None:
+    if step in (None, 0.5) and window is None and day_step is None:
         return ch
     degrees = np.round(np.rad2deg(ch), 12)
+    if day_step is not None:
+        degrees = np.union1d(degrees, np.arange(0, 85, day_step))
     if step not in (None, 0.5):
         degrees = np.unique(np.r_[degrees[(degrees < 85) | (degrees > 110)], np.arange(85, 110 + step / 2, step)])
     if window is not None:
@@ -208,8 +210,13 @@ def settings_for(a):
     spectral_raw = {k: raw.pop(k) for k in spectral.KEYS if isinstance(raw, dict) and k in raw}
     # chi_refine_deg has no default entry: absent (or null) means no refinement, so settings without it stay as they were.
     # query_n has no default entry either: absent means the engine's own node count per observer segment.
-    if not isinstance(raw, dict) or set(raw) - set(cfg) - {'chi_refine_deg', 'top_km', 'upper_heights_km', 'upper_air', 'export_first_order', 'solar_refraction', 'observer_refraction', 'query_n'}:
+    if not isinstance(raw, dict) or set(raw) - set(cfg) - {'chi_refine_deg', 'chi_day_step_deg', 'top_km', 'upper_heights_km', 'upper_air', 'export_first_order', 'solar_refraction', 'observer_refraction', 'query_n'}:
         raise ValueError('E_SETTINGS_KEYS: unknown settings')
+    day_step = raw.pop('chi_day_step_deg', None)
+    if day_step is not None:
+        if a.reduced or type(day_step) not in (int, float) or day_step not in (5, 2.5, 1.25, .625, .3125):
+            raise ValueError('E_SETTINGS_GRID: chi_day_step_deg requires the full grid and 5, 2.5, 1.25, 0.625 or 0.3125 degrees')
+        raw['chi_day_step_deg'] = float(day_step)
     if 'query_n' in raw and (type(raw['query_n']) is not int or not 1 <= raw['query_n'] <= 128):
         raise ValueError('E_SETTINGS_VALUE: query_n must be an integer from 1 to 128')
     raw['anderson_tol'] = effective_tol(raw)
@@ -281,10 +288,11 @@ def settings_for(a):
             raise ValueError('E_SETTINGS_GRID: chi_step_deg must be 0.5, 0.25 or 0.125')
         if 'chi_refine_deg' in cfg:
             cfg['chi_refine_deg'] = _chi_window(cfg['chi_refine_deg'], step, base_chi)
-        want = len(refined_chi(base_chi, step, cfg.get('chi_refine_deg')))
+        want = len(refined_chi(base_chi, step, cfg.get('chi_refine_deg'), day_step))
         if 'nchi' in raw and cfg['nchi'] != want:
+            axes = 'chi_step_deg and chi_refine_deg' if day_step is None else 'chi_step_deg, chi_refine_deg and chi_day_step_deg'
             raise ValueError(
-                'E_SETTINGS_GRID: received nchi %d; chi_step_deg and chi_refine_deg give %d' % (cfg['nchi'], want)
+                'E_SETTINGS_GRID: received nchi %d; %s give %d' % (cfg['nchi'], axes, want)
             )
         cfg['nchi'] = want
     if not 0 <= cfg['observer_km'] <= domain.top_km:

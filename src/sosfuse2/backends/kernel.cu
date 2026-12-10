@@ -535,7 +535,7 @@ struct ProfileParams {
     float air_surface;
     float st_center = 0.f, st_sigma = 1.f, st_norm = 1.f;
 #ifdef LAYERED_AIR
-    float layer_air = 0.f;
+    float layer_air = 0.f, layer_absorption = -1.f;
 #endif
 };
 struct ExtinctionParams {
@@ -555,6 +555,7 @@ struct ExtinctionParams {
 struct AirLayers {
     const float *edge, *air, *fine;
     int count;
+    const float *absorption;
     // Boundary j minus boundary i, of the FP64 boundaries: the thickness of a shell does not depend
     // on how its two boundaries round to FP32.
     __device__ __forceinline__ float between(int i, int j) const {
@@ -562,8 +563,8 @@ struct AirLayers {
     }
 };
 __device__ __forceinline__ AirLayers air_layers(const float *tail) {
-    const int n = (int)tail[0];
-    return {tail + 1, tail + n + 2, tail + 2 * n + 2, n};
+    const int n = (int)fabsf(tail[0]);
+    return {tail + 1, tail + n + 2, tail + 2 * n + 2, n, tail[0] < 0.f ? tail + 3 * n + 3 : nullptr};
 }
 // z * z + (e - h) * (12742 + e + h) for the boundary e + fine: the squared half chord of the solar
 // ray through a point at height h, z along the solar axis, inside the ball of the boundary. The
@@ -821,6 +822,12 @@ __device__ __forceinline__ void profile_at(float h, const ProfileParams &profile
 #ifdef LAYERED_AIR
     } else if (true) {
         prof[0] = profile.layer_air;
+        // Shell absorption has the same geometric support as air. Only extinction reads slot 2.
+        if (profile.layer_absorption >= 0.f) {
+            prof[1] = prof[3] = prof[4] = st_prof = 0.f;
+            prof[2] = profile.layer_absorption;
+            return;
+        }
 #endif
     } else if (profile.mask & 1) {
         float t0 = profile.table[idx * 3];
@@ -963,7 +970,12 @@ point(Record &s, const float *p, const float *d, const float *B, const float *dl
             s.sc[k] = col;
         }
 #ifdef LAYERED_AIR
-        s.sc[0] = layer_sun_column(sh, pt.z, air_layers(sun_h + nsh));
+        AirLayers layers = air_layers(sun_h + nsh);
+        s.sc[0] = layer_sun_column(sh, pt.z, layers);
+        if (layers.absorption) {
+            layers.air = layers.absorption;
+            s.sc[2] = layer_sun_column(sh, pt.z, layers);
+        }
 #endif
         if constexpr (ProfilePolicy::strato) {
             float col = ((1.f - ar) * (1.f - br)) * st_sun_col[ih * nsx + ic];
@@ -3418,6 +3430,8 @@ template <class Record> struct Transport : TransportInputs {
             int shell;
             while (walk.next(edges[seg + 1].t, last_stored, piece_from, piece_length, shell, low)) {
             profile.layer_air = optics.profile.layer_air = walk.layers.air[shell];
+            profile.layer_absorption = optics.profile.layer_absorption =
+                walk.layers.absorption ? walk.layers.absorption[shell] : -1.f;
             const PathSegment path = {low ? piece_from : piece_from + piece_length, piece_length,
                                       r.p[3], r.p[4], ray_geometry[ray], low,
                                       edges[seg].signed_length < 0.f};
@@ -5757,6 +5771,7 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
         int shell;
         while (walk.next(edges[seg + 1].t, last_stored, piece_from, piece_length, shell, low)) {
         profile.layer_air = walk.layers.air[shell];
+        profile.layer_absorption = walk.layers.absorption ? walk.layers.absorption[shell] : -1.f;
         const PathSegment path = {low ? piece_from : piece_from + piece_length, piece_length,
                                   p[3], p[4], ray_geometry[ray], low,
                                   edges[seg].signed_length < 0.f};

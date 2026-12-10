@@ -177,6 +177,25 @@ _DEFAULT_SEGMENTS = segments
 
 
 def integrate(p, d, old, n=24, *, legacy=False, optics=None, profile=None, edges=None, main=False):
+    if optics is not None and 'absorption_wavelength_nm' in optics:
+        from ..atmosphere.density import exact_profile_columns
+
+        # isinstance, not type(): an ndarray subclass (np.ma) must not reuse one edge row for every ray.
+        if isinstance(edges, (list, tuple)):
+            edges = np.asarray(edges, 'f8')
+        if isinstance(d, np.ndarray) and (d.ndim != 2 or d.shape[1] != 3):
+            raise ValueError('E_COLUMN_RAYS: expected Cartesian direction vectors')
+        if isinstance(edges, np.ndarray) and (edges.ndim != 2 or edges.shape[0] != len(d) or not edges.shape[1]):
+            raise ValueError('E_COLUMN_RAYS: expected one nonempty edge vector per ray')
+        end = old.probe.boundaries(np.broadcast_to(p, d.shape), d)[:, -1] if edges is None else edges[:, -1]
+        # The end used below, whatever produced it: a probe or an array-like edge object must not share one row.
+        if np.shape(end) != (len(d),):
+            raise ValueError('E_COLUMN_RAYS: expected one nonempty edge vector per ray')
+        corrected = exact_profile_columns(p, d, end, optics)
+        if not legacy and profile is None:
+            return None, corrected, None
+        base, _, st = integrate(p, d, old, n, legacy=legacy, profile=profile, edges=edges, main=main)
+        return base, corrected, st
     if main:
         from . import column_table
 
@@ -186,14 +205,14 @@ def integrate(p, d, old, n=24, *, legacy=False, optics=None, profile=None, edges
     from ..atmosphere import stratosphere
     from ..atmosphere.stratosphere import density
 
-    if segments is _DEFAULT_SEGMENTS and type(d) is np.ndarray and (d.ndim != 2 or d.shape[1] != 3):
+    if segments is _DEFAULT_SEGMENTS and isinstance(d, np.ndarray) and (d.ndim != 2 or d.shape[1] != 3):
         raise ValueError('E_COLUMN_RAYS: expected Cartesian direction vectors')
     p = np.broadcast_to(p, np.shape(d))
     base = np.zeros((len(d), NCOMP)) if legacy else None
     corrected = np.zeros((len(d), 4)) if optics is not None else None
     strato = np.zeros(len(d)) if profile is not None else None
     walk = segments
-    if walk is _DEFAULT_SEGMENTS and type(edges) is np.ndarray and (
+    if walk is _DEFAULT_SEGMENTS and isinstance(edges, np.ndarray) and (
             edges.ndim != 2 or edges.shape[0] != len(d) or not edges.shape[1]):
         raise ValueError('E_COLUMN_RAYS: expected one nonempty edge vector per ray')
     nodes = walk(p, d, old, n, edges)

@@ -12,7 +12,7 @@ Subsequent sections broaden the scope:
 - [Stratospheric aerosol input and zenith polarisation (Ugolnikov et al.)](#stratospheric-aerosol-input-and-zenith-polarisation-ugolnikov-et-al) checks the stratospheric input qualitatively against measured zenith polarisation.
 - *NO₂ and O₄ in 1.1.0: engine against MYSTIC on the same input* tests a 1.1.0 development build against MYSTIC across two states (neither in the 64 bundled states of `states_v2.json`, both placing the stratospheric layer at 19 km rather than 21 km) and 12 state–direction–SZA combinations (sunward, zenith, antisolar; SZA 93°–99°) for NO₂ and O₄ colour and luminance shifts, plus absorber-free absolute differences without a pass/fail threshold.
 - [Bundled states against MYSTIC (1.9.0)](#bundled-states-against-mystic-190) compares eight bundled states at six pixels against MYSTIC (SZA 93° and 96°) and the backward MC (SZA 99° to 108°).
-- Two numerical sections examine quadrature and Legendre-order convergence and the International Polarized Radiative Transfer (IPRT) spherical test case E1.
+- Two numerical sections examine quadrature and Legendre-order convergence and the International Polarized Radiative Transfer (IPRT) spherical test cases E1 and E2.
 - Below −15° solar elevation, single MYSTIC runs carry little signal (Figure 2) and −15° alone took 12,492 runs. We therefore cover deep twilight down to −18° with the all-order backward MC, second-order direct quadrature and a pure-Rayleigh comparison against SASKTRAN2.
 - Later sections compare against measured twilight brightness and purple-light timing, test SZA and height grids, measure band-approximation error against `point` tables, verify the backward MC reference, and compare log-blended against linear source interpolation under grid refinement.
 
@@ -290,6 +290,64 @@ We fixed the case setting and the scoring before running it: heights `b4a6` with
 Table 9a. Default solver with homogeneous shells against the pre-registered references in case E1 (release 1.13.0 code).
 
 Not used in scoring: at 96° the same engine output differs from SMART-G by +0.008 / 1.202 / 2.355 / 0.491 % and from MYSTIC by −0.058 / 1.501 / 2.851 / 0.823 % (`mean r` / 95th percentile / maximum / antisolar-horizon mean), the same spread by which the new MC run differs from those two references. The default solver and the opt-in solver of the previous section differ by at most 0.010 % (93°) and 0.030 % (96°) per direction. [`tools/iprt_e1`](../tools/iprt_e1/README.md) reproduces the run and both scores; it includes the 96° MC cell values and their standard errors.
+
+### Default solver, cases E1 and E2 at SZA 30–96° (1.16.0)
+
+From 1.16.0 homogeneous shells can carry absorption (`absorption_km_inv` with `absorption_wavelength_nm` in `with_layers`): the shell's absorption coefficient attenuates every path and solar chord and adds no source. This covers case E2, which adds an ozone absorption table to the E1 atmosphere at 320 nm. `tools/iprt_e1/e1_default.py` also writes I, Q and U at the ground for both cases (Q, U in the IPRT frame) and judges each component with the four limits of the previous sections; Q and U residuals are divided by the reference I in the same direction. Twilight angles (SZA 87°–96°) query the twilight source of the previous section. Daytime angles (30°, 60°, 80°) query a separate source with χ nodes added below 85° (`chi_day_step_deg`).
+
+We fixed the daytime spacing before reading the references. The rule takes the coarser spacing of the first pair among 5°, 2.5°, 1.25°, 0.625° and 0.3125° whose changes in I, Q and U stay within a 95th percentile of 0.05 % and a maximum of 0.10 % at every daytime angle. For E1 the first passing pair was 2.5° against 1.25° (`tools/iprt_e1/day_settings_e1.json`). For E2 no pair passed at SZA 80°: the 95th-percentile change in I fell by 35–47 % with each halving of the spacing (0.267, 0.158, 0.103 and 0.055 %), slower than first order, while SZA 30° and 60° passed at the first pair. Before the references were read, the E2 rule was changed to one spacing per angle: 5° at SZA 30° and 60°, and SZA 80° recorded as undecided with its scores given for information. The scores of SZA 80° are therefore not a pass or a fail.
+
+The references are the SMART-G files of both cases up to SZA 93° (E1) and 90° (E2) and new unguided backward MC runs where SMART-G is too noisy for the limits: E1 Q and U at 96° (SMART-G σQ / I and σU / I exceed 0.5 % in 20 and 12 cells) and E2 I at 93° and 96° (median SMART-G relative SE 0.32 % and 1.6 %). Every MC cell has a relative SE at most 0.20 % ([`tools/iprt_e1`](../tools/iprt_e1/README.md#further-monte-carlo-references)); E1 I at 96° uses the MC file of Table 9a.
+
+| SZA | component | reference | mean | 95th percentile | max | antisolar-horizon mean | result |
+|---|---|---|---|---|---|---|---|
+| 30° | I | SMART-G | −0.006 % | 0.034 % | 0.054 % | 0.007 % | pass |
+| 30° | Q | SMART-G | +0.003 % | 0.018 % | 0.029 % | 0.006 % | pass |
+| 30° | U | SMART-G | −0.003 % | 0.017 % | 0.047 % | 0.006 % | pass |
+| 60° | I | SMART-G | −0.010 % | 0.037 % | 0.060 % | 0.012 % | pass |
+| 60° | Q | SMART-G | −0.003 % | 0.014 % | 0.036 % | 0.006 % | pass |
+| 60° | U | SMART-G | −0.003 % | 0.020 % | 0.036 % | 0.004 % | pass |
+| 80° | I | SMART-G | −0.033 % | 0.082 % | 0.111 % | 0.036 % | pass |
+| 80° | Q | SMART-G | −0.014 % | 0.041 % | 0.051 % | 0.014 % | pass |
+| 80° | U | SMART-G | −0.001 % | 0.018 % | 0.041 % | 0.003 % | pass |
+| 87° | I | SMART-G | −0.008 % | 0.045 % | 0.070 % | 0.015 % | pass |
+| 87° | Q | SMART-G | −0.003 % | 0.023 % | 0.062 % | 0.008 % | pass |
+| 87° | U | SMART-G | 0.000 % | 0.023 % | 0.042 % | 0.006 % | pass |
+| 90° | I | SMART-G | −0.007 % | 0.073 % | 0.115 % | 0.035 % | pass |
+| 90° | Q | SMART-G | −0.002 % | 0.044 % | 0.068 % | 0.017 % | pass |
+| 90° | U | SMART-G | 0.000 % | 0.036 % | 0.068 % | 0.015 % | pass |
+| 93° | I | SMART-G | −0.003 % | 0.223 % | 0.360 % | 0.116 % | pass |
+| 93° | Q | SMART-G | +0.001 % | 0.124 % | 0.207 % | 0.062 % | pass |
+| 93° | U | SMART-G | −0.001 % | 0.101 % | 0.171 % | 0.058 % | pass |
+| 96° | I | MC (1.13.0 file) | +0.024 % | 0.296 % | 0.410 % | 0.116 % | pass |
+| 96° | Q | MC | +0.021 % | 0.285 % | 0.508 % | 0.097 % | pass |
+| 96° | U | MC | +0.005 % | 0.176 % | 0.369 % | 0.068 % | pass |
+
+Table 9b. Default solver against the case-E1 references at SZA 30°–96°, I, Q and U (release 1.16.0 code; `mean` is the signed mean of 100 (X − X_ref) / I_ref).
+
+| SZA | component | reference | mean | 95th percentile | max | antisolar-horizon mean | result |
+|---|---|---|---|---|---|---|---|
+| 30° | I | SMART-G | −0.030 % | 0.052 % | 0.060 % | 0.026 % | pass |
+| 30° | Q | SMART-G | 0.000 % | 0.015 % | 0.029 % | 0.006 % | pass |
+| 30° | U | SMART-G | −0.006 % | 0.023 % | 0.031 % | 0.007 % | pass |
+| 60° | I | SMART-G | −0.078 % | 0.112 % | 0.135 % | 0.104 % | pass |
+| 60° | Q | SMART-G | −0.021 % | 0.042 % | 0.054 % | 0.028 % | pass |
+| 60° | U | SMART-G | −0.006 % | 0.022 % | 0.036 % | 0.007 % | pass |
+| 80° | I | SMART-G | −0.317 % | 0.644 % | 0.716 % | 0.332 % | undecided (score not used) |
+| 80° | Q | SMART-G | −0.066 % | 0.148 % | 0.211 % | 0.055 % | undecided (score not used) |
+| 80° | U | SMART-G | +0.004 % | 0.049 % | 0.071 % | 0.013 % | undecided (score not used) |
+| 87° | I | SMART-G | −0.006 % | 0.122 % | 0.188 % | 0.057 % | pass |
+| 87° | Q | SMART-G | +0.003 % | 0.084 % | 0.121 % | 0.043 % | pass |
+| 87° | U | SMART-G | +0.004 % | 0.074 % | 0.109 % | 0.043 % | pass |
+| 90° | I | SMART-G | −0.006 % | 0.272 % | 0.426 % | 0.147 % | pass |
+| 90° | Q | SMART-G | −0.001 % | 0.179 % | 0.257 % | 0.098 % | pass |
+| 90° | U | SMART-G | +0.006 % | 0.139 % | 0.233 % | 0.093 % | pass |
+| 93° | I | MC | −0.029 % | 0.274 % | 0.417 % | 0.140 % | pass |
+| 96° | I | MC | −0.014 % | 0.288 % | 0.628 % | 0.136 % | pass |
+
+Table 9c. Default solver against the case-E2 references at SZA 30°–96° (release 1.16.0 code). At SZA 93° and 96° only I has a reference; χ² against the MC is 309 (93°) and 342 (96°) for 324 cells.
+
+The E2 SZA 80° deficit (−0.317 % mean I) has the size and sign of the summed daytime-spacing changes, which suggests the remaining spacing error rather than a model difference; a finer daytime grid was not scored.
 
 ## Second-order scattering against a direct quadrature (solar elevation −6° to −18°)
 
@@ -596,6 +654,7 @@ From 1.9.0 onwards, releases updated and extended the validation record as summa
 | [MYSTIC build check](#mystic-build-check), [Stratospheric aerosol input and zenith polarisation (Ugolnikov et al.)](#stratospheric-aerosol-input-and-zenith-polarisation-ugolnikov-et-al) | none, MYSTIC only | no | |
 | [IPRT spherical test case E1](#iprt-spherical-test-case-e1), homogeneous-shell solver (opt-in) | 1.11.0 | new in 1.11.0 | Separate solver; default-solver Table 9 keeps 1.2.3. |
 | [IPRT spherical test case E1](#iprt-spherical-test-case-e1), default solver with homogeneous shells, Table 9a | 1.13.0 | new in 1.13.0 | Pre-registered run of the default solver on the case-E1 shells; Table 9 keeps the 1.2.3 profile-table run. |
+| [IPRT spherical test case E1](#iprt-spherical-test-case-e1), cases E1 and E2 at SZA 30–96°, Tables 9b and 9c | 1.16.0 | new in 1.16.0 | Default solver with I, Q and U; E2 SZA 80° undecided. |
 | [Log-blended against linear source interpolation (1.14.1)](#log-blended-against-linear-source-interpolation-1141), Table 23 | 1.13.1 development build with a linear-interpolation option | new in 1.14.1 | The 44 × 75 log-blended solve matches the 1.9.0 solve behind Table 21 within 1.2e-7 relative; the interpolation, transport and observer-query code run by default is unchanged in 1.14.0. |
 | all other sections | earlier versions | no | |
 
@@ -623,6 +682,7 @@ Every check uses the release relative tolerance (`rtol`) of 1e-3. MLX transport 
 - **Height-grid convergence in deep twilight.** In `clear_86` and `clear_80`, 39 vs 44 height nodes (version capped at 44) differ by 0.22–0.25 % `Y` RMS (0.54 % and 0.53 % at −16° and −18°); under [Finer grids with the 1.4.0 grid rules](#finer-grids-with-the-140-grid-rules), 59 heights × 99 `χ` nodes differ from 117 × 225 by 0.14–0.25 % in worst rows (−16° or −17°). Against the backward MC, default 44-node eight-state tables average +0.25 % (−9°) to +0.65–+0.98 % (−12° to −18°) below MC with spread exceeding MC noise (Table 20). At the Figure 1 pixel, 117 heights with 0.25° SZA bring the engine within ~1 MC SE (Table 21), and three-wavelength combined-grid scaling moves eight-state means to −0.003 % to +0.217 % (Table 22); the residual +0.208 % (102°) and +0.217 % (105°) remain unexplained, and full 30-wavelength or finer-grid solves were not run.
 - **All-order radiance below −9° solar elevation.** The backward MC covers all orders down to −18° for state A (Figure 1) and eight states (six pixels), but its independent check covers only state A at the Figure 1 pixel (SE 0.5 % at −15°, ~1 % at −18°; [Backward Monte Carlo reference (1.10.4)](#backward-monte-carlo-reference-1104)). Direct quadrature checks second order only. Against SASKTRAN2, differences reach 12 % (−9°) and 10 % (−12°) with three setup differences uncorrected, and SASKTRAN2 still shifts by 5–37 % at −15° and −18°. The backward MC was not run on the SASKTRAN2 or second-order states.
 - **IPRT case E1 fixed beforehand.** With homogeneous shells (1.13.0), the default solver passes all four pre-registered limits at SZA 93° against SMART-G and at SZA 96° against the new unguided MC run ([Default solver with homogeneous shells (1.13.0)](#default-solver-with-homogeneous-shells-1130)). On the 0.125 km profile table of release 1.2.3 (Table 9), SZA 96° is undecided, and the setting that meets the first three limits at SZA 93° (the fourth unevaluated) was chosen post hoc, so it does not pass the pre-specified test. The opt-in homogeneous-shell solver passes all four pre-registered limits at SZA 93° against SMART-G and misses two of four limits against SMART-G at SZA 96° ([Homogeneous-shell solver (opt-in)](#homogeneous-shell-solver-opt-in)).
+- **IPRT cases E1 and E2 from SZA 30° to 96°.** The default solver passes all four limits for I, Q and U at the seven E1 angles and at E2 SZA 30°, 60°, 87° and 90° (I, Q, U) and 93° and 96° (I); E2 SZA 80° is undecided because its daytime spacing did not converge under the fixed rule ([Default solver, cases E1 and E2 at SZA 30–96° (1.16.0)](#default-solver-cases-e1-and-e2-at-sza-3096-1160)).
 - **Remaining difference from measured twilight brightness (`usstd76`/`usstd76`/`usstd`).** Unfloored `clear_89` ratios at −6°, −9° and −12° are 0.87–1.05 (Maryland), 1.23–1.67 (Sacramento Peak) and 0.59–0.88 (Paranal) versus 0.86–1.04, 1.19–1.63 and 0.58–0.86 with `usstd76`/`triangle`/`keep`. At Paranal with a uniform `V = 21.61 ± 0.20 mag arcsec⁻²` floor, ratios over −5° to −12° are 0.72–0.89 (`clear_89`) and 0.65–0.83 (`clear_92`, floor sensitivity `< 5 %`), while from −13° to −15° the floor is 31–77 % of the fit (sensitivity 7–17 %). States were not fitted, mountain sites sit above sea-level ground, `clear_89` and `clear_92` differ in multiple parameters beyond AOD, and all ratios above use the 80 km top (a 200 km top raises Paranal `clear_89` zenith luminance by 0.5 % at −5°, 9.3 % at −8° and 18 % at −15°, mostly via multiple scattering from −10° onwards).
 - **Slope step at −8° in Paranal zenith luminance.** In `clear_89` this reflects the handover from first-order to multiple scattering (present at both 80 km and 200 km tops, larger at 80 km; removing first-order scattering reduces it by 93–95 %; [Measured twilight brightness (Koomen et al. 1952; Patat et al. 2006)](#measured-twilight-brightness-koomen-et-al-1952-patat-et-al-2006)). Patat et al.'s (2006) quadratic fit has linear slope by construction and includes the night sky, so it cannot test this step; refraction is omitted, and first-order separation was run for `clear_89` only.
 - **Quantitative polarisation validation.** Absolute DoLP, dip depth, stratospheric optical-depth inversion and a full Mie phase-matrix MYSTIC run (replacing `P₁₁` alone) remain open; because MYSTIC computes Stokes vectors from engine inputs, these test inputs rather than engine transport.

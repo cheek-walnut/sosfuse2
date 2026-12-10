@@ -31,7 +31,7 @@ def test_density_attach_failure_can_be_retried(monkeypatch):
 
     old = NS(total_columns=lambda *a: None)
     sun = NS(col=np.array([1.0]), h=[])
-    s = NS(ext=np.array([[2.0]]), fuse_state={}, geo=NS(sun=sun, h=np.array([0.])), hr=np.array([3.]))
+    s = NS(ext=np.array([[2.0], [0.], [5.0]]), fuse_state={}, geo=NS(sun=sun, h=np.array([0.])), hr=np.array([3.]))
     calls = []
     def prepare_ground():
         calls.append(1)
@@ -44,10 +44,27 @@ def test_density_attach_failure_can_be_retried(monkeypatch):
     original = old.total_columns
     with pytest.raises(RuntimeError, match='E_TEST'):
         density.attach(s, scope)
-    assert s.ext[0, 0] == 2 and s.geo.sun.col[0] == 1 and old.total_columns is original
+    assert s.ext[0, 0] == 2 and s.ext[2, 0] == 5 and s.geo.sun.col[0] == 1 and old.total_columns is original
     density.attach(s, scope)
     assert s.ext[0, 0] == 4 and s.geo.sun.col[0] == 1 and old.total_columns is original
 
+
+def test_density_attach_failure_restores_absorption_slot(monkeypatch):
+    from sosfuse2.atmosphere import density
+
+    old = NS(total_columns=lambda *a: None)
+    sun = NS(col=np.array([1.0]), h=[])
+    s = NS(ext=np.array([[2.0], [0.], [5.0]]), fuse_state={}, wl=[500.0], geo=NS(sun=sun, h=np.array([0.])),
+           hr=np.array([3.]))
+    def prepare_ground():
+        raise RuntimeError('E_TEST: failed')
+    s.prepare_ground = prepare_ground
+    scope = NS(b=NS(sh=NS(old=old)), prepare_cached_profile=lambda *args: False)
+    monkeypatch.setattr(density, 'build', lambda *a: dict(scale=2., mask=0, absorption_wavelength_nm=500.0))
+    monkeypatch.setattr(density, 'sun_method', lambda: 'exact')
+    with pytest.raises(RuntimeError, match='E_TEST'):
+        density.attach(s, scope)
+    assert s.ext[0, 0] == 2 and s.ext[2, 0] == 5
 
 def test_refracted_timing_covers_direct_and_curved(monkeypatch):
     from sosfuse2.solve import refracted_transport as rt

@@ -1,6 +1,6 @@
 """IPRT (libRadtran intercomparison, phase E) layer optical-depth inputs, fetched on first use.
 
-These two small text files are not redistributed with the package (the IPRT wiki
+These small text files are not redistributed with the package (the IPRT wiki
 states no per-file terms; its footer licence is CC BY-SA 3.0 for wiki content). They are downloaded from the
 original server into the work root and verified against pinned SHA-256 digests, so the derived US1976 + IPRT
 ozone-shape profile (generate_density_profile.py) is reproduced exactly from the original inputs.
@@ -23,6 +23,7 @@ FILES = {  # name -> sha256 of the original server file
     'tau_rayleigh_450nm_usstd.dat': '5c7550337bc1bacbb3b935d96c5cdc45ba444a4dc644b5398f6f8006d22a23d4',
     'tau_absorption_320nm_usstd.dat': '2cdde3d5280e8bdd1798b2b3974959725f3311be5be6628330cfdf7b46e4ec43',
 }
+FETCH_FILES = {**FILES, 'tau_rayleigh_320nm_usstd.dat': 'ed4bddaef7985b423024a494388b529ff024b9f8c0fae9ef1456a6b3771964d3'}
 DOWNLOAD_ATTEMPTS = 3
 RETRY_SECONDS = 1.0  # waits 1 s, 2 s between attempts
 CITATION = (
@@ -43,12 +44,17 @@ def sha256(p):
 
 def fetch(name, offline=None):
     """Return the local path of an IPRT input, downloading and verifying it once.
-    offline=True (or SOSFUSE2_OFFLINE=1) refuses to download: E_IPRT_OFFLINE with the URL to fetch by hand."""
-    if name not in FILES:
+    offline=True (or SOSFUSE2_OFFLINE=1) refuses to download: E_IPRT_OFFLINE with the URL to fetch by hand for a
+    missing file, E_IPRT_SHA256 for a local file with another digest."""
+    if name not in FETCH_FILES:
         raise KeyError(f'E_IPRT_UNKNOWN: {name}')
-    want = FILES[name]
+    want = FETCH_FILES[name]
     dst = cache_dir() / name
-    if dst.is_file() and sha256(dst) == want:
+    try:  # hash once, so the decision and the message below see the same bytes
+        got = sha256(dst) if dst.is_file() else None
+    except FileNotFoundError:
+        got = None
+    if got == want:
         return dst
     if offline is None:
         offline = os.environ.get('SOSFUSE2_OFFLINE', '') not in ('', '0')
@@ -57,7 +63,14 @@ def fetch(name, offline=None):
         'The default density configuration uses this input; to run without downloading it, explicitly set '
         'density_profile=exp8, ozone_profile=triangle and rayleigh_column=keep.'
     )
+    if name not in FILES:
+        hint = 'This input is required for the monochromatic E2 shell case.'
     if offline:
+        if got is not None:
+            raise RuntimeError(
+                f'E_IPRT_SHA256: {name} in {dst.parent}: got {got}, expected {want}; replace it with {url}. '
+                + hint
+            )
         raise RuntimeError(
             f'E_IPRT_OFFLINE: {name} missing from {dst.parent}; download {url} and place it there (sha256 {want}). '
             + hint

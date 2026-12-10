@@ -72,6 +72,34 @@ def test_download_succeeds_on_a_later_attempt(work, monkeypatch):
     assert state['n'] == 3 and not (iprt.cache_dir() / NAME).exists()
 
 
+def test_iprt_offline_reports_hash_mismatch(tmp_path, monkeypatch):
+    name = 'tau_rayleigh_320nm_usstd.dat'
+    monkeypatch.setattr(iprt, 'cache_dir', lambda: tmp_path)
+    (tmp_path / name).write_bytes(b'corrupt')
+    with pytest.raises(RuntimeError, match='E_IPRT_SHA256') as exc:
+        iprt.fetch(name, offline=True)
+    message = str(exc.value)
+    assert 'missing' not in message and hashlib.sha256(b'corrupt').hexdigest() in message
+
+
+def test_iprt_offline_mismatch_reports_the_digest_it_decided_on(tmp_path, monkeypatch):
+    # The file changes right after the first check (here it is removed); the message keeps the first digest.
+    name = 'tau_rayleigh_320nm_usstd.dat'
+    monkeypatch.setattr(iprt, 'cache_dir', lambda: tmp_path)
+    (tmp_path / name).write_bytes(b'corrupt')
+    real, calls = iprt.sha256, []
+
+    def once(p):
+        calls.append(p)
+        got = real(p)
+        (tmp_path / name).unlink()
+        return got
+
+    monkeypatch.setattr(iprt, 'sha256', once)
+    with pytest.raises(RuntimeError, match='E_IPRT_SHA256') as exc:
+        iprt.fetch(name, offline=True)
+    assert len(calls) == 1 and hashlib.sha256(b'corrupt').hexdigest() in str(exc.value)
+
 def test_load_asset_keeps_the_iprt_reason(work, monkeypatch):
     monkeypatch.setattr(density, '_PACKAGED', work / 'absent.json')
     monkeypatch.setenv('SOSFUSE2_OFFLINE', '1')

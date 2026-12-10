@@ -847,8 +847,7 @@ def test_shell_bookkeeping_on_the_host(layered):
         k.check_upload(c, swapped, 'test')
 
 
-def test_case_tool_refuses_other_sources_and_references(layered, tmp_path, monkeypatch, capsys):
-    import hashlib
+def test_case_tool_refuses_other_sources_and_references(layered, tmp_path):
     import importlib.util
 
     path = Path(__file__).resolve().parents[3] / 'tools' / 'iprt_e1' / 'e1_default.py'
@@ -887,15 +886,6 @@ def test_case_tool_refuses_other_sources_and_references(layered, tmp_path, monke
                                      (stored(source=np.zeros((size[0], size[1] - 1, size[2]), 'f4')), s, cfg)):
         with pytest.raises(ValueError, match='E_E1_SOURCE'):
             tool.load_source(file, solver_, settings_)
-    # The judge scores only the published reference file: equal radiances with another file stay UNDECIDED.
-    vza, az = np.asarray(tool.UNIQUE, float).T
-    np.savez(tmp_path / 'engine93.npz', vza=vza, az=az, piL=np.ones(324))
-    reference = tmp_path / 'reference.nc'
-    reference.write_bytes(b'another file')
-    monkeypatch.setattr(tool, 'smartg', lambda file, sza: np.ones(324))
-    assert tool.judge(tmp_path, reference) == 2 and 'E_E1_REFERENCE' in capsys.readouterr().out
-    monkeypatch.setattr(tool, 'SMARTG_SHA256', hashlib.sha256(reference.read_bytes()).hexdigest())
-    assert tool.judge(tmp_path, reference) == 0
 
 
 def test_case_tool_mc_judgment(tmp_path, monkeypatch, capsys):
@@ -960,14 +950,15 @@ def test_case_tool_judge_rejects_incomplete_inputs(tmp_path, monkeypatch, capsys
     spec = importlib.util.spec_from_file_location('e1_default_judge', path)
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
-    reference = tmp_path / 'reference.nc'
-    reference.write_bytes(b'reference')
-    monkeypatch.setattr(tool, 'SMARTG_SHA256', hashlib.sha256(reference.read_bytes()).hexdigest())
+    reference = tmp_path / 'reference.csv'
+    reference.write_text('vza_deg,vaa_deg,pi_l_over_e0,se_pi_l_over_e0\n'
+                         + ''.join(f'{v},{a},1,.001\n' for v, a in tool.UNIQUE))
+    monkeypatch.setattr(tool, 'MC_SHA256', hashlib.sha256(reference.read_bytes()).hexdigest())
     vza, az = np.asarray(tool.UNIQUE, float).T
-    engine = tmp_path / 'engine93.npz'
+    engine = tmp_path / 'engine96.npz'
 
     def undecided():
-        assert tool.judge(tmp_path, reference) == 2
+        assert tool.judge_mc(tmp_path, reference) == 2
         report = json.loads(capsys.readouterr().out)
         assert report['verdict'] == 'UNDECIDED' and 'E_E1_' in report['reason']
         return report['reason']
@@ -983,8 +974,6 @@ def test_case_tool_judge_rejects_incomplete_inputs(tmp_path, monkeypatch, capsys
     with monkeypatch.context() as m:
         m.setattr(tool.np, 'load', lambda path: (_ for _ in ()).throw(BadZipFile('damaged archive')))
         assert 'BadZipFile' in undecided()
-    monkeypatch.setattr(tool, 'smartg', lambda *args: (_ for _ in ()).throw(ImportError('h5py unavailable')))
-    assert 'h5py unavailable' in undecided()
 
 
 def test_layered_case_tool_scores_only_the_published_reference(tmp_path, monkeypatch, capsys):
@@ -1359,3 +1348,739 @@ def grazing(tmp_path_factory):
 def test_cuda_solar_grazing_against_numpy(grazing, case, angle, name):
     actual, expected, atol = grazing[case, angle][name]
     assert np.allclose(actual, expected, rtol=1e-3, atol=atol), f'E_SOLAR_GRAZING: {actual} != {expected}'
+
+
+@pytest.mark.parametrize('backend', ['numpy', 'cupy'])
+@pytest.mark.parametrize('absorption_below', [True, False])
+def test_absorbing_shell_first_and_multiple(tmp_path, backend, absorption_below):
+    if backend == 'cupy':
+        pytest.importorskip('cupy')
+    edges = np.array([0., 40., 80.])
+    air = np.array([0., .2]) if absorption_below else np.array([.2, 0.])
+    absorption = np.where(air > 0, 0., .014)
+    state = density.with_layers(base_state(), edges_km=edges, air=air,
+                                absorption_km_inv=absorption, absorption_wavelength_nm=450)
+    s, _ = solver(tmp_path, state, backend)
+    scatter = air * s.ext[0, 0]
+    total = scatter + absorption
+    # Vertical view, oblique sun. Integrate in physical distance inside the emitting shell.
+    mu = .5
+    axis = np.array([np.sqrt(1 - mu**2), 0., mu])
+    k = int(air.argmax())
+    nodes, weights = np.polynomial.legendre.leggauss(48)
+    heights = edges[k] + 20 * (1 + nodes)
+    q = (R + heights[:, None]) * axis
+    view = np.exp(-(total[:k] @ np.diff(edges)[:k] + total[k] * (heights - edges[k])))
+    sunlight = _sun_transmission(q, R + edges, total)
+    mix = (1 - s.delta) / (1 + s.delta / 2)
+    phase = (mix * .75 * (1 + mu**2) + 1 - mix) / (4 * np.pi)
+    first = s.query(30., np.array([90.]), np.array([0.]), np.empty(0, 'f4'), first=True, n=16)
+    np.testing.assert_allclose(first[0, 0, 0] / s.solar[0], 20 * scatter[k] * phase * (weights @ (sunlight * view)),
+                               rtol=1e-3)
+    field = np.zeros((s.geo.ns, source_solver.source_size(s), 2), 'f4')
+    field[:, :3, 0] = .25
+    multiple = s.query(30., np.array([90.]), np.array([0.]), field, first=False, n=16)
+    np.testing.assert_allclose(multiple[0, 0, 0] / s.solar[0], 20 * .5 * air[k] * (weights @ view), rtol=1e-3)
+
+
+def test_upper_shell_absorption_and_contract(tmp_path):
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / 'tools/iprt_e1/e1_default.py'
+    if not path.exists():
+        pytest.skip('repository tool unavailable')
+    spec = importlib.util.spec_from_file_location('shell_case', path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    edges = [0., 80., 100., 120.]
+    air = [.5, .1, .03]
+
+    def make(beta):
+        return density.with_layers(base_state(), edges_km=edges, air=air,
+                                   absorption_km_inv=beta, absorption_wavelength_nm=320.)
+
+    plain = density.with_layers(base_state(), edges_km=edges, air=air)
+    assert make([0., 0., 0.]) == plain
+    from sosfuse2.atmosphere.components import canonical_state
+
+    explicit = make([0., 0., 0.])
+    explicit['density']['external_profile'].update(absorption_km_inv=[0., 0., 0.], absorption_wavelength_nm=320.)
+    assert canonical_state(explicit) == canonical_state(plain)
+    a, b = (density.build(make(beta)) for beta in ([0., 0., .01], [0., .01, 0.]))
+    assert density.column_identity(a) != density.column_identity(b)
+    with pytest.raises(ValueError, match='E_LAYERS_WAVELENGTH'):
+        solver(tmp_path / 'bad', density.with_layers(base_state(), edges_km=[0, 80], air=[1],
+                                                    absorption_km_inv=[.01], absorption_wavelength_nm=320.))
+    # A vertical ray from the surface crosses the absorbing shell above 100 km. Both the
+    # observer path prefix and the direct-sun chord must transmit exp(-.20) due to this shell.
+    p, d = np.array([[0., 0., R]]), np.array([[0., 0., 1.]])
+    cols = density.exact_profile_columns(p, d, np.array([120.]), a)
+    np.testing.assert_allclose(np.exp(-cols[0, 1]), np.exp(-.20), rtol=1e-3)
+    buf = density.layer_buffer(a)
+    c = dict(layer_buffer=buf)
+    tau = nr.layer_sun_column(np.float32([0]), np.float32([R]), c, buf[-3:])
+    np.testing.assert_allclose(np.exp(-tau), np.exp(-.20), rtol=1e-3)
+    # Same total, same wavelength, heights and compiler settings.
+    k = NS(L=16, flags=(), stage1_flags=lambda: (), deterministic=False, domain=a['domain'])
+    sa, sb = (NS(kernel=k, density_optics=o) for o in (a, b))
+    stored = tmp_path / 'source.npz'
+    np.savez(stored, source=np.ones((1, 1, 1), 'f4'), h=[0], chi=[0], settings=tool.source_settings({}, sa))
+    with pytest.raises(ValueError, match='E_E1_SOURCE'):
+        tool.load_source(stored, sb, {})
+
+
+@pytest.mark.parametrize('backend', ['numpy', 'cupy'])
+def test_upper_absorption_view_and_sun(tmp_path, backend):
+    if backend == 'cupy':
+        pytest.importorskip('cupy')
+    from sosfuse2.atmosphere.rayleigh import coefficient
+
+    # Only the middle shell absorbs. Emission below it is attenuated on the solar leg;
+    # emission above it is attenuated on the observer leg.
+    edges = np.array([0., 80., 115., 120.])
+    air = np.array([.01, 0., .09])
+    absorption = np.array([0., .012, 0.])
+    state = density.with_layers(base_state(), edges_km=edges, air=air, absorption_km_inv=absorption,
+                                absorption_wavelength_nm=320.)
+    raw = dict(top_km=120., upper_heights_km=[115., 120.], wavelengths_nm=[320.], h_refine='none',
+               nmu=2, nphi=4, path_n=4)
+    cfg = configuration.resolve_settings(settings(tmp_path, raw, reduced=False), state)
+    s, _ = create_configured(tmp_path / 'prepare', cfg, [320.], backend, state, sun_scale=1)
+    up = np.array([np.sqrt(.75), 0., .5])
+    scatter = air * coefficient(320.)
+    beta = scatter + absorption
+    nodes, weights = np.polynomial.legendre.leggauss(48)
+    integral = 0.
+    for k in (0, 2):
+        width = np.diff(edges)[k]
+        h = edges[k] + width / 2 * (1 + nodes)
+        q = (R + h[:, None]) * up
+        view = np.exp(-(beta[:k] @ np.diff(edges)[:k] + beta[k] * (h - edges[k])))
+        integral += width / 2 * scatter[k] * (weights @ (view * _sun_transmission(q, R + edges, beta)))
+    mix = (1 - s.delta) / (1 + s.delta / 2)
+    phase = (mix * .75 * 1.25 + 1 - mix) / (4 * np.pi)
+    radiance = s.query(30., np.array([90.]), np.array([0.]), np.empty(0, 'f4'), first=True, n=16)
+    np.testing.assert_allclose(radiance[0, 0, 0] / s.solar[0], integral * phase, rtol=1e-3)
+    np.testing.assert_allclose(s.geo.sun.col[0, -1, 2], absorption @ np.diff(edges), rtol=1e-3)
+
+
+def test_case_stokes_csv_and_signed_statistics(tmp_path, monkeypatch, capsys):
+    import hashlib
+
+    tools = Path(__file__).resolve().parents[3] / 'tools/iprt_e1'
+    if not tools.is_dir():
+        pytest.skip('repository tools unavailable')
+    monkeypatch.syspath_prepend(str(tools))
+    import case_stokes as case
+
+    # Synthetic off-grid SZA for the independent-reference interface. Shuffle directions.
+    v, a = np.array(case.UNIQUE)[::-1].T
+    ref = tmp_path / 'cells.csv'
+    def write_reference():
+        with ref.open('w') as f:
+            f.write('sza_deg,vza_deg,vaa_deg,I,Q,U\n')
+            for vv, aa in zip(v, a):
+                f.write(f'94,{vv},{aa},2,-0.2,0\n')
+    write_reference()
+    np.savez(tmp_path / 'engine94.npz', vza=v, az=a, piL=np.full(324, 2.))
+    q = np.full(324, -.2)
+    q[0] -= .021
+    np.savez(tmp_path / 'stokes94.npz', vza=v, az=a, I=np.full(324, 2.), Q=q, U=np.zeros(324))
+    digests = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tmp_path.glob('*.npz')}
+    (tmp_path / 'solve.json').write_text(json.dumps(dict(case='e2', status='complete',
+        config=dict(wavelengths_nm=[320.]), sha256=digests)))
+    assert case.judge_cases(tmp_path, 'e2', None, ref, [94]) == 1
+    result = json.loads(capsys.readouterr().out)['angles']['94']
+    assert result['I']['passed'] and result['U']['passed'] and not result['Q']['passed']
+    assert result['Q']['worst_vza_vaa'] == [89, 180]
+    assert result['Q']['worst_signed'] == pytest.approx(-1.05, rel=1e-3)
+    ref.write_text(ref.read_text().replace('94,89,180,2,', '94,89,180,-1,'))
+    assert case.judge_cases(tmp_path, 'e2', None, ref, [94]) == 2
+    assert 'positive I' in capsys.readouterr().out
+    ref.write_text(ref.read_text().replace('I,Q,U', 'I,Q,wrong'))
+    assert case.judge_cases(tmp_path, 'e2', None, ref, [94]) == 2
+    assert 'header' in capsys.readouterr().out
+    write_reference()
+    (tmp_path / 'solve.json').write_text(json.dumps(dict(status='incomplete', reason='E_NOT_CONVERGED')))
+    assert case.judge_cases(tmp_path, 'e2', None, ref, [94]) == 2
+    assert 'E_NOT_CONVERGED' in capsys.readouterr().out
+
+
+def test_mc_intensity_csv_cli(tmp_path, monkeypatch, capsys):
+    import hashlib
+
+    tools = Path(__file__).resolve().parents[3] / 'tools/iprt_e1'
+    if not tools.is_dir():
+        pytest.skip('repository tools unavailable')
+    monkeypatch.syspath_prepend(str(tools))
+    import e1_default as tool
+
+    reference = tmp_path / 'independent.csv'
+    rows = 'vza_deg,vaa_deg,pi_l_over_e0,se_pi_l_over_e0\n' + ''.join(
+        f'{v},{a},2,.004\n' for v, a in reversed(tool.UNIQUE))
+    reference.write_text(rows)
+    digest = hashlib.sha256(reference.read_bytes()).hexdigest()
+    v, a = np.array(tool.UNIQUE).T
+    radiance = np.full(len(v), 2.)
+    radiance[-1] -= .026
+    for sza in (93, 96):
+        np.savez(tmp_path / f'engine{sza}.npz', vza=v, az=a, piL=radiance)
+
+    def run(*args):
+        monkeypatch.setattr(sys, 'argv', ['tool', 'judge', '--out', str(tmp_path), '--reference', str(reference), *args])
+        return tool.main(), json.loads(capsys.readouterr().out)
+
+    assert run()[0] == 2  # correct header, unregistered bytes
+    monkeypatch.setattr(tool, 'MC_SHA256', digest)
+    status, report = run()
+    assert status == 1 and report['reference_pinned'] and report['sza'] == 96
+    for sza in (93, 96):
+        status, report = run('--case', 'e2', '--sza', str(sza))
+        assert status == 1 and report['reference_pinned'] is False and report['reference_sha256'] == digest
+        assert report[str(sza)]['worst_signed'] == pytest.approx(-1.3)
+        assert report[str(sza)]['chi2'] == pytest.approx(6.5**2)
+    reference.write_text(rows.replace('.004', '.0041', 1))
+    status, report = run('--case', 'e2', '--sza', '93')
+    assert status == 2 and '0.20%' in report['reason']
+    reference.write_text(rows.replace('pi_l_over_e0', 'wrong', 1))
+    assert run('--case', 'e2', '--sza', '93')[0] == 2
+
+
+def test_mc_polarization_csv_and_smartg_scope(tmp_path, monkeypatch, capsys):
+    import hashlib
+
+    tools = Path(__file__).resolve().parents[3] / 'tools/iprt_e1'
+    if not tools.is_dir():
+        pytest.skip('repository tools unavailable')
+    monkeypatch.syspath_prepend(str(tools))
+    import case_stokes as case
+    import e1_default as tool
+
+    v, a = np.array(tool.UNIQUE).T
+    intensity, _ = tool.mc_reference(tools / 'mc_sza96.csv')
+    q, u = np.full(len(v), -.2), np.full(len(v), .3)
+    q[-1] -= .026
+    u[-1] += .016
+    np.savez(tmp_path / 'engine96.npz', vza=v, az=a, piL=intensity)
+    np.savez(tmp_path / 'stokes96.npz', vza=v, az=a, I=intensity, Q=q, U=u)
+    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tmp_path.glob('*.npz')}
+    (tmp_path / 'solve.json').write_text(json.dumps(dict(case='e1', config=dict(wavelengths_nm=[450.]), sha256=hashes)))
+    header = 'vza_deg,vaa_deg,pi_q_over_e0,se_pi_q_over_e0,pi_u_over_e0,se_pi_u_over_e0,pi_i_over_e0,se_pi_i_over_e0\n'
+    rows = ''.join(f'{vv},{aa},-.2,.004,.3,.003,2,.01\n' for vv, aa in reversed(tool.UNIQUE))
+    reference = tmp_path / 'polarization.csv'
+    reference.write_text(header + rows)
+    smartg = tmp_path / 'synthetic.nc'
+    smartg.write_bytes(b'synthetic SMART-G file')
+    monkeypatch.setitem(case.PUBLISHED, 'e1', hashlib.sha256(smartg.read_bytes()).hexdigest())
+    monkeypatch.setattr(case, 'read_smartg', lambda *_: np.tile([1., .5, -.5], (324, 1)))
+
+    def run(*args):
+        monkeypatch.setattr(sys, 'argv', ['tool', 'judge', '--out', str(tmp_path), *map(str, args)])
+        return tool.main(), json.loads(capsys.readouterr().out)
+
+    status, report = run('--reference', reference)
+    scores = report['angles']['96']
+    assert status == 1 and set(scores) == {'Q', 'U'}
+    assert scores['Q']['worst_signed'] == pytest.approx(-1.3)
+    assert scores['U']['worst_signed'] == pytest.approx(.8)
+    status, report = run('--sza', 96, '--smartg', smartg)
+    assert status == 0 and set(report['angles']['96']) == {'I'}
+    assert not report['informational_smartg_96']['Q']['passed']
+    status, report = run('--sza', 96, '--smartg', smartg, '--reference', reference)
+    assert status == 1 and set(report['angles']['96']) == set('IQU')
+    for original in ('.004', '.003'):
+        reference.write_text(header + rows.replace(original, '.0041', 1))
+        status, report = run('--reference', reference)
+        assert status == 2 and '0.20%' in report['reason']
+    reference.write_text(header.replace('se_pi_i_over_e0', 'wrong') + rows)
+    assert run('--reference', reference)[0] == 2
+
+
+def test_day_source_routing(tmp_path, monkeypatch, capsys):
+    import hashlib
+
+    tools = Path(__file__).resolve().parents[3] / 'tools/iprt_e1'
+    if not tools.is_dir():
+        pytest.skip('repository tools unavailable')
+    monkeypatch.syspath_prepend(str(tools))
+    import e1_default as tool
+
+    v, a = np.array(tool.UNIQUE).T
+    def single(out, settings, work, source, *, case, szas):
+        cfg = json.loads(settings.read_text())
+        cfg['wavelengths_nm'] = [450.] if case == 'e1' else [320.]
+        step = cfg.get('chi_day_step_deg')
+        assert all((s in (30, 60, 80)) == (step == 5) for s in szas)
+        arrays = {}
+        src = out / 'source.npz'
+        np.savez(src, step=float(step or 0))
+        sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        for sza in szas:
+            i = np.ones(len(v))
+            for name, values in [('engine', dict(piL=i)), ('stokes', dict(I=i, Q=-i, U=i))]:
+                path = out / f'{name}{sza}.npz'
+                np.savez(path, vza=v, az=a, **values)
+                arrays[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        (out / 'solve.json').write_text(json.dumps(dict(case=case, config=cfg, sha256=arrays,
+            source_by_sza={str(s): sha for s in szas})))
+
+    monkeypatch.setattr(tool, 'run', single)
+    ref = tmp_path / 'cells.csv'
+    ref.write_text('sza_deg,vza_deg,vaa_deg,I,Q,U\n' + ''.join(
+        f'{s},{vv},{aa},1,-1,1\n' for s in (80, 87) for vv, aa in tool.UNIQUE))
+    for name in ('e1', 'e2'):
+        out = tmp_path / name
+        args = ['--out', str(out), '--case', name, '--sza', '80', '87']
+        monkeypatch.setattr(sys, 'argv', ['tool', 'run', *args])
+        assert tool.main() == 0
+        monkeypatch.setattr(sys, 'argv', ['tool', 'judge', *args, '--reference', str(ref)])
+        assert tool.main() == 0
+        origin = json.loads(capsys.readouterr().out)['source_by_sza']
+        assert origin['80']['source'] == 'day/source.npz' and origin['87']['source'] == 'source.npz'
+        assert origin['80']['sha256'] != origin['87']['sha256']
+        (out / 'day/source.npz').write_bytes((out / 'source.npz').read_bytes())
+        assert tool.main() == 2 and 'source differs' in capsys.readouterr().out
+
+
+def test_day_ladder_candidates_and_missing_runs(tmp_path, monkeypatch):
+    tools = Path(__file__).resolve().parents[3] / 'tools/iprt_e1'
+    if not tools.is_dir():
+        pytest.skip('repository tools unavailable')
+    monkeypatch.syspath_prepend(str(tools))
+    import ladder
+
+    result = ladder.compare(tmp_path, 'e2')
+    assert result['day_candidate_step_deg'] is None and not result['passed']
+    assert all(r['status'] == 'UNDECIDED' and 'FileNotFoundError' in r['reason'] for r in result['results'])
+
+    def scores(root, case, a, b, sza):
+        ok = not (b in missed and sza == 80)
+        return dict(total={k: dict(passed=ok if k == 'U' else True) for k in 'IQU'})
+
+    missed = {'low', 'day2.5'}
+    monkeypatch.setattr(ladder, 'compare_angles', scores)
+    result = ladder.compare(tmp_path, 'e1')
+    assert result['day_candidate_step_deg'] == 2.5 and result['passed']
+    missed.add('day1.25')
+    assert ladder.compare(tmp_path, 'e1')['day_candidate_step_deg'] == 1.25
+    missed.update({'day0.625', 'day0.3125'})
+    assert ladder.compare(tmp_path, 'e1')['day_candidate_step_deg'] is None
+    missed.clear()
+    assert ladder.compare(tmp_path, 'e1')['day_candidate_step_deg'] == 5
+
+    def unmeasured(root, case, a, b, sza):
+        if b in ('day0.625', 'day0.3125'):
+            raise FileNotFoundError(b)
+        return scores(root, case, a, b, sza)
+
+    missed = {'low', 'day2.5'}
+    monkeypatch.setattr(ladder, 'compare_angles', unmeasured)
+    result = ladder.compare(tmp_path, 'e1')
+    assert result['day_candidate_step_deg'] == 2.5 and result['passed']
+    missed.add('day1.25')
+    result = ladder.compare(tmp_path, 'e1')
+    assert result['day_candidate_step_deg'] is None and not result['passed']
+
+
+
+def iprt_tools(monkeypatch):
+    tools = Path(__file__).resolve().parents[3] / 'tools/iprt_e1'
+    if not tools.is_dir():
+        pytest.skip('repository tools unavailable')
+    monkeypatch.syspath_prepend(str(tools))
+    return tools
+
+
+def synthetic_output(folder, case, szas, q=-.2, **record):
+    """Complete engine and stokes files with matching digests, as run writes them."""
+    import hashlib
+
+    from e1_layered import UNIQUE
+
+    folder.mkdir(parents=True, exist_ok=True)
+    v, a = np.array(UNIQUE, dtype=float).T
+    ones = np.ones(len(v))
+    digests = {}
+    for sza in szas:
+        for name, values in [('engine', dict(piL=2 * ones)), ('stokes', dict(I=2 * ones, Q=q * ones, U=0 * ones))]:
+            path = folder / f'{name}{sza}.npz'
+            np.savez(path, vza=v, az=a, **values)
+            digests[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    config = dict(wavelengths_nm=[450. if case == 'e1' else 320.], **record.pop('config', {}))
+    (folder / 'solve.json').write_text(json.dumps(dict(case=case, status='complete', config=config,
+                                                       sha256=digests, **record)))
+
+
+def test_e2_undecided_angle_stays_out_of_the_verdict(tmp_path, monkeypatch, capsys):
+    iprt_tools(monkeypatch)
+    import case_stokes as case
+
+    synthetic_output(tmp_path / 'day', 'e2', [80], q=0., config=dict(chi_day_step_deg=5.))
+    synthetic_output(tmp_path, 'e2', [87])
+    ref = tmp_path / 'cells.csv'
+    ref.write_text('sza_deg,vza_deg,vaa_deg,I,Q,U\n' + ''.join(
+        f'{s},{v},{a},2,-.2,0\n' for s in (80, 87) for v, a in case.UNIQUE))
+    assert case.judge_cases(tmp_path, 'e2', None, ref, [80, 87]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert set(report['angles']) == {'87'} and not report['undecided_angles']['80']['Q']['passed']
+    assert report['source_by_sza']['80']['source'] == 'day/source.npz'
+    assert case.judge_cases(tmp_path, 'e2', None, ref, [80]) == 2
+    assert 'E_IPRT_DAY_GRID' in json.loads(capsys.readouterr().out)['reason']
+
+
+def test_day_ladder_per_angle_rule_for_e2(tmp_path, monkeypatch):
+    iprt_tools(monkeypatch)
+    import ladder
+
+    def scores(root, case, a, b, sza):
+        ok = not (b in ladder.DAY_STEPS and sza == 80)
+        return dict(total={k: dict(passed=ok) for k in 'IQU'})
+
+    monkeypatch.setattr(ladder, 'compare_angles', scores)
+    e2 = ladder.compare(tmp_path, 'e2')
+    assert e2['day_rule'] == 'per_angle' and e2['passed'] and e2['day_candidate_step_deg'] is None
+    assert e2['day_candidate_by_sza'] == {30: 5, 60: 5, 80: None}
+    e1 = ladder.compare(tmp_path, 'e1')
+    assert e1['day_rule'] == 'common' and not e1['passed'] and e1['day_candidate_by_sza'][30] == 5
+    # An unmeasured 80 degree pair is not a measured failure: the angle stays open and compare gives exit 2.
+
+    def missing(root, case, a, b, sza):
+        if b in ladder.DAY_STEPS and sza == 80:
+            raise FileNotFoundError('engine80.npz')
+        return dict(total={k: dict(passed=True) for k in 'IQU'})
+
+    monkeypatch.setattr(ladder, 'compare_angles', missing)
+    e2 = ladder.compare(tmp_path, 'e2')
+    assert not e2['passed'] and e2['day_candidate_by_sza'] == {30: 5, 60: 5, 80: None}
+
+
+def test_ladder_compare_checks_rung_settings_and_s0_source(tmp_path, monkeypatch):
+    iprt_tools(monkeypatch)
+    import ladder
+
+    s0 = dict(settings=ladder.S0, source_by_sza={'87': 'abc'})
+    synthetic_output(tmp_path / 'S0', 'e1', [87], **s0)
+    synthetic_output(tmp_path / 'C32', 'e1', [87], **s0)  # S0 output copied into C32
+    with pytest.raises(ValueError, match='E_LADDER_GRID'):
+        ladder.compare_angles(tmp_path, 'e1', 'S0', 'C32', 87)
+    synthetic_output(tmp_path / 'C32', 'e1', [87], settings=ladder.SETTINGS['C32'], solve=dict(reused_source_sha256='old'))
+    with pytest.raises(ValueError, match='E_LADDER_SOURCE'):
+        ladder.compare_angles(tmp_path, 'e1', 'S0', 'C32', 87)
+    synthetic_output(tmp_path / 'C32', 'e1', [87], settings=ladder.SETTINGS['C32'], solve=None)
+    with pytest.raises(ValueError, match='E_LADDER_SOURCE'):
+        ladder.compare_angles(tmp_path, 'e1', 'S0', 'C32', 87)
+    synthetic_output(tmp_path / 'C32', 'e1', [87], settings=ladder.SETTINGS['C32'], solve=dict(reused_source_sha256='abc'))
+    reads = []
+    verify = ladder.verify_output
+    monkeypatch.setattr(ladder, 'verify_output', lambda out, *a, **k: reads.append(out.name) or verify(out, *a, **k))
+    assert ladder.compare_angles(tmp_path, 'e1', 'S0', 'C32', 87)['total']['I']['passed']
+    assert reads == ['S0', 'C32']  # the S0 record that is scored is also the one the source check uses
+    monkeypatch.setattr(ladder, 'verify_output', verify)
+    synthetic_output(tmp_path / 'low', 'e1', [30], settings=ladder.SETTINGS['low'])
+    synthetic_output(tmp_path / 'P', 'e1', [30], settings=ladder.SETTINGS['P'])
+    with pytest.raises(ValueError, match='0-80'):
+        ladder.compare_angles(tmp_path, 'e1', 'P', 'low', 30)
+    low = dict(chi_refine_deg=[[85., 100.], [0., 80.]])
+    synthetic_output(tmp_path / 'low', 'e1', [30], settings=ladder.SETTINGS['low'], config=low)
+    synthetic_output(tmp_path / 'P', 'e1', [30], settings=ladder.SETTINGS['P'], config=low)  # low copied into P
+    with pytest.raises(ValueError, match='E_LADDER_GRID: P'):
+        ladder.compare_angles(tmp_path, 'e1', 'P', 'low', 30)
+
+
+def test_smartg_judge_runs_through_the_cli(tmp_path, monkeypatch, capsys):
+    """judge --smartg scores I, Q and U from the Stokes file; a 1.15.0 folder without it is UNDECIDED with a reason."""
+    import hashlib
+
+    iprt_tools(monkeypatch)
+    import case_stokes as case
+    import e1_default as tool
+
+    reference = tmp_path / 'smartg.nc'
+    reference.write_bytes(b'stand-in')
+    monkeypatch.setattr(case, 'read_smartg', lambda source, c, sza: np.tile([2., -.2, 0.], (324, 1)))
+    out = tmp_path / 'out'
+    synthetic_output(out, 'e1', [93])
+
+    def judge():
+        monkeypatch.setattr(sys, 'argv', ['tool', 'judge', '--out', str(out), '--smartg', str(reference),
+                                          '--sza', '93'])
+        return tool.main(), json.loads(capsys.readouterr().out)
+
+    status, report = judge()
+    assert status == 2 and 'SMART-G SHA-256 differs' in report['reason']
+    monkeypatch.setitem(case.PUBLISHED, 'e1', hashlib.sha256(reference.read_bytes()).hexdigest())
+    status, report = judge()
+    assert status == 0 and all(report['angles']['93'][k]['passed'] for k in 'IQU')
+    with monkeypatch.context() as m:
+        m.setattr(case, 'read_smartg', lambda *_: (_ for _ in ()).throw(ImportError('h5py unavailable')))
+        status, report = judge()
+        assert status == 2 and 'h5py unavailable' in report['reason']
+    # As 1.15.0 wrote it: engine93.npz and a record with its hash only.
+    (out / 'stokes93.npz').unlink()
+    record = json.loads((out / 'solve.json').read_text())
+    record['sha256'] = {'engine93.npz': record['sha256']['engine93.npz']}
+    (out / 'solve.json').write_text(json.dumps(record))
+    status, report = judge()
+    assert status == 2 and 'E_IPRT_RUN' in report['reason'] and 'stokes93.npz' in report['reason']
+
+
+def test_judge_scores_the_bytes_it_hashed(tmp_path, monkeypatch, capsys):
+    """A reference replaced after its first read changes neither the scores nor the recorded SHA-256."""
+    import hashlib
+
+    iprt_tools(monkeypatch)
+    import case_stokes as case
+    import e1_default as tool
+
+    v, a = np.array(tool.UNIQUE, dtype=float).T
+    np.savez(tmp_path / 'engine93.npz', vza=v, az=a, piL=np.full(324, 2.))
+    mc = tmp_path / 'mc.csv'
+    mc.write_text('vza_deg,vaa_deg,pi_l_over_e0,se_pi_l_over_e0\n'
+                  + ''.join(f'{x},{y},2,.001\n' for x, y in tool.UNIQUE))
+    cells = tmp_path / 'cells.csv'
+    cells.write_text('sza_deg,vza_deg,vaa_deg,I,Q,U\n' + ''.join(f'87,{x},{y},2,-.2,0\n' for x, y in tool.UNIQUE))
+    synthetic_output(tmp_path / 'out', 'e2', [87])
+    originals = {p: p.read_bytes() for p in (mc, cells)}
+    opened, path_open = [], Path.open
+
+    def replacing_open(self, *args, **kwargs):
+        if self in originals:
+            if opened.count(self):  # every later read sees I scaled by 1.5
+                with open(self, 'w') as f:
+                    f.write(originals[self].decode().replace(',2,', ',3,'))
+            opened.append(self)
+        return path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', replacing_open)
+    assert tool.judge_mc(tmp_path, mc, case='e2', sza=93) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['reference_sha256'] == hashlib.sha256(originals[mc]).hexdigest()
+    assert case.judge_cases(tmp_path / 'out', 'e2', None, cells, [87]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['reference_sha256'] == hashlib.sha256(originals[cells]).hexdigest()
+
+
+def test_judge_reports_malformed_outputs_as_undecided(tmp_path, monkeypatch, capsys):
+    """A solve.json that is not an object, and an empty engine file, give exit 2 with a reason, not a traceback."""
+    import hashlib
+
+    tools = iprt_tools(monkeypatch)
+    import e1_default as tool
+
+    (tmp_path / 'solve.json').write_text('[]')
+    assert tool.judge_mc(tmp_path, tools / 'mc_sza96.csv', 'e1', 96) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report['verdict'] == 'UNDECIDED' and 'E_IPRT_RUN' in report['reason']
+    (tmp_path / 'solve.json').unlink()
+    (tmp_path / 'engine96.npz').write_bytes(b'')
+    assert tool.judge_mc(tmp_path, tools / 'mc_sza96.csv', 'e1', 96) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report['verdict'] == 'UNDECIDED' and 'EOFError' in report['reason']
+    # The same empty file recorded in solve.json: the verified bytes are scored, not a second read of the path.
+    empty = hashlib.sha256(b'').hexdigest()
+    (tmp_path / 'solve.json').write_text(json.dumps(dict(case='e1', config=dict(wavelengths_nm=[450.]),
+                                                         sha256={'engine96.npz': empty})))
+    import case_stokes
+
+    verify = case_stokes.verify_output
+
+    def swap_after_check(out, *a, **k):  # the path changes after its bytes were verified
+        record = verify(out, *a, **k)
+        np.savez(out / 'engine96.npz', piL=np.ones(3))
+        return record
+
+    monkeypatch.setattr(case_stokes, 'verify_output', swap_after_check)
+    assert tool.judge_mc(tmp_path, tools / 'mc_sza96.csv', 'e1', 96) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report['verdict'] == 'UNDECIDED' and 'EOFError' in report['reason']
+    assert report['engine_sha256'] == empty
+
+
+def test_stokes_csv_refuses_extra_fields(tmp_path, monkeypatch):
+    iprt_tools(monkeypatch)
+    import case_stokes as case
+
+    ref = tmp_path / 'cells.csv'
+    ref.write_text('sza_deg,vza_deg,vaa_deg,I,Q,U\n' + ''.join(f'93,{v},{a},1,0,0,EXTRA\n' for v, a in case.UNIQUE))
+    with pytest.raises(ValueError, match='E_IPRT_CSV'):
+        case.csv_cells(ref, 93)
+
+
+def test_failed_run_records_its_reason(tmp_path, monkeypatch):
+    iprt_tools(monkeypatch)
+    import case_stokes as case
+    import e1_default as tool
+
+    monkeypatch.setattr(tool, 'create', lambda *args, **kwargs: (None, None, None, {}, None, {}))
+    monkeypatch.setattr(tool, 'load_source', lambda *args: (_ for _ in ()).throw(ValueError('E_E1_SOURCE: x')))
+    settings = tmp_path / 'settings.json'
+    settings.write_text('{}')
+    (tmp_path / 'x.npz').write_bytes(b'x')
+    with pytest.raises(ValueError, match='E_E1_SOURCE'):
+        tool.run(tmp_path, settings, tmp_path / 'w', source=tmp_path / 'x.npz')
+    assert 'E_E1_SOURCE' in json.loads((tmp_path / 'solve.json').read_text())['reason']
+    with pytest.raises(ValueError, match='E_E1_SOURCE'):
+        case.verify_output(tmp_path, 'e1', 96)
+
+
+def test_reused_source_hash_names_the_queried_bytes(tmp_path, monkeypatch):
+    """The queried source and reused_source_sha256 come from one read, even if S0 rewrites the file in between."""
+    import hashlib
+
+    iprt_tools(monkeypatch)
+    import e1_default as tool
+
+    source = tmp_path / 'source.npz'
+    source.write_bytes(b'A')
+    def load(stream, s, cfg):
+        source.write_bytes(b'B')  # a concurrent S0 rerun
+        return stream.read()
+    monkeypatch.setattr(tool, 'load_source', load)
+    host, info = tool.reuse_source(source, None, {})
+    assert host == b'A' and info['reused_source_sha256'] == hashlib.sha256(b'A').hexdigest()
+
+
+def test_readme_commands_produce_the_judged_angles(monkeypatch):
+    import shlex
+
+    tools = iprt_tools(monkeypatch)
+    import case_stokes as case
+
+    lines = [shlex.split(line) for line in (tools / 'README.md').read_text().splitlines()
+             if line.startswith('python tools/iprt_e1/e1_default.py ')]
+    def option(words, name, default=None):
+        if name not in words:
+            return default
+        values = []
+        for w in words[words.index(name) + 1:]:
+            if w.startswith('--'):
+                break
+            values.append(w)
+        return values
+    def angles(words):
+        return {float(s) for s in option(words, '--sza', case.ANGLES[option(words, '--case', ['e1'])[0]])}
+    runs = {(option(w, '--case', ['e1'])[0], option(w, '--out')[0]): w for w in lines if w[2] == 'run'}
+    assert option(runs['e1', 'e1_default'], '--day-settings') == ['tools/iprt_e1/day_settings_e1.json']
+    for w in lines:
+        if w[2] == 'judge':
+            key = option(w, '--case', ['e1'])[0], option(w, '--out')[0]
+            stamp = angles(w) if '--sza' in w or '--smartg' in w else {96.}
+            assert stamp <= angles(runs[key]), w
+
+
+def test_day_spacings_agree_between_run_and_judge(tmp_path, monkeypatch, capsys):
+    iprt_tools(monkeypatch)
+    import case_stokes as case
+    import e1_default as tool
+    import ladder
+
+    assert tuple(ladder.DAY_STEPS.values()) == case.DAY_STEPS_DEG
+    for step in case.DAY_STEPS_DEG:
+        out = tmp_path / f'{step:g}'
+        synthetic_output(out / 'day', 'e1', [30], config=dict(chi_day_step_deg=step))
+        assert case.scoring_source(out, 'e1', 30)[1]['chi_day_step_deg'] == step
+    settings = tmp_path / 'day.json'
+    settings.write_text(json.dumps(dict(chi_day_step_deg=.15625)))
+    synthetic_output(tmp_path / 'day', 'e1', [30], config=dict(chi_day_step_deg=5.))  # an earlier complete run
+    args = NS(out=tmp_path, work=None, diagnostic_low_chi=False, day_settings=settings, case='e1')
+    with pytest.raises(ValueError, match='0.625, 0.3125'):
+        tool.run_case(args, [30])
+    record = json.loads((tmp_path / 'day' / 'solve.json').read_text())
+    assert record['status'] == 'incomplete' and 'E_IPRT_GRID' in record['reason']
+    flat = tmp_path / 'flat'  # a day record written straight into out, as the ladder day rungs do
+    synthetic_output(flat, 'e1', [30], config=dict(chi_day_step_deg=5.))
+    assert case.scoring_source(flat, 'e1', 30)[1]['chi_day_step_deg'] == 5.
+    with pytest.raises(ValueError, match='E_IPRT_GRID'):
+        tool.run_case(NS(out=flat, work=None, diagnostic_low_chi=False, day_settings=settings, case='e1'), [30])
+    with pytest.raises(ValueError, match='E_IPRT_GRID: day settings'):
+        case.scoring_source(flat, 'e1', 30)
+
+
+def test_absorbing_cuda_warm_source(tmp_path):
+    pytest.importorskip('cupy')
+    state = density.with_layers(base_state(), edges_km=EDGES, air=AIR, absorption_km_inv=.014 * AIR[::-1],
+                                absorption_wavelength_nm=450.)
+    s, got = solve(tmp_path, state, 'cupy')
+    _, expected = solve(tmp_path, state, 'numpy')
+    assert {'first0_phase0_W1_direct', 'first0_phase1_W1_direct'} <= set(s.kernel.launch_log['by_kind'])
+    for key in expected:
+        np.testing.assert_allclose(got[key], expected[key], rtol=1e-3,
+                                   atol=1e-6 * np.abs(expected[key]).max(), err_msg=key)
+
+
+def absorbing_shells():
+    return density.build(density.with_layers(base_state(), edges_km=[0., 40., 80.], air=[.5, .1],
+                                             absorption_km_inv=[.01, .02], absorption_wavelength_nm=320.))
+
+
+@pytest.mark.parametrize('method', ['exact', 'table-v1'])
+def test_boundary_end_columns_integrate_absorbing_shells(method, monkeypatch):
+    from sosfuse2.atmosphere.components import MOLECULAR_COLUMNS
+
+    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', method)
+    opt = absorbing_shells()
+    p, d = np.array([[0., 0., R + 80.]]), np.array([[0., 0., -1.]])
+    exact = density.exact_profile_columns(p, d, np.array([80.]), opt)
+    np.testing.assert_allclose(exact[0, 1], .01 * 40 + .02 * 40, rtol=1e-12)
+    g = dict(p=p[0], d=d, end_columns=np.full((1, 8), 7., 'f4'), edges=np.array([[0., 80.]]))
+    endcol, _ = nr.boundary_end_columns(g, {'density_optics': dict(opt, old=NS(domain=opt['domain']))}, False)
+    np.testing.assert_allclose(endcol[:, list(MOLECULAR_COLUMNS)], exact, rtol=1e-6)
+
+
+def test_absorbing_shell_profile_matches_the_device():
+    prof = np.ones((2, 5), 'f4')
+    nr._shell_profile(prof, dict(layer_buffer=density.layer_buffer(absorbing_shells())), np.array([0, 1]))
+    np.testing.assert_array_equal(prof, np.float32([[.5, 0, .01, 0, 0], [.1, 0, .02, 0, 0]]))
+    plain = density.build(density.with_layers(base_state(), edges_km=[0., 40., 80.], air=[.5, .1]))
+    prof = np.ones((2, 5), 'f4')
+    nr._shell_profile(prof, dict(layer_buffer=density.layer_buffer(plain)), np.array([0, 1]))
+    np.testing.assert_array_equal(prof, np.float32([[.5, 1, 1, 1, 1], [.1, 1, 1, 1, 1]]))
+
+
+@pytest.mark.parametrize('absorption', [None, [.01, .02]])
+def test_air_ratio_beyond_fp32_o4_range_is_refused(absorption):
+    extra = {} if absorption is None else dict(absorption_km_inv=absorption, absorption_wavelength_nm=450.)
+    # 1e-18 gives a ratio squared of 1e36, finite in FP32; only the chord length of about 2026 km pushes it past.
+    with pytest.raises(ValueError, match='E_LAYERS_AIR'):
+        density.with_layers(base_state(), edges_km=[0., 40., 80.], air=[1e-18, 1.], **extra)
+    # Accepted shells keep a finite FP32 O4 column even on the longest chord, tangent to the inner boundary.
+    opt = density.build(density.with_layers(base_state(), edges_km=[0., 40., 80.], air=[5e-18, 1.], **extra))
+    half = np.sqrt((R + 80.) ** 2 - (R + 40.) ** 2)
+    column = density.exact_profile_columns(np.array([[-half, 0., R + 40.]]), np.array([[1., 0., 0.]]),
+                                           np.array([2 * half]), opt)
+    assert np.isfinite(column.astype('f4')).all()
+
+
+def test_integer_wavelength_beyond_float_range_keeps_its_code():
+    def make(w):
+        return density.with_layers(base_state(), edges_km=[0., 80.], air=[1.], absorption_km_inv=[.01],
+                                   absorption_wavelength_nm=w)
+
+    with pytest.raises(ValueError, match='E_LAYERS_WAVELENGTH'):
+        make(10 ** 400)
+    assert make(10 ** 100) == make(1e100)
+
+
+def test_absorbing_ray_columns_check_one_edge_vector_per_ray():
+    from sosfuse2.rays import ray_columns
+
+    opt = density.build(density.with_layers(base_state(), edges_km=[0., 80.], air=[1.], absorption_km_inv=[.01],
+                                            absorption_wavelength_nm=320.))
+    p = np.array([[0., 0., R]])
+    d = np.array([[0., 0., 1.], [1., 0., 0.]])
+    with pytest.raises(ValueError, match='E_COLUMN_RAYS'):
+        ray_columns.integrate(p, d, None, optics=opt, edges=np.array([[0., 80.]]))
+    for one_row in (np.ma.array([[0., 80.]]), [[0., 80.]]):  # a subclass or a list reuses no edge row either
+        with pytest.raises(ValueError, match='E_COLUMN_RAYS'):
+            ray_columns.integrate(p, d, None, optics=opt, edges=one_row)
+    with pytest.raises(ValueError, match='E_COLUMN_RAYS'):
+        ray_columns.integrate(p, d[:, :2], None, optics=opt, edges=np.array([[0., 80.], [0., 80.]]))
+
+    class Rows:  # an array-like edge object that is not an ndarray
+        def __getitem__(self, key):
+            return np.array([[0., 80.]])[key]
+
+    one_probe = NS(probe=NS(boundaries=lambda p, d: np.array([[0., 80.]])))
+    for kw in (dict(old=None, edges=Rows()), dict(old=one_probe, edges=None)):
+        with pytest.raises(ValueError, match='E_COLUMN_RAYS'):
+            ray_columns.integrate(p, d, kw['old'], optics=opt, edges=kw['edges'])

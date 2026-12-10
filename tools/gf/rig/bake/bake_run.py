@@ -1,4 +1,4 @@
-"""Pipeline arguments for the 1.15.0 checker to compare against the fixed 1.10.6 table."""
+"""Pipeline arguments for the 1.16.0 checker to compare against the fixed 1.10.6 table."""
 
 
 def common(paths):

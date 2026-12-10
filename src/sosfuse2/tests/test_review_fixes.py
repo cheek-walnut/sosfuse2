@@ -325,6 +325,7 @@ def test_two_threads_fetching_one_input_do_not_share_a_temporary_file(tmp_path, 
             return data
 
     monkeypatch.setattr(iprt, 'FILES', {'input.dat': hashlib.sha256(data).hexdigest()})
+    monkeypatch.setattr(iprt, 'FETCH_FILES', dict(iprt.FILES))  # fetch() looks names up here
     monkeypatch.setattr(iprt, 'cache_dir', lambda: tmp_path)
     monkeypatch.setattr(iprt.urllib.request, 'urlopen', lambda *_, **__: Reply())
     made = []

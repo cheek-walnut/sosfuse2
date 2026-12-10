@@ -3,6 +3,51 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.16.0
+
+Changed behaviour
+
+- **Cache keys change.** Homogeneous shells now carry an optional absorption table, so the code that builds and reads
+  density columns, the solar table and the CUDA kernel source changed: stored geometry, column and compile caches of
+  1.15.0 are computed again, and output folders of 1.15.0 need a new folder. Results without absorption and without
+  `chi_day_step_deg` are unchanged.
+
+New
+
+- **Absorbing homogeneous shells.** `atmosphere.density.with_layers` takes `absorption_km_inv` (one nonnegative
+  coefficient per shell, in km⁻¹) with `absorption_wavelength_nm`. The coefficient attenuates every path piece and solar
+  chord in the shell and adds no source; it uses the attenuation-only ozone slot of the kernel, which shells otherwise
+  leave empty. A solve at another wavelength stops with `E_LAYERS_WAVELENGTH`; invalid coefficients stop with
+  `E_LAYERS_ABSORPTION`. A state without absorption gives the same canonical state as before.
+- **Daytime χ nodes.** The full-grid setting `chi_day_step_deg` (5, 2.5, 1.25, 0.625 or 0.3125) adds χ nodes at that
+  spacing below 85° and keeps the existing nodes; the reduced grid refuses it with `E_SETTINGS_GRID`.
+- **IPRT tools for cases E1 and E2.** `tools/iprt_e1/e1_default.py run --case e1|e2` solves either case with the default
+  solver, using a separate daytime source (`--day-settings`, default `day_settings.json` at 5°) for SZA below 85°, and
+  writes `stokes<SZA>.npz` (I, Q, U in the IPRT frame) beside `engine<SZA>.npz`. `judge` scores I, Q and U against the
+  SMART-G file of the case, intensity MC files (E1 96°, E2 93° and 96°), a polarization MC file (E1 96°) or angle-tagged
+  Stokes cells, with the four limits of `docs/VALIDATION.md`. `tools/iprt_e1/ladder.py` runs and compares the refinement
+  pairs used to fix the settings. The folder adds the MC files `mc_qu96.csv`, `mc_e2_sza93.csv` and `mc_e2_sza96.csv`
+  (CC0 1.0) and the E1 daytime setting `day_settings_e1.json`.
+
+Fixes
+
+- **Extreme shell air ratios.** Shells whose air ratio to the lowest shell would make the O₄ column overflow FP32
+  now stop with `E_LAYERS_AIR`; 1.15.0 returned NaN for such states, with or without absorption.
+- **Offline IPRT inputs.** With `offline=True` or `SOSFUSE2_OFFLINE=1`, a cached input with another digest now stops
+  with `E_IPRT_SHA256` (got and expected digest); `E_IPRT_OFFLINE` is kept for a missing file.
+- **IPRT judging.** E2 SZA 80° is reported apart and does not enter the overall verdict; `ladder.py` picks the
+  daytime spacing per angle, as the published rule does, and checks that each rung ran its own settings and that the
+  C32 and C64 runs reused the S0 source; `run` and `judge` accept the same daytime spacings; recorded digests are
+  computed from the bytes that were scored; malformed `solve.json`, empty NPZ files and over-long CSV rows stop with a
+  reason. The README commands reproduce Tables 9b and 9c.
+
+Documentation
+
+- **Validation.** `docs/VALIDATION.md` adds Tables 9b and 9c: the default solver against the case-E1 references at SZA
+  30°–96° (I, Q, U) and the case-E2 references (I, Q, U to 90°, I at 93° and 96°). All scored rows pass the four limits;
+  E2 SZA 80° is recorded as undecided because its daytime spacing did not converge under the rule fixed before the
+  references were read. `docs/MODEL.md` describes `chi_day_step_deg`, and `tools/iprt_e1/README.md` the new files.
+
 ## 1.15.0
 
 Changed behaviour

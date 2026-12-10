@@ -18,9 +18,9 @@ column as given. A caller that replaces only q_eff keeps the air table, air mask
 The external API remains two columns; NO2 is supplied from its packaged shape. Errors are E_PROFILE_* codes.
 
 Homogeneous shells (with_layers) are a second kind of external profile, version 2: boundaries from the surface to the
-calculation boundary and one air value per shell, constant inside it. The transport then evaluates air per shell
-(kernel symbol LAYERED_AIR, backends/numpy_reference.py split_layers) and the solar column in closed form; the table
-only samples the shells for host by-products. The state must be pure Rayleigh over a black surface
+calculation boundary, one air value per shell, and optional monochromatic absorption in inverse km. Transport splits
+the path at shell boundaries (kernel symbol LAYERED_AIR, backends/numpy_reference.py split_layers) and integrates
+the solar column in closed form. Rayleigh supplies the scattering over a black surface
 (solve/configuration.py layer_scope). Errors are E_LAYERS_* codes.
 """
 
@@ -224,7 +224,7 @@ def _is_layers(ext):
     return isinstance(ext, dict) and ext.get('kind') == 'layers'
 
 
-def _validated_layers(edges_km, air, scale):
+def _validated_layers(edges_km, air, scale, absorbing=False):
     """Checked FP64 copies of homogeneous air shells; every failure is a stable code that names the value."""
     try:
         edges, values = np.asarray(edges_km), np.asarray(air)
@@ -254,8 +254,18 @@ def _validated_layers(edges_km, air, scale):
     tiny = np.finfo(np.float32).tiny
     with np.errstate(over='ignore'):
         v32 = values.astype('f4')
-    if not np.isfinite(v32).all() or np.any((values > 0) & (v32 < tiny)) or v32[0] < tiny:
+    if not np.isfinite(v32).all() or np.any((values > 0) & (v32 < tiny)) or (not absorbing and v32[0] < tiny):
         raise ValueError('E_LAYERS_AIR: values must survive the FP32 upload and the lowest shell must be positive')
+    # The O4 profile is this ratio squared in FP32. A path ends at the ground or the top, so its column is at most that
+    # times the longest chord of the outer sphere above the ground, the one tangent to the ground.
+    chord = 2 * np.sqrt((6371.0 + edges[-1]) ** 2 - 6371.0**2)
+    with np.errstate(over='ignore'):
+        ratio = v32.max() / (v32[0] if v32[0] > 0 else np.float32(1))
+        column = ratio * ratio * np.float32(chord)
+    if not np.isfinite(column):
+        limit = np.sqrt(float(np.finfo(np.float32).max) / chord)
+        raise ValueError(f'E_LAYERS_AIR: each shell air must stay below about {limit:.1e} times the lowest shell air '
+                         '(the O4 column of the shells must be finite in FP32)')
     if (
         isinstance(scale, (bool, np.bool_))
         or not isinstance(scale, (int, float, np.integer, np.floating))
@@ -266,16 +276,49 @@ def _validated_layers(edges_km, air, scale):
     return edges, values, float(scale)
 
 
+def _layer_absorption(beta, wavelength, air):
+    if beta is None and wavelength is None:
+        return {}
+    try:
+        values, shape = np.asarray(beta), np.shape(air)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('E_LAYERS_ABSORPTION: expected one real coefficient per shell') from exc
+    if values.ndim != 1 or values.shape != shape or values.dtype.kind not in 'fiu':
+        raise ValueError('E_LAYERS_ABSORPTION: expected one real coefficient in km^-1 per shell')
+    with np.errstate(over='ignore'):
+        uploaded = values.astype('f4')
+    if (not np.isfinite(uploaded).all() or np.any(values < 0)
+            or np.any((values > 0) & (uploaded < np.finfo('f4').tiny))):
+        raise ValueError('E_LAYERS_ABSORPTION: absorption must be nonnegative and representable in FP32')
+    if wavelength is not None:
+        w = np.nan
+        real = isinstance(wavelength, (float, int, np.floating, np.integer))
+        if real and not isinstance(wavelength, (bool, np.bool_)):
+            try:
+                w = float(wavelength)
+            except OverflowError:  # a Python int beyond the float range
+                pass
+        if not (np.isfinite(w) and w > 0):
+            raise ValueError('E_LAYERS_WAVELENGTH: expected positive wavelength in nm')
+    if not np.any(values):
+        return {}
+    if wavelength is None:
+        raise ValueError('E_LAYERS_WAVELENGTH: nonzero absorption needs its wavelength in nm')
+    return dict(absorption_km_inv=np.array(values, 'f8'), absorption_wavelength_nm=w)
+
+
 def layers(state):
     """Validated homogeneous-shell payload dict(edges, air, scale) of a state, or None for every other state."""
     raw = state.get('density', {})
     if not isinstance(raw, dict) or not _is_layers(raw.get('external_profile')):
         return None
     ext = raw['external_profile']
-    if set(ext) != set(LAYER_KEYS) or ext['version'] != 2:
-        raise ValueError('E_PROFILE_PAYLOAD: a layers external_profile needs exactly ' + ', '.join(LAYER_KEYS) + ' (version 2)')
-    edges, values, scale = _validated_layers(ext['edges_km'], ext['air'], ext['scale'])
-    return dict(edges=edges, air=values, scale=scale)
+    extra = {'absorption_km_inv', 'absorption_wavelength_nm'}
+    if set(ext) not in (set(LAYER_KEYS), set(LAYER_KEYS) | extra) or ext['version'] != 2:
+        raise ValueError('E_PROFILE_PAYLOAD: expected version 2 layer fields and optional paired absorption fields')
+    absorption = _layer_absorption(ext.get('absorption_km_inv'), ext.get('absorption_wavelength_nm'), ext['air'])
+    edges, values, scale = _validated_layers(ext['edges_km'], ext['air'], ext['scale'], bool(absorption))
+    return dict(edges=edges, air=values, scale=scale, **absorption)
 
 
 def layer_values(h, lay):
@@ -314,7 +357,12 @@ def layer_buffer(optics):
     numbers; it is zero for boundaries that are."""
     lay = optics['layers']
     edges = np.asarray(lay['edges'], 'f8')
-    return np.concatenate([[len(lay['air'])], edges, lay['air'], edges - edges.astype('f4')]).astype('f4')
+    count = len(lay['air'])
+    tail = [edges, lay['air'], edges - edges.astype('f4')]
+    if 'absorption_km_inv' in lay:
+        count = -count  # signed count tags the optional array after the boundary residuals
+        tail.append(lay['absorption_km_inv'])
+    return np.concatenate([[count], *tail]).astype('f4')
 
 
 def external(state):
@@ -431,19 +479,23 @@ def with_profile(state, *, z_km, table, mask, normalize_ozone=False, scale=1.0, 
     return state
 
 
-def with_layers(state, *, edges_km, air, scale=1.0):
+def with_layers(state, *, edges_km, air, scale=1.0, absorption_km_inv=None, absorption_wavelength_nm=None):
     """Deep-copied JSON-serializable state whose air is constant inside spherical shells (see module doc).
 
     edges_km are the shell boundaries from 0 km to the calculation boundary (settings top_km), air the value of each
-    shell in the units of the air table (extinction = air x Rayleigh coefficient x scale). At most 128 shells."""
-    edges, values, scale = _validated_layers(edges_km, air, scale)
+    shell in the units of the air table (scattering = air x Rayleigh coefficient x scale). Optional absorption
+    is monochromatic in inverse km, including above 80 km. At most 128 shells."""
+    absorption = _layer_absorption(absorption_km_inv, absorption_wavelength_nm, air)
+    edges, values, scale = _validated_layers(edges_km, air, scale, bool(absorption))
+    if absorption:
+        absorption['absorption_km_inv'] = absorption['absorption_km_inv'].tolist()
     state = copy.deepcopy(state)
     raw = state.get('density', {})
     if not isinstance(raw, dict):
         raise ValueError('E_DENSITY_OPTIONS')
     state['density'] = dict(
         dict(raw, **options(state)),
-        external_profile=dict(version=2, kind='layers', edges_km=edges.tolist(), air=values.tolist(), scale=scale),
+        external_profile=dict(version=2, kind='layers', edges_km=edges.tolist(), air=values.tolist(), scale=scale, **absorption),
     )
     options(state)
     profile_step_km(state)
@@ -548,6 +600,8 @@ def _minor_columns(optics, step, state):
     f = no2_profile(z)
     optics['table'] = np.column_stack([optics['table'], f])
     optics['air_surface'] = float(optics['table'][0, 0]) if optics['mask'] & 1 else 1.0
+    if optics['air_surface'] == 0 and optics['meta'].get('origin') == 'layers':
+        optics['air_surface'] = 1.0  # O4 is disabled for shells, including an absorption-only lowest shell
     if not np.isfinite(optics['air_surface']) or optics['air_surface'] <= 0:
         raise ValueError('E_PROFILE_AIR: air_surface must be finite and positive')
     from .components import o4_enabled, reference_active
@@ -607,6 +661,9 @@ def build(state, domain=None):
         table[:, 0] = layer_values(np.arange(domain.n) * domain.step_km, lay)
         optics = dict(optics, table=table, domain=domain, meta=dict(optics['meta']),
                       layers=dict(edges=lay['edges'].copy(), air=lay['air'].copy()))
+        if 'absorption_km_inv' in lay:
+            optics['layers']['absorption_km_inv'] = lay['absorption_km_inv'].copy()
+            optics['absorption_wavelength_nm'] = lay['absorption_wavelength_nm']
         for values in optics['layers'].values():
             values.flags.writeable = False
         from .rayleigh import coefficient
@@ -789,6 +846,9 @@ def profile_identity(optics):
         lay = optics['layers']
         fields['layers'] = dict(count=len(lay['air']), edges_sha256=_sha(np.asarray(lay['edges'], 'f8')),
                                 air_sha256=_sha(np.asarray(lay['air'], 'f8')))
+        if 'absorption_km_inv' in lay:
+            fields['layers'].update(absorption_km_inv_sha256=_sha(lay['absorption_km_inv']),
+                                    absorption_wavelength_nm=optics['absorption_wavelength_nm'])
     return dict(fields, sha256=hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest())
 
 
@@ -797,6 +857,8 @@ def column_identity(optics):
     from .slant_columns import molecular
 
     fields = dict(components=[molecular(optics, k) for k in range(4)])
+    if 'absorption_wavelength_nm' in optics:
+        fields['layers'] = profile_identity(optics)['layers']
     return dict(fields, sha256=hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest())
 
 
@@ -892,7 +954,8 @@ def molecular_profiles(h, optics):
     tab = profiles(h, optics)
     air = tab[..., 0] if optics['mask'] & 1 else np.exp(-np.maximum(h, 0) / 8)
     oz = tab[..., 1] if optics['mask'] & 2 else np.maximum(0, 1 - np.abs(h - 25) / 15)
-    q = air / (optics['table'][0, 0] if optics['mask'] & 1 else 1.0)
+    surface = optics['table'][0, 0] if optics['mask'] & 1 else 1.0
+    q = air / (optics.get('air_surface', surface) if 'absorption_wavelength_nm' in optics else surface)
     values = np.stack([air, oz, tab[..., 2], q * q], -1)
     domain = domain_of(optics)
     if domain.top_km > top.NORMALIZATION_TOP_KM:
@@ -988,6 +1051,15 @@ def exact_profile_columns(p, d, end, optics, selected=(0, 1, 2, 3)):
                 raise ValueError('E_SUN_METHOD_NONFINITE')
             return out
     for k in selected:
+        if 'absorption_wavelength_nm' in optics and k in (0, 1):
+            lay = optics['layers']
+            values = lay['air' if k == 0 else 'absorption_km_inv']
+            last = below
+            for edge, value in zip(lay['edges'][1:], values):
+                total = inside(RADIUS + edge)
+                out[:, k] += (total - last) * value
+                last = total
+            continue
         if k >= 2 or optics['mask'] & (1 << k):
             out[:, k] = exact_columns(molecular(optics, k), p, d, end) + t[0, k] * below + t[-1, k] * above
     if not np.isfinite(out).all():
@@ -1011,6 +1083,8 @@ def correct_columns(p, d, base, old, optics, n=24, *, end=None):
     if end is None:
         end = old.probe.boundaries(p, d)[:, -1]
     sums[:, 2:] = exact_profile_columns(p, d, end, optics, selected=(2, 3))[:, 2:]
+    if 'absorption_wavelength_nm' in optics:
+        sums[:, :2] = exact_profile_columns(p, d, end, optics, selected=(0, 1))[:, :2]
     for col, k in selected:
         out[:, col] = sums[:, k]
     return out
@@ -1028,13 +1102,13 @@ def replace(base, corrected, optics):
 def attach(s, scope, defer_ground=False):
     if hasattr(s, 'density_optics'):
         return s.density_optics
-    ext = s.ext[0].copy()
+    ext = s.ext[[0, 2]].copy()
     sun_col = s.geo.sun.col
     saved = {name: getattr(s, name) for name in ('hr', 'density_sun_method') if hasattr(s, name)}
     try:
         return _attach(s, scope, defer_ground)
     except BaseException:
-        s.ext[0] = ext
+        s.ext[[0, 2]] = ext
         s.geo.sun.col = sun_col
         for name in ('hr', 'density_sun_method'):
             if name in saved:
@@ -1049,6 +1123,11 @@ def _attach(s, scope, defer_ground):
     old = scope.b.sh.old
     sun = s.geo.sun
     optics['old'] = old
+    if 'absorption_wavelength_nm' in optics:
+        if list(s.wl) != [optics['absorption_wavelength_nm']]:
+            raise ValueError('E_LAYERS_WAVELENGTH: absorption and solver wavelengths differ')
+        # Ozone is excluded by layer_scope. Its attenuation-only slot carries shell beta_a in km^-1.
+        s.ext[2] = 1.0
     s.ext[0] *= optics['scale']
     if optics['mask'] & 1:
         s.hr = profiles(s.geo.h, optics)[:, 0]

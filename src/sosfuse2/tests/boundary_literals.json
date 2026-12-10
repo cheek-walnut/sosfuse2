@@ -61,7 +61,8 @@
     "else f'ozone column scaled to 15 on 0..{top.NORMALIZATION_TOP_KM:g} km')": 1,
     "q(clip(h,0,TOP_KM)) (profiles). Only mask-selected columns are filled (replace() reads no other).": 1,
     "0..TOP_KM) + q(0) times the path length inside the ground sphere + q(TOP_KM) outside the top sphere.": 1,
-    "above = np.maximum(end - inside(RADIUS + TOP), 0) if TOP == top.TOP_KM else np.zeros_like(end)": 1
+    "above = np.maximum(end - inside(RADIUS + TOP), 0) if TOP == top.TOP_KM else np.zeros_like(end)": 1,
+    "is monochromatic in inverse km, including above 80 km. At most 128 shells.\"\"\"": 1
   },
   "solve/source_solver.py": {
     "key += (('PROFILE_N', self.profile_n), ('TOP_KM', self.domain.top_km), ('PROFILE_STEP', self.profile_step_km),": 1
