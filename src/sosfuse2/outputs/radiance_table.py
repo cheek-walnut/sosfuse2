@@ -661,15 +661,21 @@ def build_solver(state, prepare, reduced, backend):
     return geometry_module.create(prepare, 'selftest' if reduced else 'full', wl, backend, 128, state)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--id', required=True)
-    p.add_argument('--states', type=Path, default=paths.ASSETS / 'states_v2.json')
-    p.add_argument('--source', type=Path, required=True)
+def parser():
+    p = argparse.ArgumentParser(prog='python -m sosfuse2 radiance_table', description=__doc__.splitlines()[0])
+    p.add_argument('--id', required=True, help='state id in --states')
+    p.add_argument(
+        '--states', type=Path, default=paths.ASSETS / 'states_v2.json', help='default: the packaged states_v2.json'
+    )
+    p.add_argument('--source', type=Path, required=True, help='stored source field of the state (source.npz)')
     p.add_argument('--prepare', type=Path, required=True, help='solver scratch folder (sun columns cache)')
     p.add_argument('--out', type=Path, required=True, help='table.npz path')
-    p.add_argument('--backend', choices=['cupy', 'numpy'], default='cupy')
-    p.add_argument('--reduced', action='store_true')
+    p.add_argument(
+        '--backend', choices=['cupy', 'numpy'], default='cupy', help='backend that solved the source (default cupy)'
+    )
+    p.add_argument(
+        '--reduced', action='store_true', help='the source was solved on the reduced grid (run_state --reduced)'
+    )
     p.add_argument('--observer-refraction', action=argparse.BooleanOptionalAction, default=None,
                    help='override the stored view path when querying a refracted source')
     p.add_argument(
@@ -678,12 +684,22 @@ def main():
         default=32,
         help='rays per CUDA block',
     )
-    p.add_argument('--batch', type=int, default=25)
+    p.add_argument('--batch', type=int, default=25, help='solar elevations per launch (default 25)')
+    return p
+
+
+def main():
+    p = parser()
     a = p.parse_args()
     if a.group < 1:
         p.error('E_TABLE_GROUP: group must be positive')
     if a.batch < 1:
         p.error('E_TABLE_BATCH: batch must be positive')
+    # The table replaces the file at --out, so a source named there would be lost; stop before anything is read.
+    if a.out.resolve() == a.source.resolve() or (
+        a.out.exists() and a.source.exists() and os.path.samefile(a.out, a.source)
+    ):
+        p.error('E_TABLE_OUTPUT_IS_SOURCE: --out is the --source file; choose a different --out')
     from ..solve.configuration import numerical_environment, read_states
 
     state = next((s for s in read_states(a.states, True) if s['id'] == a.id), None)

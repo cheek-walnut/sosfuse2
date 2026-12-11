@@ -59,6 +59,11 @@ def test_record_is_pinned_with_decision_and_provenance():
     assert meta.keys().isdisjoint(
         {'generated_utc', 'env', 'platform', 'worktree_changes_vs_commit', 'generated_commit'}
     )  # numerical_sha256 identifies the source files
+    sources = meta['numerical_sha256']
+    assert isinstance(sources, dict) and sources
+    for name, sha in sources.items():
+        assert name.endswith(('.py', '.cu', '.cpp', '.h', '.json')) and isinstance(sha, str), name
+        assert len(sha) == 64 and set(sha) <= set('0123456789abcdef'), name
     assert set(meta['previous']) == {'sha256'}  # the earlier record is named by its SHA-256 only
     rec = v.load_record()
     assert meta['decision'] == rec['contract']['decision'] == v.DECISION == 'b2-s2-gatev2-20261105'

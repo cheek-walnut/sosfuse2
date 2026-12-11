@@ -302,6 +302,53 @@ def test_store_error_fails_v1_with_its_code(tmp_path, monkeypatch):
     assert (tmp_path / 'out' / 'strato_validation.json').is_file()
 
 
+def test_report_is_replaced_whole_or_not_at_all(tmp_path, monkeypatch):
+    """The report is written beside its place and moved over it. A write that stops half way (full disk) leaves the
+    report of the run before readable, and a finished run leaves no partial file."""
+    from pathlib import Path
+
+    baseline = baseline_pair(tmp_path / 'reference')
+    report, _ = run_check(tmp_path, monkeypatch, baseline)
+    place = tmp_path / 'out' / 'strato_validation.json'
+    first = place.read_text()
+    assert json.loads(first) == report
+    assert [p.name for p in (tmp_path / 'out').iterdir() if 'strato_validation' in p.name] == [place.name]
+    write = Path.write_text
+
+    def half_written(path, text, *args, **kwargs):
+        if 'strato_validation' in path.name:
+            write(path, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        return write(path, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'write_text', half_written)
+    with pytest.raises(OSError, match='No space left on device'):
+        run_check(tmp_path, monkeypatch, baseline)
+    assert place.read_text() == first
+    assert [p.name for p in (tmp_path / 'out').iterdir() if 'strato_validation' in p.name] == [place.name]
+
+
+def test_two_runs_that_end_together_each_move_a_whole_report(tmp_path, monkeypatch):
+    """Two runs can share an output folder (they wait for each other on the measurements). Each writes its report
+    under a name of its own, so the run that moves second still finds its file."""
+    import os
+
+    from sosfuse2.checks import stratosphere_checks as v
+
+    place = tmp_path / 'strato_validation.json'
+    replace = os.replace
+
+    def other_run_ends_first(src, dst):
+        monkeypatch.setattr(os, 'replace', replace)
+        v.write_whole(place, 'second\n')  # after this run's write, before its move
+        assert place.read_text() == 'second\n'
+        return replace(src, dst)
+
+    monkeypatch.setattr(os, 'replace', other_run_ends_first)
+    v.write_whole(place, 'first\n')
+    assert place.read_text() == 'first\n' and [p.name for p in tmp_path.iterdir()] == [place.name]
+
+
 def test_lock_failure_fails_v1_with_its_code(tmp_path, monkeypatch):
     from sosfuse2.checks import stratosphere_checks as v
 

@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""v2 numerical path with v3 identities, cooperative cache leases and phase events."""
+"""Solve one atmospheric state and write its radiance table.
+
+The state named by --id (default clear_34) is read from --states and solved under the work root (default ./work).
+There the table and its record are out/<name>/table.npz and out/<name>/meta.json, and the source field is
+tmp/<name>/source.npz; <name> is the state id unless --out-name gives another. The default backend, auto, is CuPy
+on a machine with a visible CUDA device and NumPy elsewhere; the NumPy backend always solves the reduced grid. Every
+argument is optional. docs/ENVIRONMENT.md describes the options shared with the queue and the environment variables.
+"""
+
+# Internals: v2 numerical path with v3 identities, cooperative cache leases and phase events.
 
 import argparse, contextlib, fcntl, hashlib, json, os, re, shutil
 import sys, threading, time

@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import traceback
+import uuid
 from sosfuse2.backends.vram_budget import KSPLIT_STATE_VRAM_GB
 from sosfuse2.foundation import paths
 from sosfuse2.foundation.top import NORMALIZATION_TOP_KM
@@ -176,7 +177,7 @@ class PipelineParser(argparse.ArgumentParser):
 
 
 def parser():
-    p = PipelineParser(description=__doc__)
+    p = PipelineParser(prog='python -m sosfuse2 pipeline', description=__doc__)
     p.add_argument(
         '--states', type=Path, default=paths.ASSETS / 'states_v2.json', help='default: the packaged states_v2.json'
     )
@@ -186,9 +187,20 @@ def parser():
     )
     p.add_argument('--plan-gpu', type=int, default=0, help='which GPU list of --plan (default 0)')
     p.add_argument('--work-root', type=Path, default=Path('work'), help='default ./work')
-    p.add_argument('--column-cache', type=Path, default=os.environ.get('SOSFUSE2_COLUMN_CACHE'))
-    p.add_argument('--column-cache-plan', action='store_true')
-    p.add_argument('--geometry-cache', type=Path)
+    p.add_argument(
+        '--column-cache',
+        type=Path,
+        default=os.environ.get('SOSFUSE2_COLUMN_CACHE'),
+        help="column-array cache folder, or 'off'; default SOSFUSE2_COLUMN_CACHE, else column_cache in the geometry "
+        'cache folder on the full grid and none on the reduced grid',
+    )
+    p.add_argument(
+        '--column-cache-plan',
+        action='store_true',
+        help='print the stratosphere profiles of the queue with the ids that share each, then exit; no backend or '
+        'device is looked for',
+    )
+    p.add_argument('--geometry-cache', type=Path, help='geometry cache folder (default <work-root>/geometry_cache)')
     p.add_argument(
         '--workers', default='auto', help="States prepared at once; 'auto' fills the host's cores ([auto_workers])"
     )
@@ -223,21 +235,44 @@ def parser():
         help='auto (default): cupy when nvidia-smi names a visible device, numpy on a machine without CUDA',
     )
     p.add_argument('--reduced', action='store_true', help='reduced grid; always on with the numpy backend')
-    p.add_argument('--block-size', type=int, choices=(128, 256))
-    p.add_argument('--max-eval', type=int, default=64)
-    p.add_argument('--group', type=int, default=32)
-    p.add_argument('--batch', type=int, default=25)
-    p.add_argument('--fixed-boxes', action='store_true')
-    p.add_argument('--settings-json', type=Path)
-    p.add_argument('--geometry-layers', type=int, choices=(1, 2), default=2)
-    p.add_argument('--keep-geometry', action='store_true')
-    p.add_argument('--attempt', type=int, default=1)
-    p.add_argument('--polarization-model', choices=('depolarizing', 'preserving'), default='depolarizing')
-    p.add_argument('--stratosphere', choices=('on',))
+    # From here to --rayleigh-column the options are passed on to every state (run_state has the same ones).
+    p.add_argument(
+        '--block-size', type=int, choices=(128, 256), help='CUDA block size; default SOSFUSE2_BLOCK_SIZE or 128'
+    )
+    p.add_argument('--max-eval', type=int, default=64, help='evaluation limit of the source iteration (default 64)')
+    p.add_argument('--group', type=int, default=32, help='table query: rays per CUDA block (default 32)')
+    p.add_argument('--batch', type=int, default=25, help='table query: solar elevations per launch (default 25)')
+    p.add_argument(
+        '--fixed-boxes', action='store_true', help='observer boxes from one fixed Bundle on the device source'
+    )
+    p.add_argument('--settings-json', type=Path, help='settings JSON given to every state')
+    p.add_argument(
+        '--geometry-layers',
+        type=int,
+        choices=(1, 2),
+        default=2,
+        help='2 (default): common endpoint layer + per-height aerosol column; a state never removes the common layer',
+    )
+    p.add_argument(
+        '--keep-geometry', action='store_true', help='leave the geometry cache of a state in place when the state ends'
+    )
+    p.add_argument('--attempt', type=int, default=1, help='attempt number written to the run records (default 1)')
+    p.add_argument(
+        '--polarization-model',
+        choices=('depolarizing', 'preserving'),
+        default='depolarizing',
+        help='depolarizing (default); a state stops with E_UNSUPPORTED_POL_MODEL for preserving',
+    )
+    p.add_argument(
+        '--stratosphere',
+        choices=('on',),
+        help='explicitly enable the stratospheric layer of the states; default honors state.stratosphere.status',
+    )
     # These choices match density.add_arguments without importing it while building the parser.
-    p.add_argument('--density-profile', choices=('exp8', 'usstd76'))
-    p.add_argument('--ozone-profile', choices=('triangle', 'usstd76'))
-    p.add_argument('--rayleigh-column', choices=('keep', 'usstd'))
+    density_help = 'overrides the density block of every state, as in run_state'
+    p.add_argument('--density-profile', choices=('exp8', 'usstd76'), help=density_help)
+    p.add_argument('--ozone-profile', choices=('triangle', 'usstd76'), help=density_help)
+    p.add_argument('--rayleigh-column', choices=('keep', 'usstd'), help=density_help)
     from sosfuse2.backends.flags_env import add_run_options  # standard library only
 
     add_run_options(p)
@@ -638,7 +673,8 @@ def record_events(a, rows, logs):
     for path in [*(Path(r['log']) for r in rows), logs / 'GPU_SERVICE.log']:
         if not path.is_file() or (path.name == 'GPU_SERVICE.log' and not a.persistent):
             continue
-        with path.open() as stream:
+        # A log holds whatever the state printed; a byte that is not UTF-8 must not cost the queue its summary.
+        with path.open(encoding='utf-8', errors='replace') as stream:
             for line in stream:
                 try:
                     event = json.loads(line)
@@ -676,6 +712,21 @@ def record_events(a, rows, logs):
         {k: sum(v[k] for v in attach.values()) for k in ('hit', 'miss', 'unused', 'disabled')},
         {k: sum(v[k] for v in counts.values()) for k in ('hit', 'miss', 'invalid', 'disabled')},
     )
+
+
+def write_whole(path, text):
+    """Write text beside path and move it over path: an interrupted write leaves the previous file whole.
+
+    The name beside it belongs to this call alone, so two queues that end in one work root at the same time each
+    move a whole file, and it is removed when the write or the move fails."""
+    part = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.part')
+    try:
+        part.write_text(text)
+        os.replace(part, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            part.unlink()
+        raise
 
 
 def run_queue(a):
@@ -784,7 +835,7 @@ def run_queue(a):
         states=rows,
     )
     summary['attach_cache'], summary['column_cache'] = record_events(a, rows, logs)
-    (a.work_root / 'pipeline_summary.json').write_text(json.dumps(summary, indent=2, allow_nan=False) + '\n')
+    write_whole(a.work_root / 'pipeline_summary.json', json.dumps(summary, indent=2, allow_nan=False) + '\n')
     print(
         json.dumps(dict(complete=success, exit_code=code, summary=str(a.work_root / 'pipeline_summary.json'))),
         flush=True,

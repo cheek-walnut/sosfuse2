@@ -350,6 +350,45 @@ def test_stokes_q_codec_edge_cases(tmp_path):
         stokes.load_stokes(bad)
 
 
+def test_load_stokes_refuses_a_header_that_is_no_object_and_unpaired_sightlines(tmp_path):
+    """A quantized header that parses as JSON but is no object, and coordinate arrays that are not one value per
+    sightline, stop with their error codes instead of an AttributeError or a result with mismatched axes."""
+    rng = np.random.default_rng(3)
+    shape = (2, 3, 4)  # solar elevations, sightlines, wavelengths
+    intensity = rng.uniform(1.0, 2.0, shape)
+    header, log_lo, log_hi, planes = stokes.encode_stokes_q(intensity, 0.1 * intensity, -0.2 * intensity)
+    arrays = dict(
+        stokes_q=json.dumps(header),
+        log_lo=log_lo,
+        log_hi=log_hi,
+        planes=planes,
+        wavelength_nm=np.arange(4, dtype=float),
+        solar_elevation_deg=np.arange(2, dtype=float),
+        view_elevation_deg=np.arange(3, dtype=float),
+        relative_azimuth_deg=np.arange(3, dtype=float),
+        units=radiance_table.UNITS,
+        meta=json.dumps(dict(storage_format=stokes.STOKES_Q_FORMAT)),
+    )
+    path = tmp_path / 'stokes.npz'
+    np.savez(path, **arrays)
+    assert stokes.load_stokes(path)['I'].shape == shape  # the unchanged archive is read
+
+    for text in ('[]', '"stokes_q/1"', '7', 'null'):
+        np.savez(path, **dict(arrays, stokes_q=text))
+        with pytest.raises(ValueError, match='^E_STOKES_Q_HEADER: header must be a JSON object$'):
+            stokes.load_stokes(path)
+    for changed in (
+        dict(relative_azimuth_deg=np.arange(1, dtype=float)),  # two more elevations than azimuths
+        dict(relative_azimuth_deg=np.arange(4, dtype=float)),
+        dict(view_elevation_deg=np.arange(3, dtype=float).reshape(3, 1)),
+        dict(relative_azimuth_deg=np.float64(0.0)),  # zero-dimensional: len() would raise a bare TypeError
+        dict(wavelength_nm=np.arange(4, dtype=float).reshape(2, 2)),
+    ):
+        np.savez(path, **dict(arrays, **changed))
+        with pytest.raises(ValueError, match='^E_STOKES_ARCHIVE: .* of equal length$'):
+            stokes.load_stokes(path)
+
+
 def test_replay_with_attach_cache_off(tmp_path, monkeypatch):
     state = walkthrough.example_state()
     state['stratosphere'] = dict(status='enabled')

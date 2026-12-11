@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local D2 measurements, with strict thresholds and explicit unverified gates."""
 
-import argparse, contextlib, copy, fcntl, hashlib, json, os, sys, time, zipfile, zlib
+import argparse, contextlib, copy, fcntl, hashlib, json, os, sys, time, uuid, zipfile, zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -494,6 +494,21 @@ def timing(out, repeats=3):
     )
 
 
+def write_whole(path, text):
+    """Write text beside path and move it over path: an interrupted write leaves the previous file whole.
+
+    The name beside it belongs to this call alone, so two runs with one output folder each move a whole report, and
+    it is removed when the write or the move fails."""
+    part = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.part')
+    try:
+        part.write_text(text)
+        os.replace(part, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            part.unlink()
+        raise
+
+
 def main():
     if __name__ != '__main__':
         _configure_process()
@@ -539,7 +554,7 @@ def main():
         and report['profile_grid']['pass_']
         and all(v['pass_'] for v in report['Mie'].values())
     )
-    (a.out / 'strato_validation.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+    write_whole(a.out / 'strato_validation.json', json.dumps(report, indent=2, allow_nan=False) + '\n')
     print('STRATO numeric gates', report['local_numeric_pass_'], flush=True)
     return report
 

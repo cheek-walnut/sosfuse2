@@ -88,14 +88,29 @@ def resolve_inputs(a):
     return L, W, step, domain
 
 
-def main():
-    p = argparse.ArgumentParser()
+def parser():
+    p = argparse.ArgumentParser(prog='python -m sosfuse2 precompile', description=__doc__.split('\n\n')[0])
     p.add_argument('--cache', default=os.environ.get('SOSFUSE2_COMPILE_CACHE', '').strip(),
                    help='NVRTC cache root (deployment)')
-    p.add_argument('--jobs', type=int, default=min(8, os.cpu_count() or 1))
-    p.add_argument('--no-strato', action='store_true')
+    p.add_argument(
+        '--jobs',
+        type=int,
+        default=min(8, os.cpu_count() or 1),
+        help='compiling processes (default: the cores, at most 8)',
+    )
+    p.add_argument(
+        '--no-strato',
+        action='store_true',
+        help='leave out the STRATO kernels unless SOSFUSE2_KERNEL_FLAGS names STRATO (config C3_nostrato)',
+    )
     p.add_argument('--settings-json', type=Path, help='run_state settings JSON; omitted selects the default boundary')
-    p.add_argument('--ray-limit', choices=('auto', 'on', 'off'), default='auto')
+    p.add_argument(
+        '--ray-limit',
+        choices=('auto', 'on', 'off'),
+        default='auto',
+        help='ray-range first-light kernels; auto (default): when the device profile splits launches or '
+        'SOSFUSE2_FL_PROJECT=1',
+    )
     p.add_argument(
         '--L', type=int, choices=(16, 24, 32), default=None, help='SH order (default: run_state.SH_L)'
     )
@@ -109,6 +124,11 @@ def main():
     p.add_argument(
         '--W', type=int, choices=(1, 15), default=None, help='kernel wavelength width (default 15; 1: monochromatic)'
     )
+    return p
+
+
+def main():
+    p = parser()
     a = p.parse_args()
     if not a.cache:
         p.error('E_PRECOMPILE: --cache or SOSFUSE2_COMPILE_CACHE required')

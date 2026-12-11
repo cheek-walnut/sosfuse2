@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from ci_shard import assign, group_key, group_weights, load_weights
+from ci_shard import MODULE_SKIPPED, TimingRecorder, assign, group_key, group_weights, load_weights
 
 
 def self_test():
@@ -42,7 +42,47 @@ def self_test():
     zero_weights = {"files": {r["file"]: 0 for r in records}, "tests": {}}
     zero_assignments, _ = assign(records, 4, "file", zero_weights)
     assert set(zero_assignments.values()) == set(range(4))
-    print("self-test passed: LPT, new and unknown files, coverage, order, test grouping, zero weights")
+    timing_self_test()
+    print("self-test passed: LPT, new and unknown files, coverage, order, test grouping, zero weights, timings")
+
+
+def timing_self_test():
+    """The recorder's TSV is what make_weights.py reads: phases are summed, a subtest report and a passed collection
+    report are left out, a module skipped as a whole is listed with zero time, and the weights load as shard weights."""
+    from types import SimpleNamespace
+
+    from make_weights import convert, files_only
+
+    def report(nodeid, duration, **extra):
+        return SimpleNamespace(nodeid=nodeid, duration=duration, **extra)
+
+    with tempfile.TemporaryDirectory(prefix="ci-shard-timings-") as scratch:
+        tsv = Path(scratch) / "timings.tsv"
+        recorder = TimingRecorder(tsv)
+        for when, duration in (("setup", 0.25), ("call", 1.0), ("teardown", 0.5)):
+            recorder.pytest_runtest_logreport(report("tests/test_a.py::test_one", duration, when=when))
+        recorder.pytest_runtest_logreport(report("tests/test_a.py::test_one", 0.75, when="call", context=object()))
+        recorder.pytest_runtest_logreport(report("tests/test_a.py::TestCase::test_two[x\ty]", 0.625, when="call"))
+        recorder.pytest_runtest_logreport(report("tests/test_b.py::test_one", 0.04, when="setup"))
+        recorder.pytest_collectreport(report("tests/test_c.py", 0.0, skipped=True))
+        recorder.pytest_collectreport(report("tests/test_c.py", 0.0, skipped=True))
+        recorder.pytest_collectreport(report("tests/test_d.py", 0.0, skipped=False))
+        recorder.pytest_collectreport(report("tests", 0.0, skipped=True))
+        recorder.pytest_sessionfinish(None)
+        assert tsv.read_text(encoding="utf-8").splitlines()[0] == "nodeid\twall_s\tcpu_s"
+        weights = convert(tsv)
+        assert weights["files"] == {"test_a.py": 2.375, "test_b.py": 0.04, "test_c.py": 0.0}, weights["files"]
+        assert weights["tests"] == {
+            "test_a.py::test_one": 1.75,
+            "test_a.py::test_two[x\ty]": 0.625,
+            "test_b.py::test_one": 0.04,
+            f"test_c.py::{MODULE_SKIPPED}": 0.0,
+        }, weights["tests"]
+        short = files_only(weights)
+        assert short == {"files": {"test_a.py": 2.4, "test_b.py": 0.0, "test_c.py": 0.0}, "tests": {}}, short
+        stored = Path(scratch) / "weights.json"
+        stored.write_text(json.dumps(short), encoding="utf-8")
+        assert load_weights(stored) == short
 
 
 def counts_arg(value):

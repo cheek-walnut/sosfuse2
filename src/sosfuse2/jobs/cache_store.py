@@ -1174,25 +1174,32 @@ def list_store(remote=None):
     )
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+def parser():
+    p = argparse.ArgumentParser(prog='python -m sosfuse2 cache_store', description=__doc__.split('\n\n')[0])
     sub = p.add_subparsers(dest='cmd', required=True)
-    s = sub.add_parser('list')
-    s.add_argument('--json', action='store_true')
-    s = sub.add_parser('push')
-    s.add_argument('local_root', type=Path)
-    s.add_argument('--report', type=Path)
-    s = sub.add_parser('pull')
+    s = sub.add_parser('list', help='units held by the store')
+    s.add_argument('--json', action='store_true', help='print the whole listing as JSON instead of one line per unit')
+    s = sub.add_parser('push', help='upload the complete units of a local root that the store lacks')
+    s.add_argument('local_root', type=Path, help='folder holding geometry/, attach/ and columns/')
+    s.add_argument('--report', type=Path, help='also write the result as JSON to this file')
+    s = sub.add_parser('pull', help='download units that a local root lacks')
     g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument('--all', action='store_true')
-    g.add_argument('--keys', nargs='+')
+    g.add_argument('--all', action='store_true', help='every unit of the store')
+    g.add_argument('--keys', nargs='+', help='unit keys as `list` prints them')
     s.add_argument('--legacy', action='store_true', help='also read loose endpoints folders of the first fill')
-    s.add_argument('local_root', type=Path, nargs='?')
-    s.add_argument('--report', type=Path)
-    s = sub.add_parser('pack-for-remote')
-    s.add_argument('--local', type=Path)
-    s.add_argument('--all', action='store_true')
+    s.add_argument('local_root', type=Path, nargs='?', help='folder that receives geometry/, attach/ and columns/')
+    s.add_argument('--report', type=Path, help='also write the result as JSON to this file')
+    s = sub.add_parser('pack-for-remote', help='one tar of cache/<unit files> for a run on another machine')
+    s.add_argument(
+        '--local', type=Path, help='local root to pack from (default: pull the units into a temporary folder first)'
+    )
+    s.add_argument('--all', action='store_true', help='every unit, instead of keys')
     s.add_argument('items', nargs='+', help='keys..., then out.tar')
+    return p
+
+
+def main(argv=None):
+    p = parser()
     a = p.parse_args(argv)
     if a.cmd == 'pull' and a.local_root is None:  # `pull --keys K ... <local_root>`: --keys took the root too
         if not a.keys or len(a.keys) < 2:
@@ -1219,6 +1226,8 @@ def main(argv=None):
             *keys, out = a.items
             if not a.all and not keys:
                 raise CacheStoreError('E_CACHE_ARGS', 'pack-for-remote needs keys or --all')
+            if a.all and keys:  # --all would otherwise pack every unit and ignore the keys without a word
+                raise CacheStoreError('E_CACHE_ARGS', 'pack-for-remote takes keys or --all, not both')
             row = pack_for_remote(None if a.all else keys, out, a.local)
         if getattr(a, 'report', None):
             a.report.parent.mkdir(parents=True, exist_ok=True)

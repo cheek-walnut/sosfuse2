@@ -1,5 +1,6 @@
-"""Assign collected pytest items to repeatable CI shards."""
+"""Assign collected pytest items to repeatable CI shards, and record test times for the shard weights."""
 
+import csv
 import json
 import math
 from pathlib import Path
@@ -69,6 +70,45 @@ def parse_shard(value):
     return index, count
 
 
+TIMING_COLUMNS = ("nodeid", "wall_s", "cpu_s")
+MODULE_SKIPPED = "<module skipped>"
+
+
+class TimingRecorder:
+    """Wall time of every test of a run, written as the TSV that make_weights.py reads.
+
+    The time of a test is the sum of its setup, call and teardown reports. A subtest report repeats a part of the call
+    report of its test and is left out. A module skipped as a whole (a missing optional dependency) has no test
+    report; it gets one row with zero time, so the file is listed with the weight it has on such a machine. cpu_s is
+    left empty: the reports carry wall time only. With pytest-xdist the reports of all workers arrive in the
+    controlling process, which is the only one that records and writes.
+    """
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.seconds = {}
+
+    def pytest_runtest_logreport(self, report):
+        if hasattr(report, "context"):  # a subtest report
+            return
+        self.seconds[report.nodeid] = self.seconds.get(report.nodeid, 0.0) + report.duration
+
+    def pytest_collectreport(self, report):
+        if report.skipped and report.nodeid.endswith(".py"):
+            self.seconds.setdefault(f"{report.nodeid}::{MODULE_SKIPPED}", 0.0)
+
+    def pytest_sessionfinish(self, session):
+        write_timings(self.path, self.seconds)
+
+
+def write_timings(path, seconds):
+    with Path(path).open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(TIMING_COLUMNS)
+        for nodeid in sorted(seconds):
+            writer.writerow((nodeid, f"{seconds[nodeid]:.6f}", ""))
+
+
 def pytest_addoption(parser):
     group = parser.getgroup("CI sharding")
     group.addoption("--ci-shard", metavar="INDEX/COUNT")
@@ -81,6 +121,11 @@ def pytest_addoption(parser):
         help="order of the shard's items: as collected, or the heaviest groups first (each group kept in collected order)",
     )
     group.addoption("--ci-shard-report", metavar="PATH", help="write collected item data as JSON")
+    group.addoption(
+        "--ci-shard-timings",
+        metavar="PATH",
+        help="write the wall time of every test of this run as a TSV for make_weights.py",
+    )
 
 
 def pytest_configure(config):
@@ -93,6 +138,9 @@ def pytest_configure(config):
     except (OSError, ValueError) as exc:
         raise pytest.UsageError(f"ci-shard: {exc}") from exc
     config._ci_shard_state = {"shard": shard, "weights": weights, "summary": None}
+    timings = config.getoption("--ci-shard-timings")
+    if timings and not hasattr(config, "workerinput"):  # not in a pytest-xdist worker
+        config.pluginmanager.register(TimingRecorder(timings), "ci-shard-timings")
 
 
 def pytest_collection_modifyitems(config, items):

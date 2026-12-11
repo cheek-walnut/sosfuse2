@@ -3,6 +3,43 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.16.1
+
+Changed behaviour
+
+- **One cache key changes.** The code of `outputs/radiance_table.py` changed, so the observer-query host cache of
+  1.16.0 is computed again on first use. The other cache keys are those of 1.16.0, and results are unchanged.
+
+New
+
+- **Command help and version.** `python -m sosfuse2 --version` (or `-V`) prints the package version. A word that is no
+  command but is close to one (hyphens for underscores, capitals, a module path, a small typo, the start of a name)
+  is still refused with exit status 2, and the refusal names that command. Every option of `pipeline`, `plan_queue`,
+  `tables_from_sources`, `cache_store`, `precompile` and `radiance_table` has help text, and their usage lines name
+  the command as `python -m sosfuse2 <command>`; the `--help` descriptions of `run_state` and `solver_diagnostics`
+  say what the command solves and where it writes.
+
+Fixes
+
+- **Whole report files.** The queue summary `pipeline_summary.json` and the stratosphere report
+  `strato_validation.json` are written beside their place under a name of their own and moved over the previous file
+  in one step. A write or move that fails leaves the previous report whole and the file beside it is removed where possible, and two queues that
+  end in one work root at the same time each leave a whole summary.
+- **Queue summary with undecodable logs.** A state log holding bytes that are not UTF-8 no longer stops the queue
+  before its summary is written; such bytes are read as replacement characters.
+- **Refusals.** `radiance_table` with an `--out` that is the `--source` file stops with `E_TABLE_OUTPUT_IS_SOURCE`
+  before the source is read, instead of writing the table over the source. `load_stokes` stops with
+  `E_STOKES_ARCHIVE` when the coordinate arrays are not one-dimensional or the view elevations and azimuths differ
+  in length, and with `E_STOKES_Q_HEADER` when the header of a quantized archive is not a JSON object.
+  `cache_store pack-for-remote` given keys together with `--all` stops with `E_CACHE_ARGS` instead of packing every
+  unit.
+
+Tests
+
+- New tests cover the commands above, the core count returned by the CPU-probe fallback, the source digests of the
+  self-test record, and that no build exclude pattern drops a file under `tools/` from the source distribution. The CI
+  shard weights were measured again.
+
 ## 1.16.0
 
 Changed behaviour

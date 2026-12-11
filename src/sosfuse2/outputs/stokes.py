@@ -432,6 +432,12 @@ def load_stokes(path, *, include_polar=True, dtype=None):
             raise ValueError('E_STOKES_ARCHIVE: missing or unreadable Stokes metadata or coordinates') from exc
         if not isinstance(meta, dict):
             raise ValueError('E_STOKES_ARCHIVE: meta must be a JSON object')
+        # A sightline is one (elevation, azimuth) pair, so the two arrays have one entry per sightline.
+        if any(axis.ndim != 1 for axis in (wl, suns, el, az)) or len(az) != len(el):
+            raise ValueError(
+                'E_STOKES_ARCHIVE: wavelength_nm, solar_elevation_deg, view_elevation_deg and relative_azimuth_deg '
+                'must be one-dimensional, the last two of equal length'
+            )
         expected_shape = (len(suns), len(el), len(wl))
         storage_format = meta.get('storage_format')
         if storage_format == STOKES_Q_FORMAT or 'stokes_q' in saved.files:
@@ -442,6 +448,8 @@ def load_stokes(path, *, include_polar=True, dtype=None):
                 log_lo, log_hi = saved['log_lo'], saved['log_hi']
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError('E_STOKES_Q_HEADER: missing quantized header or bounds') from exc
+            if not isinstance(header, dict):
+                raise ValueError('E_STOKES_Q_HEADER: header must be a JSON object')
             if (header.get('format') != STOKES_Q_FORMAT
                     or tuple(header.get('shape', ())) != expected_shape
                     or header.get('levels') != STOKES_Q_LEVELS

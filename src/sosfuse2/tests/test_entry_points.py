@@ -101,3 +101,60 @@ def test_listing_and_refusal_load_no_computing_module(args, status):
         assert f'\n  {name} ' in run.stdout, name
     public, _, internal = run.stdout.partition('\nInternal')
     assert 'pipeline_execution' in internal and 'pipeline_execution' not in public
+
+
+@pytest.mark.parametrize(
+    'word, command',
+    [('run-state', 'run_state'), ('Plan-Queue', 'plan_queue'), ('sosfuse2.jobs.run_state', 'run_state'),
+     ('--run_state', 'run_state'), ('pipline', 'pipeline'), ('tables', 'tables_from_sources'),
+     ('no_such_command', None), ('generate', None), ('pipeline-execut', None), ('-', None), ('', None)],
+)
+def test_refusal_names_the_command_a_mistyped_word_is_close_to(word, command):
+    """The refusal keeps its code, exit status 2 and empty stdout. It names one command when the word differs from it
+    only in hyphens, capitals, a module path or a small typo, or is the start of exactly one name; a word that fits
+    several commands, none, or only the internal one gets no guess."""
+    assert front.closest(word) == command
+    run = python('-m', 'sosfuse2', word)
+    assert run.returncode == 2 and run.stdout == '' and f'E_UNKNOWN_COMMAND: {word!r}' in run.stderr
+    assert ('Did you mean' in run.stderr) == (command is not None)
+    if command is not None:
+        assert run.stderr.rstrip().endswith(f'Did you mean `{command}`?') and command in front.COMMANDS
+
+
+@pytest.mark.parametrize('option', ['--version', '-V'])
+def test_version_is_printed_without_loading_a_computing_module(option):
+    from sosfuse2.foundation.version import __version__
+
+    run = python('-X', 'importtime', '-m', 'sosfuse2', option)
+    assert run.returncode == 0 and run.stdout == f'sosfuse2 {__version__}\n'
+    loaded = loaded_modules(run.stderr)
+    assert {m for m in loaded if m.startswith('sosfuse2.')} == {'sosfuse2.foundation', 'sosfuse2.foundation.version'}
+    assert 'numpy' not in loaded
+    assert '--version' in python('-m', 'sosfuse2', '--help').stdout
+
+
+HELP_PARSERS = {
+    'pipeline': 'jobs.pipeline', 'plan_queue': 'jobs.plan_queue', 'tables_from_sources': 'jobs.tables_from_sources',
+    'cache_store': 'jobs.cache_store', 'precompile': 'jobs.precompile', 'radiance_table': 'outputs.radiance_table',
+}
+
+
+@pytest.mark.parametrize('name', sorted(HELP_PARSERS))
+def test_every_option_of_these_commands_has_a_description(name):
+    """Each option and positional argument of these commands, and of their subcommands, has help text, the usage line
+    names the command as it is typed, and the help page formats (a stray % in a help string would raise). Only the
+    parser is built: no command runs."""
+    import argparse
+    from importlib import import_module
+
+    assert front.COMMANDS[name] == f'sosfuse2.{HELP_PARSERS[name]}'
+    pages = [import_module(front.COMMANDS[name]).parser()]
+    for action in pages[0]._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            assert {choice.dest for choice in action._choices_actions} == set(action.choices), 'subcommand without help'
+            pages += action.choices.values()
+    for page in pages:
+        assert page.prog.startswith(f'python -m sosfuse2 {name}'), page.prog
+        assert f'python -m sosfuse2 {name}' in page.format_help()  # not at a fixed place: the line may be coloured
+        bare = [a.dest for a in page._actions if not isinstance(a, argparse._SubParsersAction) and not a.help]
+        assert not bare, f'{page.prog}: no help for {bare}'

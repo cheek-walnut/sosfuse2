@@ -170,6 +170,41 @@ def test_record_events_counts_caches_and_keeps_profiles(tmp_path):
     assert column['hit'] == 2
 
 
+def test_record_events_reads_a_log_with_bytes_that_are_not_utf8(tmp_path):
+    """A state can print any bytes to its log. The events on the other lines are still counted, so the queue can
+    write its summary."""
+    from types import SimpleNamespace
+
+    log = tmp_path / 'S0.log'
+    event = json.dumps(dict(event='PHASE', id='S0', phase='column_cache', result='hit')).encode() + b'\n'
+    log.write_bytes(event + b'\xff\xfe broken \xc3\n' + event + b'{"phase": "column_cache", "id": "S0\xff"}\n')
+    rows = [dict(id='S0', log=str(log))]
+    attach, column = pl.record_events(SimpleNamespace(persistent=False), rows, tmp_path)
+    assert column == dict(hit=2, miss=0, invalid=0, disabled=0) == rows[0]['column_cache']
+    assert attach == dict(hit=0, miss=0, unused=0, disabled=0)
+
+
+def test_two_queues_that_end_together_each_move_a_whole_summary(tmp_path):
+    """Two queues can end in one work root at the same time. Each writes under a name of its own: the queue that moves
+    second still finds its file. A move that fails leaves the summary before it and no other file."""
+    place = tmp_path / 'pipeline_summary.json'
+    replace = os.replace
+
+    def other_queue_ends_first(src, dst):
+        with mock.patch.object(os, 'replace', replace):
+            pl.write_whole(place, 'second\n')  # after this queue's write, before its move
+        assert place.read_text() == 'second\n'
+        return replace(src, dst)
+
+    with mock.patch.object(os, 'replace', other_queue_ends_first):
+        pl.write_whole(place, 'first\n')
+    assert place.read_text() == 'first\n'
+    with mock.patch.object(os, 'replace', side_effect=OSError(28, 'No space left on device')):
+        with pytest.raises(OSError, match='No space left on device'):
+            pl.write_whole(place, 'third\n')
+    assert place.read_text() == 'first\n' and [p.name for p in tmp_path.iterdir()] == [place.name]
+
+
 def test_service_that_exits_before_ready_is_a_start_error_and_is_released(tmp_path):
     from types import SimpleNamespace
 
@@ -260,6 +295,8 @@ def persistent_queue(tmp_path, monkeypatch, mode):
             '--backend', 'numpy', '--reduced', '--runner', str(runner), '--persistent']
     code = pl.run_queue(pl.validate(pl.parser().parse_args(args)))
     summary = json.loads((tmp_path / 'work' / 'pipeline_summary.json').read_text())
+    # the summary is written beside its place and moved over it; nothing of that stays behind
+    assert [p.name for p in (tmp_path / 'work').iterdir() if 'pipeline_summary' in p.name] == ['pipeline_summary.json']
     started = runner.with_suffix('.started')
     return code, summary, int(started.read_text()) if started.exists() else None
 

@@ -381,18 +381,39 @@ def process_source(root, ident, source, stream, state, a, log):
     return f'done create={create_seconds:.1f}s table={table_seconds:.1f}s total={time.monotonic() - started:.1f}s'
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--work-roots', type=Path, nargs='+', required=True)
-    p.add_argument('--states', type=Path, default=paths.ASSETS / 'states_v2.json')
-    p.add_argument('--ids', nargs='*')
+def parser():
+    p = argparse.ArgumentParser(prog='python -m sosfuse2 tables_from_sources', description=__doc__.splitlines()[0])
+    p.add_argument(
+        '--work-roots',
+        type=Path,
+        nargs='+',
+        required=True,
+        help='work roots to scan for tmp/<id>/source.npz; the outputs go to out/<id> and pack/ of the same root',
+    )
+    p.add_argument(
+        '--states', type=Path, default=paths.ASSETS / 'states_v2.json', help='default: the packaged states_v2.json'
+    )
+    p.add_argument('--ids', nargs='*', help='only these state ids (default: every stored source of the work roots)')
     p.add_argument('--gpu', default=None, help='CUDA_VISIBLE_DEVICES for this process')
-    p.add_argument('--backend', choices=['cupy', 'numpy'], default='cupy')
-    p.add_argument('--reduced', action='store_true')
-    p.add_argument('--threads', type=int, default=4)
-    p.add_argument('--group', type=int, default=32)
-    p.add_argument('--batch', type=int, default=25)
-    p.add_argument('--dry-run', action='store_true')
+    p.add_argument(
+        '--backend', choices=['cupy', 'numpy'], default='cupy', help='backend that solved the sources (default cupy)'
+    )
+    p.add_argument(
+        '--reduced', action='store_true', help='the sources were solved on the reduced grid; required with numpy'
+    )
+    p.add_argument('--threads', type=int, default=4, help='value for the thread variables, 1 to 4 (default 4)')
+    p.add_argument('--group', type=int, default=32, help='rays per CUDA block (default 32)')
+    p.add_argument('--batch', type=int, default=25, help='solar elevations per launch (default 25)')
+    p.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='print the states that would be processed, without checking for other batches, and change nothing',
+    )
+    return p
+
+
+def main():
+    p = parser()
     a = p.parse_args()
     if a.group < 1:
         p.error('E_TABLE_GROUP: group must be positive')

@@ -3,8 +3,10 @@
 A command is the name of a runnable module, and the front door replaces its own process with
 `python -B -m sosfuse2.<layer>.<command> [arguments ...]` on the same interpreter. The arguments, the standard streams
 and the exit status are therefore those of the module. This file imports only the standard library, so an unknown
-command stops with exit status 2 before any computing module is loaded. Each module stays runnable directly with
-`python -B -m sosfuse2.<layer>.<command>`.
+command stops with exit status 2 before any computing module is loaded. When the word given is close to one command
+(hyphens for underscores, capitals, a module path, a small typo, the start of a name), the refusal names that command.
+`--version` prints the package version; it reads foundation/version.py, which holds that string and nothing else.
+Each module stays runnable directly with `python -B -m sosfuse2.<layer>.<command>`.
 """
 
 import os
@@ -54,7 +56,8 @@ COMMANDS = {module.rpartition('.')[2]: f'sosfuse2.{module}' for _, rows in GROUP
 USAGE = 'usage: python -m sosfuse2 <command> [arguments ...]'
 INTRO = (
     'Runs `python -B -m sosfuse2.<layer>.<command> [arguments ...]` and exits with its status. The arguments go to\n'
-    'that module unchanged; its options are described in the module. The layer is the folder of the module file.'
+    'that module unchanged; its options are described in the module. The layer is the folder of the module file.\n'
+    '`python -m sosfuse2 --version` prints the package version.'
 )
 
 
@@ -67,13 +70,34 @@ def listing():
     return '\n'.join(lines)
 
 
+def closest(word):
+    """The command that a word which is no command most likely stands for, or None. Commands of the internal group
+    are never offered."""
+    import difflib
+
+    offered = [m.rpartition('.')[2] for title, rows in GROUPS if not title.startswith('Internal') for m, _ in rows]
+    name = word.lstrip('-').rpartition('.')[2].replace('-', '_').lower()
+    found = difflib.get_close_matches(name, offered, n=1, cutoff=0.75)
+    if not found and name:
+        found = [command for command in offered if command.startswith(name)]  # the start of exactly one command
+    return found[0] if len(found) == 1 else None
+
+
 def main(argv):
     if not argv or argv[0] in ('-h', '--help'):
         print(listing())
         return 0
+    if argv[0] in ('-V', '--version'):
+        from .foundation.version import __version__
+
+        print(f'sosfuse2 {__version__}')
+        return 0
     module = COMMANDS.get(argv[0])
     if module is None:
         refusal = f'E_UNKNOWN_COMMAND: {argv[0]!r}; `python -m sosfuse2 --help` lists the commands'
+        near = closest(argv[0])
+        if near is not None:
+            refusal += f'. Did you mean `{near}`?'
         print(f'{USAGE}\n{refusal}', file=sys.stderr)
         return 2
     sys.stdout.flush()

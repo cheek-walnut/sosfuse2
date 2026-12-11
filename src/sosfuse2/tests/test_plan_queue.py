@@ -432,6 +432,7 @@ def test_resources_warns_and_uses_the_pipeline_budget_when_the_cpu_probe_fails(m
     monkeypatch.setattr(available_cpus, 'cores', failing)
     with pytest.warns(RuntimeWarning, match=r'^W_PLAN_CPU_PROBE: OSError$'):
         found = plan_queue.resources(SimpleNamespace(gpus=1, workers_per_gpu=None, column_workers=None), 4)
+    assert found['cores'] == 8  # the pipeline budget itself, not a smaller stand-in
     assert found['workers'] * found['column_workers'] <= 8
 
 

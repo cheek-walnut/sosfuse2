@@ -368,3 +368,51 @@ def test_live_workers_resolve_defaults_and_relative_roots_from_process_cwd(tmp_p
     assert tables_from_sources.live_workers() == {
         (str(cwd / 'work'), 'clear_34'), (str(cwd / 'relative'), 'custom'), (str(cwd / 'work'), 'other'),
     }
+
+
+def test_table_output_is_source_is_refused_before_the_source_is_read(tmp_path, monkeypatch, capsys):
+    """`--out` is replaced by the table, so naming the source there (directly, through a link, or as a second name of
+    the same file) stops with exit status 2 before the source, the states file or a solver is touched."""
+    import os
+    import sys
+
+    import pytest
+
+    from sosfuse2.outputs import radiance_table
+
+    content = b'not an archive: the command must stop before it opens this file'
+    source = tmp_path / 'source.npz'
+    source.write_bytes(content)
+    linked = tmp_path / 'linked.npz'
+    linked.symlink_to(source)
+    second_name = tmp_path / 'second.npz'
+    os.link(source, second_name)
+    for out in (source, tmp_path / 'sub' / '..' / 'source.npz', linked, second_name):
+        monkeypatch.setattr(sys, 'argv', [
+            'radiance_table', '--id', 'A', '--states', str(tmp_path / 'missing.json'), '--source', str(source),
+            '--prepare', str(tmp_path / 'prepare'), '--out', str(out), '--backend', 'numpy', '--reduced',
+        ])
+        with pytest.raises(SystemExit) as stop:
+            radiance_table.main()
+        assert stop.value.code == 2 and 'E_TABLE_OUTPUT_IS_SOURCE' in capsys.readouterr().err, out
+        assert source.read_bytes() == content and linked.is_symlink() and second_name.read_bytes() == content
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['linked.npz', 'second.npz', 'source.npz']
+
+
+def test_table_output_is_source_check_passes_a_different_file(tmp_path, monkeypatch, capsys):
+    """Another path in the same folder is not the source: the command goes on to read the states file (absent here)."""
+    import sys
+
+    import pytest
+
+    from sosfuse2.outputs import radiance_table
+
+    source = tmp_path / 'source.npz'
+    source.write_bytes(b'x')
+    monkeypatch.setattr(sys, 'argv', [
+        'radiance_table', '--id', 'A', '--states', str(tmp_path / 'missing.json'), '--source', str(source),
+        '--prepare', str(tmp_path / 'prepare'), '--out', str(tmp_path / 'table.npz'), '--backend', 'numpy', '--reduced',
+    ])
+    with pytest.raises((OSError, ValueError)):
+        radiance_table.main()
+    assert 'E_TABLE_OUTPUT_IS_SOURCE' not in capsys.readouterr().err and source.read_bytes() == b'x'

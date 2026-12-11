@@ -1,4 +1,14 @@
-"""Convert a pytest timing TSV into file and test weights."""
+"""Convert a pytest timing TSV into file and test weights.
+
+The TSV comes from a full run with the shard plugin:
+
+    PYTHONPATH=.github/ci python -m pytest -p ci_shard --ci-shard-timings timings.tsv -n 2 --dist loadfile src/sosfuse2
+    python .github/ci/make_weights.py timings.tsv --files-only
+
+CI assigns whole files, so the checked-in shard_weights.json holds file weights only (--files-only). The shards use
+only the relative size of the weights. Times from one machine are an estimate for another: a file whose tests are
+skipped where the times were taken (no CUDA device, for instance) gets a weight near zero.
+"""
 
 import argparse
 from collections import defaultdict
@@ -56,15 +66,28 @@ def convert(source, source_file=None):
     return {"files": dict(sorted(files.items())), "tests": dict(sorted(tests.items()))}
 
 
+def files_only(weights):
+    return {"files": {name: round(value, 1) for name, value in weights["files"].items()}, "tests": {}}
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("tsv", type=Path)
     parser.add_argument("--output", type=Path, default=Path(__file__).with_name("shard_weights.json"))
     parser.add_argument("--source-file", type=lambda value: Path(value).name, help="file for node IDs without a path")
+    parser.add_argument(
+        "--files-only",
+        action="store_true",
+        help="write file weights rounded to 0.1 s and an empty tests object, as the checked-in shard_weights.json",
+    )
     args = parser.parse_args()
     try:
         weights = convert(args.tsv, args.source_file)
-        args.output.write_text(json.dumps(weights, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if args.files_only:
+            weights = files_only(weights)
+        args.output.write_text(
+            json.dumps(weights, indent=1 if args.files_only else 2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
     except (OSError, ValueError) as exc:
         print(f"cannot make weights: {exc}", file=sys.stderr)
         return 1

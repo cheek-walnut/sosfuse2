@@ -178,10 +178,17 @@ def resources(a, n_states):
 
 
 def parser():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--states', type=Path, required=True)
+    p = argparse.ArgumentParser(
+        prog='python -m sosfuse2 plan_queue', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument('--states', type=Path, required=True, help='states file of the queue')
     p.add_argument('--ids', help='comma list in queue order (default: every runnable state in file order)')
-    p.add_argument('--geometry-cache', type=Path, required=True)
+    p.add_argument(
+        '--geometry-cache',
+        type=Path,
+        required=True,
+        help='geometry cache folder of the queue (pipeline --geometry-cache)',
+    )
     p.add_argument('--cache-root', type=Path, help='deployment cache root holding column_cache/ and attach_cache/')
     p.add_argument(
         '--column-cache',
@@ -193,13 +200,25 @@ def parser():
         type=Path,
         help='default <cache-root>/attach_cache, else STRATO_ATTACH_CACHE, else <geometry-cache>/attach_cache',
     )
-    p.add_argument('--settings-json', type=Path)
-    p.add_argument('--geometry-layers', type=int, choices=(1, 2), default=2)
-    p.add_argument('--stratosphere', choices=('on',))
-    p.add_argument('--density-profile', choices=('exp8', 'usstd76'))
-    p.add_argument('--ozone-profile', choices=('triangle', 'usstd76'))
-    p.add_argument('--rayleigh-column', choices=('keep', 'usstd'))
-    p.add_argument('--gpus', type=int, default=1)
+    # The next six are the queue's own options (pipeline has the same ones): give the planner what the queue will get.
+    p.add_argument('--settings-json', type=Path, help='settings JSON the queue gives to every state')
+    p.add_argument(
+        '--geometry-layers',
+        type=int,
+        choices=(1, 2),
+        default=2,
+        help='2 (default): common endpoint layer + per-height aerosol column',
+    )
+    p.add_argument(
+        '--stratosphere',
+        choices=('on',),
+        help='explicitly enable the stratospheric layer of the states; default honors state.stratosphere.status',
+    )
+    density_help = 'overrides the density block of every state, as in run_state'
+    p.add_argument('--density-profile', choices=('exp8', 'usstd76'), help=density_help)
+    p.add_argument('--ozone-profile', choices=('triangle', 'usstd76'), help=density_help)
+    p.add_argument('--rayleigh-column', choices=('keep', 'usstd'), help=density_help)
+    p.add_argument('--gpus', type=int, default=1, help='GPUs the states are split over (default 1)')
     p.add_argument(
         '--workers-per-gpu',
         type=int,
@@ -212,7 +231,12 @@ def parser():
         help='column worker processes per state (pipeline --threads); default from '
         'the cores left per concurrent state, 1 on non-Linux hosts and under 48 GB RAM',
     )
-    p.add_argument('--cost-profile', choices=sorted(COST_PROFILES), default='split')
+    p.add_argument(
+        '--cost-profile',
+        choices=sorted(COST_PROFILES),
+        default='split',
+        help='measured seconds per cold item used for the estimates (COST_PROFILES; default split)',
+    )
     p.add_argument('--costs', type=Path, help='JSON object overriding cost-profile fields')
     p.add_argument('--work-root', type=Path, help='work root for the printed commands (default <out dir>/work)')
     p.add_argument('--scratch', type=Path, help='probe folder (default: a temporary folder, removed)')

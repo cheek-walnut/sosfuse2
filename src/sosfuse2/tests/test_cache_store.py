@@ -610,6 +610,21 @@ def test_pack_for_remote_tar_and_retry_after_failure(tmp_path, store, monkeypatc
     assert event['event'] == 'pack_for_remote' and event['units'] == 1
 
 
+def test_pack_for_remote_refuses_keys_together_with_all(tmp_path, monkeypatch, capsys):
+    """`pack-for-remote --all K out.tar` used to pack every unit and drop K without a word. It now stops with
+    E_CACHE_ARGS (exit status 2) before any unit is read; keys alone and --all alone reach the packer as before."""
+    calls = []
+    monkeypatch.setattr(cs, 'pack_for_remote', lambda keys, out, local: calls.append((keys, out, local)) or {})
+    out = str(tmp_path / 'out.tar')
+    assert cs.main(['pack-for-remote', '--all', f'columns/{COL}', out]) == 2
+    streams = capsys.readouterr()
+    assert streams.err.startswith('E_CACHE_ARGS: ') and 'not both' in streams.err and calls == []
+    assert '"code": "E_CACHE_ARGS"' in streams.out and not (tmp_path / 'out.tar').exists()
+    assert cs.main(['pack-for-remote', '--all', out]) == 0
+    assert cs.main(['pack-for-remote', f'columns/{COL}', out]) == 0
+    assert calls == [(None, out, None), ([f'columns/{COL}'], out, None)]
+
+
 def test_legacy_loose_store_is_read_only_and_migrates(tmp_path, store):
     """The first fill stored the geometry key as loose files. list marks it, pull skips it unless --legacy,
     push never adds to it but stores the tar beside it; afterwards the tar is what pull uses. Nothing is deleted."""

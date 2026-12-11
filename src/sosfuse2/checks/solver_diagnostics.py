@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""D1 fused SOS driver. Writes only under its work folder (--work, default <work root>/run, which must lie inside the work root)."""
+"""Solver self-test, validation and benchmark runs; tables for use come from run_state, not from here.
+
+One of --selftest, --validate-mac, --benchmark, --iterate, --solve and --states selects the run. --selftest and
+--validate-mac write validation.json and stop with E_VALIDATION_FAILED when a check fails. The other runs print a
+report with their timings; --states repeats the run for the 40 states of states_v1.json, one folder per state. Files
+are written only under the run folder (--work, default <work root>/run, which must lie inside the work root).
+"""
 
 import argparse
 import gc
