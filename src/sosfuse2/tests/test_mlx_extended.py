@@ -625,3 +625,37 @@ def test_extended_plan_and_segment_domain_switch():
         _check_independent_rays([g], c, _rayleigh_field(c), packed)
         assert mlx_query._plan.cache_info().misses - misses == min(i + 1, 3)
         assert len(packed._ext_seg_cache) == min(i + 1, 3)
+
+
+def test_warm_transport_rejects_first_call_without_first_light(monkeypatch):
+    import sys
+
+    try:
+        import mlx.core as mx
+    except ImportError:
+        mx = NS(
+            array=np.asarray,
+            zeros=lambda shape, *a, **k: np.zeros(shape, 'f4'),
+            zeros_like=lambda x: np.zeros_like(x),
+            abs=np.abs,
+            where=np.where,
+            exp=np.exp,
+            float32=np.float32,
+        )
+        monkeypatch.setitem(sys.modules, 'mlx', NS(core=mx))
+        monkeypatch.setitem(sys.modules, 'mlx.core', mx)
+        monkeypatch.delitem(sys.modules, 'sosfuse2.backends.mlx_transport', raising=False)
+        try:
+            from sosfuse2.backends.mlx_transport import WarmTransport
+        finally:  # not through monkeypatch: its undo would bring back the module bound to the stand-in
+            sys.modules.pop('sosfuse2.backends.mlx_transport', None)
+            vars(sys.modules['sosfuse2.backends']).pop('mlx_transport', None)
+    else:
+        from sosfuse2.backends.mlx_transport import WarmTransport
+
+    c = _extended_constants(top_km=80.0, W=1, L=16, nq=4, strato=False, albedo=0.0)
+    g = _ray_group([[R + 1.0, 0.0, 0.0]], [[0.0, 0.0, 1.0]], [[0.0, 10.0]], [[True]])
+    op = WarmTransport(g, c, first_light=False)
+    field = mx.zeros(op.field_shape)
+    with pytest.raises(ValueError, match='^E_MLX_FIRST_LIGHT:'):
+        op(field, first=True)

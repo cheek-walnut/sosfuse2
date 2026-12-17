@@ -177,14 +177,6 @@ def check_ground_and_first():
     )
 
 
-class FakeEvent:
-    def record(self):
-        pass
-
-    def synchronize(self):
-        pass
-
-
 def occupancy_tests():
     rows = []
     extras = [

@@ -33,7 +33,7 @@ def test_native_column_record_layout(tmp_path):
     cpp.write_text(
         '#include <math.h>\n' + STUB + SYNTAX_STUB_EXTRA
         + '\nDim blockIdx{},threadIdx{},blockDim{};extern "C" { float4 shared_vectors[25000]; }\n'
-        + f'#include "{paths.KERNEL_CU}"\n'
+        + f'#include "{testkit.write_kernel(tmp_path)}"\n'
         + f'static_assert(ColumnRecord::width == {components.SINV_F});\n'
         + f'static_assert(sizeof(ColumnRecord) == {stride});\n'
         + f'static_assert(ColumnRecord::header_words * sizeof(float) == {header});\n'
@@ -83,9 +83,10 @@ extern "C" void columns(float *buffer, float *direct, float *preloaded) {
 def test_native_support_and_profiles(tmp_path, domain, layers):
     """Run the actual C++ functions at both support ends and their neighboring floats."""
     testkit.require_tool('clang++')
-    source = paths.KERNEL_CU.read_text()
+    source = paths.kernel_bytes().decode('utf-8')
     excerpt = source[source.index('struct ProfilePolicy {') : source.index('__device__ int ix(')]
-    excerpt += source[source.index('struct ProfileParams {') : source.index('#define POINT_INLINE')]
+    start = source.index('struct ProfileParams {')
+    excerpt += source[start:source.index('#endif // !LUT_ONLY', start)]
     wrapper = r'''
 extern "C" void profiles(float h, const float *table, const float *aer2, int mask, float *out) {
     ProfileParams p{1.2f, aer2, table, mask, 2.3f
@@ -193,6 +194,7 @@ extern "C" float sided(float h, float inside) { return support_height(h, inside 
 def test_split_role_syntax(tmp_path, domain, order):
     """Exercise each point representation, path precision, and output role."""
     testkit.require_tool('clang++')
+    kernel = testkit.write_kernel(tmp_path)
     stub = tmp_path / 'stub.h'
     stub.write_text(STUB + SYNTAX_STUB_EXTRA)
     variants = [
@@ -221,7 +223,7 @@ def test_split_role_syntax(tmp_path, domain, order):
                 *defines(waves, flags, spec),
                 f'-DSH_L={order}',
                 *domain.defines(),
-                str(paths.KERNEL_CU),
+                str(kernel),
             ],
             capture_output=True,
             text=True,

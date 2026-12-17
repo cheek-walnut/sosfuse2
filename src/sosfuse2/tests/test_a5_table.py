@@ -16,7 +16,8 @@ import sys
 import time
 from pathlib import Path
 
-sys.dont_write_bytecode = True
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.checks import validate
 from sosfuse2.outputs import radiance_table as tf

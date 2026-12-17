@@ -22,6 +22,24 @@ def test_extra_anchor_repeat_tolerance(tmp_path):
         check_anchor_rows(tmp_path, reference * (1 + 2e-5), hs)
 
 
+def test_extra_anchor_rejects_nonfinite_rows(tmp_path):
+    from sosfuse2.jobs.run_storage import check_anchor_rows
+
+    hs = np.array([-3., -6.])
+    for bad in (np.nan, np.inf, -np.inf):
+        for row_index in (0, 1):
+            for corrupt_ref in (True, False):
+                ref = np.ones((2, 2))
+                table = np.ones((2, 2))
+                if corrupt_ref:
+                    ref[row_index, 0] = bad
+                else:
+                    table[row_index, 0] = bad
+                np.savez(tmp_path / 'table.npz', radiance=ref, solar_elevation_deg=hs)
+                with pytest.raises(RuntimeError, match='E_EXTRA_ANCHOR'):
+                    check_anchor_rows(tmp_path, table, hs)
+
+
 def test_state_settings_without_output(monkeypatch):
     from sosfuse2.solve import configuration
 
@@ -65,13 +83,13 @@ def test_table_command_stops_on_an_unknown_state_id(tmp_path, monkeypatch, capsy
 
 
 @pytest.mark.parametrize('name', ['', '../source', 'a/b', 'a b', None])
-def test_extra_contract_needs_a_plain_source_name(name):
+def test_extra_record_needs_a_plain_source_name(name):
     from sosfuse2.solve import configuration
 
     cfg = dict(solar_elevation_deg=[-3.0, -6.0])
     with pytest.raises(ValueError, match='E_EXTRA_SOURCE: safe source_out_name required'):
-        configuration.extra_contract(cfg, '-4', name)
-    assert configuration.extra_contract(cfg, '-4', 'source')['mode'] == 'extra_elevations'
+        configuration.extra_record(cfg, '-4', name)
+    assert configuration.extra_record(cfg, '-4', 'source')['mode'] == 'extra_elevations'
 
 
 @pytest.mark.parametrize('entry', ['run', 'run_extra', 'geometry_only'])
@@ -115,7 +133,7 @@ def test_array_storage_and_source_reuse(tmp_path, monkeypatch):
     def write():
         storage.write_run_arrays(
             out, prepare, table, wl, hs, el, az, h=h, chi=chi, fields=[field], moments=[field], order=16,
-            physical=physics(), optics=optics, contract={'state': {}},
+            physical=physics(), optics=optics, record={'state': {}},
         )
         storage.atomic_json(out / 'meta.json', meta)
 

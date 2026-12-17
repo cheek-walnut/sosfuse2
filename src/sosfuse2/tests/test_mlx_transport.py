@@ -7,7 +7,7 @@ import pytest
 
 from sosfuse2.atmosphere.density import LEGACY
 from sosfuse2.backends import numpy_reference as ref
-from sosfuse2.checks import gate, validate
+from sosfuse2.checks import reference_checks, validate
 from sosfuse2.solve.ray_geometry import create, normal_state, TransientGeometry
 from sosfuse2.solve.source_solver import Solver
 
@@ -91,7 +91,7 @@ def test_warm_apply(reference_case, device, monkeypatch):
     # Measure both the signed tensor and its radiometric trace before projection.
     actual_trace = actual_rays[..., :3].sum(-1)
     expected_trace = expected_rays[..., :3].sum(-1)
-    source_l2 = gate.l2_by_wavelength(actual, expected).max()
+    source_l2 = reference_checks.l2_by_wavelength(actual, expected).max()
     source_error = relative_error(actual, expected)
     worst = np.unravel_index(np.argmax(source_error), actual.shape)
     tensor_error = relative_error(actual_rays, expected_rays)

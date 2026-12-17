@@ -50,7 +50,7 @@ def _assert_stokes_close(actual_iqu, ref_iqu, rtol=1e-3):
 def save_source(folder, s, field, cfg, state, *, backend='numpy'):
     run_storage.write_source(folder, [field], s.geo.h, s.geo.chi, np.array(cfg['wavelengths_nm']),
                              physical=components.physics(), optics=components.optics_state(state),
-                             contract=dict(state=components.canonical_state(state), settings=cfg, backend=backend,
+                             record=dict(state=components.canonical_state(state), settings=cfg, backend=backend,
                                            anderson_tol=cfg['anderson_tol'], polarization_model='depolarizing'))
     return folder / 'source.npz'
 
@@ -376,6 +376,10 @@ def test_load_stokes_refuses_a_header_that_is_no_object_and_unpaired_sightlines(
     for text in ('[]', '"stokes_q/1"', '7', 'null'):
         np.savez(path, **dict(arrays, stokes_q=text))
         with pytest.raises(ValueError, match='^E_STOKES_Q_HEADER: header must be a JSON object$'):
+            stokes.load_stokes(path)
+    for bad_shape in (None, 5, 'bad', [2, 3], [True, 3, 4], [2.0, 3, 4]):
+        np.savez(path, **dict(arrays, stokes_q=json.dumps(dict(header, shape=bad_shape))))
+        with pytest.raises(ValueError, match='^E_STOKES_Q_HEADER:'):
             stokes.load_stokes(path)
     for changed in (
         dict(relative_azimuth_deg=np.arange(1, dtype=float)),  # two more elevations than azimuths
@@ -766,7 +770,7 @@ def test_cuda_stokes_equivalence(tmp_path, monkeypatch):
 def test_table_query_takes_density_from_source(tmp_path):
     density = {'density_profile': 'usstd76', 'ozone_profile': 'usstd76', 'rayleigh_column': 'usstd'}
     path = tmp_path / 'source.npz'
-    np.savez(path, source_contract=np.array(json.dumps({'state': {'id': 'clear_89', 'density': density}})))
+    np.savez(path, source_record=np.array(json.dumps({'state': {'id': 'clear_89', 'density': density}})))
     assert radiance_table.with_source_density(path, {'id': 'clear_89'})['density'] == density
     assert 'density' not in radiance_table.with_source_density(path, {'id': 'clear_02'})
     own = {'id': 'clear_89', 'density': {'density_profile': 'exp8'}}
@@ -775,5 +779,52 @@ def test_table_query_takes_density_from_source(tmp_path):
     damaged.write_bytes(path.read_bytes()[:40])
     plain = {'id': 'clear_89'}
     assert radiance_table.with_source_density(damaged, plain) is plain
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.load_source(damaged, None, [550.0])
+
+
+def test_export_stokes_strips_external_optics_paths(tmp_path, monkeypatch):
+    """Published Stokes metadata replaces external absolute optics_table paths with filenames only."""
+    import shutil
+    from sosfuse2.atmosphere import tropo_mie
+
+    monkeypatch.setenv('OMP_NUM_THREADS', '1')
+    for pool in ('GROUND', 'COLUMN', 'SUN', 'GEOMETRY'):
+        monkeypatch.setenv(f'SOSFUSE2_{pool}_WORKERS', '1')
+    state = walkthrough.example_state()
+    state['parameters'].update(aod550=0.02, albedo=0.2, ozone_du=0., no2_du=0., o4=False, stratosphere_tau550=0.004)
+    strato_table = tmp_path / 'ext_strato' / 'custom_strato.json'
+    tropo_table = tmp_path / 'ext_tropo' / 'custom_tropo.json'
+    strato_table.parent.mkdir()
+    tropo_table.parent.mkdir()
+    shutil.copyfile(stratosphere.DEFAULT, strato_table)
+    shutil.copyfile(tropo_mie.DEFAULT, tropo_table)
+    state['stratosphere'] = dict(status='enabled', optics_table=str(strato_table))
+    state['troposphere_phase'] = dict(status='enabled', model='mie', optics_table=str(tropo_table))
+    cfg = resolve_settings(settings_for(SimpleNamespace(reduced=True, settings_json=None)), state)
+    wl = np.array(cfg['wavelengths_nm'])
+    create = partial(create_configured, sun_scale=1)
+    monkeypatch.setattr(stokes, 'create_configured', create)
+    prepare = tmp_path / 'prepare'
+    s, _ = create(prepare / 'prepare_0', cfg, wl, 'numpy', state, geometry_cache=tmp_path / 'cache')
+    field = np.zeros((s.geo.ns, 10 + 2 * s.kernel.K, s.W), 'f4')
+    field[:, :4, 0] = [1.2e-6, 0.6e-6, 1.4e-6, 0.3e-6]
+    source = tmp_path / 'source.npz'
+    run_storage.write_source(
+        tmp_path, [field], s.geo.h, s.geo.chi, wl,
+        physical=components.physics(), optics=components.optics_state(state),
+        record=dict(
+            state=components.canonical_state(state),
+            external_optics_sha256=components.optics_table_hashes(state, external_only=True, solver=s),
+            settings=cfg, backend='numpy', anderson_tol=cfg['anderson_tol'], polarization_model='depolarizing',
+        ),
+    )
+    out = tmp_path / 'stokes_ext.npz'
+    stokes.export_stokes(source, prepare, out, [-3.], np.array([[90., 0.]]), geometry_cache=tmp_path / 'cache')
+    loaded = stokes.load_stokes(out)
+    pub_state = loaded['meta']['state']
+    assert set(pub_state) == set(components.canonical_state(state))
+    assert pub_state['stratosphere']['optics_table'] == 'custom_strato.json'
+    assert pub_state['troposphere_phase']['optics_table'] == 'custom_tropo.json'
+    raw_meta = json.dumps(loaded['meta'])
+    assert str(tmp_path) not in raw_meta

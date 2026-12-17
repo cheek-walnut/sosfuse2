@@ -17,8 +17,8 @@ Pure refactors preserving the cached layout and values within preparation tolera
 The pack metadata also records product source identities.
 
 check() is a cheap drift guard: it compares these constants with the live
-geometry module and fails with E_GEOMETRY_CONTRACT_DRIFT; it cannot prove
-numerical equivalence (checked separately at rtol 1e-6), so the bump rule above still applies.
+geometry module and fails with E_GEOMETRY_INPUT_DRIFT; it cannot prove
+numerical equivalence (checked separately at rtol 1e-3), so the bump rule above still applies.
 """
 
 import hashlib
@@ -28,7 +28,7 @@ import json
 
 from ..foundation import content_identity as source_identity, dependencies, paths
 
-VERSION = 'sosfuse2-geometry-contract-5'
+VERSION = 'sosfuse2-geometry-identity-6'
 SIGNATURE_VERSION = 7  # v7 also identifies all endpoint-generation sources
 EARTH_RADIUS_KM = 6371.0
 GROUND_TOLERANCE_KM = 1e-5
@@ -98,16 +98,16 @@ def check(gm):
             problems.append(name)
     if problems:
         raise RuntimeError(
-            'E_GEOMETRY_CONTRACT_DRIFT: '
+            'E_GEOMETRY_INPUT_DRIFT: '
             + ', '.join(problems)
-            + ' (update sosfuse2/precompute/endpoint_contract.py and bump VERSION)'
+            + ' (update sosfuse2/precompute/endpoint_identity.py and bump VERSION)'
         )
 
 
 def identity(s):
     """Common-layer identity: grid + quadrature counts + geometry rules file + upstream hashes; no scale height."""
     files = {'sosfuse2/' + name: source_identity.file_sha(ROOT / name) for name in UPSTREAM}
-    for name in dependencies.files('endpoint_contract'):
+    for name in dependencies.files('endpoint_identity'):
         path = paths.PKG / name
         files[paths.rel(path)] = source_identity.file_sha(path)
     from ..foundation.top import Domain
@@ -118,14 +118,14 @@ def identity(s):
         chi=s.geo.chi.tolist(),
         cfg=s.geo.cfg,
         version=SIGNATURE_VERSION,
-        contract=VERSION,
+        identity_version=VERSION,
         layer='common: all endpoint arrays; end_col[:,1] replaced per scale height',
         files=files,
     )
-    from ..rays.column_table import identity as column_identity
+    from ..atmosphere.slant_columns import identity as column_identity
 
     content['column_method'] = column_identity()
-    from ..rays.column_table import molecular
+    from ..atmosphere.slant_columns import molecular
 
     content['minor_profiles'] = [molecular(None, k) for k in (2, 3)]
     return content, hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:20]

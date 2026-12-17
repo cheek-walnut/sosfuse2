@@ -110,7 +110,7 @@ def static(out):
     base.write_text(
         subprocess.check_output(['git', '-C', str(ROOT), 'show', f'{BASE}:scripts/sosfuse2/kernel.cu'], text=True)
     )
-    new = HERE / 'backends/kernel.cu'
+    new = testkit.write_kernel(out)
     sets = {
         'C3_strato': C3 + ('STRATO', 'PROFILE'),
         'C3_strato_raylimit': C3 + ('STRATO', 'PROFILE', 'LAUNCH_RAY_LIMIT'),
@@ -649,10 +649,63 @@ def test_static_records_token_changes_and_checks_preprocessing(tmp_path, monkeyp
     monkeypatch.setattr(module, 'base_ref', lambda: 'baseline')
     testkit.require_tool('clang++')
     testkit.require_tool('git')
-    baseline = (HERE / 'backends/kernel.cu').read_text() + '\nint extra_baseline_token;\n'
+    baseline = paths.kernel_bytes().decode('utf-8') + '\nint extra_baseline_token;\n'
     if baseline_rc:
         baseline += '#error baseline preprocessing failed\n'
     monkeypatch.setattr(subprocess, 'check_output', lambda *a, **kw: baseline)
     result = static(tmp_path)
     assert not any(row['tokens_identical'] for row in result['hg_token_identity'])
     assert result['pass_'] is (baseline_rc == 0)
+
+
+def test_generator_check_failure_and_deterministic_json(tmp_path, monkeypatch):
+    from sosfuse2.asset_tools import generate_tropo_optics as gen
+
+    out = tmp_path / 'tropo.json'
+    out.write_text('existing')
+    failed = dict(
+        checks=dict(
+            normalization=dict(max_abs=0.1, pass_=False),
+            size_angle_convergence_550=dict(pass_=True),
+            lowtran7=dict(rows=[]),
+        ),
+        diagnostics=dict(phase_per_sr_vs_hg={}),
+        pass_=False,
+    )
+    monkeypatch.setattr(gen, 'build', lambda jobs: failed)
+    monkeypatch.setattr(sys, 'argv', ['generate_tropo_optics', '--out', str(out)])
+    with pytest.raises(SystemExit) as exc:
+        gen.main()
+    assert exc.value.code == 1
+    assert out.read_text() == 'existing'
+
+    # Deterministic output: build() must not embed wall-clock timing in diagnostics.
+    monkeypatch.undo()
+    n_grid = len(gen.output_grid())
+    def fake_ensemble(lam, **kw):
+        return dict(
+            wavelength_nm=float(lam),
+            C_ext_um2=1.0,
+            C_sca_um2=0.9,
+            SSA=0.9,
+            g=0.65,
+            normalization=1.0,
+            chi=np.ones(gen.L_STORE + 1, 'f8'),
+            phase=np.ones(n_grid, 'f8'),
+            extra=np.ones(len(kw.get('extra_deg', ())), 'f8'),
+            size_nodes=10,
+        )
+    class InlinePool:
+        def __init__(self, jobs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def map(self, fn, items):
+            return [fn(x) for x in items]
+    monkeypatch.setattr(gen, 'ensemble', fake_ensemble)
+    monkeypatch.setattr(gen, 'ProcessPoolExecutor', InlinePool)
+    doc = gen.build(1)
+    assert 'seconds' not in doc['diagnostics']
+    assert json.dumps(doc, sort_keys=True) == json.dumps(gen.build(1), sort_keys=True)

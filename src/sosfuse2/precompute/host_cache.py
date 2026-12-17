@@ -41,7 +41,7 @@ def array_hash(a):
 
 
 def context(s, optics):
-    from .endpoint_contract import identity
+    from .endpoint_identity import identity
     from ..atmosphere.density import DEFAULTS, column_identity
 
     common, signature = identity(s)
@@ -173,11 +173,11 @@ def endpoint_columns(s, host, optics, folder=None, signature=None, prepared=None
         dirs = host['dirs']
         out = np.empty((len(dirs), 4), 'f4')
         from . import column_parallel as cp
-        from ..rays.column_table import method
+        from ..atmosphere.slant_columns import method
 
         if method() != 'gl24' or (cp.workers() > 1 and len(dirs) >= cp.MIN_RAYS):
             # Opt-in (SOSFUSE2_COLUMN_WORKERS): the same 2048-ray correct_columns calls on the same end_col rows,
-            # so columns 0/2 equal the loop below byte for byte; False = run that loop.
+            # so columns 0/2 match the loop below within rtol 1e-3; False = run that loop.
             full = np.array(host['end_col'], 'f4')
             if cp.parallel_columns(full, 'density', starts, co, dirs, optics['old'], optics):
                 return dict(columns=np.ascontiguousarray(full[:, [0, 2, 3, 4]]))

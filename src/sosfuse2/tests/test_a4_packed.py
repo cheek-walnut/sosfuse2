@@ -13,8 +13,10 @@ import sys
 import time
 import types
 from pathlib import Path
+from unittest import mock
 
-sys.dont_write_bytecode = True
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.checks import testkit
 
@@ -23,10 +25,12 @@ if _SKY is None:  # the v1 oracle lives in the upstream checkout (manifest: sibl
     import pytest
 
     pytest.skip(f'v1 oracle scripts/sosfuse needs {testkit.ENV}', allow_module_level=True)
+_ORACLE_DIR = testkit.sky_sos('scripts', 'sosfuse')
 sys.path.append(
-    str(testkit.sky_sos('scripts', 'sosfuse').parent)
+    str(_ORACLE_DIR.parent)
 )  # appended: the installed sosfuse2 package stays first
 import sosfuse.geometry as old_geometry  # read-only oracle
+assert Path(old_geometry.__file__).resolve().is_relative_to(_ORACLE_DIR.resolve()), old_geometry.__file__
 from sosfuse2.solve import ray_geometry as new_geometry
 from sosfuse2.foundation.timers import TIMERS
 
@@ -85,64 +89,63 @@ def run(grid, root):
     v1_files = files_under(oracle.cache)
     # Check that the v1 reader wrote a cell completion marker under that identity.
     v1_cell_marker_found = (oracle.cache / 'cell_00000' / 'complete.json').exists()
-    new_geometry.ResidentGeometry._host_test = True
     rows = {}
-    for label in ('convert_v1', 'reload_packed', 'fresh_build'):
-        if label == 'fresh_build':
-            shutil.rmtree(cache / ('endpoints_' + new_geometry.identity(s, 2)[1]))
-            shutil.move(str(oracle.cache), str(root / 'v1_moved_away'))
-        TIMERS.reset()
-        t = time.perf_counter()
+    with mock.patch.object(new_geometry.ResidentGeometry, '_host_test', True):
+        for label in ('convert_v1', 'reload_packed', 'fresh_build'):
+            if label == 'fresh_build':
+                shutil.rmtree(cache / ('endpoints_' + new_geometry.identity(s, 2)[1]))
+                shutil.move(str(oracle.cache), str(root / 'v1_moved_away'))
+            TIMERS.reset()
+            t = time.perf_counter()
+            geo = new_geometry.ResidentGeometry(s, scope, cache)
+            geo.prepare()
+            seconds = time.perf_counter() - t
+            cmp = same_arrays(oracle.bundle.arrays, geo.bundle.arrays)
+            gcmp = same_arrays(oracle.ground_bundle.arrays, geo.ground_bundle.arrays)
+            rows[label] = dict(
+                seconds=seconds,
+                bundle_within_tol=all(cmp.values()),
+                ground_within_tol=all(gcmp.values()),
+                arrays=cmp,
+                legacy_cells_read=geo.stats['legacy_cells_read'],
+                packed_files=files_under(geo.cache / 'packed'),
+                timers=TIMERS.report()['wall_seconds'],
+                meta_equal=bool(
+                    geo.bundle.rays == oracle.bundle.rays
+                    and geo.bundle.cells == oracle.bundle.cells
+                    and geo.stats['samples'] == oracle.stats['samples']
+                ),
+            )
+            print(
+                f"A4 {grid} {label}: within_tol={rows[label]['bundle_within_tol']}/{rows[label]['ground_within_tol']} s={seconds:.2f} "
+                f"legacy_read={geo.stats['legacy_cells_read']} files={rows[label]['packed_files']}",
+                flush=True,
+            )
+        # Interrupted build: stop after 3 cells, then resume.
+        shutil.rmtree(cache / ('endpoints_' + new_geometry.identity(s, 2)[1]))
         geo = new_geometry.ResidentGeometry(s, scope, cache)
+        packed = new_geometry.PackedCache(geo.cache / 'packed')
+        calls = [0]
+
+        def flaky(i):
+            calls[0] += 1
+            if calls[0] == 4:
+                raise KeyboardInterrupt('simulated interrupt')
+            return geo.cached_cell(i)
+
+        try:
+            packed.build(s.geo.ns, flaky)
+        except KeyboardInterrupt:
+            pass
+        # Simulate a torn write: garbage tail beyond the last committed size.
+        with open(geo.cache / 'packed' / 'edges.bin', 'ab') as f:
+            f.write(b'\x01' * 13)
         geo.prepare()
-        seconds = time.perf_counter() - t
-        cmp = same_arrays(oracle.bundle.arrays, geo.bundle.arrays)
-        gcmp = same_arrays(oracle.ground_bundle.arrays, geo.ground_bundle.arrays)
-        rows[label] = dict(
-            seconds=seconds,
-            bundle_within_tol=all(cmp.values()),
-            ground_within_tol=all(gcmp.values()),
-            arrays=cmp,
-            legacy_cells_read=geo.stats['legacy_cells_read'],
-            packed_files=files_under(geo.cache / 'packed'),
-            timers=TIMERS.report()['wall_seconds'],
-            meta_equal=bool(
-                geo.bundle.rays == oracle.bundle.rays
-                and geo.bundle.cells == oracle.bundle.cells
-                and geo.stats['samples'] == oracle.stats['samples']
-            ),
-        )
+        rcmp = same_arrays(oracle.bundle.arrays, geo.bundle.arrays)
+        rows['resume_after_interrupt'] = dict(bundle_within_tol=all(rcmp.values()), arrays=rcmp)
         print(
-            f"A4 {grid} {label}: within_tol={rows[label]['bundle_within_tol']}/{rows[label]['ground_within_tol']} s={seconds:.2f} "
-            f"legacy_read={geo.stats['legacy_cells_read']} files={rows[label]['packed_files']}",
-            flush=True,
+            f"A4 {grid} resume_after_interrupt: within_tol={rows['resume_after_interrupt']['bundle_within_tol']}", flush=True
         )
-    # Interrupted build: stop after 3 cells, then resume.
-    shutil.rmtree(cache / ('endpoints_' + new_geometry.identity(s, 2)[1]))
-    geo = new_geometry.ResidentGeometry(s, scope, cache)
-    packed = new_geometry.PackedCache(geo.cache / 'packed')
-    calls = [0]
-
-    def flaky(i):
-        calls[0] += 1
-        if calls[0] == 4:
-            raise KeyboardInterrupt('simulated interrupt')
-        return geo.cached_cell(i)
-
-    try:
-        packed.build(s.geo.ns, flaky)
-    except KeyboardInterrupt:
-        pass
-    # Simulate a torn write: garbage tail beyond the last committed size.
-    with open(geo.cache / 'packed' / 'edges.bin', 'ab') as f:
-        f.write(b'\x01' * 13)
-    geo.prepare()
-    rcmp = same_arrays(oracle.bundle.arrays, geo.bundle.arrays)
-    rows['resume_after_interrupt'] = dict(bundle_within_tol=all(rcmp.values()), arrays=rcmp)
-    print(
-        f"A4 {grid} resume_after_interrupt: within_tol={rows['resume_after_interrupt']['bundle_within_tol']}", flush=True
-    )
-    new_geometry.ResidentGeometry._host_test = False
     return dict(
         grid=grid,
         cells=s.geo.ns,

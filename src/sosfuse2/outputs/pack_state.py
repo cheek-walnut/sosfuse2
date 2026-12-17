@@ -13,6 +13,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 import numpy as np
 
 from sosfuse2.foundation import paths
+from sosfuse2.foundation.available_cpus import omp_threads
 from sosfuse2.outputs import preview_functions
 
 ROOT = paths.PKG
@@ -71,10 +72,10 @@ def table_weights(meta, wl, weights):
 
 
 def previews(out):
-    from sosfuse2.atmosphere.spectral import check_meta_contract
+    from sosfuse2.atmosphere.spectral import check_meta_record
 
     meta = json.loads((out / 'meta.json').read_text())
-    check_meta_contract(meta)
+    check_meta_record(meta)
     funcs = render_functions()
     weights = np.load(ROOT / 'assets/rgb_weights.npy')
     with np.load(out / 'table.npz') as f:
@@ -136,11 +137,11 @@ def pack_state(out, pack, compression='auto', started=None, *, reuse_previews=Fa
     meta = json.loads((out / 'meta.json').read_text())
     if not meta.get('complete'):
         raise RuntimeError('E_PACK_INCOMPLETE')
-    from sosfuse2.atmosphere.spectral import check_meta_contract
+    from sosfuse2.atmosphere.spectral import check_meta_record
     from sosfuse2.outputs.radiance_table import exports_first_order
 
     exported = exports_first_order(meta)
-    check_meta_contract(meta)
+    check_meta_record(meta)
     if not reuse_previews:
         previews(out)
     pack.mkdir(parents=True, exist_ok=True)
@@ -171,7 +172,7 @@ def pack_state(out, pack, compression='auto', started=None, *, reuse_previews=Fa
         if use_zstd:
             with tmp.open('wb') as f:
                 process = subprocess.Popen(
-                    [zstd, '-q', '-T' + os.environ.get('OMP_NUM_THREADS', str(os.cpu_count() or 1)), '-c'],
+                    [zstd, '-q', f'-T{omp_threads()}', '-c'],
                     stdin=subprocess.PIPE,
                     stdout=f,
                 )

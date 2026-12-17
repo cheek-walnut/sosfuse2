@@ -1,4 +1,4 @@
-"""Assemble or verify the fixed 1.10.6 full-grid reference for the 1.16.1 checker."""
+"""Assemble or verify the fixed 1.10.6 full-grid reference for the 1.17.0 checker."""
 
 import argparse
 import hashlib
@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from sosfuse2.checks import gate
+from sosfuse2.checks import reference_checks
 
 HERE = Path(__file__).resolve().parent
 REFERENCE = 'gf_L19s3_tau0p01_aod0p4_g0p65_e2620f6f90c39dcb.npz'
@@ -38,8 +38,8 @@ def verify(root):
         if record(root / name) != wanted:
             raise ValueError(f'E_BUNDLE_FILE: {name}')
     with np.load(root / REFERENCE, allow_pickle=False) as table:
-        actual = gate.sha(table['radiance'])
-        if actual != gate.manifest()['gf']['radiance_sha256']:
+        actual = reference_checks.sha(table['radiance'])
+        if actual != reference_checks.manifest()['gf']['radiance_sha256']:
             raise ValueError('E_BUNDLE_RADIANCE')
     print(f'{REFERENCE} {NPZ["bytes"]} bytes; radiance_sha256={actual}')
 

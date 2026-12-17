@@ -21,7 +21,7 @@ Rules:
 Raw files are not shipped; their SHA-256 are checked. Units: NO2 m^2 molecule^-1, O4 m^5 molecule^-2.
 usage: python -B -m sosfuse2.asset_tools.generate_minor_absorbers --bira DIR --out FILE   [--cia FILE --o4-out FILE]
 """
-import argparse, hashlib, json, sys
+import argparse, hashlib, json, os, sys
 from pathlib import Path
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
@@ -46,7 +46,10 @@ def sha256(path):
 
 
 def checked(path, want):
-    got = sha256(path)
+    try:
+        got = sha256(path)
+    except OSError as exc:
+        raise SystemExit(f'E_SOURCE_READ: {Path(path).name}: {type(exc).__name__}: {exc}') from exc
     if got != want:
         raise SystemExit(f'E_SOURCE_SHA: {Path(path).name} sha256 {got} != {want}')
     return got
@@ -237,6 +240,13 @@ def build_o4(cia):
                 self_check=dict(chk, cell_577nm_cm5=float(cells[i577])))
 
 
+def _same_path(left, right):
+    left, right = left.resolve(), right.resolve()
+    if left.parent == right.parent and left.name.casefold() == right.name.casefold():
+        return True  # one file on a case-insensitive volume, also before either exists
+    return left.exists() and right.exists() and os.path.samefile(left, right)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description='maintenance: regenerate the packaged NO2 asset; --cia/--o4-out writes the O4 '
                                             'table (the prepare step calls build_o4 for users)')
@@ -252,6 +262,19 @@ def main(argv=None):
         p.error('--o4-out must be outside the package')
     if not ((a.bira and a.out) or (a.cia and a.o4_out)):
         p.error('give --bira and --out, or --cia and --o4-out')
+    if a.out is not None and a.o4_out is not None and _same_path(a.out, a.o4_out):
+        p.error('--out and --o4-out must be different files')
+    inputs = []
+    if a.bira is not None:
+        inputs.extend((name, a.bira / name) for name in BIRA_SHA)
+    if a.cia is not None:
+        inputs.append(('--cia', a.cia))
+    for flag, dst in (('--out', a.out), ('--o4-out', a.o4_out)):
+        if dst is None:
+            continue
+        for label, src_path in inputs:
+            if _same_path(dst, src_path):
+                p.error(f'{flag} must not overwrite input {label}')
     for src, dst, fn in ((a.bira, a.out, build_no2), (a.cia, a.o4_out, build_o4)):
         if src and dst:
             d = fn(src)

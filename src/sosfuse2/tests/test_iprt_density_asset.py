@@ -160,3 +160,31 @@ def test_session_without_inputs_skips_only_the_offline_stop(tmp_path):
     assert len(skipped) == 2, run.stdout
     assert all('E_IPRT_OFFLINE: ' in line and 'not in the work root' in line for line in skipped), run.stdout
     assert 'test_other_failure' in run.stdout and 'test_handled_then_fails' in run.stdout and 'E_OTHER' in run.stdout
+
+
+def test_generate_density_profile_default_and_atomic_write(work, monkeypatch):
+    from sosfuse2.asset_tools import generate_density_profile as gen
+
+    target = work / 'work' / 'assets' / 'usstd76_profile.json'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('previous')
+    monkeypatch.setattr(gen, 'text', lambda: '{"bad": true}\n')
+    with pytest.raises(RuntimeError, match='E_DENSITY_ASSET_SHA256'):
+        gen.main([])
+    assert target.read_text() == 'previous'
+
+    payload = '{"valid": true}\n'
+    monkeypatch.setattr(gen, 'text', lambda: payload)
+    monkeypatch.setattr(density, 'ASSET_SHA256', hashlib.sha256(payload.encode()).hexdigest())
+    replaced = []
+    real_replace = os.replace
+
+    def spy_replace(src, dst):
+        replaced.append((src, dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, 'replace', spy_replace)
+    gen.main([])
+    assert target.read_text() == payload
+    assert len(replaced) == 1 and replaced[0][1] == target
+    assert not list(target.parent.glob('*.tmp'))

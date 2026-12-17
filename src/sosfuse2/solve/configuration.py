@@ -18,7 +18,7 @@ SH_L = 16
 # .005 left up to 0.75 % iteration error at -9 deg, .001 -> .0002
 # changes <= 0.16 %); was .005. The persistent service (pipeline_execution.py) uses the same validated setting.
 ANDERSON_TOLERANCE = 0.001
-CONTRACT_VERSION = 'v5'  # Readers also accept v3 and v4 tables.
+RECORD_FORMAT = 'v6'  # Readers also accept v3 through v5.
 
 
 def effective_tol(settings):
@@ -35,7 +35,7 @@ def numerical_environment(scope):
     """Settings of the invocation that generated a table. A query can reuse an older source."""
     from sosfuse2.atmosphere.density import sun_method
     from sosfuse2.backends import mlx_backend
-    from sosfuse2.rays.column_table import method as column_method
+    from sosfuse2.atmosphere.slant_columns import method as column_method
 
     # Every run calls this first: an unreadable switch stops here, not at the first host evaluation.
     mlx_backend.enabled()
@@ -182,45 +182,16 @@ def _chi_window(value, step, base_chi):
     )
 
 
-def settings_for(a):
-    import numpy as np
-
-    # V14 production defaults; overrides are checked before any expensive work.
-    cfg = dict(
-        nr=4 if a.reduced else 44,
-        h_refine='none' if a.reduced else 'below13mid_above13thirds',
-        chi_step_deg=None if a.reduced else 0.5,
-        nchi=10 if a.reduced else 75,
-        nmu=1 if a.reduced else 12,
-        nphi=2 if a.reduced else 16,
-        path_n=4 if a.reduced else 12,
-        L=SH_L,
-        anderson_tol=effective_tol({}),
-        interpolation='log',
-        observer_km=0.1,
-        wavelengths=1 if a.reduced else 15,
-        wavelengths_nm=[550.0] if a.reduced else (360 + (np.arange(15) + 0.5) * 470 / 15).tolist(),
-        solar_elevation_deg=[-3.0, -6.0] if a.reduced else np.arange(6.0, -19.0, -1.0).tolist(),
-        view_shape=[4, 6] if a.reduced else [100, 180],
-    )
-    raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
-    from sosfuse2.atmosphere import spectral
-
-    # Spectral keys leave raw before the key check; legacy adds nothing, so explicit-legacy settings bytes are unchanged.
-    spectral_raw = {k: raw.pop(k) for k in spectral.KEYS if isinstance(raw, dict) and k in raw}
-    # chi_refine_deg has no default entry: absent (or null) means no refinement, so settings without it stay as they were.
-    # query_n has no default entry either: absent means the engine's own node count per observer segment.
-    if not isinstance(raw, dict) or set(raw) - set(cfg) - {'chi_refine_deg', 'chi_day_step_deg', 'top_km', 'upper_heights_km', 'upper_air', 'export_first_order', 'solar_refraction', 'observer_refraction', 'query_n'}:
-        raise ValueError('E_SETTINGS_KEYS: unknown settings')
+def _parse_feature_flags(raw, reduced):
     day_step = raw.pop('chi_day_step_deg', None)
     if day_step is not None:
-        if a.reduced or type(day_step) not in (int, float) or day_step not in (5, 2.5, 1.25, .625, .3125):
+        if reduced or type(day_step) not in (int, float) or day_step not in (5, 2.5, 1.25, .625, .3125):
             raise ValueError('E_SETTINGS_GRID: chi_day_step_deg requires the full grid and 5, 2.5, 1.25, 0.625 or 0.3125 degrees')
         raw['chi_day_step_deg'] = float(day_step)
     if 'query_n' in raw and (type(raw['query_n']) is not int or not 1 <= raw['query_n'] <= 128):
         raise ValueError('E_SETTINGS_VALUE: query_n must be an integer from 1 to 128')
     raw['anderson_tol'] = effective_tol(raw)
-    domain = top.resolve(raw, 0.125, reduced=a.reduced)
+    domain = top.resolve(raw, 0.125, reduced=reduced)
     for key in ('solar_refraction', 'observer_refraction'):
         if key in raw:
             if type(raw[key]) is not bool:
@@ -236,16 +207,18 @@ def settings_for(a):
             del raw['export_first_order']
     if domain.top_km > TOP_KM:
         raw.update(top_km=domain.top_km, upper_heights_km=list(domain.upper_heights_km), upper_air=domain.upper_air)
-    # Product grid default band BM45; the reduced 550 nm smoke grid stays legacy unless a mode is named.
-    if not a.reduced:
-        spectral.product_default(spectral_raw, raw)
-    cfg.update(raw)
+    return day_step, domain
+
+
+def _validate_axes_and_wavelengths(cfg, raw, reduced, domain):
+    import numpy as np
+
     pairs = {20: 'none', 39: 'mid', 44: 'below13mid_above13thirds'}
     for k in ('nr', 'nchi', 'nmu', 'nphi', 'path_n', 'L', 'wavelengths'):
         if type(cfg[k]) is not int or cfg[k] < 1:
             raise ValueError('E_SETTINGS_VALUE: ' + k)
     if 'nr' in raw and 'h_refine' not in raw and domain.top_km == TOP_KM:
-        cfg['h_refine'] = 'none' if a.reduced else pairs.get(cfg['nr'])
+        cfg['h_refine'] = 'none' if reduced else pairs.get(cfg['nr'])
     if 'wavelengths' in raw and 'wavelengths_nm' not in raw:
         n = cfg['wavelengths']
         cfg['wavelengths_nm'] = (360 + (np.arange(n) + 0.5) * 470 / n).tolist()
@@ -254,11 +227,15 @@ def settings_for(a):
     wl = np.asarray(cfg['wavelengths_nm'], float)
     if not np.isfinite(wl).all() or np.any(wl <= 0) or np.any(np.diff(wl) <= 0):
         raise ValueError('E_SETTINGS_WAVELENGTHS: positive ordered wavelengths required')
+    return wl
+
+
+def _resolve_grid_counts(cfg, raw, reduced, domain, day_step):
     if cfg['L'] not in (16, 24, 32) or cfg['interpolation'] != 'log':
         raise ValueError('E_SETTINGS_FIXED: L in {16,24,32} and log interpolation required')
     if cfg.get('chi_refine_deg', 0) is None:
         del cfg['chi_refine_deg']
-    if a.reduced:
+    if reduced:
         # The reduced smoke grid is fixed: 4 heights, no refinement, its own 10 chi nodes.
         fixed = (cfg['nr'], cfg['h_refine'], cfg['nchi'], cfg['chi_step_deg']) == (4, 'none', 10, None)
         if not fixed or 'chi_refine_deg' in cfg:
@@ -295,6 +272,11 @@ def settings_for(a):
                 'E_SETTINGS_GRID: received nchi %d; %s give %d' % (cfg['nchi'], axes, want)
             )
         cfg['nchi'] = want
+
+
+def _validate_observer(cfg, domain):
+    import numpy as np
+
     if not 0 <= cfg['observer_km'] <= domain.top_km:
         raise ValueError('E_SETTINGS_OBSERVER')
     if (
@@ -306,6 +288,46 @@ def settings_for(a):
     hs = np.asarray(cfg['solar_elevation_deg'], float)
     if hs.ndim != 1 or not np.isfinite(hs).all() or len(set(hs)) != len(hs) or -3 not in hs or -6 not in hs:
         raise ValueError('E_SETTINGS_SOLAR: unique finite elevations including -3,-6 required')
+
+
+def settings_for(a):
+    import numpy as np
+
+    # Production defaults; overrides are checked before any expensive work.
+    cfg = dict(
+        nr=4 if a.reduced else 44,
+        h_refine='none' if a.reduced else 'below13mid_above13thirds',
+        chi_step_deg=None if a.reduced else 0.5,
+        nchi=10 if a.reduced else 75,
+        nmu=1 if a.reduced else 12,
+        nphi=2 if a.reduced else 16,
+        path_n=4 if a.reduced else 12,
+        L=SH_L,
+        anderson_tol=effective_tol({}),
+        interpolation='log',
+        observer_km=0.1,
+        wavelengths=1 if a.reduced else 15,
+        wavelengths_nm=[550.0] if a.reduced else (360 + (np.arange(15) + 0.5) * 470 / 15).tolist(),
+        solar_elevation_deg=[-3.0, -6.0] if a.reduced else np.arange(6.0, -19.0, -1.0).tolist(),
+        view_shape=[4, 6] if a.reduced else [100, 180],
+    )
+    raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
+    from sosfuse2.atmosphere import spectral
+
+    # Spectral keys leave raw before the key check; legacy adds nothing, so explicit-legacy settings bytes are unchanged.
+    spectral_raw = {k: raw.pop(k) for k in spectral.KEYS if isinstance(raw, dict) and k in raw}
+    # chi_refine_deg has no default entry: absent (or null) means no refinement, so settings without it stay as they were.
+    # query_n has no default entry either: absent means the engine's own node count per observer segment.
+    if not isinstance(raw, dict) or set(raw) - set(cfg) - {'chi_refine_deg', 'chi_day_step_deg', 'top_km', 'upper_heights_km', 'upper_air', 'export_first_order', 'solar_refraction', 'observer_refraction', 'query_n'}:
+        raise ValueError('E_SETTINGS_KEYS: unknown settings')
+    day_step, domain = _parse_feature_flags(raw, a.reduced)
+    # Product grid default band BM45; the reduced 550 nm smoke grid stays legacy unless a mode is named.
+    if not a.reduced:
+        spectral.product_default(spectral_raw, raw)
+    cfg.update(raw)
+    wl = _validate_axes_and_wavelengths(cfg, raw, a.reduced, domain)
+    _resolve_grid_counts(cfg, raw, a.reduced, domain, day_step)
+    _validate_observer(cfg, domain)
     # After the settings_json key check, so a settings file can never set or override it.
     kernel = kernel_settings(getattr(a, 'block_size', None))
     if kernel is not None:
@@ -468,7 +490,7 @@ def parse_elevations(text):
     return values
 
 
-def extra_contract(cfg, extra, source_out_name):
+def extra_record(cfg, extra, source_out_name):
     """M3 (shared by scheduler and runner): rows = extra elevations + the -3/-6
     anchors (previews, pack format and a bit-level reuse check against the
     source job's table).  cfg stays the SOURCE job's settings unchanged."""

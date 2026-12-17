@@ -66,8 +66,8 @@ from sosfuse2.solve import build, configuration
 from sosfuse2.solve.build import SUN_SCALE
 # Names that moved to solve/configuration.py stay importable from run_state for existing callers.
 from sosfuse2.solve.configuration import (  # noqa: F401
-    CONTRACT_VERSION, ANDERSON_TOLERANCE, AUTO_FLAGS, CHI_STEPS_DEG, H_REFINE_ALIASES, SH_L,
-    _H_RULE, _chi_window, effective_state, effective_tol, execution_domain, extra_contract,
+    RECORD_FORMAT, ANDERSON_TOLERANCE, AUTO_FLAGS, CHI_STEPS_DEG, H_REFINE_ALIASES, SH_L,
+    _H_RULE, _chi_window, effective_state, effective_tol, execution_domain, extra_record,
     grid_metadata, height_rule, kernel_settings, parse_elevations, read_states,
     refined_chi, refined_heights, refraction_metadata, resolve_settings, settings_for,
 )
@@ -317,7 +317,7 @@ from ..atmosphere.components import (
 )
 
 
-def signed_contract(state, cfg, backend, reduced, polarization_model, derived=None):
+def signed_record(state, cfg, backend, reduced, polarization_model, derived=None):
     state = canonical_state(state)
     amounts = optics_state(state)
     from ..atmosphere.components import reference_active
@@ -341,9 +341,9 @@ def signed_contract(state, cfg, backend, reduced, polarization_model, derived=No
         hashes[cfg['spectral']['asset']] = spectral.asset()['sha']
         spectral.check_state(cfg['spectral'], state)
         hashes.update(spectral.asset_hashes(cfg['spectral']))  # A′ inputs; {} otherwise
-    # package_version/package_commit are NOT signature inputs: run() records them in meta beside the `contract` field.
-    contract = dict(
-        contract=CONTRACT_VERSION,
+    # package_version/package_commit are NOT signature inputs: run() records them in meta beside the `record_format` field.
+    record = dict(
+        record_format=RECORD_FORMAT,
         physics=physics(),
         optics_state=amounts,
         state=state,
@@ -357,8 +357,8 @@ def signed_contract(state, cfg, backend, reduced, polarization_model, derived=No
     )
     # M3: a table derived from a stored source signs its own mode; ordinary jobs keep the old signed input bytes.
     if derived is not None:
-        contract['derived'] = derived
-    signature = hashlib.sha256(json.dumps(contract, sort_keys=True, allow_nan=False).encode()).hexdigest()
+        record['derived'] = derived
+    signature = hashlib.sha256(json.dumps(record, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return signature, hashes
 
 
@@ -372,7 +372,7 @@ def geometry_only(a):
     _set_run_threads(a)
     if a.polarization_model != 'depolarizing':
         raise RuntimeError(
-            'E_UNSUPPORTED_POL_MODEL: sosfuse2 solve/source_solver.py and backends/kernel.cu have no preserving aerosol tensor transport'
+            'E_UNSUPPORTED_POL_MODEL: sosfuse2 solve/source_solver.py and backends/kernel/ have no preserving aerosol tensor transport'
         )
     if a.lease_pid is not None and (a.lease_pid < 1 or a.lease_pid == os.getpid() or not alive(str(a.lease_pid))):
         raise RuntimeError('E_PREFETCH_LEASE_PID')
@@ -524,7 +524,7 @@ def _check_run_options(a):
     production_only()
     if a.polarization_model == 'preserving':
         raise RuntimeError(
-            'E_UNSUPPORTED_POL_MODEL: fused depolarizing HG only; sosfuse2 solve/source_solver.py and backends/kernel.cu need a preserving tensor transport'
+            'E_UNSUPPORTED_POL_MODEL: fused depolarizing HG only; sosfuse2 solve/source_solver.py and backends/kernel/ need a preserving tensor transport'
         )
     if not shutil.which('zstd'):
         raise RuntimeError('E_ZSTD_MISSING: install zstd (required by pack and verify)')
@@ -920,7 +920,7 @@ def _run_metadata(job, a, peak, first_meta, optics):
         profile=profile_meta,
         numerical_environment=job.numerical_environment,
         complete=True,
-        contract=CONTRACT_VERSION,
+        record_format=RECORD_FORMAT,
         physics=physics(),
         optics_state=optics,
         **package_info(),
@@ -1026,7 +1026,7 @@ def run(a):
     job.name = a.out_name or a.id
     if a.backend == 'cupy':
         _preflight_device(job.state)
-    job.signature, job.hashes = signed_contract(job.state, job.cfg, a.backend, a.reduced, a.polarization_model)
+    job.signature, job.hashes = signed_record(job.state, job.cfg, a.backend, a.reduced, a.polarization_model)
     job.external_optics = external_optics_manifest(job.hashes)
     job.out = a.work_root / 'out' / job.name
     job.prepare = a.work_root / 'tmp' / job.name
@@ -1045,7 +1045,7 @@ def run(a):
                 job, a, np, gm, Solver, build_cells, cache_complete, column_ready, ensure_column, configure, default_root
             )
             _finish_chunk_tables(job, np)
-            contract = dict(
+            record = dict(
                 state=canonical_state(job.state), anderson_tol=job.stats_all[0]['tolerance'],
                 external_optics_sha256=job.external_optics,
                 settings=job.cfg, backend=a.backend, polarization_model=a.polarization_model,
@@ -1053,7 +1053,7 @@ def run(a):
             first_meta = storage.write_run_arrays(
                 job.out, job.prepare, job.table, job.wl, job.hs, job.el, job.az,
                 h=job.s.geo.h, chi=job.s.geo.chi, fields=job.fields, moments=job.moments, order=job.s.kernel.L,
-                physical=physics(), optics=optics, contract=contract,
+                physical=physics(), optics=optics, record=record,
                 first_tables=job.first_tables if job.cfg.get('export_first_order') else None,
             )
             atomic_json(job.meta_path, _run_metadata(job, a, peak, first_meta, optics))
@@ -1080,9 +1080,9 @@ def run_extra(a):
         raise RuntimeError('E_UNSUPPORTED_POL_MODEL')
     state, cfg = configuration.state_settings(a, resolve=resolve_settings)
     name = a.out_name or a.id
-    derived = extra_contract(cfg, a.extra_elevations, a.source_out_name)
+    derived = extra_record(cfg, a.extra_elevations, a.source_out_name)
     query_environment = configuration.numerical_environment('query')
-    signature, hashes = signed_contract(state, cfg, a.backend, a.reduced, a.polarization_model, derived)
+    signature, hashes = signed_record(state, cfg, a.backend, a.reduced, a.polarization_model, derived)
     external_optics = external_optics_manifest(hashes)
     src_out = a.work_root / 'out' / a.source_out_name
     src = a.work_root / 'tmp' / a.source_out_name / 'source.npz'
@@ -1108,7 +1108,7 @@ def run_extra(a):
         phase(name, 'source_reuse_start', source_out_name=a.source_out_name)
         same = dict(
             complete=True,
-            contract=CONTRACT_VERSION,
+            record_format=RECORD_FORMAT,
             physics=physics(),
             id=a.id,
             settings=cfg,
@@ -1206,7 +1206,7 @@ def run_extra(a):
             density=table_density,
             numerical_environment=query_environment,
             complete=True,
-            contract=CONTRACT_VERSION,
+            record_format=RECORD_FORMAT,
             physics=physics(),
             optics_state=optics,
             **package_info(),
@@ -1313,7 +1313,7 @@ def build_parser():
         type=int,
         choices=(1, 2),
         default=2,
-        help='2 (default): common endpoint layer (endpoint_contract signature, no scale height) + per-height aerosol column; a worker never removes the common layer',
+        help='2 (default): common endpoint layer (endpoint_identity signature, no scale height) + per-height aerosol column; a worker never removes the common layer',
     )
     p.add_argument(
         '--extra-elevations',

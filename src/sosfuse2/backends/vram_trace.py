@@ -100,7 +100,7 @@ class Trace:
         return {'chunk': self.chunk, 'stage': self.stage, 'iteration': self.iteration, 'piece': self.piece}
 
     def composition(self, sample):
-        # Include parked states when the service releases its compute gate for observer replay.
+        # Include parked states when the service releases its compute lock for observer replay.
         live = {}
         for owner in self.ledger.owners:
             if owner.live:

@@ -10,6 +10,7 @@ import contextlib
 import errno
 import hashlib
 import json
+import os
 import struct
 import sys
 import threading
@@ -306,12 +307,24 @@ def test_report_is_replaced_whole_or_not_at_all(tmp_path, monkeypatch):
     """The report is written beside its place and moved over it. A write that stops half way (full disk) leaves the
     report of the run before readable, and a finished run leaves no partial file."""
     from pathlib import Path
+    from sosfuse2.checks.stratosphere_checks import write_whole
 
     baseline = baseline_pair(tmp_path / 'reference')
     report, _ = run_check(tmp_path, monkeypatch, baseline)
     place = tmp_path / 'out' / 'strato_validation.json'
     first = place.read_text()
     assert json.loads(first) == report
+
+    sibling = place.with_name('ordinary.txt')
+    sibling.write_text('ordinary')
+    assert place.stat().st_mode & 0o777 == sibling.stat().st_mode & 0o777
+    place.chmod(0o600)
+    mask = os.umask(0o022)  # a new file would be 0644 here, so 0600 can only come from the replaced report
+    try:
+        write_whole(place, first)
+    finally:
+        os.umask(mask)
+    assert place.stat().st_mode & 0o777 == 0o600
     assert [p.name for p in (tmp_path / 'out').iterdir() if 'strato_validation' in p.name] == [place.name]
     write = Path.write_text
 
@@ -514,23 +527,27 @@ def test_full_measurement_records_the_hash_of_the_bytes_it_read(tmp_path, monkey
     """The source is replaced while the full measurement runs: the record names the measured content, so the next run
     with that path measures the new content."""
     from sosfuse2.checks import stratosphere_checks as v, validate
+    from sosfuse2.foundation.harmonics import source_size
 
     baseline = baseline_pair(tmp_path / 'reference')
     current = tmp_path / 'out' / 'val_zero'
     source, replacement = tmp_path / 'source.npz', tmp_path / 'new.npz'
-    np.savez(source, source=[2.0], h=[1.0], chi=[1.0])
-    np.savez(replacement, source=[3.0], h=[1.0], chi=[1.0])
+    geometry = SimpleNamespace(ns=1, h=np.array([1.0]), chi=np.array([1.0]), pack=None)
+    solver = SimpleNamespace(geo=geometry, kernel=None, W=1)
+    shape = (geometry.ns, source_size(solver), 2 * solver.W)
+    np.savez(source, source=np.full(shape, 2.0, order='F'), h=[1.0], chi=[1.0])
+    np.savez(replacement, source=np.full(shape, 3.0, 'f4'), h=[1.0], chi=[1.0])
     measured = hashlib.sha256(source.read_bytes()).hexdigest()
     queries = []
 
     def query(h, el, az, field, first):
         if replacement.exists():
             replacement.replace(source)
-        queries.append(float(field[0]))
-        return np.array([[field[0]]])
+        assert field.dtype == np.float32 and field.flags.c_contiguous
+        queries.append(float(field[0, 0, 0]))
+        return np.array([[field[0, 0, 0]]], dtype='f8')
 
-    geometry = SimpleNamespace(h=np.array([1.0]), chi=np.array([1.0]), pack=None)
-    solver = SimpleNamespace(geo=geometry, kernel=None, query=query)
+    solver.query = query
     monkeypatch.setattr(validate, 'create', lambda *args, **kwargs: (solver, None, {}))
     monkeypatch.setattr(validate, 'original_kernel', lambda *args: None)
 
@@ -545,6 +562,13 @@ def test_full_measurement_records_the_hash_of_the_bytes_it_read(tmp_path, monkey
     assert json.loads((current / 'zero_identity.json').read_text())['full_source_sha256'] == measured
     queries.clear()
     assert v.check_zero(current, baseline, source)['pass_'] is False and set(queries) == {3.0}
+    queries.clear()
+    for bad in (np.zeros(shape[::-1]), np.zeros(shape, complex), np.zeros(shape, int),
+                np.full(shape, np.nan), np.full(shape, 1e100)):
+        np.savez(source, source=bad, h=[1.0], chi=[1.0])
+        with pytest.raises(RuntimeError, match='E_FULL_SOURCE_INPUT'):
+            validate.full_queries_values(current, 'numpy', 128, source)
+    assert not queries
 
 
 def npz_with_a_plain_entry(path, key, **arrays):
@@ -630,3 +654,45 @@ def test_explicit_source_unreadable_for_the_reuse_check_fails_with_its_code(tmp_
 
     monkeypatch.setattr(validate, 'full_source_path', removed_after_the_check)
     assert v.check_zero(current, baseline, source)['reason'].startswith('E_FULL_SOURCE_INPUT: cannot read')
+
+
+@pytest.mark.parametrize('change', ['backend', 'kind', 'content'])
+def test_zero_inputs_change(tmp_path, monkeypatch, change):
+    from sosfuse2.checks import validate
+
+    baseline = baseline_pair(tmp_path / 'reference')
+    legacy = tmp_path / 'legacy.npz'
+    monkeypatch.setattr(validate, 'LEGACY', legacy)
+    monkeypatch.setenv('SOSFUSE2_MLX', '0')
+    if change == 'content':
+        legacy.write_text('old')
+    run_check(tmp_path, monkeypatch, baseline)
+    assert run_check(tmp_path, monkeypatch, baseline)[1] == []
+    if change == 'backend':
+        monkeypatch.setenv('SOSFUSE2_MLX', '1')
+    elif change == 'kind':
+        legacy.write_bytes(validate.RECORD.read_bytes())
+    else:
+        legacy.write_text('new')
+    calls = run_check(tmp_path, monkeypatch, baseline)[1]
+    assert 'selftest' in calls
+    if change == 'backend':
+        assert 'full_35' in calls
+
+
+def test_zero_snapshot(tmp_path, monkeypatch):
+    from sosfuse2.checks import stratosphere_checks as v
+
+    current, baseline = (baseline_pair(tmp_path / name) for name in ('current', 'baseline'))
+    path = baseline / v.SELFTEST_VALUES
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    compare = v.within_tol
+
+    def replace(*args, **kwargs):
+        result = compare(*args, **kwargs)
+        np.savez(path, radiance=[5])
+        return result
+
+    monkeypatch.setattr(v, 'within_tol', replace)
+    row = v.zero_bytes(current, baseline)['files'][v.SELFTEST_VALUES]
+    assert row['pass_'] and row['archive_sha256'] == digest

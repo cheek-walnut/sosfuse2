@@ -61,10 +61,11 @@ _DEFAULT_ROW = _row
 def _native_rows(old, h, x, radius, n, out, optics, method):
     """Integrate blocks of independent solar rays only for the built-in row calculation."""
     from ..atmosphere import density
-    from ..rays import column_table, ray_columns, shell_segments
+    from ..atmosphere import slant_columns
+    from ..rays import ray_columns, shell_segments
 
     if (_row is not _DEFAULT_ROW or method != 'gl' or not shell_segments._standard_numpy(np)
-            or np is not ray_columns.np or np is not density.np or np is not column_table.np
+            or np is not ray_columns.np or np is not density.np or np is not slant_columns.np
             or ray_columns.integrate is not ray_columns._DEFAULT_INTEGRATE
             or ray_columns.Domain is not shell_segments._DOMAIN
             or ray_columns.segments is not ray_columns._DEFAULT_SEGMENTS
@@ -81,7 +82,7 @@ def _native_rows(old, h, x, radius, n, out, optics, method):
     if optics is None:
         if not shell_segments._standard_binding(getattr(old, 'profiles', None), shell_segments._PROFILES):
             return False
-    elif ('absorption_wavelength_nm' in optics or ray_columns.replace is not ray_columns._DEFAULT_REPLACE or not column_table._standard_minor_optics(optics)
+    elif ('absorption_wavelength_nm' in optics or ray_columns.replace is not ray_columns._DEFAULT_REPLACE or not slant_columns._standard_minor_optics(optics)
           or density.exact_profile_columns is not density._DEFAULT_EXACT_PROFILE_COLUMNS
           or type(optics.get('mask')) is not int or not optics['mask'] & 1 or optics['table'].dtype != np.float64):
         return False

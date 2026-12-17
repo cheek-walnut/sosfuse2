@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D1 host-cache regressions; run directly with the project's Python."""
+"""Host-cache regressions (run with pytest or unittest)."""
 
 import contextlib
 import copy
@@ -120,7 +120,7 @@ class CacheTests(unittest.TestCase):
                 assert_equivalent(getattr(b, name), getattr(a, name), rtol=1e-3)
 
     def test_query_capture_cache_bytes(self):
-        """Cached query packs equal a fresh _capture: field order, dtype, shape, bytes, nq; second call is a hit."""
+        """Cached query packs match a fresh _capture: field order, dtype, shape, values (rtol=1e-3), nq; second call is a hit."""
         from types import SimpleNamespace
         from sosfuse2.jobs import run_state as runner
         from sosfuse2.outputs import radiance_table
@@ -131,7 +131,7 @@ class CacheTests(unittest.TestCase):
         wl, hs, el, az = radiance_table.axes(True)
         ee, aa = np.meshgrid(el, az, indexing='ij')
         dummy = np.empty(0, 'f4')
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, SOSFUSE2_HOST_CACHE='1'):
             states = [normal_state(), normal_state()]
             states[1]['parameters'].update(scale_height_km=3.0, aod550=0.02)
             fresh = None
@@ -253,10 +253,6 @@ class CacheTests(unittest.TestCase):
                 assert_equivalent(obj.geo.sun.col, old.geo.sun.col, rtol=1e-3)
 
 
-if __name__ == '__main__':
-    unittest.main(verbosity=2)
-
-
 def test_housekeeping_does_not_warn_for_fresh_other_key(tmp_path):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
@@ -277,3 +273,7 @@ def test_housekeeping_counts_only_old_files_of_other_keys(tmp_path):
     assert any('E_HOST_CACHE_CORRUPT' in m for m in messages)
     assert not any('HOST_CACHE_STALE' in m for m in messages)  # an entry of the same key is not another generation
     np.testing.assert_array_equal(arrays['a'], [1.0])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

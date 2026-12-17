@@ -5,13 +5,16 @@ import numpy as np
 from ..rays.shell_segments import R, frame, gl
 
 
-def _segments(p, d, radii, radial_knots, b):
+def _segments(p, d, radii, radial_knots, b, r=None):
     """Split at radial knots, the view tangent, and backlit solar rays tangent to any shell.
 
     b = |p| cos(view zenith) is passed in exactly: p @ d rounds a horizontal view from the ground to a tiny negative
-    value, which would count as entering the ground and empty the path.
+    value, which would count as entering the ground and empty the path. r = |p| can also be passed in exactly so
+    ground-level downward rays terminate at the ground rather than missing it due to norm rounding.
     """
-    r = np.linalg.norm(p)
+    r = float(np.linalg.norm(p) if r is None else r)
+    if b < 0 and r <= radii[0]:
+        return np.array([0.0])
     radial_disc = b * b + (radial_knots - r) * (radial_knots + r)
     chord = np.sqrt(np.maximum(radial_disc, 0))
     end = -b + chord[-1]
@@ -105,14 +108,17 @@ def query(edges_km, tau, heights_km, sza_grid_deg, field, solar_zenith_deg,
     node = np.sin(np.pi/2 * u) ** 2
     weight = w * (np.pi/2) * np.sin(np.pi * u)
     mix = (1-depolarization)/(1+depolarization/2)
-    sza, vza, az = np.broadcast_arrays(*map(np.deg2rad, (solar_zenith_deg, view_zenith_deg, relative_azimuth_deg)))
+    # float64 first: a float32 90 degrees in radians has a negative cosine and would look into the ground.
+    sza, vza, az = np.broadcast_arrays(*(
+        np.deg2rad(np.asarray(angle, float)) for angle in (solar_zenith_deg, view_zenith_deg, relative_azimuth_deg)))
     if (not np.all((sza >= 0) & (sza <= np.pi) & (vza >= 0) & (vza <= np.pi)) or not np.all(np.isfinite(az))):
         raise ValueError('E_LAYERED_ANGLES')
     result = np.zeros((sza.size, 2))
     for i, (chi, view, phi) in enumerate(zip(sza.flat, vza.flat, az.flat)):
         p, up, ex = frame(np.asarray(radius_km + observer_km), chi)
         d = np.cos(view)*up + np.sin(view)*(np.cos(phi)*ex + np.sin(phi)*np.cross(up, ex))
-        cuts = _segments(p, d, radii, radial_knots, (radius_km + observer_km) * np.cos(view))
+        cuts = _segments(p, d, radii, radial_knots, (radius_km + observer_km) * np.cos(view),
+                         r=radius_km + observer_km)
         length = np.diff(cuts)
         if not len(length):
             continue

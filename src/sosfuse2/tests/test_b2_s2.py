@@ -193,10 +193,19 @@ def test_original_reproduction_optional(tmp_path):
 
 def test_fine_grid_mismatch_is_a_value_error(tmp_path, monkeypatch):
     """The loader raises ValueError (callers that catch Exception see it); the generator stops with the same message."""
-    doc = json.loads((M.paths.ASSETS / 'spectra_fine.json').read_text())
+    orig = json.loads((M.paths.ASSETS / 'spectra_fine.json').read_text())
+    doc = copy.deepcopy(orig)
     doc['wavelength_nm'] = doc['wavelength_nm'][:-1]
     (tmp_path / 'spectra_fine.json').write_text(json.dumps(doc))
     monkeypatch.setattr(M.paths, 'ASSETS', tmp_path)
+    with pytest.raises(ValueError, match='^E_FINE_GRID'):
+        M.fine_grid()
+    with pytest.raises(SystemExit, match='^E_FINE_GRID'):
+        G.fine_grid()
+    # Same length and endpoints (360.0..840.0), but an interior wavelength duplicated: still E_FINE_GRID.
+    dup = copy.deepcopy(orig)
+    dup['wavelength_nm'][10] = dup['wavelength_nm'][9]
+    (tmp_path / 'spectra_fine.json').write_text(json.dumps(dup))
     with pytest.raises(ValueError, match='^E_FINE_GRID'):
         M.fine_grid()
     with pytest.raises(SystemExit, match='^E_FINE_GRID'):
@@ -358,7 +367,7 @@ def test_optics_signature_resolved_defaults(asset, monkeypatch):
 
     monkeypatch.setattr(v3, 'package_hashes', lambda: {})
     monkeypatch.setattr(v3, 'grid_metadata', lambda cfg, **kw: {})
-    sign = lambda s: v3.signed_contract(s, {}, 'numpy', True, 'depolarizing')[0]
+    sign = lambda s: v3.signed_record(s, {}, 'numpy', True, 'depolarizing')[0]
     assert sign({}) == sign(dict(parameters=dict(no2_du=0.207, o4=True)))
     assert sign({}) != sign(dict(parameters=dict(o4=False)))
     for bad in (0, 1, 'true', None):
@@ -373,10 +382,10 @@ def test_identity_q16_sources_and_loss(asset, tmp_path):
 
     physical = C.physics()
     amounts = C.optics_state({})
-    meta = dict(contract='v4', physics=physical, optics_state=amounts)
+    meta = dict(record_format='v4', physics=physical, optics_state=amounts)
     assert C.identity(physical) == physical and C.identity(None) == C.LEGACY
     assert C.check_same(C.LEGACY, C.LEGACY) == C.LEGACY
-    with pytest.raises(ValueError, match='E_PHYSICS_CONTRACT'):
+    with pytest.raises(ValueError, match='E_PHYSICS_UNKNOWN'):
         C.identity(dict(rayleigh='lambda4_v0', components=list(C.COMPONENTS), minor_absorbers='off'))
     changed = copy.deepcopy(physical)
     changed['minor_absorbers']['o4']['asset_sha256'] = 'f' * 64
@@ -385,12 +394,12 @@ def test_identity_q16_sources_and_loss(asset, tmp_path):
         with pytest.raises(ValueError, match='E_PHYSICS_MIXED'):
             C.check_same(physical, other)
     with pytest.raises(ValueError, match='E_OPTICS_STATE_MIXED'):
-        SP.check_meta_contract(dict(meta, optics_state=None))
+        SP.check_meta_record(dict(meta, optics_state=None))
     with pytest.raises(ValueError, match='E_PHYSICS_LOST'):
-        SP.check_meta_contract(dict(meta, physics=None))
+        SP.check_meta_record(dict(meta, physics=None))
     b = SP.block(dict(spectral_mode='point'), [550.0], False)
     del b['minor_absorber_sha256']
-    with pytest.raises(ValueError, match='E_PHYSICS_CONTRACT'):
+    with pytest.raises(ValueError, match='E_PHYSICS_UNKNOWN'):
         SP.block_key(b)
     (tmp_path / 'meta.json').write_text(json.dumps(meta))
     radiance_table.save_table(
@@ -415,7 +424,7 @@ def test_identity_q16_sources_and_loss(asset, tmp_path):
         wavelength_nm=[550.0],
         physics=np.array(json.dumps(physical)),
         optics_state=np.array(json.dumps(amounts)),
-        source_contract=np.array(json.dumps(dict(state=C.canonical_state(state)))),
+        source_record=np.array(json.dumps(dict(state=C.canonical_state(state)))),
     )
     with pytest.raises(ValueError, match='E_OPTICS_STATE_MIXED'):
         radiance_table.load_source(source, s, [550.0])
@@ -604,7 +613,7 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
         )
         solvers.append(s)
         scopes.append(scope)
-    from sosfuse2.precompute.endpoint_contract import identity
+    from sosfuse2.precompute.endpoint_identity import identity
 
     assert identity(solvers[0]) == identity(solvers[1]) == identity(solvers[2])
     for col in (0, 2, 3):
@@ -693,3 +702,43 @@ def test_prepare_download_http_error_is_coded(tmp_path, monkeypatch):
     monkeypatch.setattr(P.urllib.request, 'urlopen', truncated)
     with pytest.raises(RuntimeError, match='^E_O4_DOWNLOAD: .*IncompleteRead'):
         P.prepare(download=True)
+
+
+def test_prepare_rejects_package_work_root(tmp_path, monkeypatch):
+    from sosfuse2.asset_tools import prepare_minor_absorbers as P
+    from sosfuse2.foundation import paths
+
+    monkeypatch.setenv('SOSFUSE2_WORK_ROOT', str(paths.PKG))
+    monkeypatch.setattr(P, 'o4_path', M.o4_path)
+    with pytest.raises(ValueError, match='E_WORK_ROOT'):
+        P.prepare(tmp_path / 'unused.cia')
+
+
+def test_minor_generator_rejects_path_collisions_and_unreadable_source(tmp_path, monkeypatch):
+    monkeypatch.setattr(G, 'build_no2', lambda *a: pytest.fail('build_no2 ran before path collision check'))
+    monkeypatch.setattr(G, 'build_o4', lambda *a: pytest.fail('build_o4 ran before path collision check'))
+    bira = tmp_path / 'bira'
+    bira.mkdir()
+    no2c = bira / 'no2c_97.dat'
+    no2cp = bira / 'no2cp_97.dat'
+    cia = tmp_path / 'O2-O2_2024.cia'
+    for p in (no2c, no2cp, cia):
+        p.write_text('keep')
+    same = tmp_path / 'same.json'
+    cases = [
+        ['--bira', str(bira), '--out', str(same), '--cia', str(cia), '--o4-out', str(same)],
+        ['--bira', str(bira), '--out', str(tmp_path / 'New.json'), '--cia', str(cia), '--o4-out', str(tmp_path / 'new.json')],
+        ['--bira', str(bira), '--out', str(no2c)],
+        ['--bira', str(bira), '--out', str(no2cp)],
+        ['--cia', str(cia), '--o4-out', str(cia)],
+        ['--bira', str(bira), '--out', str(cia), '--cia', str(cia), '--o4-out', str(tmp_path / 'o4.json')],
+        ['--bira', str(bira), '--out', str(tmp_path / 'no2.json'), '--cia', str(cia), '--o4-out', str(no2c)],
+    ]
+    for argv in cases:
+        with pytest.raises(SystemExit) as exc:
+            G.main(argv)
+        assert exc.value.code == 2
+    for p in (no2c, no2cp, cia):
+        assert p.read_text() == 'keep'
+    with pytest.raises(SystemExit, match='^E_SOURCE_READ:'):
+        G.checked(tmp_path / 'missing.cia', '0' * 64)

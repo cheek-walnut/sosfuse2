@@ -4,9 +4,9 @@ SOSFUSE2_MLX=1 routes TransientGeometry.evaluate (the host-side NumPy path of th
 code does not cover yet returns None and the NumPy reference runs instead, so every call path stays complete while
 modules move over one at a time. `coverage` counts which path served each call; the bench harness reports it.
 
-The work behind `evaluate` lives in `mlx_ops`. Its contract: same inputs as TransientGeometry.evaluate, same outputs
+The work behind `evaluate` lives in `mlx_ops`. Its interface: same inputs as TransientGeometry.evaluate, same outputs
 as the NumPy branch there - moments (cells, 4 + K, W) float64 and flux (cells, W) float64 - within the numerical rule
-of the gates (rtol 1e-3 against the NumPy reference).
+of the checks (rtol 1e-3 against the NumPy reference).
 
 Memory: device work is split into tiles of at most `tile_samples()` path samples (nonzero intervals times path order,
 the `geometry.stats['samples']` definition). What a tile allocates is released before the next tile, so the resident
@@ -118,7 +118,7 @@ def _eval_shadow(geometry, s, field, first, phase, ground_only, boundary, result
 def query(packs, constants, field, first=False):
     """Phase-2 values (observer monitors and table rays) from the MLX implementation, or None for the NumPy reference.
 
-    Same contract as one `numpy_reference.transport(pack, constant, field, first)` call per pack: `packs` are the
+    Same interface as one `numpy_reference.transport(pack, constant, field, first)` call per pack: `packs` are the
     packed ray chunks, `constants[i]` is `kernel.setup(s, packs[i]['nq'])`, `field` is the float32 source field
     (cells, source size, W) - the table path passes the converged field to first-order calls too, so the work depends
     on `first`, not on the field values - and the result is a list with one (rays_i, W, 4) array per pack, in pack

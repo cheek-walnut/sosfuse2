@@ -143,7 +143,7 @@ def captured_queries(s, hs, part, ee, aa, dummy):
     root = getattr(s, 'host_cache_root', None)
     if root is None or not host_cache.enabled() or getattr(s, 'observer_refraction', False):
         return capture()
-    from ..precompute.endpoint_contract import identity as geometry_identity
+    from ..precompute.endpoint_identity import identity as geometry_identity
 
     common, signature = geometry_identity(s)
     b = s.ctx.b
@@ -778,9 +778,9 @@ class GpuPieces:
 class ResidentService:
     """What the state threads of the persistent service share.
 
-    `gate` serializes GPU arithmetic: a state thread holds it from admission to release and yields it only while it
+    `compute_lock` serializes GPU arithmetic: a state thread holds it from admission to release and yields it only while it
     waits for room or for its client. `reservations` (bytes admitted per resident state), `allocations` (live pool
-    bytes per resident state, measured at each gate handoff), `compiled`, `xp` and `pool_limit` change only under it.
+    bytes per resident state, measured at each compute lock handoff), `compiled`, `xp` and `pool_limit` change only under it.
     `lib` holds the solver names the state threads call. `persistent_service` imports them once, after it installed
     the per-thread timers and before the service reports ready.
     """
@@ -790,9 +790,9 @@ class ResidentService:
 
         self.root, self.backend, self.active_limit, self.lib = root, backend, active_limit, lib
         self.output_lock = threading.Lock()
-        self.gate = threading.Condition(threading.RLock())
+        self.compute_lock = threading.Condition(threading.RLock())
         self.reservations = {}
-        self.allocations = {}  # actual live pool bytes per resident state, at each gate handoff
+        self.allocations = {}  # actual live pool bytes per resident state, at each compute lock handoff
         self.compiled = {}
         self.token = GpuToken(lock, 'GPU_SERVICE', self.emit)
         self.xp = None
@@ -849,7 +849,7 @@ class ResidentService:
         return min(self.pool_limit, int(free) + pool.total_bytes() - 1024**3)
 
     def admit(self, name, kernel_inputs, payload_bytes, field_bytes, reserve, items):
-        """Wait, holding the gate, until the state fits beside the resident ones.
+        """Wait, holding the compute lock, until the state fits beside the resident ones.
 
         Returns the base reservation in bytes and the fields of the admission event. `reserve` is the requested and
         the minimum field reserve factor, and `kernel_inputs` builds the first kernel when no state came before.
@@ -881,7 +881,7 @@ class ResidentService:
             if len(self.reservations) < self.active_limit and admission is not None:
                 return required, admission
             self.emit(name, 'vram_wait', required_bytes=required + floor, available_bytes=available, items=items)
-            self.gate.wait(0.1)
+            self.compute_lock.wait(0.1)
 
     def account(self, name):
         """Record the live pool bytes of a state: what the pool uses now less what the other states were found to use."""
@@ -932,7 +932,7 @@ class ResidentService:
             self.ksplit_waiting.add(name)
             self.emit(name, 'ksplit_wait', waiting_for=others)
             try:
-                self.gate.wait(0.5)
+                self.compute_lock.wait(0.5)
             finally:
                 self.ksplit_waiting.discard(name)
             return True
@@ -948,10 +948,10 @@ class ResidentService:
     def serve(self, conn, trace):
         """Serve one state on its own thread: receive it, admit it, solve it, send the tables and release it.
 
-        The thread holds the gate from admission to the result. `observer` yields it while the client replays on the
+        The thread holds the compute lock from admission to the result. `observer` yields it while the client replays on the
         CPU. Whatever ends the thread is reported to the client before the reservation is released.
         """
-        lib, root, backend, gate, emit = self.lib, self.root, self.backend, self.gate, self.emit
+        lib, root, backend, compute_lock, emit = self.lib, self.root, self.backend, self.compute_lock, self.emit
         name = 'UNKNOWN'
         admitted = False
         s = geometry = solver = field = None
@@ -980,7 +980,7 @@ class ResidentService:
             # Items at the requested reserve. A lone state admitted with a reduced reserve records its own field bytes below.
             items = admission_items(state, payload_bytes, ksplit)
             floor = items['ksplit_floor']
-            with gate:
+            with compute_lock:
                 required, admission = self.admit(
                     name, (payload, threads, block_size), payload_bytes, field_bytes, reserve, items
                 )
@@ -1024,12 +1024,12 @@ class ResidentService:
                     # Other state threads can perform first-light/apply/table here.
                     before = time.monotonic()
                     self.account(name)
-                    gate.release()
+                    compute_lock.release()
                     try:
                         with wire_send(conn, values, root, emit, name):
                             result = conn.recv()
                     finally:
-                        gate.acquire()
+                        compute_lock.acquire()
                         wait_seconds += time.monotonic() - before
                     pieces.begin('sos_iteration')
                     return result
@@ -1082,7 +1082,7 @@ class ResidentService:
                 pass
         finally:
             try:
-                with gate:
+                with compute_lock:
                     try:
                         solver = field = None
                         if s is not None:
@@ -1110,13 +1110,13 @@ class ResidentService:
                             )
                         if not self.reservations:
                             self.token.release()
-                        gate.notify_all()
+                        compute_lock.notify_all()
             finally:
                 conn.close()
 
 
 def persistent_service(root, backend, lock, active_limit, rss_gb):
-    """One process/context; threads yield the compute gate only for CPU replay.
+    """One process/context; threads yield the compute lock only for CPU replay.
 
     GPU arithmetic is serialized between callbacks, avoiding concurrent scratch
     peaks and RawKernel compilation races. Live states remain device-resident.

@@ -6,7 +6,6 @@ stubbed. No GPU transport is executed. Per-wave NumPy compares first, warm,
 SH_AUX and boundary operations including tensor/SH/ground projections.
 """
 
-from sosfuse2.foundation import paths
 import argparse, ctypes, json, subprocess, sys
 from pathlib import Path
 
@@ -31,7 +30,7 @@ def run(out):
         'clang++'
     )  # host build of the CUDA phase helper; SkipTest under pytest (D15), a readable stop in the CLI
     out.mkdir(parents=True, exist_ok=True)
-    kernel = (paths.PKG / 'backends/kernel.cu').resolve()
+    kernel = testkit.write_kernel(out)
     cpp = out / 'phase_host.cpp'
     lib = out / ('phase_host.dylib' if sys.platform == 'darwin' else 'phase_host.so')
     cpp.write_text(

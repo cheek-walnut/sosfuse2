@@ -92,7 +92,7 @@ record and `meta.json` mark the run `mode="reduced-validation"` and record wheth
 bundled (`THIRD_PARTY.md`) nor downloaded during a solve, a missing or stale cache stops with `E_O4_ASSET_MISSING` or
 `E_O4_ASSET_STALE`.
 
-Outputs `table.npz` and `meta.json` are written to `./work/out/clear_34/`. `meta.json` records `contract: "v5"`, the
+Outputs `table.npz` and `meta.json` are written to `./work/out/clear_34/`. `meta.json` records `record_format: "v6"`, the
 state, backend, tolerance settings, `code_hashes` for fixed production modules, solver sources and data assets, and their
 `signature` ([docs/PROVENANCE_V3.md](docs/PROVENANCE_V3.md)). The reduced-grid table is a software check containing one
 wavelength (550 nm), solar elevations −3° and −6° and 4 × 6 view directions
@@ -254,12 +254,12 @@ src/sosfuse2/
   atmosphere/     a state and a wavelength to densities and optical coefficients
   rays/           spherical ray segments, incoming-direction quadrature, columns
   precompute/     reusable CPU arrays and their caches
-  backends/       one transport evaluation: numpy_reference.py, kernel.cu, refracted.cu, native/sh_cpu.cpp, mlx_*.py (experimental), configs/
+  backends/       one transport evaluation: numpy_reference.py, kernel/, refracted.cu, native/sh_cpu.cpp, mlx_*.py (experimental), configs/
   solve/          state settings, solver assembly, transport and source iteration
   outputs/        radiance tables, previews, packs
   nightsky/       airglow, zodiacal light and faint starlight to add to a table value (docs/NIGHT_SKY.md)
   jobs/           state runner, production queue, planner, cache store, walkthrough
-  checks/         numeric checks (gate.py, gate_data/), diagnostics, fixtures/, testkit.py
+  checks/         numeric checks (reference_checks.py, reference_data/), diagnostics, fixtures/, testkit.py
   asset_tools/    generators of the data assets, O₄ preparation
   assets/         data (see assets/README.md)
   tests/          the packaged tests (pytest --pyargs sosfuse2)
@@ -267,6 +267,7 @@ docs/             ARCHITECTURE.md, CHANGELOG.md, CHECKS.md, CUDA_REPRODUCTION.md
                   ENVIRONMENT.md, KERNEL.md, KNOWN_FAILURES.md, MODEL.md, NIGHT_SKY.md, PERFORMANCE.md, PROVENANCE_V3.md,
                   REFERENCES.md, TESTED.md, VALIDATION.md (+ validation/ data and figure scripts), VALIDATION_BUNDLE.md,
                   WALKTHROUGH.md
+tools/            companion scripts (sdist only): cuda_compare.py, gf/, iprt_e1/, mlx/, nightsky/
 ```
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) documents layer roles, import rules and cross-cutting topics.

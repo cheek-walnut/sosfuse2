@@ -231,7 +231,8 @@ def test_column_cache_plan_looks_for_no_device(monkeypatch, capsys):
     assert 'clear_34' in capsys.readouterr().out
 
 
-def test_plan_queue_commands_name_the_backend(tmp_path):
+def test_plan_queue_commands_name_the_backend(tmp_path, monkeypatch):
+    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
     import shlex
     from types import SimpleNamespace
 
@@ -248,7 +249,7 @@ def test_plan_queue_commands_name_the_backend(tmp_path):
         ozone_profile=None,
         rayleigh_column=None,
     )
-    lists = [dict(gpu=0), dict(gpu=1)]
+    lists = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
     plan_queue.commands(a, lists, None, None, tmp_path / 'plan.json', dict(workers=1, column_workers=1))
     for row in lists:
         words = shlex.split(row['command'])
@@ -355,6 +356,7 @@ def test_pipeline_default_gpu_lock_is_per_user_and_host_local(tmp_path, monkeypa
     runtime = tmp_path / 'runtime'
     runtime.mkdir()
     monkeypatch.setenv('XDG_RUNTIME_DIR', str(runtime))
+    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
     with_runtime = locks()
     monkeypatch.delenv('XDG_RUNTIME_DIR')
     without_runtime = locks()
@@ -376,3 +378,25 @@ def test_config_name_cannot_contain_path_separators(tmp_path, monkeypatch, separ
     monkeypatch.setattr(flags_env, 'HERE', folder)
     with pytest.raises(ValueError, match='E_CONFIG_UNKNOWN'):
         flags_env.apply_run_options(parse('--config', name), {})
+
+
+def test_pipeline_reduced_origin(monkeypatch, tmp_path):
+    from pathlib import Path
+    from sosfuse2.jobs import pipeline
+
+    for explicit in (False, True):
+        argv = ['--ids', 'clear_34', '--backend', 'numpy', '--workers', '1']
+        if explicit:
+            argv.append('--reduced')
+        a = pipeline.validate(pipeline.fill_backend(pipeline.parser().parse_args(argv)))
+        cmd = pipeline.child_command(a, 'clear_34')
+        result = resolved_run_state(monkeypatch, tmp_path, *cmd[cmd.index('--id'):])
+        assert result['reduced'] and result['reduced_by_backend'] is (not explicit)
+        a.runner = Path(__file__)
+        assert '--reduced' in pipeline.child_command(a, 'clear_34')
+
+
+def test_precompile_help_describes_refraction():
+    from sosfuse2.jobs import precompile
+
+    assert 'refracted_rays' in precompile.parser().format_help()

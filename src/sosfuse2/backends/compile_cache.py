@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from ..foundation import paths
 from .flags import resolve_config, deterministic
 
 
@@ -12,6 +13,7 @@ def cache_key(gpu_name, compiler, block_size=None):
     # Kernel sources only: CuPy keys every entry by the exact source text, NVRTC options, architecture and
     # compiler, so host-side Python edits need not orphan a deployment's compiled kernels.
     sources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(here.glob('*.cu'))}
+    sources['kernel.cu'] = hashlib.sha256(paths.kernel_bytes()).hexdigest()
     identity = dict(
         deterministic=deterministic(),
         sources=sources,

@@ -29,9 +29,10 @@ GROUPS = (
         ('asset_tools.prepare_minor_absorbers', 'prepare the O4 table in the work root, once'),
     )),
     ('Checks and diagnostics', (
-        ('checks.gate', 'numerical gate against the fixed references'),
+        ('checks.gate', 'compatibility name for reference_checks'),
+        ('checks.reference_checks', 'numerical checks against fixed references'),
         ('checks.solver_diagnostics', 'solver self-test, benchmark and validation runs'),
-        ('checks.kernel_diagnostics', 'kernel diagnostic records (not a gate)'),
+        ('checks.kernel_diagnostics', 'kernel diagnostic records'),
         ('checks.stratosphere_checks', 'stratospheric layer measurements and checks'),
         ('foundation.available_cpus', 'cores this process may use'),
     )),
@@ -104,7 +105,8 @@ def main(argv):
     sys.stderr.flush()
     # exec, not a child process: the process keeps the module's own command line (tables_from_sources.live_workers
     # recognises a running solve by it) and its exit status.
-    os.execv(sys.executable, [sys.executable, '-B', '-m', module, *argv[1:]])
+    flags = ['-I', '-B'] if sys.flags.isolated else ['-B']
+    os.execv(sys.executable, [sys.executable, *flags, '-m', module, *argv[1:]])
 
 
 if __name__ == '__main__':

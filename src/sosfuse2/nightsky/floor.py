@@ -324,8 +324,13 @@ def _cumulative(wavelength_nm, y):
 
 def band_average(wavelength_nm, radiance, edges_nm):
     """Mean radiance in each band between consecutive edges, keeping the integral over the fine grid."""
+    w, y = np.asarray(wavelength_nm, float), np.asarray(radiance, float)
     edges = np.asarray(edges_nm, float)
-    at_edges = np.interp(edges, wavelength_nm, _cumulative(wavelength_nm, radiance))
+    cum = _cumulative(w, y)
+    clamped = np.clip(edges, w[0], w[-1])
+    idx = np.clip(np.searchsorted(w, clamped, side='right') - 1, 0, len(w) - 2)
+    y_at = np.interp(clamped, w, y)
+    at_edges = np.where(edges >= w[-1], cum[-1], cum[idx] + 0.5 * (y[idx] + y_at) * (clamped - w[idx]))
     return np.diff(at_edges) / np.diff(edges)
 
 

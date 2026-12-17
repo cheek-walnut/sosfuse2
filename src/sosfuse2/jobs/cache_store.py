@@ -3,7 +3,7 @@
 Store  : <rclone remote>:<path>/{geometry,attach,columns}/<the key names the pipeline already uses>; the remote is named by
          SKY_CACHE_REMOTE or the remote= argument, never built in (the remote work folder is the original, local copies are caches).
 Mirror : SKY_CACHE_MIRROR (default <work root>/sky-cache)/{geometry,attach,columns}; callers may pass it as --geometry-cache,
-         --column-cache and STRATO_ATTACH_CACHE (cold runs such as gate.py --gf keep their own empty caches).
+         --column-cache and STRATO_ATTACH_CACHE (cold runs such as reference_checks.py --gf keep their own empty caches).
 
   python -B -m sosfuse2.jobs.cache_store list [--json]
   python -B -m sosfuse2.jobs.cache_store push <local_root>                 complete units only, never overwrites
@@ -12,12 +12,13 @@ Mirror : SKY_CACHE_MIRROR (default <work root>/sky-cache)/{geometry,attach,colum
 
 A unit is what is checked complete, transferred and never overwritten. Local layout = the pipeline's (paths relative
 to the root); columns use checksum markers to detect incomplete transfers:
-  geometry/endpoints_<20 hex>   local: identity.json, source_height.json, packed/* (complete = packed/complete.json,
-      layout.json and every packed/<field>.bin of the size layout.json names, solve/ray_geometry.py; users/, *.lock,
-      *.tmp never belong to it). Store: geometry/endpoints_<sig>.tar, MANIFEST.json first ([rel, bytes, sha256] per
+  geometry/endpoints_<20 hex>   local: identity.json, source_height.json, packed/complete.json,
+      packed/journal.jsonl, packed/layout.json and every packed/<field>.bin of the size layout.json names
+      (solve/ray_geometry.py). Other files such as users/, *.lock,
+      *.tmp never belong to it. Store: geometry/endpoints_<sig>.tar, MANIFEST.json first ([rel, bytes, sha256] per
       file + content_sha256), deterministic members. The signature leaves the scale height out
-      (precompute/endpoint_contract.py) while end_col[:,1] and source_height.json come from the height that built it, so two
-      valid local copies of one key can differ: a store tar whose manifest differs from the local copy is
+      (precompute/endpoint_identity.py) while end_col[:,1] and source_height.json come from the height that built it, so two
+      valid local copies of one key can differ: a store tar with missing or different required members is
       E_CACHE_CONFLICT (kept, never overwritten or combined). Pull streams the tar, checks every member against the
       manifest and publishes the folder under the builder lock.
   geometry/endpoints_<sig>/aerosol/<name>.f4  per-height column with a .f4.sha256 marker; needs its endpoints.
@@ -34,7 +35,9 @@ Legacy: earlier stores used loose endpoint files
 (geometry/endpoints_<sig>/{identity.json,source_height.json,packed/*}). That form is never written again and is read
 only by `pull --legacy` when no tar of the signature exists; `list` marks it. Nothing is deleted.
 Pull downloads into <root>/.cache_store/pull-* (same file system), re-checks every unit there, then publishes with the
-pipeline's own locks or no-clobber hard links, marker last; it never replaces a file the mirror already has.
+pipeline's own locks or no-clobber hard links. It never replaces a file the mirror already has.
+Column pairs publish the checksum marker first under the per-key lock. An interruption before the payload
+leaves the marker in place and a retry reports E_CACHE_LOCAL_PARTIAL.
 Concurrency: endpoints folders are leased under .v3-leases.lock and built under <sig>.lock
 (jobs/run_state.py), and complete.json is written last (solve/ray_geometry.py). A caller sharing geometry must retain it;
 aerosol columns, host sidecars and sun tables take per-file locks and publish by
@@ -49,7 +52,7 @@ import argparse, contextlib, errno, fcntl, hashlib, io, json, os, re, shutil, su
 from pathlib import Path
 from threading import Event, Timer
 from math import prod
-from sosfuse2.precompute.endpoint_contract import DTYPES, TRAIL, PACKED_LAYOUT_VERSION
+from sosfuse2.precompute.endpoint_identity import DTYPES, TRAIL, PACKED_LAYOUT_VERSION
 from sosfuse2.foundation import paths
 
 # No built-in store: the remote, the rclone config and the mirror are the operator's.
@@ -223,6 +226,8 @@ def _endpoints(root, key):
     """(Unit, None) if the endpoints folder is a complete build, else (None, reason)."""
     d = root / key
     packed = d / 'packed'
+    if d.is_symlink() or packed.is_symlink():
+        return None, 'symlink'
     for name in ('identity.json', 'source_height.json', 'packed/complete.json', 'packed/layout.json'):
         if (d / name).is_symlink() or not (d / name).is_file():
             return None, 'incomplete: no ' + name
@@ -268,13 +273,7 @@ def _endpoints(root, key):
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return None, f'incomplete: layout {type(exc).__name__}'
     files = ['identity.json', 'source_height.json'] + sorted(
-        'packed/' + p.name
-        for p in packed.iterdir()
-        if p.is_file()
-        and not p.is_symlink()
-        and p.name != 'complete.json'
-        and not p.name.endswith(('.lock', '.tmp'))
-        and '.tmp' not in p.name
+        ['packed/layout.json', 'packed/journal.jsonl'] + [f'packed/{k}.bin' for k in DTYPES]
     )
     rel = [f'{key}/{f}' for f in files]
     size = sum((root / f).stat().st_size for f in rel) + (packed / 'complete.json').stat().st_size
@@ -322,6 +321,50 @@ def _aerosol_size_ok(endpoints, payload):
         return False
 
 
+def _single_issue(kind, path):
+    if path.is_symlink() or not path.is_file():
+        return 'incomplete: file'
+    if kind == 'hcache' and not _hcache_ok(path):
+        return 'incomplete: envelope'
+    if kind == 'sun' and not _zip_ok(path, ('h.npy', 'x.npy', 'col.npy')):
+        return 'incomplete: zip'
+    if kind == 'attach' and not _zip_ok(path, ('offsets.npy', 'suncol.npy')):
+        return 'incomplete: zip'
+    return None
+
+
+def _scan_file(root, rel_dir, name, units):
+    rel = f'{rel_dir}/{name}'
+    path = root / rel
+    if name.endswith(('.lock', '.tmp', '.partial')) or '.tmp.' in name:
+        return None, 'lock/tmp'
+    if path.is_symlink():
+        return None, 'symlink'
+    if rel_dir.startswith('geometry/endpoints_') and rel_dir.count('/') == 1:
+        return None, None  # identity/source_height belong to the endpoints unit
+    if u := _column_unit(rel):
+        if rel in u.markers:
+            return None, None
+        side = root / u.markers[0]
+        try:
+            if u.requires in units and not _aerosol_size_ok(root / u.requires, path):
+                return None, 'incomplete: aerosol length'
+            if _pair_digest(path, side) is None:
+                return None, 'incomplete: checksum'
+            u.bytes = path.stat().st_size + side.stat().st_size
+            return u, None
+        except OSError:
+            return None, 'incomplete: checksum'
+    for pattern, kind in ((HCACHE, 'hcache'), (SUN, 'sun'), (ATTACH, 'attach'), (ATTACH_DONE, 'attach_done')):
+        if pattern.fullmatch(rel):
+            if why := _single_issue(kind, path):
+                return None, why
+            if kind == 'attach_done':
+                return Unit(rel, kind, [], [rel], size=path.stat().st_size), None
+            return Unit(rel, kind, [rel], size=path.stat().st_size), None
+    return None, 'unknown'
+
+
 def scan(root):
     """Complete units under a local root: ({key: Unit}, [(path, reason)] for what was left out)."""
     root = Path(root)
@@ -352,49 +395,11 @@ def scan(root):
                 n for n in dirnames if n not in ('users', 'packed', STAGE) and not n.startswith('overlay-')
             )
             for name in sorted(filenames):
-                rel = f'{rel_dir}/{name}'
-                path = here / name
-                if name.endswith(('.lock', '.tmp', '.partial')) or '.tmp.' in name:
-                    skipped.append((rel, 'lock/tmp'))
-                    continue
-                if path.is_symlink():
-                    skipped.append((rel, 'symlink'))
-                    continue
-                if rel_dir.startswith('geometry/endpoints_') and rel_dir.count('/') == 1:
-                    continue  # identity/source_height: part of the endpoints unit
-                if u := _column_unit(rel):
-                    if rel in u.markers:
-                        continue
-                    side = root / u.markers[0]
-                    try:
-                        if u.requires in units and not _aerosol_size_ok(root / u.requires, path):
-                            skipped.append((rel, 'incomplete: aerosol length'))
-                        elif _pair_digest(path, side) is None:
-                            skipped.append((rel, 'incomplete: checksum'))
-                        else:
-                            u.bytes = path.stat().st_size + side.stat().st_size
-                            units[u.key] = u
-                    except OSError:
-                        skipped.append((rel, 'incomplete: checksum'))
-                elif HCACHE.fullmatch(rel):
-                    if _hcache_ok(path):
-                        units[rel] = Unit(rel, 'hcache', [rel], size=path.stat().st_size)
-                    else:
-                        skipped.append((rel, 'incomplete: envelope'))
-                elif SUN.fullmatch(rel):
-                    if _zip_ok(path, ('h.npy', 'x.npy', 'col.npy')):
-                        units[rel] = Unit(rel, 'sun', [rel], size=path.stat().st_size)
-                    else:
-                        skipped.append((rel, 'incomplete: zip'))
-                elif ATTACH.fullmatch(rel):
-                    if _zip_ok(path, ('offsets.npy', 'suncol.npy')):
-                        units[rel] = Unit(rel, 'attach', [rel], size=path.stat().st_size)
-                    else:
-                        skipped.append((rel, 'incomplete: zip'))
-                elif ATTACH_DONE.fullmatch(rel):
-                    units[rel] = Unit(rel, 'attach_done', [], [rel], size=path.stat().st_size)
-                else:
-                    skipped.append((rel, 'unknown'))
+                unit, why = _scan_file(root, rel_dir, name, units)
+                if unit:
+                    units[unit.key] = unit
+                elif why:
+                    skipped.append((f'{rel_dir}/{name}', why))
     return units, skipped
 
 
@@ -467,6 +472,12 @@ def manifest(root, u):
     rows.sort(key=lambda r: (r[0] == 'packed/complete.json', r[0]))
     content = hashlib.sha256(json.dumps(rows).encode()).hexdigest()
     return dict(format=FORMAT, key=u.key, files=rows, content_sha256=content)
+
+
+def _matches_required(stored, required):
+    # Older archives may also contain unrelated files from the packed folder.
+    members = {name: (size, digest) for name, size, digest in stored['files']}
+    return all(members.get(name) == (size, digest) for name, size, digest in required['files'])
 
 
 def _info(name, size):
@@ -775,6 +786,41 @@ def _push_markers(units, sent, markers, column_markers, hashed, remote, root, wo
     return seconds
 
 
+def _endpoint_to_send(root, remote, u, have):
+    m = manifest(root, u)
+    if u.key + '.tar' not in have:
+        return m
+    if not _matches_required(remote_manifest(remote, u.key), m):
+        raise CacheStoreError('E_CACHE_CONFLICT', 'stored tar has another manifest')
+    return None
+
+
+def _column_to_send(root, remote, u, have, units, stored):
+    payload, side = u.files[0], u.markers[0]
+    data = _marker_bytes(root / side)
+    if data is None:
+        raise CacheStoreError('E_CACHE_CONFLICT', 'local column marker disappeared')
+    if u.kind == 'aerosol' and u.requires not in units:
+        parent = stored[u.requires]
+        if parent.fmt == 'tar':
+            remote_sizes = {f: size for f, size, _ in remote_manifest(remote, parent.key)['files']}
+            dirs_size = remote_sizes.get('packed/dirs.bin')
+        else:
+            dirs_size = have.get(f'{parent.key}/packed/dirs.bin')
+        if dirs_size is None or dirs_size != DIRS_PER_AEROSOL_BYTE * (root / payload).stat().st_size:
+            raise CacheStoreError('E_CACHE_CONFLICT', 'aerosol length differs from the stored endpoints')
+    return data, payload not in have and side not in have
+
+
+def _single_to_send(root, u, have):
+    f = u.all()[0]
+    if f not in have:
+        return f
+    if have[f] != (root / f).stat().st_size:
+        raise CacheStoreError('E_CACHE_CONFLICT', f'stored size {have[f]} != local {(root / f).stat().st_size}')
+    return None
+
+
 def push(root, remote=None, work=None):
     """Upload the complete units of root that the store lacks: endpoints as one tar each, then single files, then
     markers. Never overwrites; a stored unit that differs from the local one is reported, not combined."""
@@ -797,52 +843,27 @@ def push(root, remote=None, work=None):
         if set(u.all()) & dups or (u.kind == 'endpoints' and u.key + '.tar' in dups):
             conflicts.append(dict(key=u.key, code='E_CACHE_DUPLICATE', detail='store lists this object twice'))
             continue
-        if u.kind == 'endpoints':
-            m = manifest(root, u)
-            if u.key + '.tar' not in have:
-                tars.append((u, m))
-                continue
-            try:
-                other = remote_manifest(remote, u.key)['content_sha256']
-            except CacheStoreError as exc:
-                conflicts.append(dict(key=u.key, code=exc.code, detail=exc.detail))
-                continue
-            if other != m['content_sha256']:
-                conflict(u.key, 'stored tar has another manifest')
-        elif u.kind in ('columns', 'aerosol'):
-            payload, side = u.files[0], u.markers[0]
-            data = _marker_bytes(root / side)
-            if data is None:
-                conflict(u.key, 'local column marker disappeared')
-                continue
-            if u.kind == 'aerosol' and u.requires not in units:
-                parent = stored[u.requires]
-                if parent.fmt == 'tar':
-                    try:
-                        remote_sizes = {f: size for f, size, _ in remote_manifest(remote, parent.key)['files']}
-                    except CacheStoreError as exc:
-                        conflicts.append({'key': u.key, 'code': exc.code, 'detail': exc.detail})
-                        continue
-                    dirs_size = remote_sizes.get('packed/dirs.bin')
+        try:
+            if u.kind == 'endpoints':
+                m = _endpoint_to_send(root, remote, u, have)
+                if m is not None:
+                    tars.append((u, m))
+            elif u.kind in ('columns', 'aerosol'):
+                data, send = _column_to_send(root, remote, u, have, units, stored)
+                column_markers[u.key] = data
+                if send:
+                    content.append(u.files[0])
+                    markers.append(u.markers[0])
+                    sent.append(u.key)
                 else:
-                    dirs_size = have.get(f'{parent.key}/packed/dirs.bin')
-                if dirs_size is None or dirs_size != DIRS_PER_AEROSOL_BYTE * (root / payload).stat().st_size:
-                    conflict(u.key, 'aerosol length differs from the stored endpoints')
-                    continue
-            column_markers[u.key] = data
-            if payload in have or side in have:
-                verify[u.key] = u
+                    verify[u.key] = u
             else:
-                content.append(payload)
-                markers.append(side)
-                sent.append(u.key)
-        else:
-            f = u.all()[0]
-            if f not in have:
-                (markers if u.kind == 'attach_done' else content).append(f)
-                sent.append(u.key)
-            elif have[f] != (root / f).stat().st_size:
-                conflict(u.key, f'stored size {have[f]} != local {(root / f).stat().st_size}')
+                f = _single_to_send(root, u, have)
+                if f is not None:
+                    (markers if u.kind == 'attach_done' else content).append(f)
+                    sent.append(u.key)
+        except CacheStoreError as exc:
+            conflicts.append(dict(key=u.key, code=exc.code, detail=exc.detail))
     seconds = 0.0
     tar_bytes = {}
     hashed = set()  # column keys whose stored payload this push has read back and hashed
@@ -905,11 +926,11 @@ def push(root, remote=None, work=None):
             shutil.rmtree(up, ignore_errors=True)
         # Two pushes of one new key at once: the store keeps one tar; ours must be the one now stored.
         try:
-            now = remote_manifest(remote, u.key)['content_sha256']
+            now = remote_manifest(remote, u.key)
         except CacheStoreError as exc:
             conflicts.append(dict(key=u.key, code=exc.code, detail=exc.detail))
             continue
-        if now == m['content_sha256']:
+        if _matches_required(now, m):
             sent.append(u.key)
         else:
             conflict(u.key, 'another copy was stored first')
@@ -971,6 +992,8 @@ def publish(u, stage, root):
         dst = root / u.key
         # Builder lock of jobs/run_state.py (every build and completeness check of this signature holds it).
         with flocked(root / 'geometry' / (sig + '.lock')):
+            if dst.is_symlink() or (dst / 'packed').is_symlink() or (dst.exists() and not dst.is_dir()):
+                return 'E_CACHE_LOCAL_PARTIAL'
             if (dst / 'packed/complete.json').exists():
                 # The marker alone is not a build: a mirror that lost layout.json or an array fails when it is opened.
                 return 'present' if _endpoints(root, u.key)[0] else 'E_CACHE_LOCAL_PARTIAL'
@@ -978,6 +1001,8 @@ def publish(u, stage, root):
                 return 'E_CACHE_LOCAL_PARTIAL'
             for name in ('identity.json', 'source_height.json'):
                 source, target = stage / u.key / name, dst / name
+                if target.is_symlink() or (target.exists() and not target.is_file()):
+                    return 'E_CACHE_LOCAL_PARTIAL'
                 if target.exists() and target.read_bytes() != source.read_bytes():
                     return 'E_CACHE_CONFLICT'
             for name in ('identity.json', 'source_height.json'):
@@ -1006,10 +1031,13 @@ def publish(u, stage, root):
             os.replace(stage / side, marker)
             os.replace(stage / payload, path)
         return 'published'
-    out = 'present'
-    for f in u.all():
-        out = 'published' if _link(stage / f, root / f) == 'published' else out
-    return out
+    (f,) = u.all()
+    if u.kind == 'hcache' and (root / f).parent.parent.is_symlink():
+        return 'E_CACHE_LOCAL_PARTIAL'
+    result = _link(stage / f, root / f)
+    if result == 'present' and _single_issue(u.kind, root / f):
+        return 'E_CACHE_LOCAL_PARTIAL'
+    return result
 
 
 def pull(root, keys=None, remote=None, legacy=False):
@@ -1020,9 +1048,12 @@ def pull(root, keys=None, remote=None, legacy=False):
     for k in KINDS:
         (root / k).mkdir(parents=True, exist_ok=True)
     have, dups = remote_listing(remote)
-    stored = group_remote(have, dups)
+    stored = group_remote(have)
     usable = {k: u for k, u in stored.items() if legacy or u.fmt != 'legacy'}
     chosen = select(usable, keys)
+    for u in chosen.values():
+        if set(u.all()) & dups:
+            raise CacheStoreError('E_CACHE_DUPLICATE', u.key)
     local, _ = scan(root)
     need = {}
     for key, u in chosen.items():
@@ -1162,7 +1193,8 @@ def list_store(remote=None):
     units = group_remote(have, dups)
     rows = [u.row() for u in ordered(units)]
     used = {f for u in units.values() for f in u.all()}
-    legacy_shadowed = sorted(f for f in have if LEGACY.fullmatch(f) and f not in used)  # loose files a tar supersedes
+    tar_keys = {u.key for u in units.values() if u.fmt == 'tar'}
+    legacy_shadowed = sorted(f for f in have if (m := LEGACY.fullmatch(f)) and m.group(1) in tar_keys)
     loose = sorted(set(have) - used - set(legacy_shadowed))
     return dict(
         units=rows,

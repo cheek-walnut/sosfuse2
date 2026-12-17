@@ -8,7 +8,7 @@ import numpy as np
 from common import add_paths, configure_root, dump, require_legacy_top, require_observer, sha, work_path
 
 
-def validate(meta, st, expected, contract):
+def validate(meta, st, expected, record):
     from sosfuse2.atmosphere import density, stratosphere
     from sosfuse2.jobs import run_state as engine
 
@@ -23,9 +23,9 @@ def validate(meta, st, expected, contract):
     # Includes all grids, geometry, spectral block, wavelengths, L, path_n and ground SH.
     if meta['settings'] != expected:
         raise ValueError('E_ENGINE_SETTINGS')
-    if meta['package_version'] != contract['engine_version']:
+    if meta['package_version'] != record['engine_version']:
         raise ValueError('E_ENGINE_VERSION')
-    if contract.get('engine_commit') is not None and meta.get('package_commit') != contract['engine_commit']:
+    if record.get('engine_commit') is not None and meta.get('package_commit') != record['engine_commit']:
         raise ValueError('E_ENGINE_COMMIT')
     if meta['polarization_model'] != 'depolarizing':
         raise ValueError('E_ENGINE_POLARIZATION')
@@ -61,19 +61,19 @@ def validate(meta, st, expected, contract):
         t.get('ground_sh_order', 24) != 24 for t in timings if isinstance(t, dict) and 'solve_worker' in t
     ):
         raise ValueError('E_ENGINE_GROUND_SH')
-    # Check the tolerance included in the signed contract.
-    if expected.get('anderson_tol', engine.ANDERSON_TOLERANCE) != 0.001 or contract.get('tolerance') != 0.001:
+    # Check the tolerance included in the signed record.
+    if expected.get('anderson_tol', engine.ANDERSON_TOLERANCE) != 0.001 or record.get('tolerance') != 0.001:
         raise ValueError('E_ENGINE_TOLERANCE')
-    sig, _ = engine.signed_contract(
+    sig, _ = engine.signed_record(
         st, expected, meta['backend'], False, meta['polarization_model'], meta.get('derived')
     )
     if sig != meta['signature']:
-        raise ValueError('E_ENGINE_SIGNED_CONTRACT')
+        raise ValueError('E_ENGINE_SIGNATURE')
     if not chunks or any(not isinstance(x, dict) or not x.get('converged') or not all(x['converged']) for x in chunks):
         raise ValueError('E_ENGINE_CONVERGENCE')
     if any(chunk.get('tolerance') != 0.001 for chunk in chunks):
         raise ValueError('E_ENGINE_TOLERANCE')
-    return dict(tolerance=contract['tolerance'], convergence=stats, signature=sig)
+    return dict(tolerance=record['tolerance'], convergence=stats, signature=sig)
 
 
 def extract(H, c, data, arms, arm, state_ids):
@@ -81,17 +81,17 @@ def extract(H, c, data, arms, arm, state_ids):
     from sosfuse2.jobs import run_state as engine
 
     overrides = arms[arm]
-    contract = json.loads((H / 'engine' / arm / 'contract.json').read_text())
+    record = json.loads((H / 'engine' / arm / 'record.json').read_text())
     if (
-        contract['optics_sha256'] != sha(H / 'out/optics.json')
-        or contract['states_sha256'] != sha(H / 'states.json')
-        or contract['states_parent_sha256'] != sha(paths.ASSETS / 'states_v2.json')
+        record['optics_sha256'] != sha(H / 'out/optics.json')
+        or record['states_sha256'] != sha(H / 'states.json')
+        or record['states_parent_sha256'] != sha(paths.ASSETS / 'states_v2.json')
     ):
         raise ValueError('E_ARM_INPUT_SHA')
     expected = dict(data['settings'], **overrides)
-    expected['kernel'] = contract['settings']['kernel']
+    expected['kernel'] = record['settings']['kernel']
     require_observer(expected)
-    if expected != contract['settings']:
+    if expected != record['settings']:
         raise ValueError('E_ARM_SETTINGS')
     if expected['path_n'] != dict(A0=12, A1=24, A2=12)[arm] or expected['L'] != dict(A0=16, A1=16, A2=24)[arm]:
         raise ValueError('E_ARM_DEFINITION')
@@ -103,7 +103,7 @@ def extract(H, c, data, arms, arm, state_ids):
         meta = json.loads((folder / 'meta.json').read_text())
         st = data['states'][sid]['state']
         metadata[sid] = dict(
-            validate(meta, st, engine.resolve_settings(expected, st), contract),
+            validate(meta, st, engine.resolve_settings(expected, st), record),
             meta_sha256=sha(folder / 'meta.json'),
             density=meta['density'],
             parameters=meta['parameters'],
@@ -148,7 +148,7 @@ def extract(H, c, data, arms, arm, state_ids):
         H / 'out' / f'engine_pixels.{arm}.json',
         dict(
             engine_config_id=arm,
-            contract=contract,
+            record=record,
             cases=cases,
             table_sha256=tables,
             metadata=metadata,

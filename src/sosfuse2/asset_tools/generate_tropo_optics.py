@@ -181,10 +181,7 @@ def ensemble(lam_nm, dlog=0.02, dx=0.25, extra_deg=()):
 
 def job(args):
     lam, kw = args
-    t = time.perf_counter()
-    e = ensemble(lam, **kw)
-    e['seconds'] = time.perf_counter() - t
-    return e
+    return ensemble(lam, **kw)
 
 
 def hg_sr(theta_deg, g):
@@ -282,7 +279,7 @@ def build(jobs):
         ],
         checks=checks,
         diagnostics=dict(
-            phase_per_sr_vs_hg=comp, truncation_eigenvalues=trunc, seconds=[round(r['seconds'], 1) for r in res]
+            phase_per_sr_vs_hg=comp, truncation_eigenvalues=trunc
         ),
         pass_=all(c.get('pass_', True) for c in (norm, conv)),
     )
@@ -298,9 +295,9 @@ def main():
     )
     p.add_argument('--jobs', type=int, default=4)
     a = p.parse_args()
+    t0 = time.perf_counter()
     d = build(a.jobs)
-    a.out.parent.mkdir(parents=True, exist_ok=True)
-    a.out.write_text(json.dumps(d, indent=1, allow_nan=False) + '\n')
+    elapsed = round(time.perf_counter() - t0, 1)
     print(
         json.dumps(
             dict(
@@ -310,6 +307,7 @@ def main():
                     lowtran7=d['checks']['lowtran7']['rows'],
                 ),
                 comparison=d['diagnostics']['phase_per_sr_vs_hg'],
+                seconds=elapsed,
             ),
             indent=1,
         )
@@ -317,6 +315,8 @@ def main():
     print('TROPO MIE PASS' if d['pass_'] else 'TROPO MIE FAIL')
     if not d['pass_']:
         raise SystemExit(1)
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(d, indent=1, allow_nan=False) + '\n')
 
 
 if __name__ == '__main__':

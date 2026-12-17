@@ -485,7 +485,15 @@ def file_sha(path, kind=None):
         kind = SUFFIX_KINDS.get(path.suffix, 'raw')
     if kind != 'raw' and kind not in _TEXT:
         raise ValueError(f'E_IDENTITY_KIND: unknown kind {kind!r}')
-    raw = path.read_bytes()
+    return _content_sha(path.read_bytes(), kind, path)
+
+
+def kernel_sha():
+    """Keep the diagnostic identity of the complete translation unit."""
+    return _content_sha(paths.kernel_bytes(), 'c', paths.PKG / 'backends/kernel.cu')
+
+
+def _content_sha(raw, kind, path):
     digest = hashlib.sha256(raw).hexdigest()
     if kind == 'raw':
         return digest
@@ -511,7 +519,7 @@ def package_hashes():
     P = paths.PKG
     sources = paths.production_files()
     sources += [
-        paths.KERNEL_CU,
+        *(P / part for part in dependencies.CUDA_PARTS),
         P / dependencies.LAYERED_CUDA_SOURCE,
         P / dependencies.REFRACTED_CUDA_SOURCE,
         *[P / n for n in ACCEPTED_SOURCES],

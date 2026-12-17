@@ -1,6 +1,19 @@
 # Tested configurations
 
-This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `gate --all`, `gate --stage`, and `gate --gf`. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
+This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `reference_checks --all`, `--stage`, and `--gf`, named `gate` before 1.17.0. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
+
+## Release 1.17.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Installed-package pytest | Full suite, macOS arm64, Python 3.14, fresh caches | 2,000 passed, 215 skipped, 0 failed. | 1.17.0 release wheel. |
+| CUDA regression | `reference_checks --all` | Passed, including G-T, G-H, and G-PS. | Candidate wheel. The release also changes the version number, two error texts and one unused import. |
+| Full-grid CUDA comparison | `reference_checks --gf` procedure vs a table of the same state solved by 1.10.6 on the same GPU (`rtol = 1e-3`) | Identical radiance; 8, 7, and 7 source evaluations across the three chunks. | Candidate wheel; identical cold and warm radiance and source arrays. The fixed reference table was not used, so its digest was not checked. |
+| Comparison with 1.16.1 | The G-F state and `clear_34`, full grid, both releases on one GPU | Identical radiance. | Candidate wheel. |
+| CUDA source layout | 1.16.1 source against the joined parts, 159 compile requests covering every entry point | Equal register and memory use per entry point. NVRTC alternates between two encodings of `sos_fast_slim`, also when the 1.16.1 source is compiled twice; all other code is identical. | Candidate source. |
+| CUDA tests | `test_solar_refraction`, `test_review_followups`, `test_layered_default`, `test_layered_observer`, `test_stokes`, `test_direct_table_horizon`, `test_view_path_horizon`, `test_launch_split`, `test_grid_rules`, `test_projection_batches`, `test_sh_footprint`, `test_upper_air`, `test_option_combinations`, `test_C_registers` on CUDA, Linux x86_64 | 199 passed, 34 skipped, 9 expected failures (the grazing cases of [Known failures](KNOWN_FAILURES.md)). | Candidate wheel; `SOSFUSE2_OPTION_SMOKE_SLOW=1`. |
+| README full-grid command | `python -m sosfuse2 run_state --backend cupy` for `clear_34` on a 10 GB GPU, cold then warm | Completed in 153 s and 85 s; 1.16.1 took 156 s and 84 s. Identical tables. | Candidate wheel. |
+| IPRT cases E1 and E2 | Not rerun | The last run is the one listed under release 1.16.0. | 1.16.0 release wheel and tools. |
 
 ## Release 1.16.1
 

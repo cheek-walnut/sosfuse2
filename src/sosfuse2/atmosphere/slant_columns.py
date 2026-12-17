@@ -535,7 +535,7 @@ def direct_columns(spec, p, d, end, n=24):
 
 
 def exact_columns(spec, p, d, end):
-    """Gate B reference: every ray closed form (US1976/triangle) or split GL64, no table, no midpoint rule."""
+    """Check B reference: every ray closed form (US1976/triangle) or split GL64, no table, no midpoint rule."""
     p = np.broadcast_to(p, d.shape)
     if spec['kind'] in ('usstd76', 'triangle'):
         sa = np.sum(p * d, axis=-1)

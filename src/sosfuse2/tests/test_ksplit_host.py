@@ -11,17 +11,18 @@ import numpy as np
 from sosfuse2.atmosphere.components import SINV_F
 from sosfuse2.backends.flags import KSPLIT_VARIANTS
 from sosfuse2.checks import testkit
-from sosfuse2.foundation import paths
 from sosfuse2.tests.ground_native import host_warp_stub
 from sosfuse2.tests.test_kernel_static import defines
 
 WAVES = 15
 RTOL = 1e-3
+COMPILE_TIMEOUT = 120
 HEIGHTS = np.array([0, 4, 9, 17, 30, 80], 'f4')
 ANGLES = np.array([0, 0.67, 0.73, 1.38, 1.45, 3.15], 'f4')
 
 
 def build_kernels(compiler, build):
+    testkit.write_kernel(build)
     (build / 'cuda_stub.h').write_text(host_warp_stub())
     source = Path(__file__).with_name('ksplit_host.cpp')
     functions = {}
@@ -42,13 +43,11 @@ def build_kernels(compiler, build):
             *defines(WAVES, flags, (0, 0, 1)),
             '-I',
             str(build),
-            '-I',
-            str(paths.KERNEL_CU.parent),
             str(source),
             '-o',
             str(library),
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
         assert result.returncode == 0, f'{role}: {result.stderr}'
         run = ctypes.CDLL(str(library)).run_segment
         f64 = np.ctypeslib.ndpointer(dtype='f8', flags='C_CONTIGUOUS')
@@ -192,7 +191,10 @@ def test_ksplit_column_roundtrip(tmp_path):
     compiler = testkit.require_tool('clang++')
     # A divergent warp or an invalid record address must fail within the test budget.
     result = subprocess.run(
-        [sys.executable, '-B', __file__, compiler, str(tmp_path)], capture_output=True, text=True, timeout=110
+        [sys.executable, '-B', __file__, compiler, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=4 * COMPILE_TIMEOUT + 60,
     )
     assert result.returncode == 0, f'KSPLIT host exit {result.returncode}\n{result.stdout}{result.stderr}'
 

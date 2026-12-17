@@ -42,3 +42,14 @@ def test_table_nonpositive_batch(monkeypatch, tmp_path, capsys):
             radiance_table.main()
         assert exc.value.code == 2 and 'E_TABLE_BATCH' in capsys.readouterr().err
         assert not (tmp_path / 'table.npz').exists()
+
+
+def test_diagnostics_import_environment():
+    import os
+    import subprocess
+
+    keys = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS',
+            'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS', 'BLIS_NUM_THREADS')
+    subprocess.run([sys.executable, '-B', '-c',
+                    'import os, sys; import sosfuse2.checks.solver_diagnostics; assert not set(sys.argv[1:]) & os.environ.keys()',
+                    *keys], env={k: v for k, v in os.environ.items() if k not in keys}, check=True)

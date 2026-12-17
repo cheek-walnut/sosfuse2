@@ -156,7 +156,7 @@ def host(out):
         solver_columns_exp12=columns(scope_exp.b.sh.old, scope_exp.b.sh.NORMAL['aer']),
         solver_rel_by_transition_width=dict(by_width, zenith_deg=[0, 60, 80, 85]),
         note='solver_columns: GL-24 per segment across the default 1 km blend (no shell at bl_top); reported, not '
-        'gated. exp12 = the same quadrature on the exponential 1.2 km profile',
+        'checked. exp12 = the same quadrature on the exponential 1.2 km profile',
     )
     # LOWTRAN class rule: defaults = V <= 23 km class; the explicit Lee-comparison states carry the class of their V.
     lt = {str(v): [round(x, 4) for x in tp.lowtran_free_troposphere(v)] for v in (10.0, 23.0, 27.0, 50.0)}
@@ -188,7 +188,7 @@ def host(out):
         and lt['50.0'] == [0.0429, 2.3877]
     )
     # With the default 1 km blend the GL-24 column error is within 0.5 % at every zenith.
-    integ['solver_columns_gate'] = dict(
+    integ['solver_columns_check'] = dict(
         rule='|solver_rel| <= 0.005 at zenith 0/60/80/85 deg, default block',
         pass_=all(abs(r['solver_rel']) <= 0.005 for r in integ['solver_columns']),
     )
@@ -204,7 +204,7 @@ def host(out):
         )
         and integ['patched_sos_sky_profiles_rel'] < 1e-12
         and lowtran['pass_']
-        and integ['solver_columns_gate']['pass_']
+        and integ['solver_columns_check']['pass_']
     )
     guard = legacy(out)
     return dict(
@@ -337,3 +337,14 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
+def test_lowtran_visibility():
+    import pytest
+    from sosfuse2.atmosphere.tropo_profile import lowtran_free_troposphere
+
+    for value in (500, 321.1141678129289, 300, 0, -1, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match='E_TROPO_PROFILE_VALUE'):
+            lowtran_free_troposphere(value)
+    assert lowtran_free_troposphere(5e-324) == pytest.approx((0.079670, 1.84799), rel=1e-3)
+    assert lowtran_free_troposphere(50) == pytest.approx((0.042917, 2.38773), rel=1e-3)

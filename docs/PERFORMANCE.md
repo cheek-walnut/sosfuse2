@@ -62,7 +62,7 @@ Both states matched the reference evaluation counts and convergence masks and ag
 
 ## MLX transport on Apple silicon (1.9.0, experimental)
 
-On an otherwise idle Apple silicon Mac (16 GB unified memory), a two-thread reduced NumPy `run_state` solve of fixture FX-N (`checks/gate_data/fixtures.json`, stratosphere disabled, aerosol optical depth [AOD] 0.02, black surface, 45 wavelengths in three chunks, 21 Anderson evaluations) ran twice with `SOSFUSE2_MLX=1` and twice without:
+On an otherwise idle Apple silicon Mac (16 GB unified memory), a two-thread reduced NumPy `run_state` solve of fixture FX-N (`checks/reference_data/fixtures.json`, stratosphere disabled, aerosol optical depth [AOD] 0.02, black surface, 45 wavelengths in three chunks, 21 Anderson evaluations) ran twice with `SOSFUSE2_MLX=1` and twice without:
 
 | Stage | MLX | NumPy |
 |---|---|---|
@@ -102,7 +102,7 @@ The final two rows come from two separate single-launch runs (skipping the first
 
 A default-grid solve iterates a source field over 3,300 `(height, χ)` cells (where `χ` is angular distance from the sub-solar point) across 45 wavelengths processed in three 15-wavelength chunks (`FW=15`, also called bundles in some records). Each chunk converges independently (8, 6, and 6 evaluations for `clear_34` in 1.9.0). Integrating along 12 Gauss–Legendre directions per polar interval walks ~2.4 × 10⁸ ray samples per chunk. In the pre-1.1.0 probe, one evaluation took 1.6–1.7 s and full-grid solves took 53–57 s of GPU kernel time.
 
-The CUDA backend centres on `sos_fused` (`src/sosfuse2/backends/kernel.cu`), specialised at NVIDIA Runtime Compilation (NVRTC) time alongside helper kernels. At `KSPLIT=3`, an evaluation runs:
+The CUDA backend centres on `sos_fused` (`src/sosfuse2/backends/kernel/transport_run.cu`), specialised at NVIDIA Runtime Compilation (NVRTC) time alongside helper kernels. At `KSPLIT=3`, an evaluation runs:
 
 | Kernel | Role | Thread mapping |
 |---|---|---|
@@ -116,7 +116,7 @@ Outside `KSPLIT`, eligible warm passes use fast transport kernels around `sos_fa
 
 The kernels use no floating-point atomics—only integer counters assign rays and mark finished cells—and accumulate in a fixed order in both modes. Because transport paths are chosen per launch, set `SOSFUSE2_DETERMINISTIC=1` to fix the transport path for repeats on the same GPU; repeats are judged at rtol 1e-5 and output hashes are diagnostic (see [CHECKS](CHECKS.md)).
 
-The first-light phase-0 and `FAST_FIRST` variants of `sos_fused` carry `__launch_bounds__(256, 2)`. In 1.0.x, slimray used 127 registers (128-thread blocks, 18–19 KB shared memory), yielding 4 blocks/SM (16 warps, 33 % occupancy). Adding nitrogen dioxide (NO₂) and oxygen collision-induced absorption (O₄) raised registers to 141 in the 1.2.1 probe, cutting residency to 3 blocks/SM (25 % occupancy) even though shared memory permitted 5 blocks/SM. Kernel code lives in `src/sosfuse2/backends/kernel.cu`, launch planning in `src/sosfuse2/solve/launch_budget.py` and `src/sosfuse2/solve/transport_launch.py`, and split transport in `src/sosfuse2/solve/ksplit.py` and `src/sosfuse2/solve/ksplit_plan.py`.
+The first-light phase-0 and `FAST_FIRST` variants of `sos_fused` carry `__launch_bounds__(256, 2)`. In 1.0.x, slimray used 127 registers (128-thread blocks, 18–19 KB shared memory), yielding 4 blocks/SM (16 warps, 33 % occupancy). Adding nitrogen dioxide (NO₂) and oxygen collision-induced absorption (O₄) raised registers to 141 in the 1.2.1 probe, cutting residency to 3 blocks/SM (25 % occupancy) even though shared memory permitted 5 blocks/SM. Kernel code lives in `src/sosfuse2/backends/kernel/`, launch planning in `src/sosfuse2/solve/launch_budget.py` and `src/sosfuse2/solve/transport_launch.py`, and split transport in `src/sosfuse2/solve/ksplit.py` and `src/sosfuse2/solve/ksplit_plan.py`.
 
 `KSPLIT=3` holds a full chunk's column records in device memory: six 32-bit floats (24 B) per sample (five constituent columns plus stratosphere), while the consumer computes the quadrature path weight on the fly and carries it in the 112 B `PointM2` layout. (For earlier memory fallbacks, see release 1.1.0.)
 
@@ -152,7 +152,7 @@ The four stalls measured after two steps/warp summed to 1.95 of an estimated 5.0
 
 `long_scoreboard` measures waits on level-1 texture/data cache (`L1TEX`) loads—global loads in slimray. GPU machine assembly (`SASS`) showed `__ballot_sync` and `__syncwarp` at the end of every corner preventing load hoisting across corners, causing four or more serial L2 round trips per ray step. Hoisting the step's aerosol, source-row, and column-record loads before the corner loop (`SLIM_PRELOAD`) cut slimray time by 13 %. However, a GPU B knockout folding all step global loads into an L1-resident range (making loads effectively free at the cost of wrong values) reduced `long_scoreboard` only from 0.476 to 0.239 warps/issue and launch time from 125.6 to 122.3 ms (−2.6 %), proving slimray is not load-latency-bound (≤ 3 % headroom). Forcing 5 blocks/SM before absorbers were added (`__launch_bounds__(128, 5)`, 96 registers vs 127) gained only 0.5 % of cycles.
 
-A release 1.2.0 probe (Nsight Compute 2025.3.1 on GPU A) ran the full-grid reference state through `KSPLIT=0` via `jobs/run_state.py` after `gate --gf` refused the memory fallback (fixture captures from `gate --all` used 256-thread blocks and 128 or 251 registers, so they did not sample the 127-register, 128-thread slimray variant). Timing used one pass per run; program-counter (PC) sampling aggregated 2 passes per launch on different production grids.
+A release 1.2.0 probe (Nsight Compute 2025.3.1 on GPU A) ran the full-grid reference state through `KSPLIT=0` via `jobs/run_state.py` after `reference_checks --gf` refused the memory fallback (fixture captures from `reference_checks --all` used 256-thread blocks and 128 or 251 registers, so they did not sample the 127-register, 128-thread slimray variant). Timing used one pass per run; program-counter (PC) sampling aggregated 2 passes per launch on different production grids.
 
 | Timing run | Grid blocks | Threads / block | Registers / thread | Duration | `long_scoreboard` / issue active | Local-load sectors |
 |---|---:|---:|---:|---|---:|---:|
@@ -188,7 +188,7 @@ With two overlapped states, the pre-1.1.0 research kernel averaged 76 s wall tim
 
 ## What was tried
 
-*Kept?* records the verdict in the measured build; release 1.9.0 subsequently replaced double-single and FP64 paths with FP32 device geometry/spherical harmonics and compensated FP32 projection sums. Across pre-1.1.0 builds, GPU time for `gate --gf` (one cold + one warm full-grid solve) dropped from 151.0 to 106.9 s (−29 %, 53.5 s/solve), cutting per-state time by 26 % in a separate run.
+*Kept?* records the verdict in the measured build; release 1.9.0 subsequently replaced double-single and FP64 paths with FP32 device geometry/spherical harmonics and compensated FP32 projection sums. Across pre-1.1.0 builds, GPU time for `reference_checks --gf` (one cold + one warm full-grid solve) dropped from 151.0 to 106.9 s (−29 %, 53.5 s/solve), cutting per-state time by 26 % in a separate run.
 
 | Change | Result | Kept? |
 |---|---|---|

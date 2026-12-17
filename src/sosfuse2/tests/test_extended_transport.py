@@ -20,16 +20,31 @@ serial = test_extended_top.serial  # Register the autouse fixture for this modul
 
 
 def test_boundary_literal_inventory():
-    """Exact file/line patterns and multiplicities; additions require classification."""
+    """Exact file/line patterns and multiplicities; additions and removals require classification."""
+    from sosfuse2.foundation import dependencies
+
     pattern = re.compile(r'\b(80|79|6451|161|321|641|159|319|639)\b|TOP_KM|LEGACY_COLUMN|PROFILE_INV')
-    allowed = json.loads((paths.PKG / 'tests/boundary_literals.json').read_text())
+    allowed = json.loads((paths.PKG / 'tests/boundary_literals.json').read_text(encoding='utf-8'))
+    cuda_files = (dependencies.REFRACTED_CUDA_SOURCE, dependencies.LAYERED_CUDA_SOURCE)
+    sources = {str(p.relative_to(paths.PKG)): p for p in paths.production_files()}
+    sources.update({name: paths.PKG / name for name in cuda_files})
+    sources['backends/kernel.cu'] = None
     unexpected = {}
-    for path in (*paths.production_files(), paths.KERNEL_CU):
-        hits = collections.Counter(line.strip() for line in path.read_text().splitlines() if pattern.search(line))
-        extra = hits - collections.Counter(allowed.get(str(path.relative_to(paths.PKG)), {}))
+    stale = {}
+    seen = set()
+    for rel, path in sources.items():
+        source = paths.kernel_bytes().decode('utf-8') if path is None else path.read_text(encoding='utf-8')
+        seen.add(rel)
+        hits = collections.Counter(line.strip() for line in source.splitlines() if pattern.search(line))
+        allow = collections.Counter(allowed.get(rel, {}))
+        extra = hits - allow
+        missing = allow - hits
         if extra:
-            unexpected[str(path.relative_to(paths.PKG))] = dict(extra)
-    assert not unexpected
+            unexpected[rel] = dict(extra)
+        if missing:
+            stale[rel] = dict(missing)
+    orphan = sorted(set(allowed) - seen)
+    assert not unexpected and not stale and not orphan, dict(unexpected=unexpected, stale=stale, orphan=orphan)
 
 
 def worker_values(column, sun, ground, geometry, geo, optics, sun_data):

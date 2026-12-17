@@ -37,13 +37,14 @@ class GeometryParallelTests(unittest.TestCase):
     def test_lazy_imports(self):
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]))
         subprocess.run(
-            [sys.executable, '-S', '-c', "import sys, sosfuse2.foundation.host_limits; assert 'numpy' not in sys.modules"],
+            [sys.executable, '-B', '-S', '-c', "import sys, sosfuse2.foundation.host_limits; assert 'numpy' not in sys.modules"],
             env=env,
             check=True,
         )
         subprocess.run(
             [
                 sys.executable,
+                '-B',
                 '-c',
                 "import sosfuse2.solve.ray_geometry_parallel as p; from sosfuse2.solve.ray_geometry import PackedCache; "
                 "assert PackedCache is p.PackedCache",

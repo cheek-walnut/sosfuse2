@@ -158,3 +158,28 @@ def test_every_option_of_these_commands_has_a_description(name):
         assert f'python -m sosfuse2 {name}' in page.format_help()  # not at a fixed place: the line may be coloured
         bare = [a.dest for a in page._actions if not isinstance(a, argparse._SubParsersAction) and not a.help]
         assert not bare, f'{page.prog}: no help for {bare}'
+
+
+def test_dispatch_preserves_isolated_flag(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+    monkeypatch.setattr(front.os, 'execv', lambda exe, argv: calls.append((exe, argv)))
+    for isolated, expected in ((0, ['-B']), (1, ['-I', '-B'])):
+        calls.clear()
+        monkeypatch.setattr(front.sys, 'flags', SimpleNamespace(isolated=isolated))
+        front.main(['flags_env', 'C3'])
+        assert calls == [(sys.executable, [sys.executable, *expected, '-m', 'sosfuse2.backends.flags_env', 'C3'])]
+
+
+def test_old_reference_module():
+    from sosfuse2.checks import gate, reference_checks
+
+    assert gate is reference_checks
+
+
+@pytest.mark.parametrize('command', [('sosfuse2.checks.gate',), ('sosfuse2', 'gate')])
+def test_old_reference_command(command):
+    run = python('-m', *command, '--help')
+    assert run.returncode == 0 and '--all' in run.stdout
+    assert run.stderr.splitlines() == ['Use python -m sosfuse2 reference_checks instead.']

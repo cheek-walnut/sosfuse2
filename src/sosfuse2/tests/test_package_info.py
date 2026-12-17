@@ -2,7 +2,7 @@
 
 Priority: SOSFUSE2_PACKAGE_COMMIT, then the installer's direct_url.json (only when the distribution's sosfuse2/__init__.py is
 THIS package), then the git checkout whose src/sosfuse2 is this package; otherwise None, never an error.
-Run: python -m pytest -q src/sosfuse2/tests/test_package_info.py
+Run: python -B -m pytest -q --pyargs sosfuse2.tests.test_package_info
 """
 
 import importlib.metadata

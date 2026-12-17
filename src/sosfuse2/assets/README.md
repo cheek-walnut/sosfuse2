@@ -16,14 +16,14 @@ uses them; `cie1931_5nm_local.json` and the two frozen kernel snapshots are not 
 
 | file | what | origin | terms |
 |---|---|---|---|
-| `tropo_rural_sf79_rh70.json` | tropospheric rural aerosol Mie table (phase matrix, cross sections) | this project (`asset_tools/generate_tropo_optics.py`, Bohren–Huffman spheres); input parameters from Shettle & Fenn 1979, validation rows from LOWTRAN7 | CC0 1.0 (project values); the `lowtran7.rows[*].*_lowtran` fields are LOWTRAN7 table values (U.S. Government work, THIRD_PARTY.md §6) |
+| `tropo_rural_sf79_rh70.json` | tropospheric rural aerosol Mie table (scalar phase function, cross sections) | this project (`asset_tools/generate_tropo_optics.py`, Bohren–Huffman spheres); input parameters from Shettle & Fenn 1979, validation rows from LOWTRAN7 | CC0 1.0 (project values); the `lowtran7.rows[*].*_lowtran` fields are LOWTRAN7 table values (U.S. Government work, THIRD_PARTY.md §6) |
 | `strato_sulfate_rg0.08_sg1.6_n1.43.json` | stratospheric sulfate Mie table | this project (`asset_tools/generate_strato_optics.py`) | CC0 1.0 |
 | `temperature_usstd76.json` | US Standard Atmosphere 1976 temperature profile | US Standard Atmosphere 1976 geopotential-altitude lapse-rate formulas | CC0 1.0 |
 | `upper_air_us76_neff.json` | 80–200 km effective Rayleigh number-density ratio | US76 species densities from `ussa1976` 0.3.4 | See THIRD_PARTY.md §8 in the repository root or in the installed distribution's `.dist-info/licenses` directory. |
-| `states_v1.json`, `states_v2.json`, `states_v1_usstd.json` | state (parameter) sets of the baked tables | this project | CC0 1.0 |
+| `states_v1.json`, `states_v2.json`, `states_v1_usstd.json` | state (parameter) sets of the baked tables (in `states_v2.json`, `stratosphere.g` and `ssa` are historical record fields; the solver uses the Mie table) | this project | CC0 1.0 |
 | `rgb_weights.npy` | 15-bin RGB weights derived from the CIE tables below | this project | CC0 1.0 (project contribution); derived from the CIE tables, see THIRD_PARTY.md §1–2 |
 | `kernel_C2_strato_base.cu`, `kernel_strato_off_baseline.cu` | frozen kernel snapshots used by the static kernel tests | this project | MIT (code) |
-| `spectra.json` | 48-band solar irradiance and ozone cross sections | Eric Bruneton, *precomputed_atmospheric_scattering* `demo.cc` | BSD-3-Clause, see THIRD_PARTY.md |
+| `spectra.json` | 48 wavelength samples at 10 nm spacing of solar irradiance and ozone cross sections | Eric Bruneton, *precomputed_atmospheric_scattering* `demo.cc` | BSD-3-Clause, see THIRD_PARTY.md |
 | `no2_afglus_profile.json` | AFGL US Standard NO₂ vertical profile | AFGL atmospheric constituent profiles | U.S. Government work; THIRD_PARTY.md §13 |
 | `no2_vandaele1998_fine.json` | 220 K NO₂, 0.1 nm cell means | Vandaele et al. 1998, BIRA-IASB dataset DOI 10.18758/6b80spv8 | CC BY 4.0; THIRD_PARTY.md §11 |
 | `airglow_palace_v1.npz` | airglow lines, continua and climatology between 360 and 830 nm for `sosfuse2.nightsky` | PALACE v1.0, Noll et al. 2025, DOI 10.5281/zenodo.14064023 | CC BY 4.0; THIRD_PARTY.md §14 |

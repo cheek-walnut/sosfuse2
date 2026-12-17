@@ -1,6 +1,7 @@
 """Export and read linear Stokes spectra for selected sky directions from a stored source."""
 
 import argparse
+import copy
 import json
 import math
 import os
@@ -9,12 +10,13 @@ import subprocess
 import time
 import zipfile
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from ..backends import flags_env, numpy_reference, vram_trace
+from ..foundation import paths
 from ..precompute import host_cache
 from ..solve.build import create_configured
 from . import radiance_table
@@ -418,97 +420,115 @@ def _write_npz(file, arrays, *, compress_level=None):
                 np.lib.format.write_array(member, np.asanyarray(value), allow_pickle=False)
 
 
+def _read_coordinates(saved):
+    try:
+        meta = json.loads(str(saved['meta']))
+        wl = saved['wavelength_nm']
+        suns = saved['solar_elevation_deg']
+        el = saved['view_elevation_deg']
+        az = saved['relative_azimuth_deg']
+        units = saved['units'].item()
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError('E_STOKES_ARCHIVE: missing or unreadable Stokes metadata or coordinates') from exc
+    if not isinstance(meta, dict):
+        raise ValueError('E_STOKES_ARCHIVE: meta must be a JSON object')
+    # A sightline is one (elevation, azimuth) pair, so the two arrays have one entry per sightline.
+    if any(axis.ndim != 1 for axis in (wl, suns, el, az)) or len(az) != len(el):
+        raise ValueError(
+            'E_STOKES_ARCHIVE: wavelength_nm, solar_elevation_deg, view_elevation_deg and relative_azimuth_deg '
+            'must be one-dimensional, the last two of equal length'
+        )
+    return meta, (wl, suns, el, az), units, (len(suns), len(el), len(wl))
+
+
+def _read_quantized(saved, storage_format, expected_shape, dtype):
+    if storage_format not in (None, STOKES_Q_FORMAT) or 'stokes_q' not in saved.files:
+        raise ValueError(f'E_STOKES_FORMAT: unexpected quantized format {storage_format!r}')
+    try:
+        header = json.loads(str(saved['stokes_q']))
+        log_lo, log_hi = saved['log_lo'], saved['log_hi']
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError('E_STOKES_Q_HEADER: missing quantized header or bounds') from exc
+    if not isinstance(header, dict):
+        raise ValueError('E_STOKES_Q_HEADER: header must be a JSON object')
+    shape = header.get('shape')
+    if not isinstance(shape, list) or len(shape) != 3 or any(type(n) is not int for n in shape):
+        raise ValueError('E_STOKES_Q_HEADER: header disagrees with stored arrays')
+    if (header.get('format') != STOKES_Q_FORMAT
+            or tuple(shape) != expected_shape
+            or header.get('levels') != STOKES_Q_LEVELS
+            or header.get('qu_scale') != STOKES_Q_QU_SCALE
+            or header.get('delta_axis') != 1
+            or header.get('log_lo') != log_lo.tolist()
+            or header.get('log_hi') != log_hi.tolist()):
+        raise ValueError('E_STOKES_Q_HEADER: header disagrees with stored arrays')
+    if 'planes_zstd' in saved.files:
+        raw = _zstd_decompress(saved['planes_zstd'].tobytes())
+        if len(raw) != 6 * math.prod(expected_shape):
+            raise ValueError('E_STOKES_Q_HEADER: decompressed planes size mismatch')
+        planes = np.frombuffer(raw, dtype='u1').reshape(6, -1)
+    elif 'planes' in saved.files:
+        planes = saved['planes']
+    else:
+        raise ValueError('E_STOKES_Q_HEADER: missing quantized planes')
+    return decode_stokes_q(
+        log_lo, log_hi, planes, expected_shape, dtype='f4' if dtype is None else dtype
+    )
+
+
+def _read_lossless(saved, meta, storage_format, expected_shape, dtype, include_polar):
+    if 'iqu_zstd' in saved.files:
+        if storage_format not in (None, 'lossless'):
+            raise ValueError(f'E_STOKES_FORMAT: unexpected lossless format {storage_format!r}')
+        dtype_map = {'float32': '<f4', 'f4': '<f4', 'float64': '<f8', 'f8': '<f8'}
+        stored_dt = dtype_map.get(meta.get('dtype'))
+        if stored_dt is None:
+            raise ValueError(f"E_STOKES_ARCHIVE: unsupported dtype {meta.get('dtype')!r}")
+        raw = _zstd_decompress(saved['iqu_zstd'].tobytes())
+        iqu = _unshuffle_bytes(raw, stored_dt, (3, *expected_shape))
+        i_val, q_val, u_val = iqu[0], iqu[1], iqu[2]
+        if dtype is not None:
+            out_dt = np.dtype(dtype)
+            i_val = i_val.astype(out_dt, copy=False)
+            q_val = q_val.astype(out_dt, copy=False)
+            u_val = u_val.astype(out_dt, copy=False)
+        return i_val, q_val, u_val, None
+    if storage_format not in (None, 'lossless'):
+        raise ValueError(f'E_STOKES_FORMAT: unexpected format {storage_format!r}')
+    i_val, q_val, u_val = saved['I'], saved['Q'], saved['U']
+    if i_val.shape != expected_shape or q_val.shape != expected_shape or u_val.shape != expected_shape:
+        raise ValueError('E_STOKES_ARCHIVE: array shape disagrees with coordinates')
+    if dtype is not None:
+        out_dt = np.dtype(dtype)
+        i_val = i_val.astype(out_dt, copy=False)
+        q_val = q_val.astype(out_dt, copy=False)
+        u_val = u_val.astype(out_dt, copy=False)
+    if include_polar and 'DoLP' in saved.files and 'AoLP_deg' in saved.files:
+        dolp_s, aolp_s = saved['DoLP'], saved['AoLP_deg']
+        if dolp_s.shape != expected_shape or aolp_s.shape != expected_shape:
+            raise ValueError('E_STOKES_ARCHIVE: polar array shape disagrees with coordinates')
+        if dtype is not None:
+            out_dt = np.dtype(dtype)
+            dolp_s = dolp_s.astype(out_dt, copy=False)
+            aolp_s = aolp_s.astype(out_dt, copy=False)
+        stored_polar = (dolp_s, aolp_s)
+    else:
+        stored_polar = None
+    return i_val, q_val, u_val, stored_polar
+
+
 def load_stokes(path, *, include_polar=True, dtype=None):
     """Read any Stokes archive (lossless, quantized, zstd or legacy 5-array) in one uniform shape."""
     with np.load(path, allow_pickle=False) as saved:
-        try:
-            meta = json.loads(str(saved['meta']))
-            wl = saved['wavelength_nm']
-            suns = saved['solar_elevation_deg']
-            el = saved['view_elevation_deg']
-            az = saved['relative_azimuth_deg']
-            units = saved['units'].item()
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError('E_STOKES_ARCHIVE: missing or unreadable Stokes metadata or coordinates') from exc
-        if not isinstance(meta, dict):
-            raise ValueError('E_STOKES_ARCHIVE: meta must be a JSON object')
-        # A sightline is one (elevation, azimuth) pair, so the two arrays have one entry per sightline.
-        if any(axis.ndim != 1 for axis in (wl, suns, el, az)) or len(az) != len(el):
-            raise ValueError(
-                'E_STOKES_ARCHIVE: wavelength_nm, solar_elevation_deg, view_elevation_deg and relative_azimuth_deg '
-                'must be one-dimensional, the last two of equal length'
-            )
-        expected_shape = (len(suns), len(el), len(wl))
+        meta, (wl, suns, el, az), units, expected_shape = _read_coordinates(saved)
         storage_format = meta.get('storage_format')
         if storage_format == STOKES_Q_FORMAT or 'stokes_q' in saved.files:
-            if storage_format not in (None, STOKES_Q_FORMAT) or 'stokes_q' not in saved.files:
-                raise ValueError(f'E_STOKES_FORMAT: unexpected quantized format {storage_format!r}')
-            try:
-                header = json.loads(str(saved['stokes_q']))
-                log_lo, log_hi = saved['log_lo'], saved['log_hi']
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError('E_STOKES_Q_HEADER: missing quantized header or bounds') from exc
-            if not isinstance(header, dict):
-                raise ValueError('E_STOKES_Q_HEADER: header must be a JSON object')
-            if (header.get('format') != STOKES_Q_FORMAT
-                    or tuple(header.get('shape', ())) != expected_shape
-                    or header.get('levels') != STOKES_Q_LEVELS
-                    or header.get('qu_scale') != STOKES_Q_QU_SCALE
-                    or header.get('delta_axis') != 1
-                    or header.get('log_lo') != log_lo.tolist()
-                    or header.get('log_hi') != log_hi.tolist()):
-                raise ValueError('E_STOKES_Q_HEADER: header disagrees with stored arrays')
-            if 'planes_zstd' in saved.files:
-                raw = _zstd_decompress(saved['planes_zstd'].tobytes())
-                if len(raw) != 6 * math.prod(expected_shape):
-                    raise ValueError('E_STOKES_Q_HEADER: decompressed planes size mismatch')
-                planes = np.frombuffer(raw, dtype='u1').reshape(6, -1)
-            elif 'planes' in saved.files:
-                planes = saved['planes']
-            else:
-                raise ValueError('E_STOKES_Q_HEADER: missing quantized planes')
-            i_val, q_val, u_val = decode_stokes_q(
-                log_lo, log_hi, planes, expected_shape, dtype='f4' if dtype is None else dtype
+            i_val, q_val, u_val = _read_quantized(saved, storage_format, expected_shape, dtype)
+            stored_polar = None
+        elif 'iqu_zstd' in saved.files or all(k in saved.files for k in ('I', 'Q', 'U')):
+            i_val, q_val, u_val, stored_polar = _read_lossless(
+                saved, meta, storage_format, expected_shape, dtype, include_polar
             )
-            stored_polar = None
-        elif 'iqu_zstd' in saved.files:
-            if storage_format not in (None, 'lossless'):
-                raise ValueError(f'E_STOKES_FORMAT: unexpected lossless format {storage_format!r}')
-            dtype_map = {'float32': '<f4', 'f4': '<f4', 'float64': '<f8', 'f8': '<f8'}
-            stored_dt = dtype_map.get(meta.get('dtype'))
-            if stored_dt is None:
-                raise ValueError(f"E_STOKES_ARCHIVE: unsupported dtype {meta.get('dtype')!r}")
-            raw = _zstd_decompress(saved['iqu_zstd'].tobytes())
-            iqu = _unshuffle_bytes(raw, stored_dt, (3, *expected_shape))
-            i_val, q_val, u_val = iqu[0], iqu[1], iqu[2]
-            if dtype is not None:
-                out_dt = np.dtype(dtype)
-                i_val = i_val.astype(out_dt, copy=False)
-                q_val = q_val.astype(out_dt, copy=False)
-                u_val = u_val.astype(out_dt, copy=False)
-            stored_polar = None
-        elif all(k in saved.files for k in ('I', 'Q', 'U')):
-            if storage_format not in (None, 'lossless'):
-                raise ValueError(f'E_STOKES_FORMAT: unexpected format {storage_format!r}')
-            i_val, q_val, u_val = saved['I'], saved['Q'], saved['U']
-            if i_val.shape != expected_shape or q_val.shape != expected_shape or u_val.shape != expected_shape:
-                raise ValueError('E_STOKES_ARCHIVE: array shape disagrees with coordinates')
-            if dtype is not None:
-                out_dt = np.dtype(dtype)
-                i_val = i_val.astype(out_dt, copy=False)
-                q_val = q_val.astype(out_dt, copy=False)
-                u_val = u_val.astype(out_dt, copy=False)
-            if include_polar and 'DoLP' in saved.files and 'AoLP_deg' in saved.files:
-                dolp_s, aolp_s = saved['DoLP'], saved['AoLP_deg']
-                if dolp_s.shape != expected_shape or aolp_s.shape != expected_shape:
-                    raise ValueError('E_STOKES_ARCHIVE: polar array shape disagrees with coordinates')
-                if dtype is not None:
-                    out_dt = np.dtype(dtype)
-                    dolp_s = dolp_s.astype(out_dt, copy=False)
-                    aolp_s = aolp_s.astype(out_dt, copy=False)
-                stored_polar = (dolp_s, aolp_s)
-            else:
-                stored_polar = None
         else:
             raise ValueError(f'E_STOKES_FORMAT: unrecognized archive format ({storage_format!r})')
     out = dict(
@@ -528,6 +548,29 @@ def load_stokes(path, *, include_polar=True, dtype=None):
         else:
             out['DoLP'], out['AoLP_deg'] = linear_polarisation(i_val, q_val, u_val)
     return out
+
+
+def _published_state(state):
+    """Copy a state record with external absolute optics-table paths reduced to filenames."""
+    copied = copy.deepcopy(state)
+    if not isinstance(copied, dict):
+        return copied
+    pkg = paths.PKG.resolve()
+    for section in ('stratosphere', 'troposphere_phase'):
+        block = copied.get(section)
+        if not isinstance(block, dict):
+            continue
+        raw = block.get('optics_table')
+        if not isinstance(raw, str):
+            continue
+        if Path(raw).is_absolute():
+            resolved = Path(raw).resolve()
+            block['optics_table'] = paths.rel(resolved) if resolved.is_relative_to(pkg) else Path(raw).name
+        elif PurePosixPath(raw).is_absolute():
+            block['optics_table'] = PurePosixPath(raw).name
+        elif PureWindowsPath(raw).is_absolute():
+            block['optics_table'] = PureWindowsPath(raw).name
+    return copied
 
 
 def export_stokes(
@@ -579,7 +622,7 @@ def export_stokes(
     with source.open('rb') as snapshot:
         with np.load(snapshot, allow_pickle=False) as saved:
             try:
-                record = json.loads(str(saved['source_contract']))
+                record = radiance_table.read_source_record(saved)
                 state, backend, settings = record['state'], record['backend'], record['settings']
                 reduced = settings['nr'] == 4
                 physics = json.loads(str(saved['physics']))
@@ -637,7 +680,7 @@ def export_stokes(
         axes=['solar_elevation_deg', 'view', 'wavelength_nm'],
         view_coordinates=['view_elevation_deg', 'relative_azimuth_deg'],
         units=radiance_table.UNITS,
-        state=state,
+        state=_published_state(state),
         settings=settings,
         physics=physics,
         source_backend=backend,

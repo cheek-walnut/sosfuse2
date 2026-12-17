@@ -153,13 +153,13 @@ def test_default_source_round_trip_and_density_records(tmp_path, monkeypatch):
         assert proc.returncode == code, proc.stdout + proc.stderr
         return proc.stdout + proc.stderr
 
-    run('sosfuse2.jobs.run_state', '--states', states, '--id', state['id'], '--reduced', '--backend', 'numpy', '--threads', '2', '--work-root', tmp_path / 'solve')
+    run('sosfuse2.jobs.run_state', '--states', states, '--id', state['id'], '--reduced', '--backend', 'numpy', '--threads', '1', '--work-root', tmp_path / 'solve')
     source = tmp_path / 'solve/tmp' / state['id'] / 'source.npz'
     batch_root = tmp_path / 'batch'
     batch_source = batch_root / 'tmp' / state['id'] / 'source.npz'
     batch_source.parent.mkdir(parents=True)
     shutil.copyfile(source, batch_source)
-    batch_args = ('--states', states, '--work-roots', batch_root, '--reduced', '--backend', 'numpy', '--threads', '2')
+    batch_args = ('--states', states, '--work-roots', batch_root, '--reduced', '--backend', 'numpy', '--threads', '1')
     run('sosfuse2.jobs.tables_from_sources', *batch_args)
     cli = tmp_path / 'single/table.npz'
     cli.parent.mkdir()
@@ -170,10 +170,10 @@ def test_default_source_round_trip_and_density_records(tmp_path, monkeypatch):
         assert json.loads(path.read_text())['density'] == expected
     with np.load(source) as saved:
         arrays = dict(saved)
-    contract = json.loads(str(arrays['source_contract']))
-    assert contract['state']['density'] == density.DEFAULTS
-    contract['state'].pop('density')
-    arrays['source_contract'] = np.array(json.dumps(contract))
+    record = json.loads(str(arrays['source_record']))
+    assert record['state']['density'] == density.DEFAULTS
+    record['state'].pop('density')
+    arrays['source_record'] = np.array(json.dumps(record))
     np.savez(source, **arrays)
     rejected_root = tmp_path / 'rejected'
     rejected_source = rejected_root / 'tmp' / state['id'] / 'source.npz'
@@ -214,18 +214,18 @@ def test_block_size_option_alone_source_is_restored_by_both_table_commands(tmp_p
         return proc.stdout + proc.stderr
 
     run('sosfuse2.jobs.run_state', '--states', states, '--id', state['id'], '--reduced', '--backend', 'numpy',
-        '--threads', '2', '--block-size', '256', '--work-root', tmp_path / 'solve')
+        '--threads', '1', '--block-size', '256', '--work-root', tmp_path / 'solve')
     source = tmp_path / 'solve/tmp' / state['id'] / 'source.npz'
     import numpy as np
 
     with np.load(source) as saved:
-        kernel = json.loads(str(saved['source_contract']))['settings']['kernel']
+        kernel = json.loads(str(saved['source_record']))['settings']['kernel']
     assert kernel['block_size'] == 256 and kernel['flags'] == []
     batch_root = tmp_path / 'batch'
     (batch_root / 'tmp' / state['id']).mkdir(parents=True)
     shutil.copyfile(source, batch_root / 'tmp' / state['id'] / 'source.npz')
     run('sosfuse2.jobs.tables_from_sources', '--states', states, '--work-roots', batch_root, '--reduced',
-        '--backend', 'numpy', '--threads', '2')
+        '--backend', 'numpy', '--threads', '1')
     assert json.loads((batch_root / 'out' / state['id'] / 'meta.json').read_text())['complete']
     cli = tmp_path / 'single/table.npz'
     cli.parent.mkdir()
@@ -310,7 +310,7 @@ def test_external_optics_reuse_through_both_table_commands(tmp_path, monkeypatch
     shutil.copyfile(tmp_path / 'solve/tmp' / state['id'] / 'source.npz', source)
     with np.load(source) as archive:
         arrays = dict(archive)
-    record = json.loads(str(arrays['source_contract']))
+    record = json.loads(str(arrays['source_record']))
     assert record['external_optics_sha256'] == expected
 
     single = tmp_path / 'single/table.npz'
@@ -349,7 +349,7 @@ def test_external_optics_reuse_through_both_table_commands(tmp_path, monkeypatch
         path.write_bytes(original)
 
     del record['external_optics_sha256']
-    np.savez(source, **dict(arrays, source_contract=json.dumps(record)))
+    np.savez(source, **dict(arrays, source_record=json.dumps(record)))
     rejected()
     assert json.loads((out / 'meta.json').read_text()) == batch_meta
 
@@ -416,3 +416,157 @@ def test_table_output_is_source_check_passes_a_different_file(tmp_path, monkeypa
     with pytest.raises((OSError, ValueError)):
         radiance_table.main()
     assert 'E_TABLE_OUTPUT_IS_SOURCE' not in capsys.readouterr().err and source.read_bytes() == b'x'
+
+
+def test_radiance_table_protects_source_from_sidecar_and_temp_outputs(tmp_path, monkeypatch, capsys):
+    """Source files matching metadata or exported first-order outputs are refused before compute,
+    and per-call temporary names keep .tmp source files intact and clean up on write failure."""
+    import json
+    import sys
+
+    import numpy as np
+    import pytest
+
+    from sosfuse2.outputs import radiance_table
+
+    # Source matching the metadata output path is refused before reading source or states.
+    for out_name, meta_name in (('table.npz', 'meta.json'), ('custom.npz', 'custom.npz.meta.json')):
+        folder = tmp_path / out_name.replace('.', '_')
+        folder.mkdir()
+        source = folder / meta_name
+        source.write_bytes(b'protected meta source')
+        monkeypatch.setattr(sys, 'argv', [
+            'radiance_table', '--id', 'A', '--states', str(tmp_path / 'missing.json'), '--source', str(source),
+            '--prepare', str(tmp_path / 'prepare'), '--out', str(folder / out_name), '--backend', 'numpy', '--reduced',
+        ])
+        with pytest.raises(SystemExit) as stop:
+            radiance_table.main()
+        assert stop.value.code == 2 and 'E_TABLE_OUTPUT_IS_SOURCE' in capsys.readouterr().err
+        assert source.read_bytes() == b'protected meta source'
+
+    # Source matching first_order output is refused only when export_first_order is enabled.
+    from sosfuse2.jobs.walkthrough import example_state
+
+    state = example_state()
+    state.update(id='sample', runnable=True)
+    states = tmp_path / 'states.json'
+    states.write_text(json.dumps(dict(states=[state])))
+    for export_flag in (True, False):
+        folder = tmp_path / f'first_{export_flag}'
+        folder.mkdir()
+        source = folder / 'first_order.npz'
+        source.write_bytes(b'protected first order source')
+        monkeypatch.setattr(radiance_table, 'with_source_density', lambda p, st: st)
+        monkeypatch.setattr(radiance_table, 'restored_settings', lambda *a, **kw: {
+            'export_first_order': export_flag, 'wavelengths_nm': [550.0], 'solar_elevation_deg': [-3.0, -6.0], 'view_shape': [4, 6],
+        })
+        called = []
+
+        def fake_restored(*a, **kw):
+            called.append(True)
+            raise RuntimeError('STOP_BEFORE_WRITE')
+
+        monkeypatch.setattr(radiance_table, 'restored_table', fake_restored)
+        monkeypatch.setattr(sys, 'argv', [
+            'radiance_table', '--id', 'sample', '--states', str(states), '--source', str(source),
+            '--prepare', str(tmp_path / 'prepare'), '--out', str(folder / 'table.npz'), '--backend', 'numpy', '--reduced',
+        ])
+        if export_flag:
+            with pytest.raises(SystemExit) as stop:
+                radiance_table.main()
+            assert stop.value.code == 2 and 'E_TABLE_OUTPUT_IS_SOURCE' in capsys.readouterr().err
+            assert not called
+        else:
+            with pytest.raises(RuntimeError, match='STOP_BEFORE_WRITE'):
+                radiance_table.main()
+            assert called == [True]
+        assert source.read_bytes() == b'protected first order source'
+
+    # Writing a table or metadata uses per-call temporary names so existing *.tmp files are preserved and failures clean up.
+    tmp_dir = tmp_path / 'tmp_safe'
+    tmp_dir.mkdir()
+    table_tmp_source = tmp_dir / 'table.npz.tmp'
+    meta_tmp_source = tmp_dir / 'meta.json.tmp'
+    table_tmp_source.write_bytes(b'keep table tmp')
+    meta_tmp_source.write_bytes(b'keep meta tmp')
+    wl, hs, el, az = radiance_table.axes(True)
+    table = np.ones((len(hs), len(el), len(az), len(wl)), 'f4')
+    radiance_table.save_table(tmp_dir / 'table.npz', table, wl, hs, el, az)
+    radiance_table.mark_incomplete(tmp_dir / 'table.npz')
+    assert table_tmp_source.read_bytes() == b'keep table tmp'
+    assert meta_tmp_source.read_bytes() == b'keep meta tmp'
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ['meta.json', 'meta.json.tmp', 'table.npz', 'table.npz.tmp']
+
+    with monkeypatch.context() as m:
+        m.setattr(np, 'savez_compressed', lambda *a, **kw: (_ for _ in ()).throw(OSError('disk full')))
+        with pytest.raises(OSError, match='disk full'):
+            radiance_table.save_table(tmp_dir / 'table.npz', table, wl, hs, el, az)
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ['meta.json', 'meta.json.tmp', 'table.npz', 'table.npz.tmp']
+
+
+def test_batch_restores_source_density_for_bundled_state(tmp_path, monkeypatch):
+    """tables_from_sources restores non-default density from source.npz for a bundled state without a density block."""
+    import json
+    import os
+    import shutil
+    import sys
+    from unittest.mock import patch
+
+    from sosfuse2.atmosphere import density
+    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs.walkthrough import example_state
+
+    state = example_state()
+    state.pop('density', None)
+    state.update(id='sample_alt', runnable=True)
+    state['parameters'].update(aod550=0.02, ssa=0.05, albedo=0.01, o4=False)
+    state['stratosphere'] = dict(status='disabled')
+    states = tmp_path / 'states.json'
+    states.write_text(json.dumps(dict(states=[state])))
+    settings = tmp_path / 'settings.json'
+    settings.write_text(json.dumps(dict(nphi=1, path_n=1, view_shape=[2, 2], wavelengths_nm=[800.], anderson_tol=0.01)))
+    for key in run_state.POOL_WORKER_ENV:
+        monkeypatch.setenv(key, '1')
+    monkeypatch.setattr(run_state, 'SUN_SCALE', 1)
+    monkeypatch.setattr(build, 'create_configured', partial(build.create_configured, sun_scale=1))
+    monkeypatch.setenv('SOSFUSE2_MLX', '0')
+
+    def run(module, *args):
+        with patch.dict(os.environ), patch.object(sys, 'argv', [module.__name__, *map(str, args)]):
+            assert module.main() in (0, None)
+
+    run(run_state, '--states', states, '--id', 'sample_alt', '--reduced', '--backend', 'numpy',
+        '--settings-json', settings, '--fixed-boxes', '--threads', '1',
+        '--density-profile', 'exp8', '--ozone-profile', 'triangle', '--rayleigh-column', 'keep',
+        '--work-root', tmp_path / 'solve')
+    batch = tmp_path / 'batch'
+    batch_source = batch / 'tmp/sample_alt/source.npz'
+    batch_source.parent.mkdir(parents=True)
+    shutil.copyfile(tmp_path / 'solve/tmp/sample_alt/source.npz', batch_source)
+    run(tables_from_sources, '--states', states, '--work-roots', batch, '--reduced', '--backend', 'numpy', '--threads', '1')
+    meta = json.loads((batch / 'out/sample_alt/meta.json').read_text())
+    expected = density.build(dict(state, density=dict(density.LEGACY)))['meta']
+    assert meta['complete'] is True and meta['density'] == expected
+    args = tables_from_sources.parser().parse_args(['--work-roots', str(batch), '--reduced', '--backend', 'numpy'])
+    assert tables_from_sources.output_complete(batch / 'out/sample_alt', batch / 'pack/sample_alt.tar.zst',
+                                               batch_source, state, args)
+
+
+def test_tables_from_sources_checks_zstd_unless_dry_run(tmp_path, monkeypatch):
+    """Missing zstd fails immediately in main() before processing, while --dry-run still succeeds."""
+    import shutil
+    import sys
+
+    import pytest
+
+    monkeypatch.setattr(shutil, 'which', lambda name: None if name == 'zstd' else name)
+    monkeypatch.setattr(tables_from_sources, 'process', lambda *a, **kw: pytest.fail('ran process without zstd'))
+    monkeypatch.setattr(sys, 'argv', [
+        'tables_from_sources', '--work-roots', str(tmp_path), '--reduced', '--backend', 'numpy', '--threads', '1',
+    ])
+    with pytest.raises(RuntimeError, match='E_ZSTD_MISSING'):
+        tables_from_sources.main()
+    monkeypatch.setattr(sys, 'argv', [
+        'tables_from_sources', '--work-roots', str(tmp_path), '--reduced', '--backend', 'numpy', '--threads', '1', '--dry-run',
+    ])
+    assert tables_from_sources.main() == 0

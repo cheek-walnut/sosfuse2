@@ -71,9 +71,9 @@ def functions(o):
 
 def test_fixed_component_and_kernel_layout():
     from sosfuse2.solve.source_solver import Kernel
-    from sosfuse2.precompute.endpoint_contract import HEIGHT_DEPENDENT_END_COLUMNS, PACKED_LAYOUT_VERSION, TRAIL
+    from sosfuse2.precompute.endpoint_identity import HEIGHT_DEPENDENT_END_COLUMNS, PACKED_LAYOUT_VERSION, TRAIL
 
-    cu = (paths.PKG / 'backends/kernel.cu').read_text()
+    cu = paths.kernel_bytes().decode('utf-8')
     assert COMPONENTS == ('air', 'tropo_aerosol', 'o3', 'no2', 'o4')
     assert f'#define NCOMP {NCOMP}' in cu.splitlines()
     cu = ''.join(cu.split())
@@ -278,7 +278,7 @@ def test_column_keys_depend_on_shapes_not_amounts():
 
 def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
     """A product without physics reads as the legacy identity on its own; combining it
-    with current physics is E_PHYSICS_MIXED; an identity this code does not know is E_PHYSICS_CONTRACT."""
+    with current physics is E_PHYSICS_MIXED; an identity this code does not know is E_PHYSICS_UNKNOWN."""
     from sosfuse2.atmosphere.components import LEGACY, canonical_state, check_same, identity, optics_state
 
     b = spectral.block(dict(spectral_mode='band'), np.array([550.0]), False)
@@ -294,18 +294,18 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
         'lambda4_v0',
     ]
     for bad in unknown:
-        with pytest.raises(ValueError, match='E_PHYSICS_CONTRACT'):
+        with pytest.raises(ValueError, match='E_PHYSICS_UNKNOWN'):
             identity(bad)
     # table + weights
-    spectral.check_contract(b, copy.deepcopy(b))
-    spectral.check_contract(legacy, copy.deepcopy(legacy))
+    spectral.check_same_spectral(b, copy.deepcopy(b))
+    spectral.check_same_spectral(legacy, copy.deepcopy(legacy))
     assert spectral.block_key(legacy) != spectral.block_key(b)
     for x, y in ((b, legacy), (legacy, b)):
         with pytest.raises(ValueError, match='E_PHYSICS_MIXED'):
-            spectral.check_contract(x, y)
+            spectral.check_same_spectral(x, y)
     for bad in unknown[:2]:
-        with pytest.raises(ValueError, match='E_PHYSICS_CONTRACT'):
-            spectral.check_contract(b, dict(b, physics=bad))
+        with pytest.raises(ValueError, match='E_PHYSICS_UNKNOWN'):
+            spectral.check_same_spectral(b, dict(b, physics=bad))
     old_spec = spectral.spec_table(legacy, np.array([550.0]))
     new_spec = spectral.spec_table(b, np.array([550.0]))
     assert all(old_spec[k] == new_spec[k] for k in ('ozone', 'solar', 'wavelength_nm', 'source'))
@@ -313,15 +313,15 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
     # table meta: alone, signed or derived; its own block must agree with it
     for signed in (False, True):
         sig = dict(signature='test') if signed else {}
-        new = dict(contract='v4', physics=physics(), optics_state=optics_state({}), settings=dict(spectral=b), **sig)
-        old = dict(contract='v4', settings=dict(spectral=legacy), **sig)
+        new = dict(record_format='v4', physics=physics(), optics_state=optics_state({}), settings=dict(spectral=b), **sig)
+        old = dict(record_format='v4', settings=dict(spectral=legacy), **sig)
         assert spectral.table_block(new) == b and spectral.table_block(old) == legacy
-        assert spectral.check_meta_contract(dict(contract='v4', **sig)) == 'v4'
+        assert spectral.check_meta_record(dict(record_format='v4', **sig)) == 'v4'
         for mixed in (dict(new, settings=dict(spectral=legacy)), dict(old, physics=physics())):
             with pytest.raises(ValueError, match='E_PHYSICS_MIXED'):
                 spectral.table_block(mixed)
-        with pytest.raises(ValueError, match='E_PHYSICS_CONTRACT'):
-            spectral.check_meta_contract(dict(contract='v4', physics=unknown[1], **sig))
+        with pytest.raises(ValueError, match='E_PHYSICS_UNKNOWN'):
+            spectral.check_meta_record(dict(record_format='v4', physics=unknown[1], **sig))
     # q16: the header records the identity (legacy for a table without physics or without meta.json)
     from types import SimpleNamespace
 
@@ -344,11 +344,11 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
         quantized_table.round_trip(folder / 'table.npz', folder / 'q.npz')
         return folder / 'q.npz'
 
-    current = q16('new', dict(contract='v4', physics=physics(), optics_state=optics_state({})))
+    current = q16('new', dict(record_format='v4', physics=physics(), optics_state=optics_state({})))
     assert quantized_table.load(current)['header']['physics'] == physics()
-    for name, meta in (('old', dict(contract='v4')), ('bare', None)):
+    for name, meta in (('old', dict(record_format='v4')), ('bare', None)):
         assert quantized_table.load(q16(name, meta))['header']['physics'] == LEGACY
-    with pytest.raises(quantized_table.TableQError, match='E_PHYSICS_CONTRACT'):
+    with pytest.raises(quantized_table.TableQError, match='E_PHYSICS_UNKNOWN'):
         q16('unreadable', '{not json')
     with np.load(current) as z:
         q = dict(z)
@@ -364,12 +364,12 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
     assert check_same(old_header.get('physics'), LEGACY) == LEGACY
     with pytest.raises(ValueError, match='E_PHYSICS_MIXED'):
         check_same(old_header.get('physics'), physics(), what='q16 pair')
-    with pytest.raises(ValueError, match='E_PHYSICS_CONTRACT'):
+    with pytest.raises(ValueError, match='E_PHYSICS_UNKNOWN'):
         quantized_table.load(tmp_path / 'unknown_header.npz')
     # round_trip is a comparison: a legacy q16 against a table whose meta now says current physics is refused
     legacy_q = tmp_path / 'old' / 'q.npz'
     (tmp_path / 'old' / 'meta.json').write_text(
-        json.dumps(dict(contract='v4', physics=physics(), optics_state=optics_state({})))
+        json.dumps(dict(record_format='v4', physics=physics(), optics_state=optics_state({})))
     )
     with pytest.raises(ValueError, match='E_PHYSICS_MIXED'):
         quantized_table.round_trip(tmp_path / 'old' / 'table.npz', legacy_q)
@@ -385,7 +385,7 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
         **base,
         physics=np.array(json.dumps(physics(), sort_keys=True)),
         optics_state=np.array(json.dumps(optics_state({}), sort_keys=True)),
-        source_contract=np.array(
+        source_record=np.array(
             json.dumps(dict(state=canonical_state({}), settings=cfg, anderson_tol=0.001, backend='numpy', polarization_model='depolarizing'))
         ),
     )
@@ -449,9 +449,9 @@ def test_legacy_spectral_block_never_signs_a_new_run(monkeypatch):
     for key in ('physics', 'minor_absorber_sha256', 'point_definition'):
         legacy.pop(key)
     with pytest.raises(ValueError, match='E_PHYSICS_MIXED'):
-        v3.signed_contract({}, dict(spectral=legacy), 'numpy', True, 'x')
-    with pytest.raises(ValueError, match='E_PHYSICS_CONTRACT'):
-        v3.signed_contract(
+        v3.signed_record({}, dict(spectral=legacy), 'numpy', True, 'x')
+    with pytest.raises(ValueError, match='E_PHYSICS_UNKNOWN'):
+        v3.signed_record(
             {}, dict(spectral=dict(b, physics=dict(physics(), minor_absorbers='on'))), 'numpy', True, 'x'
         )
 
@@ -484,7 +484,7 @@ def test_no2_amount_signature_and_validation(monkeypatch):
     monkeypatch.setattr(v3, 'grid_metadata', lambda cfg, **kw: {})
     a = dict(parameters=dict(no2_du=0.0))
     b = dict(parameters=dict(no2_du=0.207))
-    assert v3.signed_contract(a, {}, 'numpy', True, 'x')[0] != v3.signed_contract(b, {}, 'numpy', True, 'x')[0]
+    assert v3.signed_record(a, {}, 'numpy', True, 'x')[0] != v3.signed_record(b, {}, 'numpy', True, 'x')[0]
     assert density.column_identity(density.build(a)) == density.column_identity(density.build(b))
     for bad in (-1.0, float('nan'), float('inf'), True):
         with pytest.raises(ValueError, match='E_NO2_DU'):

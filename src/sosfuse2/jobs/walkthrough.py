@@ -125,7 +125,7 @@ STEPS = (
     (
         'convergence',
         'Mix the next source (Anderson); stop when the observer and source changes are within the tolerance.',
-        ('solve/source_iteration.py:Solver.boxes', 'solve/source_iteration.py:Solver.solve'),
+        ('solve/source_iteration.py:Solver.boxes', 'solve/source_iteration.py:_AndersonHistory.update', 'solve/source_iteration.py:Solver.solve'),
         2,
     ),
     (
@@ -143,7 +143,7 @@ NOT_RUN = (
         ('solve/configuration.py:refined_heights', 'solve/configuration.py:refined_chi'),
         'the reduced grid is fixed; the same grid without --reduced is refused with E_SETTINGS_GRID',
     ),
-    ('CUDA transport', ('backends/kernel.cu', 'solve/source_solver.py:Kernel.launch'), 'the NumPy backend is used'),
+    ('CUDA transport', ('backends/kernel/transport.cu', 'solve/source_solver.py:Kernel.launch'), 'the NumPy backend is used'),
     (
         'endpoint residency on the device',
         ('solve/ray_geometry.py:TwoLayerGeometry.prepare',),
@@ -174,7 +174,7 @@ NOT_RUN = (
     ('spectral bands and wavelength chunks', ('atmosphere/spectral.py:block',), 'one wavelength, 550 nm'),
     (
         'signature, archive and verification',
-        ('jobs/run_state.py:signed_contract', 'outputs/pack_state.py:pack_state', 'jobs/run_storage.py:verify_pack'),
+        ('jobs/run_state.py:signed_record', 'outputs/pack_state.py:pack_state', 'jobs/run_storage.py:verify_pack'),
         'the table is saved as table.npz without a production signature, archive or verification',
     ),
     ('queue and persistent service', ('jobs/pipeline.py', 'jobs/pipeline_execution.py'), 'one state in one process'),

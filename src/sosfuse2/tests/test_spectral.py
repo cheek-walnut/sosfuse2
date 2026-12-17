@@ -2,7 +2,7 @@
 """Spectral sampling modes (spectral.py): CPU checks.
 
   (default)  unit checks: legacy settings unchanged, band = bin integral, point = monochromatic, edge/mode errors,
-             weights split invariance (§4-3), provenance vs assets/spectra.json (§4-4), `contract` keys and hashes
+             weights split invariance (§4-3), provenance vs assets/spectra.json (§4-4), `record_format` keys and hashes
   --runs     reduced NumPy solves (clear_33, 3 wavelengths) through jobs.run_state:
                legacy     compare the table against the archived reference within tolerance (§6-3)
                E          band with E of bin 1 doubled: that wavelength x2, the others unchanged (within tolerance) (§4-1)
@@ -130,7 +130,7 @@ def units():
         )
         state = json.loads((paths.ASSETS / 'states_v2.json').read_text())['states'][0]
         sig = {
-            k: V3.signed_contract(state, c, 'numpy', False, 'depolarizing')
+            k: V3.signed_record(state, c, 'numpy', False, 'depolarizing')
             for k, c in (
                 ('legacy', base),
                 ('band', settings({'spectral_mode': 'band'}, tmp)),
@@ -139,7 +139,7 @@ def units():
             )
         }
         check(
-            'contract: asset hash only off legacy, four distinct signatures',
+            'record: asset hash only off legacy, four distinct signatures',
             'assets/spectra_fine.json' not in sig['legacy'][1]
             and all('assets/spectra_fine.json' in sig[k][1] for k in ('band', 'point', 'band213'))
             and len({v[0] for v in sig.values()}) == 4,
@@ -283,11 +283,11 @@ def units():
         print(f'bake table checker unavailable ({testkit.ENV} unset), skipped')
     other = dict(band, mode='point')
     check(
-        'check_contract: equal passes, mode/legacy mismatch refused',
-        SP.check_contract(band, dict(band)) is None
-        and SP.check_contract(None, None) is None
-        and expect('E_SPECTRAL_CONTRACT', lambda: SP.check_contract(band, other))
-        and expect('E_SPECTRAL_CONTRACT', lambda: SP.check_contract(None, band)),
+        'check_same_spectral: equal passes, mode/legacy mismatch refused',
+        SP.check_same_spectral(band, dict(band)) is None
+        and SP.check_same_spectral(None, None) is None
+        and expect('E_SPECTRAL_MISMATCH', lambda: SP.check_same_spectral(band, other))
+        and expect('E_SPECTRAL_MISMATCH', lambda: SP.check_same_spectral(None, band)),
     )
 
 
@@ -447,37 +447,37 @@ def test_units():
     assert not FAILS, ', '.join(FAILS)
 
 
-def test_check_meta_contract():
-    """spectral.check_meta_contract: only a *signed* table (meta has `signature`) must name `contract` v3/v4; every table's physics
+def test_check_meta_record():
+    """spectral.check_meta_record: only a *signed* table (meta has `signature`) must name a known format; every table's physics
     must be known, and a table without physics (written before B2) reads as the legacy identity."""
     import pytest  # not at module level: this file is also a CLI harness (`python -m sosfuse2.tests.test_spectral`)
     from sosfuse2.atmosphere.components import physics, optics_state
 
-    for contract in ('v3', 'v4'):
-        assert SP.check_meta_contract(dict(signature='s', contract=contract)) == contract
+    for record in ('v3', 'v4'):
+        assert SP.check_meta_record(dict(signature='s', record_format=record)) == record
         assert (
-            SP.check_meta_contract(
-                dict(signature='s', contract=contract, physics=physics(), optics_state=optics_state({}))
+            SP.check_meta_record(
+                dict(signature='s', record_format=record, physics=physics(), optics_state=optics_state({}))
             )
-            == contract
+            == record
         )
-    for bad in (None, 'v2', 'merge49 contract text'):
-        with pytest.raises(ValueError, match='E_PROVENANCE_CONTRACT'):
-            SP.check_meta_contract(dict(signature='s', contract=bad))
-    with pytest.raises(ValueError, match='E_PROVENANCE_CONTRACT'):
-        SP.check_meta_contract(dict(signature='s'))  # signed, `contract` key absent
+    for bad in (None, 'v2', 'merge49 record text'):
+        with pytest.raises(ValueError, match='E_PROVENANCE_FORMAT'):
+            SP.check_meta_record(dict(signature='s', record_format=bad))
+    with pytest.raises(ValueError, match='E_PROVENANCE_FORMAT'):
+        SP.check_meta_record(dict(signature='s'))  # signed, `record_format` key absent
     assert (
-        SP.check_meta_contract(dict(contract='derived table: merge of two signed tables'))
+        SP.check_meta_record(dict(record_format='derived table: merge of two signed tables'))
         == 'derived table: merge of two signed tables'
     )
-    assert SP.check_meta_contract(dict(id='x')) is None  # unsigned and without a `contract` field
-    assert SP.table_block(dict(contract='free text', settings=dict(spectral=None))) is None
+    assert SP.check_meta_record(dict(id='x')) is None  # unsigned and without a `record_format` field
+    assert SP.table_block(dict(record_format='free text', settings=dict(spectral=None))) is None
     for meta in (
-        dict(contract='free text', physics='lambda4_v0'),
-        dict(signature='s', contract='v4', physics=dict(physics(), minor_absorbers='on')),
+        dict(record_format='free text', physics='lambda4_v0'),
+        dict(signature='s', record_format='v4', physics=dict(physics(), minor_absorbers='on')),
     ):
-        with pytest.raises(ValueError, match='E_PHYSICS_CONTRACT'):
-            SP.check_meta_contract(meta)
+        with pytest.raises(ValueError, match='E_PHYSICS_UNKNOWN'):
+            SP.check_meta_record(meta)
 
 
 def main():

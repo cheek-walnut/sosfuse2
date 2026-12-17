@@ -34,8 +34,7 @@
   },
   "atmosphere/slant_columns.py": {
     "from ..foundation.top import TOP_KM, COLUMN_TOP_MARGIN_KM, Domain": 1,
-    "R, Z = 6371.0, TOP_KM": 1,
-    "if domain.top_km > TOP_KM:": 1
+    "R, Z = 6371.0, TOP_KM": 1
   },
   "atmosphere/density.py": {
     "(by default 0..80 km and 161/321/641 rows, linear interpolation, air/ozone plus NO2, mask bits 1/2 select air/ozone). Omitted = 0.5 = the historical air/ozone table,": 1,
@@ -59,18 +58,15 @@
     "NORMALIZATION_ASSET = 'asset: air*LEGACY_COLUMN/trapezoid, ozone*15/trapezoid on the 0.5 km asset nodes'": 1,
     "if top.TOP_KM == top.NORMALIZATION_TOP_KM": 1,
     "else f'ozone column scaled to 15 on 0..{top.NORMALIZATION_TOP_KM:g} km')": 1,
-    "q(clip(h,0,TOP_KM)) (profiles). Only mask-selected columns are filled (replace() reads no other).": 1,
-    "0..TOP_KM) + q(0) times the path length inside the ground sphere + q(TOP_KM) outside the top sphere.": 1,
     "above = np.maximum(end - inside(RADIUS + TOP), 0) if TOP == top.TOP_KM else np.zeros_like(end)": 1,
     "is monochromatic in inverse km, including above 80 km. At most 128 shells.\"\"\"": 1
   },
   "solve/source_solver.py": {
     "key += (('PROFILE_N', self.profile_n), ('TOP_KM', self.domain.top_km), ('PROFILE_STEP', self.profile_step_km),": 1
   },
-  "checks/gate.py": {
+  "checks/reference_checks.py": {
     "LEGACY_PROFILE_N = 161": 1,
-    "# ②b: PROFILE node count (records from before ②b carry none: 161)": 1,
-    "cfg = v3.settings_for(NS(reduced=fixture_settings(F, fx).get('top_km', 80) == 80, settings_json=out / 'settings.json'))": 1
+    "# ②b: PROFILE node count (records from before ②b carry none: 161)": 1
   },
   "atmosphere/usstd76.py": {
     "z = [D(i) / 2 for i in range(161)]  # 0..80 km, 0.5 km": 1,
@@ -91,8 +87,8 @@
     "or not 0 <= center <= NORMALIZATION_TOP_KM": 1
   },
   "backends/numpy_reference.py": {},
-  "jobs/run_state.py": {
-    "from sosfuse2.foundation.top import TOP_KM": 1
+  "backends/refracted.cu": {
+    "return clip(path.h0 + diff / (r + path.r0), 0.f, TOP_KM);": 1
   },
   "solve/configuration.py": {
     "from sosfuse2.foundation.top import TOP_KM": 1,

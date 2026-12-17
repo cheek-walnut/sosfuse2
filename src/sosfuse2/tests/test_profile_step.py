@@ -7,7 +7,7 @@ Eight groups:
   (e) endpoint columns vs an independent knot-split GL integral (vertical, off-grid tangent, short)
   (f) Simpson prefix: constant/linear/triangle exact, kinked profile converges with more nodes
   (g) one RawKernel key rule, grid defines, shared raw dict 161->641->161, consumption check without setup,
-      payload/promotion, precompile --profile-step-km/--W, gate toolkey/config
+      payload/promotion, precompile --profile-step-km/--W, reference toolkey/config
   (h) profile identity separates tables/policies, host/column/device caches A->B->A cold/warm, outputs independent of N
 The independent references are test-local; column_table.linear_columns is never used as one. About 30 s without a GPU.
 """
@@ -231,7 +231,7 @@ def test_c_native_profile_value_matches_interpolate32(n, tmp_path):
     """kernel.cu's own PROFILE_N block, clip() and profile_value (text cut from kernel.cu, not copied here) compiled by
     clang++ for the host with the default fallback or host grid definitions vs density.interpolate32."""
     testkit.require_tool('clang++')
-    src = (HERE / 'backends/kernel.cu').read_text()
+    src = paths.kernel_bytes().decode('utf-8')
     from sosfuse2.tests.test_strato_precision import extract_function
 
     clip = extract_function(src, 'clip') + '\n'
@@ -292,14 +292,14 @@ def test_c_profile_at_masks_and_bad_n(subtests):
     testkit.require_tool('clang')
     r = subprocess.run(
         ['clang', '-E', '-P', '-x', 'c++', '-DFW=15', *top.profile_kernel_defines(.5, 99.5), '-'],
-        input=(HERE / 'backends/kernel.cu').read_text(),
+        input=paths.kernel_bytes().decode('utf-8'),
         text=True,
         capture_output=True,
     )
     assert r.returncode == 0 and 'profile_value' in r.stdout
     partial = subprocess.run(  # a node count without its matching interval constants must not compile
         ['clang', '-E', '-P', '-x', 'c++', '-DFW=15', '-DPROFILE_N=200', '-'],
-        input=(HERE / 'backends/kernel.cu').read_text(),
+        input=paths.kernel_bytes().decode('utf-8'),
         text=True,
         capture_output=True,
     )
@@ -341,7 +341,7 @@ def test_d_injected_values_used_as_given():
 
 
 def test_d_0125_state_round_trip(tmp_path, env):
-    """with_profile -> effective_state -> build / signed_contract keeps the external table and step."""
+    """with_profile -> effective_state -> build / signed_record keeps the external table and step."""
     from sosfuse2.jobs import run_state as v3
 
     st = external(641, mask=2)
@@ -360,7 +360,7 @@ def test_d_0125_state_round_trip(tmp_path, env):
         'profile_step_km' not in plain['density'] and 'external_profile' not in plain['density']
     )  # omitted stays omitted
     cfg = v3.settings_for(SimpleNamespace(reduced=True, settings_json=None))
-    sig = lambda s: v3.signed_contract(s, cfg, 'numpy', True, 'depolarizing')[0]
+    sig = lambda s: v3.signed_record(s, cfg, 'numpy', True, 'depolarizing')[0]
     other = v3.effective_state(external(641, q=kink(density.grid(641), 30.0)), SimpleNamespace())
     assert sig(eff) == sig(copy.deepcopy(eff)) and len({sig(eff), sig(other), sig(plain)}) == 3
     s, _, _ = create(tmp_path, eff)
@@ -415,7 +415,7 @@ def test_e_columns_vs_independent_reference(subtests):
                 exact = column_table.exact_columns(spec, p[None], d[None], np.array([end]))[0]
                 table = column_table.column(spec, p[None], d[None], np.array([end]))[0]
                 # closed form: arcsinh primitives cancel to ~1e-10 km on sub-km pieces at r ~ 6400 km
-                # table-v1: difference of two cubic lookups in the 1024^2 cumulative table (gate B accuracy class)
+                # table-v1: difference of two cubic lookups in the 1024^2 cumulative table (check B accuracy class)
                 assert exact == pytest.approx(want, rel=1e-10, abs=1e-9) and table == pytest.approx(
                     want, rel=2e-6, abs=5e-6
                 )
@@ -648,8 +648,8 @@ def test_g_promotion_payload_restore_carry_step():
         assert calls == [expected, expected]
 
 
-def test_g_precompile_jobs_and_gate_keys(monkeypatch, tmp_path):
-    from sosfuse2.checks import gate
+def test_g_precompile_jobs_and_check_keys(monkeypatch, tmp_path):
+    from sosfuse2.checks import reference_checks
     from sosfuse2.jobs import precompile
 
     jobs = []
@@ -681,14 +681,14 @@ def test_g_precompile_jobs_and_gate_keys(monkeypatch, tmp_path):
         )
         assert (tail[0] == 1) == (not any(isinstance(j[0], tuple) and j[0][0] == 'ksplit' for j in jobs))
     meta = dict(device={}, config=dict(flags=['STRATO'], stage1=[], async_=False, L=16, block=256))
-    plain = gate.toolkey(meta)
-    assert gate.toolkey(dict(meta, config=dict(meta['config'], profile_n=161))) == plain  # 0.5 toolkeys unchanged
-    assert gate.toolkey(dict(meta, config=dict(meta['config'], profile_n=641)))[0] != plain[0]
-    F = gate.load_fixtures()
-    want = gate.expected_config(F, 'FX-C3')
+    plain = reference_checks.toolkey(meta)
+    assert reference_checks.toolkey(dict(meta, config=dict(meta['config'], profile_n=161))) == plain  # 0.5 toolkeys unchanged
+    assert reference_checks.toolkey(dict(meta, config=dict(meta['config'], profile_n=641)))[0] != plain[0]
+    F = reference_checks.load_fixtures()
+    want = reference_checks.expected_config(F, 'FX-C3')
     assert want['profile_n'] == 161
-    with pytest.raises(gate.GateError, match='profile_n requested 161 measured 641'):
-        gate.check_config(F, 'FX-C3', dict(backend='numpy', config=dict(want, profile_n=641)))
+    with pytest.raises(reference_checks.CheckError, match='profile_n requested 161 measured 641'):
+        reference_checks.check_config(F, 'FX-C3', dict(backend='numpy', config=dict(want, profile_n=641)))
 
 
 # ------------------------------------------------------------------------------------------------ (h)
@@ -777,7 +777,7 @@ def test_h_caches_A_B_A_cold_warm(tmp_path, env, monkeypatch):
 
 def test_h_outputs_independent_of_N(tmp_path, env):
     """Fix #10: (h, chi) values/order/dtype, cell order, source slots and the COMMON geometry identity do not depend on N."""
-    from sosfuse2.precompute.endpoint_contract import identity
+    from sosfuse2.precompute.endpoint_identity import identity
     from sosfuse2.atmosphere.stratosphere import source_size
 
     made = {step: create(tmp_path / str(step), state(profile_step_km=step)) for step in (0.5, 0.125)}
@@ -990,21 +990,21 @@ def test_source_density_precedes_optics(tmp_path, saved):
 
     st = {} if saved is None else dict(density=saved)
     path = tmp_path / 'source.npz'
-    np.savez(path, physics=json.dumps(physics()), source_contract=json.dumps(dict(state=st, settings={})), wavelength_nm=[550.])
+    np.savez(path, physics=json.dumps(physics()), source_record=json.dumps(dict(state=st, settings={})), wavelength_nm=[550.])
     with pytest.raises(ValueError, match='E_SOURCE_DENSITY'):
         tf.load_source(path, SimpleNamespace(fuse_state={}), [550.])
     with pytest.raises(ValueError, match='E_SOURCE_DENSITY'):
         tf.restored_settings(path, {}, True, 'numpy')
 
 
-@pytest.mark.parametrize('contract', ['[]', 'null', '{}', '{"state": 5}', '{"state'])
-def test_source_contract_shape_is_a_contract_error(tmp_path, contract):
+@pytest.mark.parametrize('record', ['[]', 'null', '{}', '{"state": 5}', '{"state'])
+def test_source_record_shape_is_a_record_error(tmp_path, record):
     from sosfuse2.atmosphere.components import physics
     from sosfuse2.outputs import radiance_table as tf
 
     path = tmp_path / 'source.npz'
-    np.savez(path, physics=json.dumps(physics()), source_contract=contract, wavelength_nm=[550.])
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    np.savez(path, physics=json.dumps(physics()), source_record=record, wavelength_nm=[550.])
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         tf.load_source(path, SimpleNamespace(fuse_state={}), [550.])
 
 

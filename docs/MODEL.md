@@ -69,7 +69,8 @@ The top-level `top_km` key in `--settings-json` extends the full grid above 80 k
 multiple of the vertical profile spacing (`density.profile_step_km`). Extended-top runs require a `density`
 block with `density_profile` set to `usstd76`, either in the `--states` entry (for example,
 `{"density":{"density_profile":"usstd76","ozone_profile":"usstd76","rayleigh_column":"usstd"}}`) or from the
-options `--density-profile usstd76 --ozone-profile usstd76 --rayleigh-column usstd`, and do not support a tabulated
+options `--density-profile usstd76 --ozone-profile usstd76 --rayleigh-column usstd` (or inherited from a saved source
+file in `outputs/radiance_table`), and do not support a tabulated
 external profile (`atmosphere.density.with_profile`). A state with homogeneous shells
 (`atmosphere.density.with_layers`) is not held to the `usstd76` rule: its last shell boundary is the calculation
 boundary and must equal `top_km`. When `top_km` is a multiple of 10 km, default upper height nodes sit every 10 km
@@ -510,7 +511,7 @@ Invalid combinations stop with these errors:
 
 | case | error |
 |---|---|
-| `top_km` above 80 for a state that is not made of homogeneous shells and has no `density` block (from the states file or the three density options), or has a `density_profile` other than `usstd76` or a tabulated external profile | `E_SETTINGS_TOP` |
+| `top_km` above 80 for a state that is not made of homogeneous shells and has no `density` block (from the states file, the three density options, or a saved source file via `outputs/radiance_table`), or has a `density_profile` other than `usstd76` or a tabulated external profile | `E_SETTINGS_TOP` |
 | homogeneous shells whose last boundary is not `top_km`, or, with a valid extended top (`top_km` above 80), `upper_air` set to `vacuum` | `E_LAYERS_TOP` |
 | `top_km` above 80 with the reduced grid (`--reduced`) | `E_SETTINGS_TOP` |
 | `nr` or `nchi` given with a value other than the counts above | `E_SETTINGS_GRID` |

@@ -102,8 +102,8 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     raw = dict(export_first_order=True, view_shape=[1, 1])
     cfg = V3.resolve_settings(V3.settings_for(SimpleNamespace(reduced=True,
         settings_json=SimpleNamespace(read_text=lambda: json.dumps(raw)))), state)
-    contract = dict(settings=cfg, anderson_tol=.001, state=canonical_state(state), backend='numpy', polarization_model='depolarizing')
-    np.savez(source, wavelength_nm=cfg['wavelengths_nm'], source_contract=json.dumps(contract), source=np.ones((1, 1, 1)))
+    record = dict(settings=cfg, anderson_tol=.001, state=canonical_state(state), backend='numpy', polarization_model='depolarizing')
+    np.savez(source, wavelength_nm=cfg['wavelengths_nm'], source_record=json.dumps(record), source=np.ones((1, 1, 1)))
     monkeypatch.setattr(pack_state, 'previews', lambda path: None)
     monkeypatch.setattr(sys, 'argv', ['batch', '--states', str(states), '--work-roots', str(tmp_path),
                                      '--backend', 'numpy', '--reduced'])
@@ -116,7 +116,7 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     first = rt.save_first_order(out, [data], *axes)
     table = out / 'first_order.npz'
     rt.save_table(out / 'table.npz', data, *axes)
-    meta = dict(complete=True, contract=V3.CONTRACT_VERSION, signature=signature, physics=physics(),
+    meta = dict(complete=True, record_format=V3.RECORD_FORMAT, signature=signature, physics=physics(),
                 optics_state=optics_state(state), settings=cfg, anderson_tol=.001, id=state['id'],
                 parameters=state['parameters'], mode='reduced-validation', backend='numpy',
                 table_method=dict(runner='tables_from_sources'), source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(), **first)
@@ -129,11 +129,11 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     assert batch.output_complete(out, pack)
     archive_bytes = pack.read_bytes()
     original_source = source.read_bytes()
-    np.savez(source, wavelength_nm=cfg['wavelengths_nm'], source_contract=json.dumps(contract), source=np.zeros((1, 1, 1)))
+    np.savez(source, wavelength_nm=cfg['wavelengths_nm'], source_record=json.dumps(record), source=np.zeros((1, 1, 1)))
     assert batch.main() == 1
     status = capsys.readouterr().out
     assert f'E_OUTPUT_IDENTITY: {out}: source digest differs or is missing.' in status
-    assert 'use a separate output root or inspect and move the old output.' in status
+    assert 'rerun with a new --work-root or --out-name.' in status
     assert pack.read_bytes() == archive_bytes
     source.write_bytes(original_source)
     total = out / 'table.npz'
@@ -307,7 +307,7 @@ def test_pack_strips_tar_owners_and_worker_machine_details(tmp_path, monkeypatch
     out.mkdir()
     worker = {'file': str(tmp_path / 'package' / '__init__.py'), 'pid': 427, 'version': '1.0', 'L': 16}
     data = json.dumps({
-        'complete': True, 'signature': 'sig', 'contract': V3.CONTRACT_VERSION,
+        'complete': True, 'signature': 'sig', 'record_format': V3.RECORD_FORMAT,
         'gpu': 'device-id', 'timings': [{'solve_worker': worker}],
     })
     for name in MEMBERS:
@@ -327,3 +327,21 @@ def test_pack_strips_tar_owners_and_worker_machine_details(tmp_path, monkeypatch
         assert 'gpu' not in meta
         assert all((m.uid, m.gid, m.uname, m.gname) == (0, 0, '', '') for m in archive)
     assert json.loads((out / 'meta.json').read_text())['timings'][0]['solve_worker']['pid'] == 427
+
+
+def test_packing_an_earlier_output_keeps_its_format_key(tmp_path, monkeypatch):
+    from sosfuse2.jobs.run_storage import invalidate_completed
+    from sosfuse2.outputs import pack_state
+
+    out = tmp_path / 'state'
+    out.mkdir()
+    for name in MEMBERS:
+        (out / name).write_text('stub')
+    (out / 'meta.json').write_text(json.dumps(dict(complete=True, signature='sig', contract='v5')))
+    with tarfile.open(pack_state.pack_state(out, tmp_path / 'pack', 'gzip', reuse_previews=True)) as archive:
+        packed = json.load(archive.extractfile('meta.json'))
+    invalidate_completed(out)
+    stored = json.loads((out / 'meta.json').read_text())
+    assert stored['complete'] is False
+    for meta in (packed, stored):
+        assert meta['contract'] == 'v5' and 'record_format' not in meta

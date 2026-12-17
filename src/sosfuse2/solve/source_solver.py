@@ -10,28 +10,19 @@ launch_budget.py, the steps of one launch in transport_launch.py, direction tabl
 fast_transport.py, the SH sidecars in sh_sidecar.py and the split transport in ksplit.py.
 """
 
-from dataclasses import replace  # noqa: F401
 import importlib.util
-import json  # noqa: F401
 import os
-import math  # noqa: F401
-import time  # noqa: F401
 import warnings
-from pathlib import Path  # noqa: F401
 import numpy as np
 from ..backends import numpy_reference
-from sosfuse2.backends import vram_budget, vram_trace  # noqa: F401
-from ..atmosphere.components import NCOMP, STRATO_COLUMN_SLOT  # noqa: F401
+from sosfuse2.backends import vram_trace
 from ..backends.arithmetic import F, norm_constants
-from ..backends.sh_layout import (  # noqa: F401
-    live_sh_cells,
+from ..backends.sh_layout import (
     count,
     padded,
     workspace,
     source_size,
     kernel_source,
-    combined_aux,
-    combined_aux_waves,
     FastTransport,
 )
 from ..foundation.timers import TIMERS, stage
@@ -136,9 +127,6 @@ def load_engine():
     engine = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(engine)
     return engine
-
-
-from ..backends.device_profile import first_light_split_error  # noqa: E402,F401 (stdlib-only module; pipeline preflight uses it too)
 
 
 def ksplit_setting(backend, flags, L, W=15):
@@ -752,7 +740,7 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
 
     def strato_lut_kernel(self, W):
         """strato_lut_build, compiled before its first launch (precompile.py compiles the same source/options)."""
-        code = paths.KERNEL_CU.read_text()
+        code = kernel_source()
         options = ('-std=c++17', '--fmad=false', '--prec-div=true', '--prec-sqrt=true', f'-DFW={W}')
         options += (f'-DSOSFUSE2_DETERMINISTIC={int(self.deterministic)}',)
         options += tuple('-D' + f for f in resolve_config(self.flags, role='lut', W=W).flags)
@@ -797,7 +785,7 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
                 from ..precompute.column_parallel import parallel_columns
 
                 if parallel_columns(out, 'strato', starts, co, dirs, c['strato_old'], profile):
-                    return out  # parallel preparation, rtol 1e-6
+                    return out  # parallel preparation, rtol 1e-3
                 # Do not generate full-grid [ray,GLnode,xyz] arrays on the host.
                 for start in range(0, bundle.rays, 2048):
                     end = min(start + 2048, bundle.rays)
@@ -828,7 +816,7 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
                 from ..precompute.column_parallel import parallel_columns
 
                 if parallel_columns(out, 'density', starts, co, dirs, optics['old'], optics):
-                    return out  # parallel preparation, rtol 1e-6
+                    return out  # parallel preparation, rtol 1e-3
                 for start in range(0, bundle.rays, 2048):
                     end = min(start + 2048, bundle.rays)
                     index = np.searchsorted(co, np.arange(start, end), side='right') - 1

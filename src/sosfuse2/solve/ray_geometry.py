@@ -59,7 +59,7 @@ def pack(p, d, n, s, scope, weights=None, ground=True):
         col, corrected, strato = integrate(
             p, d, old, 24, legacy=True, optics=optics, profile=profile, edges=edges, main=True
         )
-        # Numerically equivalent to old.total_columns(p,d,24) at rtol 1e-6, plus independent sidecars.
+        # Numerically equivalent to old.total_columns(p,d,24) at rtol 1e-3, plus independent sidecars.
         if optics is not None:
             joint['density'] = replace(col, corrected, optics)[:, [0, 2, 3, 4]].astype('f4')
         if strato is not None:
@@ -350,7 +350,7 @@ class Bundle:
     # Sidecars are method-scoped even when an existing host Bundle is reused.
     # Properties also cover __new__ bundles and device promotion's setters.
     def _columns(self, kind):
-        from ..rays.column_table import method
+        from ..atmosphere.slant_columns import method
 
         return self.__dict__.setdefault('_' + kind + '_methods', {}).setdefault(method(), {})
 
@@ -360,7 +360,7 @@ class Bundle:
 
     @density_columns.setter
     def density_columns(self, value):
-        from ..rays.column_table import method
+        from ..atmosphere.slant_columns import method
 
         self._density_methods = dict(self.__dict__.get('_density_methods', {}), **{method(): value})
 
@@ -370,7 +370,7 @@ class Bundle:
 
     @strato_columns.setter
     def strato_columns(self, value):
-        from ..rays.column_table import method
+        from ..atmosphere.slant_columns import method
 
         self._strato_methods = dict(self.__dict__.get('_strato_methods', {}), **{method(): value})
 
@@ -637,7 +637,7 @@ class SerialPackedCache:
     def open(self):
         """Host memmaps in the original Bundle key order, plus per-cell records."""
         layout = json.loads((self.folder / 'layout.json').read_text())
-        from ..precompute.endpoint_contract import PACKED_LAYOUT_VERSION
+        from ..precompute.endpoint_identity import PACKED_LAYOUT_VERSION
 
         if layout.get('version') != PACKED_LAYOUT_VERSION or layout['shapes'].get('end_col') != [layout['rays'], 5]:
             raise ValueError('E_PACKED_LAYOUT: incompatible optical component layout')
@@ -673,7 +673,7 @@ def identity(s, version):
     version 2 is the sosfuse2 packed cache (hashes sosfuse2/solve/ray_geometry.py);
     version 3 = sosfuse2 two-layer COMMON layer: identical but without the aerosol
     scale height (only end_columns[:,1] depends on it)."""
-    from ..precompute.endpoint_contract import UPSTREAM
+    from ..precompute.endpoint_identity import UPSTREAM
 
     upstream = [paths.PKG / n for n in UPSTREAM]
     files = {paths.rel(p): source_identity.file_sha(p) for p in upstream}
@@ -694,10 +694,10 @@ def identity(s, version):
         domain=getattr(s.kernel, 'domain', Domain()).identity(),
         h=s.geo.h.tolist(), chi=s.geo.chi.tolist(), cfg=s.geo.cfg, height=s.kernel.height, version=version, files=files
     )
-    from ..rays.column_table import identity as column_identity
+    from ..atmosphere.slant_columns import identity as column_identity
 
     content['column_method'] = column_identity()
-    from ..rays.column_table import molecular
+    from ..atmosphere.slant_columns import molecular
 
     content['minor_profiles'] = [molecular(None, k) for k in (2, 3)]
     if version == 3:
@@ -724,7 +724,7 @@ def aerosol_column(arrays, height, chunk=50_000, workers=None, profile=None, dom
     profile: None = exp(-max(h,0)/height) (historical expression); else the two-layer callable of
     tropo_profile.column_function, the same function used by the engine profiles.
     """
-    from ..rays import column_table as ct
+    from ..atmosphere import slant_columns as ct
 
     if ct.method() != 'gl24':
         spec = (

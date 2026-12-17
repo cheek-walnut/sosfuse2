@@ -11,7 +11,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from sosfuse2.precompute import column_cache, column_parallel, endpoint_contract
+from sosfuse2.precompute import column_cache, column_parallel, endpoint_identity
 from sosfuse2.rays import column_table
 from sosfuse2.atmosphere import density
 from sosfuse2.solve import ray_geometry
@@ -79,7 +79,7 @@ def cache_keys(tmp_path, monkeypatch):
     })
     config = {'strato_profile': {'center': 21.0, 'sigma': 3.0, 'norm': 1.0}}
     return {
-        'geometry': endpoint_contract.identity(s)[1],
+        'geometry': endpoint_identity.identity(s)[1],
         'legacy_geometry': ray_geometry.identity(s, 2)[1],
         'host': host_cache.digest(host_cache.context(s, optics)[1]),
         'sun': sun_folder(tmp_path, monkeypatch),
@@ -98,18 +98,18 @@ def test_shared_cache_keys_follow_source_identity(tmp_path, monkeypatch, edit):
         assert (changed[name] != baseline[name]) is (edit == 'code'), name
 
 
-def test_geometry_contract_upstream_comment_and_code(tmp_path, monkeypatch):
-    for name in endpoint_contract.UPSTREAM:
+def test_geometry_identity_upstream_comment_and_code(tmp_path, monkeypatch):
+    for name in endpoint_identity.UPSTREAM:
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((endpoint_contract.ROOT / name).read_bytes())
-    monkeypatch.setattr(endpoint_contract, 'ROOT', tmp_path)
+        target.write_bytes((endpoint_identity.ROOT / name).read_bytes())
+    monkeypatch.setattr(endpoint_identity, 'ROOT', tmp_path)
     target = tmp_path / 'rays/shell_segments.py'
     original = target.read_bytes()
-    baseline = endpoint_contract.identity(solver())[1]
+    baseline = endpoint_identity.identity(solver())[1]
     for edit in ('comment', 'middle', 'docstring', 'code'):
         target.write_bytes(source_edit(original, edit))
-        assert (endpoint_contract.identity(solver())[1] != baseline) is (edit == 'code')
+        assert (endpoint_identity.identity(solver())[1] != baseline) is (edit == 'code')
 
 
 @pytest.mark.parametrize('version', [1, 2, 3])
@@ -148,12 +148,12 @@ def test_geometry_own_source(monkeypatch, version):
             assert (ray_geometry.identity(solver(), version)[1] != baseline) is different
 
 
-def test_geometry_contract_own_source():
-    target = paths.PKG / 'precompute/endpoint_contract.py'
-    baseline = endpoint_contract.identity(solver())[1]
+def test_geometry_identity_own_source():
+    target = paths.PKG / 'precompute/endpoint_identity.py'
+    baseline = endpoint_identity.identity(solver())[1]
     for suffix, different in ((b'\n# note\n', False), (b'\nIDENTITY_PROBE = 1\n', True)):
         with patch_source(target, lambda data: data + suffix):
-            assert (endpoint_contract.identity(solver())[1] != baseline) is different
+            assert (endpoint_identity.identity(solver())[1] != baseline) is different
 
 
 @pytest.mark.parametrize('name', ['atmosphere/slant_columns.py', 'atmosphere/tropo_profile.py'])
@@ -292,7 +292,7 @@ def test_registered_source_order():
             'atmosphere/tropo_profile.py rays/ray_columns.py atmosphere/density.py atmosphere/components.py '
             'solve/ray_geometry_parallel.py precompute/column_parallel.py jobs/run_state.py solve/configuration.py solve/build.py'
         ),
-        'endpoint_contract': 'precompute/endpoint_contract.py',
+        'endpoint_identity': 'precompute/endpoint_identity.py',
         'column_integral': 'atmosphere/slant_columns.py atmosphere/tropo_profile.py foundation/top.py',
         'strato_geometry': (
             'foundation/top.py atmosphere/stratosphere.py precompute/ground_parallel.py rays/ray_columns.py '
@@ -321,9 +321,9 @@ def test_registered_source_order():
             'precompute/ground_parallel.py atmosphere/slant_columns.py'
         ),
         'query': 'outputs/radiance_table.py solve/ray_geometry.py jobs/pipeline_execution.py',
-        'gate_exclude': 'checks/gate.py',
-        'gate_fixture': 'checks/gate_data/fixtures.json',
-        'gate_config': 'backends/configs/C3.json backends/configs/C3_nostrato.json backends/configs/devices.json',
+        'check_exclude': 'checks/reference_checks.py checks/gate.py',
+        'check_fixture': 'checks/reference_data/fixtures.json',
+        'check_config': 'backends/configs/C3.json backends/configs/C3_nostrato.json backends/configs/devices.json',
     }
     # Keep the original provenance order as well. Projecting onto these paths lets a contributor
     # add a module to any scope without editing this historical sample.
@@ -334,10 +334,10 @@ def test_registered_source_order():
         'backends/flags_env solve/engine outputs/pack_state atmosphere/air_wavelength backends/arithmetic '
         'jobs/cache_store precompute/column_cache precompute/column_parallel atmosphere/slant_columns '
         'backends/compile_cache atmosphere/components atmosphere/density backends/device_profile '
-        'backends/vram_budget backends/vram_trace solve/source_solver solve/source_iteration checks/gate '
+        'backends/vram_budget backends/vram_trace solve/source_solver solve/source_iteration checks/reference_checks checks/gate '
         'checks/kernel_diagnostics asset_tools/generate_density_profile asset_tools/generate_minor_absorbers '
         'asset_tools/generate_strato_optics asset_tools/generate_tropo_optics solve/ray_geometry '
-        'precompute/endpoint_contract solve/ray_geometry_cpu solve/ray_geometry_parallel '
+        'precompute/endpoint_identity solve/ray_geometry_cpu solve/ray_geometry_parallel '
         'precompute/ground_parallel solve/ground_sh precompute/host_cache foundation/host_limits '
         'foundation/content_identity asset_tools/iprt backends/flags solve/ksplit asset_tools/mie '
         'atmosphere/minor_absorbers checks/numerical_checks atmosphere/ozone_temperature foundation/paths '
@@ -356,7 +356,7 @@ def test_registered_source_order():
     production_set = set(production)
     assert [name for name in paths.PRODUCTION_MODULES if name in production_set] == production
     original = {f'{name}.py' for name in production} | {name for names in expected.values() for name in names.split()}
-    original.update(('backends/kernel.cu', 'foundation/dependencies.py'))
+    original.update((*dependencies.CUDA_PARTS, 'foundation/dependencies.py'))
     fields = {field for row in dependencies.FILES.values() for field in row}
     assert fields == expected.keys() | {'density_columns', 'strato_columns', 'column_name'}
     for scope, names in expected.items():
@@ -371,7 +371,7 @@ def test_registered_source_order():
 
 
 def test_cache_scope_matrix(tmp_path, monkeypatch):
-    from sosfuse2.checks import gate
+    from sosfuse2.checks import reference_checks
 
     # Keep the optional external profile constant on installations without IPRT inputs.
     profile = tmp_path / 'ozone.json'
@@ -388,27 +388,27 @@ def test_cache_scope_matrix(tmp_path, monkeypatch):
     def keys():
         column_table.source_hash.cache_clear()
         return {
-            'endpoint': endpoint_contract.identity(s)[1],
+            'endpoint': endpoint_identity.identity(s)[1],
             'integral': column_table.source_hash(),
             'density_columns': column_cache.cache_key(s.kernel, bundle, config, 'density'),
             'strato_columns': column_cache.cache_key(s.kernel, bundle, config, 'strato'),
             'sun': shell_segments.SunGeometry.identity(1, 1.2, None),
             'shared_sun': sun_folder(tmp_path, monkeypatch),
             'cell': engine.cell_folder(tmp_path, s.geo.h, s.geo.chi, s.geo.cfg),
-            'gate': gate.code_identity(),
+            'reference_checks': reference_checks.code_identity(),
         }
 
     baseline = keys()
     try:
         for name, changed in (
-            ('jobs/run_state.py', {'endpoint', 'gate'}),
-            ('atmosphere/slant_columns.py', {'endpoint', 'integral', 'density_columns', 'strato_columns', 'sun', 'gate'}),
-            ('atmosphere/stratosphere.py', {'strato_columns', 'gate'}),
-            ('precompute/sun_parallel.py', {'sun', 'shared_sun', 'gate'}),
-            ('outputs/preview_functions.py', {'cell', 'gate'}),
-            ('outputs/pack_state.py', {'cell', 'gate'}),
-            ('foundation/version.py', {'gate'}),
-            ('checks/gate.py', set()),
+            ('jobs/run_state.py', {'endpoint', 'reference_checks'}),
+            ('atmosphere/slant_columns.py', {'endpoint', 'integral', 'density_columns', 'strato_columns', 'sun', 'reference_checks'}),
+            ('atmosphere/stratosphere.py', {'strato_columns', 'reference_checks'}),
+            ('precompute/sun_parallel.py', {'sun', 'shared_sun', 'reference_checks'}),
+            ('outputs/preview_functions.py', {'cell', 'reference_checks'}),
+            ('outputs/pack_state.py', {'cell', 'reference_checks'}),
+            ('foundation/version.py', {'reference_checks'}),
+            ('checks/reference_checks.py', set()),
         ):
             with patch_source(paths.PKG / name, lambda data: source_edit(data, 'code')):
                 after = keys()
@@ -511,7 +511,11 @@ def test_attach_disk_cache_temporary_name_is_per_process(monkeypatch, tmp_path):
 
     monkeypatch.setattr(os, 'replace', record)
     stratosphere._ground_geometry(SimpleNamespace(), engine.EngineContext.__new__(engine.EngineContext), None, None)
-    assert moves == [(f'attach_geometry_k.{os.getpid()}.tmp.npz', 'attach_geometry_k.npz')]
+    from uuid import UUID
+
+    token = moves[0][0].split('.')[2]
+    assert UUID(hex=token).version == 4
+    assert moves == [(f'attach_geometry_k.{os.getpid()}.{token}.tmp.npz', 'attach_geometry_k.npz')]
 
 
 @pytest.mark.parametrize(
@@ -543,7 +547,7 @@ def test_missing_optics_keeps_legacy_columns_offline(tmp_path, monkeypatch, comp
 def test_endpoint_identity_without_density_assets(tmp_path, monkeypatch):
     monkeypatch.setenv('SOSFUSE2_WORK_ROOT', str(tmp_path))
     monkeypatch.setenv('SOSFUSE2_OFFLINE', '1')
-    common, signature = endpoint_contract.identity(solver())
+    common, signature = endpoint_identity.identity(solver())
     assert common['minor_profiles'] == [column_table.molecular(None, k) for k in (2, 3)]
     assert len(signature) == 20
     assert not (tmp_path / 'assets').exists()
@@ -555,13 +559,13 @@ def test_endpoint_identity_without_density_assets(tmp_path, monkeypatch):
     ('jobs/run_storage.py', b'allow_nan=False', b'allow_nan=True', False),
 ])
 def test_run_module_geometry_keys(name, old, new, affects_endpoint):
-    from sosfuse2.checks import gate
+    from sosfuse2.checks import reference_checks
 
     state = solver()
 
     def identities():
-        return (endpoint_contract.identity(state)[1], ray_geometry.identity(state, 2)[1],
-                source_identity.package_hashes(), gate.code_identity())
+        return (endpoint_identity.identity(state)[1], ray_geometry.identity(state, 2)[1],
+                source_identity.package_hashes(), reference_checks.code_identity())
 
     target = paths.PKG / name
     assert old in target.read_bytes()
@@ -569,3 +573,68 @@ def test_run_module_geometry_keys(name, old, new, affects_endpoint):
     with patch_source(target, lambda data: data.replace(old, new, 1)):
         changed = identities()
     assert tuple(a != b for a, b in zip(changed, original)) == (affects_endpoint, affects_endpoint, True, True)
+
+
+@pytest.mark.parametrize('kind', ['density', 'geometry'])
+def test_concurrent_cache_writers(monkeypatch, tmp_path, kind):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(2, timeout=10)
+    publishing = Barrier(2, timeout=10)
+    moves = []
+    replace = os.replace
+
+    def publish(src, dst):
+        moves.append((src, dst))
+        publishing.wait()
+        replace(src, dst)
+
+    monkeypatch.setattr(os, 'replace', publish)
+    if kind == 'density':
+        from sosfuse2.atmosphere import usstd76
+
+        monkeypatch.setattr(paths, 'work_root', lambda: tmp_path)
+        monkeypatch.setattr(density, '_PACKAGED', tmp_path / 'missing')
+        monkeypatch.setattr(density, 'ASSET_SHA256', hashlib.sha256(b'{}').hexdigest())
+        monkeypatch.setattr(usstd76, 'text', lambda offline: (ready.wait(), '{}')[1])
+        write = density.asset_path
+    else:
+        monkeypatch.setenv('STRATO_ATTACH_CACHE', str(tmp_path))
+        monkeypatch.setattr(stratosphere, '_GEOM_MEMO', {})
+        monkeypatch.setattr(stratosphere, '_geometry_key', lambda *args: 'k')
+        monkeypatch.setattr(stratosphere, 'solar_grid', lambda *args: (ready.wait(), np.zeros(3))[1])
+        geom = [tuple(np.zeros(2) for _ in stratosphere.GEOM_FIELDS)]
+        scope = SimpleNamespace(strato_ground_cells=lambda *args: geom)
+        state = SimpleNamespace(density_sun_method='gl24')
+
+        def write():
+            stratosphere._ground_geometry(state, scope, None, None)
+
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(write) for _ in range(2)]
+        for job in jobs:
+            job.result()
+    (a, target), (b, other) = moves
+    assert target == other and target.is_file()
+    assert a != b and a.parent == b.parent == target.parent
+
+
+def test_ground_geometry_lru(monkeypatch):
+    monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)
+    monkeypatch.setattr(stratosphere, '_GEOM_MEMO', {})
+    monkeypatch.setattr(stratosphere, '_geometry_key', lambda s, scope, profile: profile)
+    monkeypatch.setattr(stratosphere, 'solar_grid', lambda *args: np.zeros(3))
+    scope = SimpleNamespace(strato_ground_cells=lambda *args: [])
+    state = SimpleNamespace(density_sun_method='gl24')
+
+    def get(key):
+        return stratosphere._ground_geometry(state, scope, None, key)[0]
+
+    held = [get(k) for k in range(4)]
+    assert get(0) is held[0]
+    get(4)
+    assert len(stratosphere._GEOM_MEMO) == 4
+    assert get(0) is held[0]
+    assert get(1) is not held[1]
+    assert held[1].shape == (3,)

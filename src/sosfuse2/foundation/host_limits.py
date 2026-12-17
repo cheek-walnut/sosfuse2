@@ -14,6 +14,7 @@ import math
 import os
 import sys
 import time
+import warnings
 from pathlib import Path
 
 PROTECTED_RSS_GB = 6.0
@@ -151,6 +152,9 @@ def default_workers():
         mounts = _PROC_MOUNTINFO.read_text()
     except FileNotFoundError:  # macOS, or procfs unavailable
         return count
+    except (OSError, ValueError) as exc:
+        warnings.warn(f'W_CPU_QUOTA: cannot read the CPU quota ({type(exc).__name__}); using {count} CPUs', stacklevel=2)
+        return count
     return min([count, *_quota_limits(groups, mounts)])
 
 
@@ -166,6 +170,8 @@ def _quota_limits(groups, mounts):
                 limits.append(max(1, int(quota) // int(period)))
         except FileNotFoundError:
             pass
+        except (OSError, ValueError, ZeroDivisionError) as exc:
+            warnings.warn(f'W_CPU_QUOTA: ignored an unreadable cpu.max ({type(exc).__name__})', stacklevel=2)
     return limits
 
 

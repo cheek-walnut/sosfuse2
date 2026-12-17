@@ -229,3 +229,37 @@ def test_nonfinite_record_box_does_not_stop_the_iteration(monkeypatch):
         _, stats = solver.solve(max_eval=24, tolerance=1e-5)
     assert all(stats['converged']) and len(calls) < 24
     assert np.isnan(stats['history'][-1]['record_observer_relative'][0][1])  # [record row][wavelength]
+
+
+def test_atomic_json_nulls_only_nonfinite_record_diagnostics(tmp_path, monkeypatch):
+    """Non-finite values in source_solve.history[].record_observer_relative become null on a save copy only;
+    the in-memory solve record stays untouched and any other non-finite field is still refused."""
+    import json
+    from sosfuse2.jobs.run_storage import atomic_json
+
+    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'device')
+    calls = []
+
+    def observer(x):
+        out = np.broadcast_to(x[0, 0], (7, 7, 3)).copy()
+        out[6, 4, 1] = np.nan
+        return out
+
+    solver = _monitored_solver(observer, calls)
+    with np.errstate(invalid='ignore'):
+        _, stats = solver.solve(max_eval=24, tolerance=1e-5)
+
+    for key, payload in (('single', dict(source_solve=stats)), ('chunks', dict(source_solve=[stats]))):
+        path = tmp_path / f'{key}.json'
+        atomic_json(path, payload)
+        loaded = json.loads(path.read_text())
+        saved = loaded['source_solve'] if key == 'single' else loaded['source_solve'][0]
+        row = saved['history'][-1]['record_observer_relative'][0]
+        assert row[1] is None and np.isfinite(row[0]) and np.isfinite(row[2])
+        assert np.isnan(stats['history'][-1]['record_observer_relative'][0][1])
+
+    bad_obs = dict(source_solve=dict(history=[dict(observer_relative=[0.0, float('nan')])]))
+    with pytest.raises(ValueError):
+        atomic_json(tmp_path / 'bad_obs.json', bad_obs)
+    with pytest.raises(ValueError):
+        atomic_json(tmp_path / 'bad_top.json', dict(value=float('inf')))

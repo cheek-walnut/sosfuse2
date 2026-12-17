@@ -147,8 +147,9 @@ class _AndersonHistory:
 
     SOSFUSE2_ANDERSON_HISTORY=device (host=False) keeps both as lists of backend arrays and forms the whole Gram
     matrix on the backend at every update. =host keeps a ring per wavelength whose FP64 Gram matrix grows by one
-    row per update on the host. Its arrays are host memory, except that on CUDA place() may put the sources, and
-    with them the residuals, in free device memory. The three storages mix with different arithmetic, so each keeps
+    row per update on the host. Its arrays are host memory, except that on non-deterministic CUDA solves place()
+    may put the sources (or both sources and residuals) in free device memory on the first update, and selects
+    pinned/device staging on each update. The three storages mix with different arithmetic, so each keeps
     its own expression.
 
     Device arrays must be released as early as the code below releases them: an update runs while the candidate
@@ -227,6 +228,7 @@ class _AndersonHistory:
         gw = g[:, :, w]
         norm = xp.linalg.norm(gw, axis=1)
         scale = xp.maximum(norm, norm.max() * 1e-8)
+        scale = xp.where(scale, scale, scale.dtype.type(1))
         with vram_trace.item('anderson.feature'):
             feature = ((gw - x[:, :, w]) / scale[:, None]).astype('f4', copy=False).ravel()
         obs = xp.asarray(

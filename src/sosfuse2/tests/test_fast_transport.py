@@ -475,6 +475,7 @@ def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
     passes = []
     def order(kernel, launch, bundle, first, phase, fast, table):
         passes.append((fast, table))
+        assert len(passes) <= 4, f'unexpected retry loop: {passes}'
         launch.fast_vprod, launch.angular = fast, table
 
     def run(kernel, launch, *args):

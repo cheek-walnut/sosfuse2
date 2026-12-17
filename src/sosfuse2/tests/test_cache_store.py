@@ -17,8 +17,8 @@ import numpy as np
 import pytest
 
 from sosfuse2.jobs import cache_store as cs  # noqa: E402
-from sosfuse2.checks import gate, testkit
-from sosfuse2.precompute.endpoint_contract import DTYPES, FIELDS, TRAIL
+from sosfuse2.checks import reference_checks, testkit
+from sosfuse2.precompute.endpoint_identity import DTYPES, FIELDS, TRAIL
 from sosfuse2.solve.ray_geometry import PackedCache
 from sosfuse2.foundation import paths  # noqa: E402
 
@@ -130,7 +130,7 @@ BASE = (
 
 def endpoints(root, sig, complete=True, height=1.2):
     """A complete (or unfinished) endpoints folder; height changes source_height.json and dirs.bin like a build from
-    another scale height (end_col[:,1] differs, the signature does not: precompute/endpoint_contract.py)."""
+    another scale height (end_col[:,1] differs, the signature does not: precompute/endpoint_identity.py)."""
     e = f'geometry/endpoints_{sig}'
     put(root, f'{e}/identity.json', '{"version": 3}\n')
     put(root, f'{e}/source_height.json', json.dumps(dict(height=height)) + '\n')
@@ -232,7 +232,7 @@ def test_push_complete_units_one_object_per_geometry_key(tmp_path, store):
     assert cs.push(src)['files_sent'] == 0  # nothing new: nothing sent
 
 
-def test_mixed_copies_are_refused_never_combined(tmp_path, store):
+def test_mixed_copies_are_refused_never_combined(tmp_path, store, monkeypatch):
     """One key, two valid local copies built from different scale heights. The store must never end up with
     parts of both under one marker: a stored tar with another manifest is E_CACHE_CONFLICT, an unfinished loose (legacy)
     upload gets no marker, a stored npy without marker only gets ours if its bytes hash equal."""
@@ -271,13 +271,10 @@ def test_mixed_copies_are_refused_never_combined(tmp_path, store):
         'E_CACHE_CONFLICT' not in cs.push(b)['codes']
         and (store.remote / f'columns/{COL}.sha256').read_text() == (b / f'columns/{COL}.sha256').read_text()
     )
-    os.environ['FAKE_RCLONE_DUP'] = e + '.tar'
-    try:
-        assert {c['code'] for c in cs.push(b)['conflicts']} == {'E_CACHE_DUPLICATE'} and e not in cs.group_remote(
-            *cs.remote_listing()
-        )
-    finally:
-        del os.environ['FAKE_RCLONE_DUP']
+    monkeypatch.setenv('FAKE_RCLONE_DUP', e + '.tar')
+    assert {c['code'] for c in cs.push(b)['conflicts']} == {'E_CACHE_DUPLICATE'} and e not in cs.group_remote(
+        *cs.remote_listing()
+    )
 
 
 def wait_for_lock_holder(holder, ready, timeout=30):
@@ -314,29 +311,40 @@ def test_lock_holder_wait_has_a_deadline(tmp_path):
     assert holder.poll() is not None
 
 
-def test_pull_publishes_under_the_pipeline_locks_and_two_pulls_race(tmp_path, store):
+def test_pull_publishes_under_the_pipeline_locks_and_two_pulls_race(tmp_path, store, monkeypatch):
     src = tmp_path / 'cache'
     e = tree(src)
     cs.push(src)
     mirror = tmp_path / 'sky-cache'
     (mirror / 'geometry').mkdir(parents=True)
     # A pipeline holding this signature's builder lock (jobs/run_state.py) delays the endpoints publication.
-    holder = subprocess.Popen(
+    lock = mirror / f'geometry/{SIG}.lock'
+    with subprocess.Popen(
         [
-            sys.executable,
-            '-c',
-            'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); '
-            'open(sys.argv[2],"w").write("1"); time.sleep(1.5)',
-            str(mirror / f'geometry/{SIG}.lock'),
-            str(tmp_path / 'held'),
-        ]
-    )
-    wait_for_lock_holder(holder, tmp_path / 'held')
-    t0 = time.monotonic()
-    row = cs.pull(mirror)
-    waited = time.monotonic() - t0
-    holder.wait()
-    assert waited >= 1.2 and row['codes'] == [] and row['published'] == 7
+            sys.executable, '-B', '-c',
+            'import fcntl,sys; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); '
+            'open(sys.argv[2],"w").write("1"); sys.stdin.read()',
+            str(lock), str(tmp_path / 'held'),
+        ],
+        stdin=subprocess.PIPE,
+    ) as holder, monkeypatch.context() as patch:
+        wait_for_lock_holder(holder, tmp_path / 'held')
+        flock = cs.fcntl.flock
+
+        def release_on_contention(handle, operation):
+            if Path(handle.name) == lock:
+                assert operation == cs.fcntl.LOCK_EX
+                with pytest.raises(BlockingIOError):
+                    flock(handle, operation | cs.fcntl.LOCK_NB)
+                assert not (mirror / e).exists()
+                holder.stdin.close()
+                assert holder.wait(timeout=5) == 0
+            flock(handle, operation)
+
+        patch.setattr(cs.fcntl, 'flock', release_on_contention)
+        row = cs.pull(mirror)
+        assert holder.returncode == 0
+    assert row['codes'] == [] and row['published'] == 7
     assert content(mirror) == {f: (src / f).read_bytes() for f in unit_files(e)} and not (mirror / cs.STAGE).exists()
     for rel in (
         f'{e}/packed/complete.json',
@@ -387,25 +395,25 @@ def test_gf_cold_does_not_use_the_mirror(tmp_path, monkeypatch, br):
         seen.append((cmd, env))
         return 1, [], 'E_STOP'
 
-    monkeypatch.setattr(gate, 'child', child)
-    monkeypatch.setattr(gate, 'bake_template_path', lambda: Path(br.__file__))
+    monkeypatch.setattr(reference_checks, 'child', child)
+    monkeypatch.setattr(reference_checks, 'bake_template_path', lambda: Path(br.__file__))
     reference = tmp_path / 'reference.npz'
     np.savez(reference, radiance=np.ones(1))
-    monkeypatch.setattr(gate, 'manifest', lambda: dict(gf=dict(radiance_sha256=gate.sha(np.ones(1)))))
-    args = NS(out=tmp_path / 'gate', reference=reference, decision=None)
-    with pytest.raises(gate.GateError, match='E_GATE_WORKER'):
-        gate.gf(args, gate.load_fixtures(), dict(gates={}))
+    monkeypatch.setattr(reference_checks, 'manifest', lambda: dict(gf=dict(radiance_sha256=reference_checks.sha(np.ones(1)))))
+    args = NS(out=tmp_path / 'reference_checks', reference=reference, decision=None)
+    with pytest.raises(reference_checks.CheckError, match='E_CHECK_WORKER'):
+        reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}))
     ((cmd, env),) = seen
-    work = tmp_path / 'gate/gf/work'
+    work = tmp_path / 'reference_checks/gf/work'
     assert cmd[cmd.index('--geometry-cache') + 1] == str(work / 'cache/geometry') and cmd[
         cmd.index('--column-cache') + 1
     ] == str(work / 'cache/columns')
     assert env['STRATO_ATTACH_CACHE'] == str(work / 'cache/attach') and str(mirror) not in json.dumps(
         [cmd, {k: v for k, v in env.items() if k != 'SKY_CACHE_MIRROR'}]
     )
-    work.mkdir(parents=True, exist_ok=True)  # the E_GATE_CONFIG cold check still stands
-    with pytest.raises(gate.GateError, match='E_GATE_CONFIG'):
-        gate.gf(args, gate.load_fixtures(), dict(gates={}))
+    work.mkdir(parents=True, exist_ok=True)  # the E_CHECK_CONFIG cold check still stands
+    with pytest.raises(reference_checks.CheckError, match='E_CHECK_CONFIG'):
+        reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}))
 
 
 def test_planner_cache_paths(tmp_path, monkeypatch, br, planner):
@@ -413,9 +421,9 @@ def test_planner_cache_paths(tmp_path, monkeypatch, br, planner):
     monkeypatch.setattr(cs, 'MIRROR', str(mirror))
     monkeypatch.setenv('SKY_CACHE_MIRROR', str(mirror))
     states = tmp_path / 'states.json'
-    states.write_text(json.dumps(dict(states=[dict(gate.load_fixtures()['state'], runnable=True)])))
-    sid = gate.load_fixtures()['state']['id']
-    mods = (gate, cs, br)
+    states.write_text(json.dumps(dict(states=[dict(reference_checks.load_fixtures()['state'], runnable=True)])))
+    sid = reference_checks.load_fixtures()['state']['id']
+    mods = (reference_checks, cs, br)
     base = dict(PATH='/usr/bin')
     cold = planner.plan(
         planner.parse(['--states', str(states), '--ids', sid, '--out', str(tmp_path / 'run'), '--cold']), mods, base
@@ -443,7 +451,7 @@ def test_planner_cache_paths(tmp_path, monkeypatch, br, planner):
     ] == str(mirror.resolve() / 'attach')
     assert (
         warm.envs['C3']['SOSFUSE2_KERNEL_FLAGS']
-        == gate.fixture_env(gate.load_fixtures(), 'FX-C3', base)['SOSFUSE2_KERNEL_FLAGS']
+        == reference_checks.fixture_env(reference_checks.load_fixtures(), 'FX-C3', base)['SOSFUSE2_KERNEL_FLAGS']
     )
     # A push that reports any code makes the run exit with status 12.
     assert [
@@ -941,3 +949,105 @@ def test_push_refuses_a_stored_column_payload_of_another_size(tmp_path, store):
     row = cs.push(root)
     assert row['codes'] == ['E_CACHE_CONFLICT'], row
     assert 'size' in row['conflicts'][0]['detail']
+
+
+def test_packed_members_and_old_tar(tmp_path, store):
+    src = tmp_path / 'src'
+    e = endpoints(src, SIG)
+    for name in ('note.txt', '.report.part'):
+        put(src, f'{e}/packed/{name}')
+    assert not cs.push(src)['codes']
+    archive = store.remote / (e + '.tar')
+    with tarfile.open(archive) as tar:
+        assert set(tar.getnames()) == {'MANIFEST.json', *BASE}
+    out = tmp_path / 'pack.tar'
+    cs.pack_for_remote(None, out, local=src)
+    with tarfile.open(out) as tar:
+        assert set(tar.getnames()) == {f'cache/{e}/{name}' for name in BASE}
+    unit = cs.scan(src)[0][e]
+    unit.files += (e + '/packed/note.txt',)
+    old = tmp_path / 'old' / (e + '.tar')
+    old.parent.mkdir(parents=True)
+    cs.write_tar(src, unit, cs.manifest(src, unit), old)
+    assert not cs.push(src, remote=str(tmp_path / 'old'))['codes']
+    put(src, f'{e}/identity.json', '{}')
+    assert cs.push(src, remote=str(tmp_path / 'old'))['codes'] == ['E_CACHE_CONFLICT']
+
+
+def test_endpoint_directory_links(tmp_path, store):
+    src = tmp_path / 'src'
+    e = endpoints(src, SIG)
+    assert not cs.push(src)['codes']
+    for part in (e, e + '/packed'):
+        root = tmp_path / Path(part).name
+        link = root / part
+        link.parent.mkdir(parents=True)
+        link.symlink_to(src / part)
+        assert e not in cs.scan(root)[0]
+        assert cs.pull(root)['failed'] == {e: 'E_CACHE_LOCAL_PARTIAL'}
+        assert link.is_symlink() and not (root / e / 'identity.json').is_symlink()
+
+
+def test_local_single_files_are_checked(tmp_path, store):
+    src, root = tmp_path / 'src', tmp_path / 'mirror'
+    e = tree(src)
+    cs.push(src)
+    keys = [SUN, f'attach/attach_geometry_{ATT}.npz', f'{e}/host_cache/{HC}.hcache']
+    for key in keys:
+        put(root, key, 'broken')
+    before = content(root)
+    assert cs.pull(root, keys)['failed'] == dict.fromkeys(keys, 'E_CACHE_LOCAL_PARTIAL')
+    assert content(root) == before
+    link = tmp_path / 'linked' / SUN
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / 'missing')
+    assert cs.pull(tmp_path / 'linked', [SUN])['failed'] == {SUN: 'E_CACHE_LOCAL_PARTIAL'}
+    assert link.is_symlink()
+    assert cs.pull(src, keys)['already_local'] == len(keys)
+
+
+def test_duplicate_tar_and_loose_metadata(tmp_path, store, monkeypatch):
+    src = tmp_path / 'src'
+    e = tree(src)
+    loose = e + '/identity.json'
+    put(store.remote, loose)
+    assert cs.list_store()['incomplete_or_unknown'] == [loose]
+    cs.push(src)
+    assert cs.list_store()['legacy_superseded'] == [loose]
+    monkeypatch.setenv('FAKE_RCLONE_DUP', e + '.tar')
+    assert set(cs.list_store()['incomplete_or_unknown']) == {loose, e + '.tar'}
+
+
+def test_duplicate_pull_and_pack(tmp_path, store, monkeypatch):
+    src = tmp_path / 'src'
+    e = tree(src)
+    cs.push(src)
+    monkeypatch.setenv('FAKE_RCLONE_DUP', e + '.tar')
+    out = tmp_path / 'pack.tar'
+    for keys in (None, [e], ['geometry']):
+        with pytest.raises(cs.CacheStoreError, match='E_CACHE_DUPLICATE'):
+            cs.pull(tmp_path / 'mirror', keys)
+        with pytest.raises(cs.CacheStoreError, match='E_CACHE_DUPLICATE'):
+            cs.pack_for_remote(keys, out)
+        assert not out.exists()
+    assert not cs.pull(tmp_path / 'mirror', [SUN])['codes']
+    assert cs.pack_for_remote([SUN], out)['keys'] == [SUN]
+
+
+def test_interrupted_column_publication(tmp_path, store, monkeypatch):
+    root = tmp_path / 'mirror'
+    key = 'columns/' + COL
+    put(store.remote, key + '.npy', 'data')
+    put(store.remote, key + '.sha256', cs.hashlib.sha256(b'data').hexdigest())
+    replace = os.replace
+
+    def interrupt(src, dst):
+        if dst == root / (key + '.npy'):
+            raise OSError(errno.EIO, 'interrupted')
+        replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'replace', interrupt)
+        assert cs.pull(root, [key])['failed'] == {key: 'E_CACHE_LOCAL_IO'}
+    assert (root / (key + '.sha256')).is_file() and not (root / (key + '.npy')).exists()
+    assert cs.pull(root, [key])['failed'] == {key: 'E_CACHE_LOCAL_PARTIAL'}

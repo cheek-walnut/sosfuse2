@@ -341,7 +341,7 @@ def probe(state, cfg, geometry_cache, folder):
 def geometry_layer(s, root, layers, kernel):
     """Endpoint folder of this grid and, if its packed cache is complete, the calculator's main and ground bundles."""
     from sosfuse2.solve import ray_geometry as gm
-    from sosfuse2.precompute import endpoint_contract as gc
+    from sosfuse2.precompute import endpoint_identity as gc
 
     signature = gc.identity(s)[1] if layers == 2 else gm.identity(s, 2)[1]
     folder = Path(root) / ('endpoints_' + signature)
@@ -522,6 +522,8 @@ def collect(a, cfg, states, columns, attach_root):
                 row['items'].append(iid)
             if row['density'] is not None and host_enabled:
                 for rec in p.records:
+                    if row['strato'] is not None and rec['kind'] in ('ground', 'ground_aerosol01'):
+                        continue
                     path = Path(rec['folder']) / (rec['token'] + '.hcache')
                     name = dict(sun02='host_sun02_seconds', ground='host_ground_seconds').get(rec['kind'])
                     if rec['kind'] == 'ground_aerosol01':
@@ -655,6 +657,8 @@ def commands(a, lists, columns, attach_root, out, res):
         '--geometry-layers',
         str(a.geometry_layers),
     ]
+    if a.geometry_layers == 1:
+        base.append('--keep-geometry')
     if columns:
         base += ['--column-cache', str(Path(columns).resolve())]
     for key in ('settings_json', 'stratosphere', 'density_profile', 'ozone_profile', 'rayleigh_column'):
@@ -664,7 +668,15 @@ def commands(a, lists, columns, attach_root, out, res):
     base += ['--workers', str(res['workers']), '--threads', str(res['column_workers'])]
     env = {'SOSFUSE2_COLUMN_WORKERS': str(res['column_workers'])}
     env['STRATO_ATTACH_CACHE'] = str(attach_root.resolve()) if attach_root is not None else 'off'
+    visible = os.environ.get('CUDA_VISIBLE_DEVICES')
+    devices = [d.strip() for d in visible.split(',')] if visible is not None else None
     for g in lists:
+        if not g['ids']:
+            continue
+        index = g['gpu']
+        if devices is not None and (index >= len(devices) or devices[index] in ('', '-1')):
+            raise ValueError('E_PLAN_ARGUMENTS: insufficient devices in CUDA_VISIBLE_DEVICES')
+        device = devices[index] if devices is not None else str(index)
         cmd = base + [
             '--plan-gpu',
             str(g['gpu']),
@@ -673,8 +685,9 @@ def commands(a, lists, columns, attach_root, out, res):
         ]
         extra = dict(env)
         if len(lists) > 1:
-            cmd += ['--gpu-lock', str(pipeline.default_gpu_lock(g['gpu']))]
-            extra['CUDA_VISIBLE_DEVICES'] = str(g['gpu'])
+            cmd += ['--gpu-lock', str(pipeline.default_gpu_lock(device))]
+        if len(lists) > 1 or devices is not None:
+            extra['CUDA_VISIBLE_DEVICES'] = device
         g['command'] = ' '.join([f'{k}={shlex.quote(v)}' for k, v in extra.items()] + [shlex.quote(x) for x in cmd])
 
 
@@ -724,6 +737,8 @@ def summary(plan):
                 f"  states={len(it['states'])}  rep={it.get('owner')}"
             )
     for g in plan['gpus']:
+        if not g['ids']:
+            continue
         lines.append(
             f"GPU {g['gpu']} order (est {g['est_seconds']:.0f} s; first wave = first {plan['workers_per_gpu']}):"
         )

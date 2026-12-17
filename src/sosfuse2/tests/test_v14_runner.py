@@ -135,18 +135,18 @@ def test_height_hash_in_metadata_and_signature(tmp_path):
         assert meta['h_sha256'] == hashlib.sha256(actual.h.tobytes()).hexdigest()
         state = ray_geometry.normal_state()
         dumps = json.dumps
-        contracts = []
+        records = []
 
         def record(value, **kwargs):
-            if isinstance(value, dict) and value.get('contract') == v3.CONTRACT_VERSION:
-                contracts.append(value)
+            if isinstance(value, dict) and value.get('record_format') == v3.RECORD_FORMAT:
+                records.append(value)
             return dumps(value, **kwargs)
 
         with patch.object(v3.json, 'dumps', side_effect=record):
-            first, _ = v3.signed_contract(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
-        assert contracts[0]['grid'] == meta
+            first, _ = v3.signed_record(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
+        assert records[0]['grid'] == meta
         with patch.object(v3, 'grid_metadata', return_value=dict(meta, h_sha256='changed')):
-            second, _ = v3.signed_contract(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
+            second, _ = v3.signed_record(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
         assert first != second
 
 

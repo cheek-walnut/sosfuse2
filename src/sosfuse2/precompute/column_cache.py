@@ -49,7 +49,7 @@ def cache_key(kernel, bundle, c, kind):
         if optics is not None
         else {k: repr(float(c['strato_profile'][k])) for k in ('center', 'sigma', 'norm')}
     )
-    from ..rays.column_table import identity as column_identity
+    from ..atmosphere.slant_columns import identity as column_identity
     from ..foundation.top import Domain
 
     return hashlib.sha256(

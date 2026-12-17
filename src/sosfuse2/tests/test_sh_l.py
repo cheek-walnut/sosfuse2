@@ -15,14 +15,14 @@ from sosfuse2.checks.numerical_checks import within_tol
 
 def test_default_source_is_current_kernel():
     # L=32 must not rewrite the current kernel; historical source bytes need not match.
-    assert kernel_source() == (paths.PKG / 'backends/kernel.cu').read_text()
+    assert kernel_source() == paths.kernel_bytes().decode('utf-8')
 
 
 @pytest.mark.parametrize('L', [16, 24, 32])
 @pytest.mark.parametrize('combine', [False, True])
 def test_kernel_source_only_defines(L, combine):
     # SH order and combined plane are preprocessor symbols of kernel.cu; kernel_source only prepends them.
-    code = (paths.PKG / 'backends/kernel.cu').read_text()
+    code = paths.kernel_bytes().decode('utf-8')
     head = (f'#define SH_L {L}\n' if L != 32 else '') + ('#define SH_COMBINE\n' if combine else '')
     assert kernel_source(L, combine=combine) == head + code
 
@@ -32,7 +32,7 @@ def test_no_layout_literals():
     # wrong at L16/24 without any compile error.
     import re
 
-    code = (paths.PKG / 'backends/kernel.cu').read_text()
+    code = paths.kernel_bytes().decode('utf-8')
     found = sorted({m.group(0) for m in re.finditer(r'\b(1132|1131|571|570|565|561|576)\b', code)})
     assert found == []
 

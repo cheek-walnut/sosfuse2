@@ -8,7 +8,6 @@ import json
 import subprocess
 
 from sosfuse2.checks import testkit
-from sosfuse2.foundation import paths
 from sosfuse2.tests.test_kernel_static import STUB
 from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
 
@@ -229,7 +228,7 @@ def check_ground(tmp_path, waves, phase, clocks, mie, kernel=None):
     compiler = testkit.require_tool('clang++')
     source = tmp_path / 'ground.cpp'
     binary = tmp_path / 'ground'
-    source.write_text(host_warp_stub() + POISON + f'\n#include "{kernel or paths.KERNEL_CU}"\n' + PROGRAM)
+    source.write_text(host_warp_stub() + POISON + f'\n#include "{kernel or testkit.write_kernel(tmp_path)}"\n' + PROGRAM)
     flags = [f'-DFW={waves}', '-DSH_L=16', '-DSTRATO', '-DK_FIRST=1', f'-DK_PHASE={phase}', '-DK_BOUNDARY=0']
     if clocks:
         flags.append('-DEXP_SECTION_CLOCKS')

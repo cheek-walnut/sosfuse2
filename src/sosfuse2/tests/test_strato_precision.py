@@ -71,7 +71,7 @@ class NativePhase:
         self.variant = variant
         self.bins = 16384 if variant == 'lut' else 0
         base = (root / 'assets/kernel_C2_strato_base.cu').read_text()
-        current = (root / 'backends/kernel.cu').read_text()
+        current = paths.kernel_bytes().decode('utf-8')
         if variant == 'base':
             body = extract_function(base, 'mie_phase')
             flags = []
@@ -263,7 +263,7 @@ def run(out):
         asset_sha256=hashlib.sha256(asset.read_bytes()).hexdigest(),
         records=records,
         native_builds=native_specs,
-        scope='CPU-native extracted CUDA phase bodies, -O2 -ffp-contract=off -fno-fast-math. No CUDA execution, no FTZ assertion, no full-grid precision gate.',
+        scope='CPU-native extracted CUDA phase bodies, -O2 -ffp-contract=off -fno-fast-math. No CUDA execution, no FTZ assertion, no full-grid precision check.',
     )
     (out / 'precision.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
     print('NATIVE PHASE PASS', exact_values, 'exact scalar comparisons')

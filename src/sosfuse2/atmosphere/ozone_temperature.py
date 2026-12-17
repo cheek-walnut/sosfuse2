@@ -50,6 +50,15 @@ def identity(shape):
     )
 
 
+def canonical_profile_identity(profile):
+    """Copy an ozone_profile identity with registered superseded usstd76 digests mapped to the current digest."""
+    if (isinstance(profile, dict)
+            and profile.get('name') == 'usstd76'
+            and profile.get('asset_sha256') in density.ASSET_SHA256_SUPERSEDED):
+        return dict(profile, asset_sha256=density.ASSET_SHA256)
+    return profile
+
+
 def same_profile_identity(a, b):
     """True when two ozone_profile identities name the same logical profile: the same shape, and for usstd76 asset digests
     that are equal or both in {density.ASSET_SHA256} | density.ASSET_SHA256_SUPERSEDED (an earlier generation of the same
@@ -58,9 +67,7 @@ def same_profile_identity(a, b):
         return False
     if a.get('name') != 'usstd76':
         return a == b
-    known = {density.ASSET_SHA256, *density.ASSET_SHA256_SUPERSEDED}
-    da, db = a.get('asset_sha256'), b.get('asset_sha256')
-    return da == db or (da in known and db in known)
+    return canonical_profile_identity(a) == canonical_profile_identity(b)
 
 
 def identity_matches(block, expected):
@@ -73,7 +80,7 @@ def identity_matches(block, expected):
 
 
 def asset_items(shape):
-    """(provenance key, file) of the inputs of a profile_mean block (signed_contract code_hashes, gate code_identity).
+    """(provenance key, file) of the inputs of a profile_mean block (signed_record code_hashes, reference_checks.code_identity).
     The ozone profile asset keeps its logical key wherever it is materialised (density.ASSET_KEY)."""
     items = [(SP.paths.rel(FINE), FINE), (SP.paths.rel(TEMP), TEMP)]
     return items + ([(density.ASSET_KEY, density.asset_path())] if shape == 'usstd76' else [])
@@ -164,7 +171,7 @@ class ProfileMean:
                 raise ValueError('E_SPECTRAL_EDGES: point wavelengths must lie in their bins')
             self.sigmas = np.array([np.interp(wl, a['wavelength_nm'], column) for column in columns])
         else:
-            raise ValueError('E_SPECTRAL_CONTRACT: band_mean_of in band, point')
+            raise ValueError('E_SPECTRAL_MISMATCH: band_mean_of in band, point')
         if shape == 'usstd76':  # the analytic triangle never touches the usstd76 asset (offline triangle runs)
             _, _, _, oz = density.load_asset()
             self.q_usstd = oz * 15 / np.trapezoid(oz, Z)

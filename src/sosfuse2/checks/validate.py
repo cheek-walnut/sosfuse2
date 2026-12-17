@@ -84,14 +84,14 @@ def load_record():
     data = RECORD.read_bytes()
     with np.load(io.BytesIO(data), allow_pickle=False) as z:
         arrays = {k: z[k] for k in z.files}
-    contract = json.loads(str(arrays.pop('contract'))) if 'contract' in arrays else {}
+    record = json.loads(str(arrays.pop('contract'))) if 'contract' in arrays else {}
     digest = hashlib.sha256(data).hexdigest()
-    return dict(arrays=arrays, contract=contract, sha256=digest, sha_ok=digest == RECORD_SHA256)
+    return dict(arrays=arrays, record=record, sha256=digest, sha_ok=digest == RECORD_SHA256)
 
 
 def record_identity(rec, item, settings, inputs):
-    """Gating input identity: pinned record sha, decision, today's normal state, this item's settings and query inputs."""
-    c = rec['contract']
+    """Required input identity: pinned record sha, decision, today's normal state, this item's settings and query inputs."""
+    c = rec['record']
     bad = []
     if not rec['sha_ok']:
         bad.append('sha256')
@@ -112,7 +112,7 @@ def record_identity(rec, item, settings, inputs):
         pinned_sha256=RECORD_SHA256,
         decision=c.get('decision'),
         record_id=RECORD_ID if rec['sha_ok'] and c.get('decision') == DECISION else None,
-        contract='pinned record sha + decision + normal state + settings + query inputs',
+        rule='pinned record sha + decision + normal state + settings + query inputs',
     )
 
 
@@ -324,7 +324,7 @@ def reduced(output, backend, block_size):
         tolerance=TOLERANCE,
         pass_=within(error) and ident['pass_'],
         identity_match=ident['pass_'],
-        identity_contract=ident['contract'],
+        identity_rule=ident['rule'],
         record=ident,
         historical_delta=None
         if legacy_ok is None
@@ -407,9 +407,18 @@ def full_queries_values(output, backend, block_size, full_source=None):
         output / 'full_query_geometry', 'full', [550.0], backend, block_size,
         state=dict(normal_state(), density=dict(DENSITY_LEGACY)),
     )
+    from ..foundation.harmonics import source_size
+
     field = arrays['source']
     if not np.array_equal(arrays['h'], s.geo.h) or not np.array_equal(arrays['chi'], s.geo.chi):
         raise RuntimeError('E_REFERENCE_GRID: full source grid differs')
+    shape = (s.geo.ns, source_size(s), 2 * s.W)
+    if field.shape != shape or not np.issubdtype(field.dtype, np.floating):
+        raise RuntimeError(f'E_FULL_SOURCE_INPUT: expected floating source {shape}, got {field.dtype} {field.shape}')
+    with np.errstate(over='ignore'):
+        field = np.ascontiguousarray(field, dtype=np.float32)
+    if not np.isfinite(field).all():
+        raise RuntimeError('E_FULL_SOURCE_INPUT: source contains nonfinite FP32 values')
     cpu = original_kernel(output)
     kernel = s.kernel
     fuse_pack = s.geo.pack
@@ -636,7 +645,7 @@ def validate(output, backend='numpy', full=True, block_size=128, *, full_source=
         report['spectral_15'] = spectral(output, field, block_size)
         timings['spectral_15'] = TIMERS.snapshot()
     # The v2 checks record CUDA/NumPy parity for diagnosis. The G-P and G-T checks in
-    # sosfuse2.checks.gate determine whether the differences pass (atan2f ULP, accumulation order).
+    # sosfuse2.checks.reference_checks determine whether the differences pass (atan2f ULP, accumulation order).
     if backend == 'cupy':
         report['cuda_numpy_parity'] = dict(parity(output, block_size, field), blocking=False)
         timings['parity'] = TIMERS.snapshot()

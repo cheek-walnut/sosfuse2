@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fill the deployment NVRTC cache with every kernel a state uses, compiled in parallel processes.
+"""Compile solver kernels in parallel to warm the deployment NVRTC cache.
+The refracted_rays kernel compiles on first use, even when the settings enable refraction.
 
 A new deployment otherwise compiles its kernels one after another inside the first state (setup
 154 s with an empty cache against 12 s with a warm one, measured during development). Run it once

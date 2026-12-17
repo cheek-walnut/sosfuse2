@@ -107,7 +107,7 @@ Inside the boundaries, in the order the code reaches them. The last column names
 | 13 | first scattering | Single scattering of direct sunlight (computed once, by the first apply). | `solve/source_iteration.py: Solver.initialize` |  |
 | 14 | apply | One update of the source: ground reflection, then atmospheric scattering. | `solve/source_iteration.py: Solver.apply` |  |
 | 15 | transport | NumPy transport along the rays of one cell. | `backends/numpy_reference.py: transport` |  |
-| 16 | convergence | Mix the next source (Anderson); stop when the observer and source changes are within the tolerance. | `solve/source_iteration.py: Solver.boxes`<br>`solve/source_iteration.py: Solver.solve` | 2 |
+| 16 | convergence | Mix the next source (Anderson); stop when the observer and source changes are within the tolerance. | `solve/source_iteration.py: Solver.boxes`<br>`solve/source_iteration.py: _AndersonHistory.update`<br>`solve/source_iteration.py: Solver.solve` | 2 |
 | 17 | radiance table | Turn the converged source into radiance for every view direction. | `outputs/radiance_table.py: make_table` | 3 |
 | 18 | summary | Write this page from the observed record. | `jobs/walkthrough.py: render` |  |
 
@@ -116,7 +116,7 @@ Inside the boundaries, in the order the code reaches them. The last column names
 Each pointer names the function or module where the path starts. Several are reached here too and return at once because the path is off (stratosphere, troposphere, spectral block, KSPLIT setting, one-worker pools).
 
 - full grids and the grid rules (`solve/configuration.py: refined_heights`, `solve/configuration.py: refined_chi`): the reduced grid is fixed; the same grid without --reduced is refused with E_SETTINGS_GRID.
-- CUDA transport (`backends/kernel.cu`, `solve/source_solver.py: Kernel.launch`): the NumPy backend is used.
+- CUDA transport (`backends/kernel/transport.cu`, `solve/source_solver.py: Kernel.launch`): the NumPy backend is used.
 - endpoint residency on the device (`solve/ray_geometry.py: TwoLayerGeometry.prepare`): the endpoint cache is built but the reduced solve reads its rays from TransientGeometry; nothing is uploaded.
 - parallel preparation with more than one worker (`precompute/sun_parallel.py`, `precompute/column_parallel.py`, `precompute/ground_parallel.py`, `solve/ray_geometry_parallel.py`): every preparation pool is pinned to one worker and takes its serial path.
 - KSPLIT split launches (`solve/ksplit.py`, `solve/source_solver.py: ksplit_setting`): CUDA only.
@@ -124,7 +124,7 @@ Each pointer names the function or module where the path starts. Several are rea
 - O4 absorption (`asset_tools/prepare_minor_absorbers.py`): O4 is off, so the run needs no prepared O4 asset (the empty work root has none).
 - tropospheric Mie phase and two-layer aerosol (`atmosphere/tropo_mie.py: attach`, `atmosphere/tropo_profile.py: engine_hooks`): the example state has neither; aerosol scattering is Henyey-Greenstein with an exponential profile.
 - spectral bands and wavelength chunks (`atmosphere/spectral.py: block`): one wavelength, 550 nm.
-- signature, archive and verification (`jobs/run_state.py: signed_contract`, `outputs/pack_state.py: pack_state`, `jobs/run_storage.py: verify_pack`): the table is saved as table.npz without a production signature, archive or verification.
+- signature, archive and verification (`jobs/run_state.py: signed_record`, `outputs/pack_state.py: pack_state`, `jobs/run_storage.py: verify_pack`): the table is saved as table.npz without a production signature, archive or verification.
 - queue and persistent service (`jobs/pipeline.py`, `jobs/pipeline_execution.py`): one state in one process.
 
 ## Regenerate

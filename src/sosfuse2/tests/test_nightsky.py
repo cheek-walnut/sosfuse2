@@ -74,6 +74,18 @@ def test_band_average_outside_grid_conserves_integral():
     assert means == pytest.approx([0., 1., 2., 1., 0.], rel=1e-3)
 
 
+def test_band_average_integrates_piecewise_linear_subintervals(zenith_glow):
+    """Sub-grid band edges integrate the piecewise-linear interpolant exactly and preserve the total integral."""
+    half = band_average([400., 401.], [0., 2.], [400., 400.5, 401.])
+    np.testing.assert_allclose(half, [0.5, 1.5], rtol=1e-12)
+    ramp = band_average([400., 402., 404.], [0., 4., 2.], [400., 401., 403., 404.])
+    np.testing.assert_allclose(ramp, [1.0, 3.25, 2.5], rtol=1e-12)
+    edges = np.linspace(360.0, 830.0, 46)
+    means = band_average(WL, zenith_glow, edges)
+    total = float(np.sum(0.5 * (zenith_glow[1:] + zenith_glow[:-1]) * np.diff(WL)))
+    assert float(np.sum(means * np.diff(edges))) == pytest.approx(total, rel=1e-9)
+
+
 def test_layer_factor():
     assert float(geo.layer_factor(60.0, 90.0)) == pytest.approx(1.92, abs=0.01)
     assert float(geo.layer_factor(60.0, 270.0)) == pytest.approx(1.80, abs=0.01)

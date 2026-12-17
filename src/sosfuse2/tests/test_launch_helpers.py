@@ -86,7 +86,7 @@ def test_launch_fields_list_what_the_solve_package_assigns_and_reads():
 
     assigned, read = set(), set()
     for path in sorted(Path(source_solver.__file__).parent.glob('*.py')):
-        for node in ast.parse(path.read_text()).body:
+        for node in ast.parse(path.read_text(encoding='utf-8')).body:
             own = isinstance(node, ast.ClassDef) and node.name == '_TransportLaunch'
             members = node.body if isinstance(node, ast.ClassDef) else [node]
             for function in (m for m in members if isinstance(m, ast.FunctionDef)):

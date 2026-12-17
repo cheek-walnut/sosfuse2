@@ -1,6 +1,6 @@
-# Full-grid reference for the sosfuse2 1.16.1 checker
+# Full-grid reference for the sosfuse2 1.17.0 checker
 
-Use the 1.16.1 checker and companion tools with the fixed reference table from 1.10.6.
+Use the 1.17.0 checker and companion tools with the fixed reference table from 1.10.6.
 The reference table contains 81,003,052 bytes. The release record
 identifies the file by SHA-256
 `4a0f538d5fc58d192303b51e9437c3399362f2da3d2cb8df69a593eb661861b5`
@@ -18,14 +18,17 @@ Set `BUNDLE` to the extracted directory. Install zstd and prepare the optical
 inputs as described in the README's Quick start.
 
 ```sh
-python tools/gf/reference.py verify "$BUNDLE"
-BUNDLE=$(cd "$BUNDLE" && pwd)
-ref="$BUNDLE/gf_L19s3_tau0p01_aod0p4_g0p65_e2620f6f90c39dcb.npz"
-SOSFUSE2_SKY_SOS_ROOT="$BUNDLE" SOSFUSE2_DETERMINISTIC=0 python -B -m sosfuse2.checks.gate --gf --reference "$ref" --out gf-default
-SOSFUSE2_SKY_SOS_ROOT="$BUNDLE" SOSFUSE2_DETERMINISTIC=1 python -B -m sosfuse2.checks.gate --gf --reference "$ref" --out gf-deterministic
+(
+  set -e
+  python tools/gf/reference.py verify "$BUNDLE"
+  BUNDLE=$(cd "$BUNDLE" && pwd)
+  ref="$BUNDLE/gf_L19s3_tau0p01_aod0p4_g0p65_e2620f6f90c39dcb.npz"
+  SOSFUSE2_SKY_SOS_ROOT="$BUNDLE" SOSFUSE2_DETERMINISTIC=0 python -B -m sosfuse2.checks.reference_checks --gf --reference "$ref" --out gf-default
+  SOSFUSE2_SKY_SOS_ROOT="$BUNDLE" SOSFUSE2_DETERMINISTIC=1 python -B -m sosfuse2.checks.reference_checks --gf --reference "$ref" --out gf-deterministic
+)
 ```
 
-Use fresh output directories. In each `gate.json`, inspect `gates.F.pass_`,
+Use fresh output directories. In each `reference_checks.json`, inspect `checks.F.pass_`,
 the axis comparisons, the cold radiance difference against the fixed table
 (rtol 1e-3), and the cold/warm source and radiance differences (rtol 1e-5).
 Both comparisons use atol 0. G-R records toolchain differences without

@@ -307,7 +307,7 @@ class PersistentTests(unittest.TestCase):
 
     def test_5_interleaving(self):
         kernel = interleave_env()
-        # Bytes are compared with a sequential run of the same kernel: KSPLIT=0 and the default KSPLIT=3 differ by ULPs
+        # Arrays are compared at rtol=1e-5 with a sequential run of the same kernel: KSPLIT=0 and the default KSPLIT=3 differ by ULPs
         # (max rel 7.6e-7).
         base = 'baseline'
         if kernel:

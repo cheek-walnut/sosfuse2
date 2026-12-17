@@ -41,7 +41,7 @@ def main():
     if engine.ANDERSON_TOLERANCE != 0.001:
         raise ValueError('E_TOLERANCE')
     identity = package_identity()
-    contract = dict(
+    record = dict(
         engine_config_id=args.arm,
         overrides=arms[args.arm],
         settings=cfg,
@@ -52,10 +52,10 @@ def main():
         states_parent_sha256=sha(paths.ASSETS / 'states_v2.json'),
         optics_sha256=sha(work / 'out/optics.json'),
     )
-    path = dest / 'contract.json'
-    if path.exists() and read(path) != contract:
+    path = dest / 'record.json'
+    if path.exists() and read(path) != record:
         raise ValueError('E_ARM_RESUME_SHA ' + args.arm)
-    dump(path, contract)
+    dump(path, record)
 
 
 if __name__ == '__main__':

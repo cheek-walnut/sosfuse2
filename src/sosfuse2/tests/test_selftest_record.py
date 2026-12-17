@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sosfuse2.checks import gate, testkit, validate as v
+from sosfuse2.checks import reference_checks, testkit, validate as v
 
 from sosfuse2.checks.numerical_checks import within_tol
 
@@ -66,21 +66,21 @@ def test_record_is_pinned_with_decision_and_provenance():
         assert len(sha) == 64 and set(sha) <= set('0123456789abcdef'), name
     assert set(meta['previous']) == {'sha256'}  # the earlier record is named by its SHA-256 only
     rec = v.load_record()
-    assert meta['decision'] == rec['contract']['decision'] == v.DECISION == 'b2-s2-gatev2-20261105'
-    settings = rec['contract']['settings']['selftest']
+    assert meta['decision'] == rec['record']['decision'] == v.DECISION == 'b2-s2-gatev2-20261105'
+    settings = rec['record']['settings']['selftest']
     identity = v.record_identity(rec, 'selftest', settings, {})
     assert identity['pass_'] and identity['decision'] == meta['decision']
     assert identity['record_id'] == 'selftest-record-2'
-    rec['contract']['decision'] = identity['record_id']
+    rec['record']['decision'] = identity['record_id']
     changed = v.record_identity(rec, 'selftest', settings, {})
     assert changed['mismatch'] == ['decision'] and changed['record_id'] is None
-    rec['contract']['decision'], rec['sha_ok'] = v.DECISION, False
+    rec['record']['decision'], rec['sha_ok'] = v.DECISION, False
     changed = v.record_identity(rec, 'selftest', settings, {})
     assert changed['mismatch'] == ['sha256'] and changed['record_id'] is None
     assert meta['record']['sha256'] == digest and meta['numerical_files_equal_commit'] is True
     assert meta['numpy'] and meta['command']['argv']
     for key in ('selftest_radiance', 'full_35_single', 'full_35_multiple', 'spectral_15_first', 'spectral_15_multiple'):
-        assert np.isfinite(rec['arrays'][key]).all() and meta['record']['arrays'][key]['sha256'] == gate.sha(
+        assert np.isfinite(rec['arrays'][key]).all() and meta['record']['arrays'][key]['sha256'] == reference_checks.sha(
             rec['arrays'][key]
         )
 
@@ -108,7 +108,7 @@ def test_record_sha_mismatch_fails(tmp_path, monkeypatch, computed):
 @needs_legacy
 def test_record_values_decide_and_old_fixture_does_not(tmp_path, monkeypatch, computed):
     rec = v.load_record()
-    arrays = dict(rec['arrays'], contract=np.asarray(json.dumps(rec['contract'], sort_keys=True)))
+    arrays = dict(rec['arrays'], contract=np.asarray(json.dumps(rec['record'], sort_keys=True)))
     # (a) record moved by 2e-5 (sha re-pinned to the altered file): fails on the value
     bad = tmp_path / 'record_moved.npz'
     np.savez(bad, **dict(arrays, selftest_radiance=arrays['selftest_radiance'] * (1 + 2e-5)))
@@ -126,7 +126,7 @@ def test_record_values_decide_and_old_fixture_does_not(tmp_path, monkeypatch, co
 
 
 @needs_legacy
-def test_gate_historical_reports_delta_and_old_engine_fixture_unchanged(tmp_path, monkeypatch):
+def test_reference_checks_historical_reports_delta_and_old_engine_fixture_unchanged(tmp_path, monkeypatch):
     def child(cmd, log, env, cwd=None, timeout=None):
         d = Path(cmd[cmd.index('--out') + 1])
         d.mkdir(parents=True)
@@ -143,8 +143,8 @@ def test_gate_historical_reports_delta_and_old_engine_fixture_unchanged(tmp_path
         )
         return 0, [], None
 
-    monkeypatch.setattr(gate, 'child', child)
-    g = gate.historical(tmp_path)
+    monkeypatch.setattr(reference_checks, 'child', child)
+    g = reference_checks.historical(tmp_path)
     assert g['pass_'] and g['code'] is None and g['historical_delta'] == dict(blocking=False, max_relative=5.39e-2)
     # The historical selftest keeps the old fixture.
     assert (

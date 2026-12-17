@@ -12,7 +12,7 @@ import subprocess
 
 import pytest
 
-from sosfuse2.foundation import content_identity, paths
+from sosfuse2.foundation import content_identity, dependencies, paths
 from sosfuse2.atmosphere import spectral
 from sosfuse2.checks import testkit
 from sosfuse2.atmosphere.components import canonical_state
@@ -216,7 +216,7 @@ JSON_DROPPED = {
     'assets/states_v1.json': {'states[].description', 'states[].group'},
     'assets/states_v2.json': {'REPORT.note', 'states[].description', 'states[].group'},
     'assets/states_v1_usstd.json': {'note', 'states[].description', 'states[].group'},
-    'checks/gate_data/fixtures.json': {
+    'checks/reference_data/fixtures.json': {
         'note',
         'settings_note',
         'solve_parameters_note',
@@ -271,7 +271,7 @@ def python_sources():
 
 
 def c_sources():
-    return [paths.PKG / 'backends/kernel.cu', paths.PKG / 'backends/native/sh_cpu.cpp',
+    return [*(paths.PKG / part for part in dependencies.CUDA_PARTS), paths.PKG / 'backends/native/sh_cpu.cpp',
             paths.PKG / 'solve/layered_rayleigh.cu', paths.PKG / 'backends/refracted.cu']
 
 
@@ -480,7 +480,7 @@ def test_c_text_preprocesses_like_the_source(tmp_path):
     added comments. The fixed samples are compared as token sequences: clang prints a token on the line it came from,
     and the identity text has fewer lines where a comment or a continuation spanned several."""
     clang = testkit.require_tool('clang++')
-    kernel = (paths.PKG / 'backends/kernel.cu').read_bytes()
+    kernel = paths.kernel_bytes()
     native = (paths.PKG / 'backends/native/sh_cpu.cpp').read_bytes()
     for i, (raw, flags) in enumerate([*[(kernel, flags) for flags in KERNEL_FLAGS], (native, ())]):
         source = preprocessed(clang, raw.decode(), flags, tmp_path, f'source_{i}.cpp')
@@ -724,13 +724,13 @@ def test_package_hashes(monkeypatch):
         content_identity.package_hashes()
 
 
-def test_meta_contract_versions():
-    for version in ('v3', 'v4', 'v5'):
-        assert spectral.check_meta_contract(dict(signature='s', contract=version)) == version
-    for version in ('v2', 'v6', 'V5', None, 5):
-        with pytest.raises(ValueError, match='^E_PROVENANCE_CONTRACT'):
-            spectral.check_meta_contract(dict(signature='s', contract=version))
-    assert spectral.check_meta_contract(dict(contract='free text of a derived table')) == 'free text of a derived table'
+def test_meta_record_versions():
+    for version in ('v3', 'v4', 'v5', 'v6'):
+        assert spectral.check_meta_record(dict(signature='s', record_format=version)) == version
+    for version in ('v2', 'v7', 'V5', None, 5):
+        with pytest.raises(ValueError, match='^E_PROVENANCE_FORMAT'):
+            spectral.check_meta_record(dict(signature='s', record_format=version))
+    assert spectral.check_meta_record(dict(record_format='free text of a derived table')) == 'free text of a derived table'
 
 
 def test_work_root_error(monkeypatch, tmp_path):

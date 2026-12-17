@@ -36,6 +36,7 @@ import sys
 import tempfile
 import time
 import warnings
+from uuid import uuid4
 from functools import lru_cache
 from pathlib import Path
 
@@ -47,7 +48,7 @@ from .components import MOLECULAR_COLUMNS
 # The US1976 + IPRT ozone-shape profile asset is not redistributed with the package: it is generated once, on first use, from the IPRT inputs (iprt.fetch, pinned sha256) into the work root and
 # checked against the pinned digest. The pin is the platform-independent (decimal) generator's output, measured identical on
 # arm64/Python 3.14 and x86_64/Python 3.12; the earlier float64 asset a7ccf7b1… differed per platform in the last
-# ulp and is superseded (values within 4.7e-15 relative, generate_density_profile docstring). Provenance (code_hashes, gate
+# ulp and is superseded (values within 4.7e-15 relative, generate_density_profile docstring). Provenance (code_hashes, reference
 # identity, block identity) always uses the logical key ASSET_KEY, wherever the file physically lives. `density.ASSET`
 # stays usable as a Path (module __getattr__).
 ASSET_KEY = 'sosfuse2/assets/usstd76_profile.json'
@@ -83,9 +84,12 @@ def asset_path(offline=None):
             f'E_DENSITY_ASSET_SHA256: regenerated usstd76_profile.json is {digest}, expected {ASSET_SHA256}'
         )
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(f'.{os.getpid()}.tmp')
-    tmp.write_text(text)
-    os.replace(tmp, target)
+    tmp = target.with_suffix(f'.{os.getpid()}.{uuid4().hex}.tmp')
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
     return target
 
 

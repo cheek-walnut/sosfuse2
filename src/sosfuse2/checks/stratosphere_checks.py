@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Local D2 measurements, with strict thresholds and explicit unverified gates."""
+"""Local D2 measurements, with strict thresholds and explicit unverified checks."""
 
-import argparse, contextlib, copy, fcntl, hashlib, json, os, sys, time, uuid, zipfile, zlib
+import argparse, contextlib, copy, fcntl, hashlib, io, json, os, stat, sys, time, uuid, zipfile, zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -40,11 +40,20 @@ ZERO_LOCK_WAIT = 3600.0  # seconds a run waits for another run on the same measu
 
 
 def zero_identity():
-    """Identity of the code that computes the zero-layer measurements: sha256 over the sorted package hashes. The
-    hashing matches `gate.code_identity`; the entries differ (no gate exclusions or fixtures), so the values do too."""
+    """Identify the implementation, selected transport and both sources of selftest arrays."""
+    from ..backends import mlx_backend
     from ..foundation.content_identity import package_hashes
+    from . import validate
 
-    return hashlib.sha256(json.dumps(sorted(package_hashes().items())).encode()).hexdigest()
+    legacy = validate.legacy_available()
+    inputs = dict(
+        code=sorted(package_hashes().items()),
+        transport='mlx' if mlx_backend.enabled() else 'numpy',
+        record=_file_sha(validate.RECORD),
+        reference='legacy' if legacy else 'record',
+        legacy=_file_sha(validate.LEGACY) if legacy else None,
+    )
+    return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
 
 def _file_sha(path):
@@ -195,8 +204,8 @@ def prepare_zero(current, baseline, full_source, regenerate=False, *, locked=Fal
         raise RuntimeError(f'E_ZERO_IO: cannot compute or store the measurements in {current}: {exc}') from exc
 
 
-def _npz(path):
-    z = np.load(path, allow_pickle=False)
+def _npz(path, data):
+    z = np.load(io.BytesIO(data), allow_pickle=False)
     if not isinstance(z, np.lib.npyio.NpzFile):
         raise ValueError(f'{path.name} is not an NPZ archive')
     return z
@@ -222,7 +231,8 @@ def zero_bytes(current, baseline, error=None):
                 reason = f'E_BASELINE_SAME_PATH: --baseline file {b} is the measurement {a}'
                 report[name] = dict(pass_=False, reason=reason)
                 continue
-            with _npz(a) as az, _npz(b) as bz:
+            measured, archived = a.read_bytes(), b.read_bytes()
+            with _npz(a, measured) as az, _npz(b, archived) as bz:
                 # A key on one side only (e.g. 'record') is a mismatch, not a KeyError.
                 arrays = {}
                 for k in sorted(set(az.files) | set(bz.files)):
@@ -234,8 +244,8 @@ def zero_bytes(current, baseline, error=None):
                         continue
                     actual, expected = values
                     arrays[k] = actual.size > 0 and within_tol(actual, expected, rtol=1e-5)
-            archive_sha256 = hashlib.sha256(b.read_bytes()).hexdigest()
-            sha256 = hashlib.sha256(a.read_bytes()).hexdigest()
+            archive_sha256 = hashlib.sha256(archived).hexdigest()
+            sha256 = hashlib.sha256(measured).hexdigest()
         except (OSError, ValueError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
             report[name] = dict(pass_=False, reason=f'E_ZERO_IO: cannot read {name}: {type(exc).__name__}: {exc}')
             continue
@@ -403,7 +413,7 @@ def additivity(s, scope, g=None):
         scattering_2x_nonzero_elements=int(np.count_nonzero(strat)),
         pass_=bool(per_element.all() and scale_exact and np.count_nonzero(strat) > 0),
         attenuation='common fixed extinction; only component scattering sources switched',
-        scope='production FP32 96-ray additivity and power-of-two scaling within tol; no FP64 identity gate',
+        scope='production FP32 96-ray additivity and power-of-two scaling within tol; no FP64 identity check',
     )
 
 
@@ -501,7 +511,12 @@ def write_whole(path, text):
     it is removed when the write or the move fails."""
     part = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.part')
     try:
+        mode = path.lstat().st_mode if path.exists() else None
+        if mode is not None and stat.S_ISREG(mode):
+            part.touch(mode=0o600, exist_ok=False)
         part.write_text(text)
+        if mode is not None and stat.S_ISREG(mode):
+            part.chmod(mode & 0o777)
         os.replace(part, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -555,7 +570,7 @@ def main():
         and all(v['pass_'] for v in report['Mie'].values())
     )
     write_whole(a.out / 'strato_validation.json', json.dumps(report, indent=2, allow_nan=False) + '\n')
-    print('STRATO numeric gates', report['local_numeric_pass_'], flush=True)
+    print('STRATO numeric checks', report['local_numeric_pass_'], flush=True)
     return report
 
 

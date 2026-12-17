@@ -5,11 +5,11 @@ Scans stored sources and skips outputs that pass output_complete. Live workers a
 Uses radiance_table.make_table (same rays, same kernel, same post-processing as
 run_state) and sosfuse2.outputs.pack_state.pack_state.
 The meta signature is this batch's own hash (state, backend, grid, code_hashes), not
-run_state.signed_contract: run_state refuses such an out_name
+run_state.signed_record: run_state refuses such an out_name
 (E_OUTPUT_IDENTITY), so give these tables their own work root.
 """
 
-import argparse, fcntl, hashlib, json, os, re, sys, tarfile, time, zipfile
+import argparse, fcntl, hashlib, json, os, re, shutil, sys, tarfile, time, zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import zlib
@@ -54,18 +54,18 @@ def check_identity(meta, stream, state, args, restored, source_sha):
     from ..atmosphere.spectral import same_settings
     from ..foundation.content_identity import state_identity
     from ..outputs import radiance_table as tf
-    from .run_state import signed_contract
+    from .run_state import signed_record
 
     stream.seek(0)
     with np.load(stream) as archive:
-        contract = json.loads(str(archive['source_contract']))
-    if not isinstance(contract, dict) or not isinstance(contract.get('state'), dict):
+        record = tf.read_source_record(archive)
+    if not isinstance(record, dict) or not isinstance(record.get('state'), dict):
         raise ValueError('source state missing')
-    cfg = contract['settings']
-    tol = tf.check_source_tol(contract, cfg)
+    cfg = record['settings']
+    tol = tf.check_source_tol(record, cfg)
     mode = 'reduced-validation' if args.reduced else 'full'
-    if (state_identity(contract['state']) != canonical_state(state) or contract['backend'] != args.backend
-            or contract['polarization_model'] != 'depolarizing' or meta.get('backend') != args.backend
+    if (state_identity(record['state']) != canonical_state(state) or record['backend'] != args.backend
+            or record['polarization_model'] != 'depolarizing' or meta.get('backend') != args.backend
             or meta.get('mode') != mode or meta.get('anderson_tol') != tol or meta.get('id') != state['id']
             or meta.get('parameters') != state.get('parameters')):
         raise ValueError('state or settings differ')
@@ -73,7 +73,7 @@ def check_identity(meta, stream, state, args, restored, source_sha):
     method = meta.get('table_method')
     producer = method.get('runner') if isinstance(method, dict) else None
     if producer == 'run_gpu_state_v3':
-        signature, hashes = signed_contract(state, cfg, args.backend, args.reduced, 'depolarizing', meta.get('derived'))
+        signature, hashes = signed_record(state, cfg, args.backend, args.reduced, 'depolarizing', meta.get('derived'))
         if meta.get('polarization_model') != 'depolarizing':
             raise ValueError('polarization differs')
     elif producer == 'tables_from_sources':
@@ -83,7 +83,7 @@ def check_identity(meta, stream, state, args, restored, source_sha):
         signature, hashes = signature_of(state, args.backend, args.reduced, wl, hs, len(el), len(az), restored)
     else:
         raise ValueError('unknown table producer')
-    check_external_optics(contract.get('external_optics_sha256', {}), external_optics_manifest(hashes))
+    check_external_optics(record.get('external_optics_sha256', {}), external_optics_manifest(hashes))
     if meta.get('signature') != signature or not isinstance(meta.get('settings'), dict) or not same_settings(meta['settings'], cfg):
         raise ValueError('signature or settings differ')
 
@@ -128,6 +128,8 @@ def output_complete(out, pack, source=None, state=None, args=None):
                 return False
             with source.open('rb') as stream:
                 source_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+                stream.seek(0)
+                state = tf.with_source_density(stream, state)
                 stream.seek(0)
                 restored = tf.restored_settings(stream, state, args.reduced, args.backend)
                 check_identity(meta, stream, state, args, restored, source_sha)
@@ -204,7 +206,7 @@ def live_workers():
 
 
 def signature_of(state, backend, reduced, wl, hs, nr, nc, settings=None, external_optics=None):
-    """Signature of a batch table: this module's own `contract` dict hashed with the package code hashes."""
+    """Signature of a batch table: this module's own input dictionary hashed with the package code hashes."""
     from sosfuse2.jobs.run_state import package_hashes
     from sosfuse2.atmosphere.components import optics_table_hashes
 
@@ -241,33 +243,11 @@ def process(root, ident, source, state, a, log):
         raise ValueError(f'E_OUTPUT_PROCESS: {type(exc).__name__}: {exc}') from exc
 
 
-def process_source(root, ident, source, stream, state, a, log):
-    import numpy as np
+def _handle_existing_output(root, ident, out, meta_path, stream, state, a, settings, source_sha, log):
     from sosfuse2.outputs import radiance_table as tf
     from sosfuse2.outputs.pack_state import pack_state
-    from sosfuse2.jobs.run_state import CONTRACT_VERSION, effective_tol, output_identity_message
-    from sosfuse2.atmosphere.components import physics, optics_state, optics_table_hashes, production_only
-    from sosfuse2.solve.configuration import numerical_environment
+    from sosfuse2.jobs.run_state import output_identity_message
 
-    production_only()
-    # Read the switches first: the pack recovery below may replay a table before the new-table branch.
-    query_environment = numerical_environment('query')
-    out = root / 'out' / ident
-    out.mkdir(parents=True, exist_ok=True)
-    started = time.monotonic()
-    source_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
-    stream.seek(0)
-    meta_path = out / 'meta.json'
-    try:
-        external_optics = optics_table_hashes(state, external_only=True)
-        settings = tf.restored_settings(stream, state, a.reduced, a.backend, external_optics)
-    except ValueError as exc:
-        if meta_path.exists() and not str(exc).startswith('E_SOURCE_CONTRACT: unreadable source archive'):
-            raise ValueError(output_identity_message(out, str(exc))) from exc
-        raise
-    optical_meta = None
-    wl, hs, el, az = tf.axes(a.reduced) if settings is None else tf.restored_axes(settings)
-    signature, hashes = signature_of(state, a.backend, a.reduced, wl, hs, len(el), len(az), settings, external_optics)
     if meta_path.exists():
         try:
             old = json.loads(meta_path.read_text())
@@ -314,6 +294,13 @@ def process_source(root, ident, source, stream, state, a, log):
             return 'packed-existing'
     elif any(p.exists() for p in (out / 'table.npz', out / 'first_order.npz', root / 'pack' / f'{ident}.tar.zst')):
         raise ValueError(output_identity_message(out, 'existing output has no metadata'))
+    return None
+
+
+def _compute_table(root, ident, out, stream, state, settings, a, wl, hs, el, az, log):
+    import numpy as np
+    from sosfuse2.outputs import radiance_table as tf
+
     stream.seek(0)
     if settings is None:
         t = time.monotonic()
@@ -322,7 +309,7 @@ def process_source(root, ident, source, stream, state, a, log):
         field = tf.load_source(stream, s, wl, settings=settings, backend=a.backend)
         stream.seek(0)
         with np.load(stream) as archive:
-            settings = json.loads(str(archive['source_contract']))['settings']
+            settings = tf.read_source_record(archive)['settings']
         t = time.monotonic()
         table, seconds = tf.make_table(s, field, hs, el, az, a.group, a.batch, log)
         table_seconds = time.monotonic() - t
@@ -331,17 +318,23 @@ def process_source(root, ident, source, stream, state, a, log):
         from ..atmosphere.density import metadata as density_metadata
 
         optical_meta = dict(computed_metadata(state, getattr(s, 'strato', None)), density=density_metadata(s))
-    else:
-        table, seconds, create_seconds, table_seconds, optical_meta = tf.restored_table(
-            stream, state, settings, root / 'tmp' / ident / 'prepare', a.backend, a.group, a.batch, log,
-            first_order_out=out, table_path=out / 'table.npz',
-        )
-    if not settings.get('export_first_order'):
-        tf.mark_incomplete(out / 'table.npz')
-    tf.save_table(out / 'table.npz', table, wl, hs, el, az)
+        return table, seconds, create_seconds, table_seconds, optical_meta, settings
+    table, seconds, create_seconds, table_seconds, optical_meta = tf.restored_table(
+        stream, state, settings, root / 'tmp' / ident / 'prepare', a.backend, a.group, a.batch, log,
+        first_order_out=out, table_path=out / 'table.npz',
+    )
+    return table, seconds, create_seconds, table_seconds, optical_meta, settings
+
+
+def _build_meta(root, source, source_sha, state, settings, a, table, signature, hashes,
+                query_environment, optical_meta, create_seconds, table_seconds, seconds, started):
+    from sosfuse2.outputs import radiance_table as tf
+    from sosfuse2.jobs.run_state import RECORD_FORMAT, effective_tol
+    from sosfuse2.atmosphere.components import physics, optics_state
+
     meta = dict(
         complete=True,
-        contract=CONTRACT_VERSION,
+        record_format=RECORD_FORMAT,
         physics=physics(),
         optics_state=optics_state(state),
         signature=signature,
@@ -374,6 +367,49 @@ def process_source(root, ident, source, stream, state, a, log):
     )
     if optical_meta is not None:
         meta.update(optical_meta, unsupported_parameters=[])
+    return meta
+
+
+def process_source(root, ident, source, stream, state, a, log):
+    from sosfuse2.outputs import radiance_table as tf
+    from sosfuse2.outputs.pack_state import pack_state
+    from sosfuse2.jobs.run_state import output_identity_message
+    from sosfuse2.atmosphere.components import optics_table_hashes, production_only
+    from sosfuse2.solve.configuration import numerical_environment
+
+    production_only()
+    # Read the switches first: the pack recovery below may replay a table before the new-table branch.
+    query_environment = numerical_environment('query')
+    out = root / 'out' / ident
+    out.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    source_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+    stream.seek(0)
+    state = tf.with_source_density(stream, state)
+    stream.seek(0)
+    meta_path = out / 'meta.json'
+    try:
+        external_optics = optics_table_hashes(state, external_only=True)
+        settings = tf.restored_settings(stream, state, a.reduced, a.backend, external_optics)
+    except ValueError as exc:
+        if meta_path.exists() and not str(exc).startswith('E_SOURCE_RECORD: unreadable source archive'):
+            raise ValueError(output_identity_message(out, str(exc))) from exc
+        raise
+    wl, hs, el, az = tf.axes(a.reduced) if settings is None else tf.restored_axes(settings)
+    signature, hashes = signature_of(state, a.backend, a.reduced, wl, hs, len(el), len(az), settings, external_optics)
+    existing = _handle_existing_output(root, ident, out, meta_path, stream, state, a, settings, source_sha, log)
+    if existing is not None:
+        return existing
+    table, seconds, create_seconds, table_seconds, optical_meta, settings = _compute_table(
+        root, ident, out, stream, state, settings, a, wl, hs, el, az, log
+    )
+    if not settings.get('export_first_order'):
+        tf.mark_incomplete(out / 'table.npz')
+    tf.save_table(out / 'table.npz', table, wl, hs, el, az)
+    meta = _build_meta(
+        root, source, source_sha, state, settings, a, table, signature, hashes,
+        query_environment, optical_meta, create_seconds, table_seconds, seconds, started,
+    )
     tmp = meta_path.with_suffix('.json.tmp')
     tmp.write_text(json.dumps(meta, indent=2, allow_nan=False) + '\n')
     os.replace(tmp, meta_path)
@@ -421,6 +457,8 @@ def main():
         p.error('numpy requires --reduced')
     if not 1 <= a.threads <= 4:
         p.error('threads 1..4')
+    if not a.dry_run and not shutil.which('zstd'):
+        raise RuntimeError('E_ZSTD_MISSING: install zstd (required by pack and verify)')
     for key in THREAD_KEYS:
         os.environ[key] = str(a.threads)
     if a.gpu is not None:

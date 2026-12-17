@@ -22,10 +22,13 @@ UNITS = {
 }
 
 
+_FINE_GRID = np.arange(3600, 8401, dtype=float) / 10.0
+
+
 def fine_grid():
     fine = json.loads((paths.ASSETS / 'spectra_fine.json').read_text())
     grid = np.asarray(fine['wavelength_nm'], float)
-    if grid.shape != (4801,) or grid[0] != 360.0 or grid[-1] != 840.0:
+    if grid.shape != _FINE_GRID.shape or not np.array_equal(grid, _FINE_GRID):
         raise ValueError('E_FINE_GRID: spectra_fine.json must hold 360.0-840.0 nm at 0.1 nm')
     return fine, grid
 
@@ -143,7 +146,7 @@ def representative(block, wavelengths, *, o4=True):
             continue
         asset = load(kind)
         if block is not None and canonical_hashes(block.get('minor_absorber_sha256', {})).get(kind) != asset['sha256']:
-            raise ValueError('E_SPECTRAL_CONTRACT: minor absorber asset changed since block creation')
+            raise ValueError('E_SPECTRAL_MISMATCH: minor absorber asset changed since block creation')
         if block is not None and block['mode'] == 'band':
             edges = block['bin_edges_nm']
             result[kind] = np.array([band_mean(asset['values'], a, b, asset['wavelength_nm'])

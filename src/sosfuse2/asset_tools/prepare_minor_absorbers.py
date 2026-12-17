@@ -16,6 +16,8 @@ from ..foundation import paths
 
 def prepare(cia=None, *, download=False):
     target = o4_path()
+    if target.resolve().is_relative_to(paths.PKG.resolve()):
+        raise ValueError(f'E_WORK_ROOT: O4 asset target must be outside the package ({target})')
     paths.work_root()  # o4_path() only locates the root; writing needs it created (E_WORK_ROOT when it cannot be)
     if download and os.environ.get('SOSFUSE2_OFFLINE', '') not in ('', '0'):
         raise ValueError(f'E_O4_OFFLINE: download {generator.CIA_URL} separately and use --cia FILE')

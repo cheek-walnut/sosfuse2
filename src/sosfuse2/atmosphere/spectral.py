@@ -141,15 +141,15 @@ def block(raw, wavelengths, explicit_wavelengths):
     omitted, the block stays unresolved (ozone_profile None) until resolve() fills it from the state."""
     temperature = raw.pop('ozone_temperature', '233K')
     if temperature not in ('233K', 'profile_mean'):
-        raise ValueError('E_SPECTRAL_CONTRACT: ozone_temperature in 233K, profile_mean')
+        raise ValueError('E_SPECTRAL_MISMATCH: ozone_temperature in 233K, profile_mean')
     if temperature == '233K':
         if 'ozone_column' in raw:
             raise ValueError('E_SETTINGS_KEYS: unknown settings')  # never a settings key outside A′
         if 'ozone_profile' in raw:
-            raise ValueError('E_SPECTRAL_CONTRACT: spectral ozone_profile requires profile_mean')
+            raise ValueError('E_SPECTRAL_MISMATCH: spectral ozone_profile requires profile_mean')
     elif 'ozone_column' in raw or 'ozone_temperature_K' in raw:
         raise ValueError(
-            'E_SPECTRAL_CONTRACT: profile_mean takes no ozone_column/ozone_temperature_K; fixed columns use ozone_temperature_K'
+            'E_SPECTRAL_MISMATCH: profile_mean takes no ozone_column/ozone_temperature_K; fixed columns use ozone_temperature_K'
         )
     shape = raw.pop('ozone_profile', None)
     mode = raw.pop('spectral_mode', 'legacy')
@@ -158,7 +158,7 @@ def block(raw, wavelengths, explicit_wavelengths):
     if mode not in MODES:
         raise ValueError('E_SPECTRAL_MODE: spectral_mode in ' + ','.join(MODES))
     if temperature == 'profile_mean' and mode != 'band':
-        raise ValueError('E_SPECTRAL_CONTRACT: profile_mean requires band mode (point and legacy are out of scope)')
+        raise ValueError('E_SPECTRAL_MISMATCH: profile_mean requires band mode (point and legacy are out of scope)')
     if mode == 'legacy':
         if edges is not None or temp != 233:
             raise ValueError('E_SPECTRAL_MODE: legacy takes no bin_edges_nm/ozone_temperature_K')
@@ -215,11 +215,11 @@ def _profile_mean(b):
     from . import ozone_temperature as OT
 
     if 'ozone_column' in b:
-        raise ValueError('E_SPECTRAL_CONTRACT: profile_mean takes no ozone_column')
+        raise ValueError('E_SPECTRAL_MISMATCH: profile_mean takes no ozone_column')
     if b.get('mode') != 'band':
-        raise ValueError('E_SPECTRAL_CONTRACT: profile_mean requires band mode')
+        raise ValueError('E_SPECTRAL_MISMATCH: profile_mean requires band mode')
     if b.get('ozone_temperature_rule') != OT.RULE:
-        raise ValueError('E_SPECTRAL_CONTRACT: profile_mean averaging rule differs from this code')
+        raise ValueError('E_SPECTRAL_MISMATCH: profile_mean averaging rule differs from this code')
     if not isinstance(b.get('ozone_profile'), dict):
         raise ValueError(
             'E_SPECTRAL_UNRESOLVED: profile_mean block without a state q identity (spectral.resolve(block, state) first)'
@@ -233,9 +233,9 @@ def check_asset(b):
     if b is not None:
         check_physics(b.get('physics'))
     if b is not None:
-        _minor_contract(b)
+        _check_minor(b)
     if b is not None and source_identity.asset_digest('spectra_fine.json', b['asset_sha256']) != asset()['sha']:
-        raise ValueError('E_SPECTRAL_CONTRACT: assets/spectra_fine.json changed since the block was made')
+        raise ValueError('E_SPECTRAL_MISMATCH: assets/spectra_fine.json changed since the block was made')
     if _profile_mean(b):
         from . import ozone_temperature as OT
 
@@ -270,7 +270,7 @@ def resolve(b, state):
 
 
 def check_state(b, state):
-    """Refuse a profile_mean block not resolved for this state (create_configured, signed_contract); no-op otherwise."""
+    """Refuse a profile_mean block not resolved for this state (create_configured, signed_record); no-op otherwise."""
     if b is None or b.get('ozone_temperature') != 'profile_mean':
         return
     _profile_mean(b)
@@ -457,7 +457,7 @@ def table_weights(block, wavelengths):
     if block is None:
         if len(wl) != 15:
             raise ValueError(
-                f'E_SPECTRAL_CONTRACT: legacy weights are the 15-bin E_sun set, table has {len(wl)} wavelengths'
+                f'E_SPECTRAL_MISMATCH: legacy weights are the 15-bin E_sun set, table has {len(wl)} wavelengths'
             )
         return legacy_channel_weights(wl)
     W = channel_weights(block, wl)
@@ -479,7 +479,7 @@ def table_weights(block, wavelengths):
     return W, info
 
 
-def _minor_contract(b):
+def _check_minor(b):
     """B2 asset fields cannot disappear in a copied block, even without a signature."""
     from .components import identity, LEGACY, S1_REFERENCE
 
@@ -492,24 +492,28 @@ def _minor_contract(b):
     from .minor_absorbers import canonical_hashes
 
     if canonical_hashes(b.get('minor_absorber_sha256')) != {k: minor[k]['asset_sha256'] for k in ('no2', 'o4')}:
-        raise ValueError('E_PHYSICS_CONTRACT: missing or inconsistent minor absorber block SHA')
+        raise ValueError('E_PHYSICS_UNKNOWN: missing or inconsistent minor absorber block SHA')
     if b.get('point_definition') != dict(
         o3='point', no2='0.1 nm cell-mean interpolant', o4='0.1 nm cell-mean interpolant'
     ):
-        raise ValueError('E_PHYSICS_CONTRACT: missing component point definitions')
+        raise ValueError('E_PHYSICS_UNKNOWN: missing component point definitions')
 
 
 def canonical_block(b):
     """Copy a block with registered equivalent asset digests; retain every other field."""
     if b is None:
         return None
-    _minor_contract(b)
+    _check_minor(b)
     b = copy.deepcopy(b)
     for key, name in (('asset_sha256', 'spectra_fine.json'),
                       ('temperature_asset_sha256', 'temperature_usstd76.json'),
                       ('ozone_sigma_asset_sha256', 'spectra_fine_temperature.json')):
         if key in b:
             b[key] = source_identity.asset_digest(name, b[key])
+    if 'ozone_profile' in b:
+        from .ozone_temperature import canonical_profile_identity
+
+        b['ozone_profile'] = canonical_profile_identity(b['ozone_profile'])
     if 'minor_absorber_sha256' in b:
         from .minor_absorbers import canonical_hashes
 
@@ -554,25 +558,34 @@ def block_key(b):
     return (b['mode'], b['asset_sha256'], b['ozone_column'], b['bin_edges_sha256'], physical, minor)
 
 
-CONTRACTS = (
+KNOWN_FORMATS = (
     'v3',
     'v4',
     'v5',
-)  # docs/PROVENANCE_V3.md "Reader rule": the `contract` fields of signed tables (run_state meta.json)
+    'v6',
+)  # docs/PROVENANCE_V3.md "Reader rule": the `record_format` fields of signed tables (run_state meta.json)
 
 
-def check_meta_contract(meta):
-    """Returns meta['contract']. A *signed* table (meta carries `signature`, i.e. a run_state output) must name a known
-    `contract` version, E_PROVENANCE_CONTRACT otherwise (SHA comparisons are only meaningful within a known version:
-    v3 and v4 hash file bytes, v5 hashes the identity text of sosfuse2.foundation.content_identity under the same keys).
+def normalize_meta(meta):
+    """Expose the current format key without changing the caller's metadata."""
+    if 'contract' in meta:
+        meta = meta.copy()
+        meta.setdefault('record_format', meta.pop('contract'))
+    return meta
+
+
+def check_meta_record(meta):
+    """Return the table format. A *signed* table (meta carries `signature`, i.e. a run_state output) must name a known
+    format version, E_PROVENANCE_FORMAT otherwise (SHA comparisons are only meaningful within a known version:
+    v3 and v4 hash file bytes, v5 and v6 hash the identity text of sosfuse2.foundation.content_identity under the same keys).
     A derived table without a signature (merge tools write their own
-    descriptive `contract` text) is accepted as is (and may be paired with a signed table, as the product twilight/day pair is).
+    descriptive `record_format` text) is accepted as is (and may be paired with a signed table, as the product twilight/day pair is).
     Physics applies to both (B2): the table's identity must be known, a table without one (written before B2) reads as the
     legacy identity (components.identity), and its own spectral block must agree with it.
-    Combining tables is the caller's check (components.check_same, check_contract)."""
-    c = meta.get('contract')
-    if 'signature' in meta and c not in CONTRACTS:
-        raise ValueError(f'E_PROVENANCE_CONTRACT: signed table with unsupported contract {c!r}')
+    Combining tables is the caller's check (components.check_same, check_same_spectral)."""
+    c = normalize_meta(meta).get('record_format')
+    if 'signature' in meta and c not in KNOWN_FORMATS:
+        raise ValueError(f'E_PROVENANCE_FORMAT: signed table with unsupported format {c!r}')
     from .components import check_same, check_optics, identity, LEGACY
 
     if identity(meta.get('physics')) == LEGACY and 'optics_state' in meta:
@@ -589,13 +602,13 @@ def check_meta_contract(meta):
 
 
 def table_block(meta):
-    """The spectral block a table was made with (None = legacy) from its meta.json dict; refuses an unsupported `contract` version."""
-    check_meta_contract(meta)
+    """The spectral block a table was made with (None = legacy) from its meta.json dict; refuses an unsupported format version."""
+    check_meta_record(meta)
     return (meta.get('settings') or {}).get('spectral')
 
 
-def check_contract(table, weights):
-    """Refuse weights made for another spectral definition than the table (E_SPECTRAL_CONTRACT) or for other physics
+def check_same_spectral(table, weights):
+    """Refuse weights made for another spectral definition than the table (E_SPECTRAL_MISMATCH) or for other physics
     (E_PHYSICS_MIXED: a legacy block with a current one, components.check_same)."""
     if table is not None and weights is not None:
         from .components import check_same
@@ -603,4 +616,4 @@ def check_contract(table, weights):
         check_same(table.get('physics'), weights.get('physics'), what='table and weights')
     key = block_key
     if key(table) != key(weights):
-        raise ValueError(f'E_SPECTRAL_CONTRACT: table {key(table)} vs weights {key(weights)}')
+        raise ValueError(f'E_SPECTRAL_MISMATCH: table {key(table)} vs weights {key(weights)}')

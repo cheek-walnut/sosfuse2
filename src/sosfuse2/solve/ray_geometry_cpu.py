@@ -1,8 +1,8 @@
 """Build the exact endpoint cache on the CPU without importing CuPy.
 
 layers=1: ResidentGeometry (cache identity v2, packed layout v3; signature includes the scale height).
-layers=2: ContractTwoLayerGeometry = TwoLayerGeometry whose COMMON-layer
-          signature hashes precompute/endpoint_contract.py instead of solve/ray_geometry.py.
+layers=2: EndpointTwoLayerGeometry = TwoLayerGeometry whose COMMON-layer
+          signature hashes precompute/endpoint_identity.py instead of solve/ray_geometry.py.
           ensure_column() writes this state's aerosol column before the worker
           (or the CPU prefetch helper) hands over, so prepare() only loads it.
 """
@@ -20,12 +20,12 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 
-def _contract_class():
+def _endpoint_class():
     import numpy as np
     from . import ray_geometry as gm
-    from ..precompute import endpoint_contract as gc
+    from ..precompute import endpoint_identity as gc
 
-    class ContractTwoLayerGeometry(gm.TwoLayerGeometry):
+    class EndpointTwoLayerGeometry(gm.TwoLayerGeometry):
         """TwoLayerGeometry with the common-layer signature."""
 
         _version = gc.SIGNATURE_VERSION
@@ -53,11 +53,11 @@ def _contract_class():
                 load_seconds=0.0,
                 legacy_cells_read=0,
                 layers=2,
-                geometry_contract=gc.VERSION,
+                geometry_identity=gc.VERSION,
             )
             self._host_offsets = None
 
-    return ContractTwoLayerGeometry
+    return EndpointTwoLayerGeometry
 
 
 def host_geometry(s, scope, cache, layers=1):
@@ -66,7 +66,7 @@ def host_geometry(s, scope, cache, layers=1):
     from ..atmosphere.stratosphere import attach
 
     attach(s, scope)
-    cls = _contract_class() if int(layers) == 2 else ResidentGeometry
+    cls = _endpoint_class() if int(layers) == 2 else ResidentGeometry
     # Pass the residency guard without CUDA, then restore NumPy before cell work.
     host = copy.copy(s)
     host.kernel = copy.copy(s.kernel)

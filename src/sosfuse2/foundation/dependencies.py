@@ -1,7 +1,7 @@
 """Ordered package inputs to source identities and cache keys.
 
 Register each package-relative path once in FILES. Every Python row contributes to package
-provenance and (unless gate_exclude is set) the gate code identity. An empty row is sufficient
+provenance and (unless check_exclude is set) the reference code identity. An empty row is sufficient
 for a module used only by those two consumers. Other fields give a zero-based position in a
 consumer's input list. A tuple of positions hashes the file once per slot. shared_sun=True
 selects a path for the lexically ordered shared table. column_name overrides a numeric
@@ -9,13 +9,37 @@ slot label in the column-cache source dictionary.
 
 An engine cell includes engine_source, engine_extra and cell_extra. Both preview_functions
 and pack_state therefore affect the cell key. The common endpoint includes endpoint_upstream,
-the contract module itself, and the column method identity. Consumers retain their own hash
+the endpoint identity module itself, and the column method identity. Consumers retain their own hash
 encoding and add their runtime inputs, such as grids, profiles and arrays.
 """
 
 from functools import cache
 
-CUDA_SOURCE = 'backends/kernel.cu'
+CUDA_PARTS = (
+    'backends/kernel/configuration.cu',
+    'backends/kernel/profiles.cu',
+    'backends/kernel/samples.cu',
+    'backends/kernel/optical_depth.cu',
+    'backends/kernel/geometry.cu',
+    'backends/kernel/direction_tables.cu',
+    'backends/kernel/policy.cu',
+    'backends/kernel/quadrature.cu',
+    'backends/kernel/ground.cu',
+    'backends/kernel/sample_views.cu',
+    'backends/kernel/transport.cu',
+    'backends/kernel/transport_ray.cu',
+    'backends/kernel/transport_ground.cu',
+    'backends/kernel/transport_corners.cu',
+    'backends/kernel/transport_segments.cu',
+    'backends/kernel/transport_cells.cu',
+    'backends/kernel/transport_first.cu',
+    'backends/kernel/transport_run.cu',
+    'backends/kernel/projection.cu',
+    'backends/kernel/aerosol.cu',
+    'backends/kernel/fast_transport.cu',
+    'backends/kernel/fast_consumer.cu',
+    'backends/kernel/chunk_projection.cu',
+)
 REFRACTED_CUDA_SOURCE = 'backends/refracted.cu'
 LAYERED_CUDA_SOURCE = 'solve/layered_rayleigh.cu'
 NATIVE_SOURCE = 'backends/native/sh_cpu.cpp'
@@ -98,14 +122,15 @@ FILES = {
     'solve/layered_rayleigh.py': {},
     LAYERED_CUDA_SOURCE: {},
     REFRACTED_CUDA_SOURCE: {},
-    'checks/gate.py': dict(gate_exclude=0),
+    'checks/reference_checks.py': dict(check_exclude=0),
+    'checks/gate.py': dict(check_exclude=1),
     'checks/kernel_diagnostics.py': {},
     'asset_tools/generate_density_profile.py': {},
     'asset_tools/generate_minor_absorbers.py': {},
     'asset_tools/generate_strato_optics.py': {},
     'asset_tools/generate_tropo_optics.py': {},
     'solve/ray_geometry.py': dict(query=1),
-    'precompute/endpoint_contract.py': dict(endpoint_contract=0),
+    'precompute/endpoint_identity.py': dict(endpoint_identity=0),
     'solve/ray_geometry_cpu.py': {},
     'solve/ray_geometry_parallel.py': dict(endpoint_upstream=9, worker=6),
     'precompute/ground_parallel.py': dict(host_context=5, host_aerosol=0, worker=11, strato_geometry=2),
@@ -207,7 +232,7 @@ FILES = {
     'foundation/harmonics.py': {},
     'solve/bundle_queries.py': dict(query=3),
     'foundation/dependencies.py': {},
-    CUDA_SOURCE: {},
+    **{part: {} for part in CUDA_PARTS},
     NATIVE_SOURCE: dict(engine_extra=2),
     'assets/spectra.json': dict(asset=0, engine_source=9),
     'assets/spectra_fine.json': dict(asset=1),
@@ -222,10 +247,10 @@ FILES = {
     'assets/no2_afglus_profile.json': dict(asset=10, shared_sun=True),
     'assets/no2_vandaele1998_fine.json': dict(asset=11),
     'assets/upper_air_us76_neff.json': dict(asset=12),
-    'checks/gate_data/fixtures.json': dict(gate_fixture=0),
-    'backends/configs/C3.json': dict(gate_config=0),
-    'backends/configs/C3_nostrato.json': dict(gate_config=1),
-    'backends/configs/devices.json': dict(gate_config=2),
+    'checks/reference_data/fixtures.json': dict(check_fixture=0),
+    'backends/configs/C3.json': dict(check_config=0),
+    'backends/configs/C3_nostrato.json': dict(check_config=1),
+    'backends/configs/devices.json': dict(check_config=2),
 }
 
 

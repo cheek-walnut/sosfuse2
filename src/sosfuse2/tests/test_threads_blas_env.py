@@ -7,6 +7,7 @@ import textwrap
 
 import pytest
 
+from sosfuse2.foundation import paths
 from sosfuse2.jobs import pipeline, run_state
 
 # Written out here so that a name dropped from the implementation fails the tests.
@@ -109,9 +110,9 @@ PROBE = textwrap.dedent(
 def test_direct_run_sets_blas_before_numpy(args, expected):
     import json
 
-    env = {k: v for k, v in os.environ.items() if k not in THREAD_ENV}
+    env = paths.child_env({k: v for k, v in os.environ.items() if k not in THREAD_ENV})
     out = subprocess.run(
-        [sys.executable, '-c', PROBE, json.dumps(THREAD_ENV), *args],
+        [sys.executable, '-B', '-c', PROBE, json.dumps(THREAD_ENV), *args],
         env=env,
         capture_output=True,
         text=True,
@@ -119,3 +120,23 @@ def test_direct_run_sets_blas_before_numpy(args, expected):
     ).stdout
     line = next(l for l in out.splitlines() if l.startswith('AT_NUMPY_IMPORT '))
     assert json.loads(line.split(' ', 1)[1]) == {k: expected for k in THREAD_ENV}
+
+
+@pytest.mark.parametrize('raw, expected', [('', 6), ('4,2', 4), ('0', 6), ('bad', 6)])
+def test_openmp_thread_count(monkeypatch, tmp_path, raw, expected):
+    from sosfuse2.outputs import pack_state
+    from sosfuse2.solve import build
+
+    monkeypatch.setenv('OMP_NUM_THREADS', raw)
+    monkeypatch.setattr(os, 'cpu_count', lambda: 6)
+    monkeypatch.setattr(pack_state.shutil, 'which', lambda name: 'zstd')
+    (tmp_path / 'meta.json').write_text('{"complete": true}')
+
+    def check_command(args, **kwargs):
+        assert args[2] == f'-T{expected}'
+        raise InterruptedError('checked zstd')
+
+    monkeypatch.setattr(subprocess, 'Popen', check_command)
+    with pytest.raises(InterruptedError, match='checked zstd'):
+        pack_state.pack_state(tmp_path, tmp_path / 'pack', reuse_previews=True)
+    assert build.omp_threads() == expected

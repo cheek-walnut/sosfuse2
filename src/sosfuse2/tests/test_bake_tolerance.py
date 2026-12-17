@@ -21,7 +21,7 @@ def test_effective_tolerance_and_cache_keys(tmp_path, monkeypatch):
     def cfg(raw):
         return run_state.settings_for(SimpleNamespace(reduced=True, settings_json=SimpleNamespace(read_text=lambda: json.dumps(raw))))
     state = run_state.read_states(paths.ASSETS/'states_v1.json')[0]
-    sign = lambda settings: run_state.signed_contract(state, settings, 'numpy', True, 'depolarizing')[0]
+    sign = lambda settings: run_state.signed_record(state, settings, 'numpy', True, 'depolarizing')[0]
     assert sign(cfg({})) == sign(cfg({'anderson_tol': .001})) != sign(cfg({'anderson_tol': .0002}))
     for value in (True, None, '0.001', float('inf'), float('nan'), 1e-7, .011):
         with pytest.raises(ValueError, match='E_SETTINGS_TOL'):
@@ -39,19 +39,19 @@ def test_source_and_derived_cache_require_original_tolerance(tmp_path):
     from sosfuse2.tests.test_regressions_110 import _source_fixture
     from sosfuse2.jobs.tables_from_sources import output_complete
     path = tmp_path/'source.npz'
-    solver, cfg, arrays, contract = _source_fixture(path)
+    solver, cfg, arrays, record = _source_fixture(path)
     (tmp_path/'table.npz').touch()
     pack = tmp_path/'pack'
     pack.touch()
     (tmp_path/'meta.json').write_text(json.dumps(dict(complete=True, settings=cfg, anderson_tol=.0002)))
     for original in (None, .001):
-        contract['settings'] = dict(cfg, anderson_tol=.0002)
-        contract.pop('anderson_tol', None)
+        record['settings'] = dict(cfg, anderson_tol=.0002)
+        record.pop('anderson_tol', None)
         if original is not None:
-            contract['anderson_tol'] = original
-        np.savez(path, **arrays, source_contract=json.dumps(contract))
+            record['anderson_tol'] = original
+        np.savez(path, **arrays, source_record=json.dumps(record))
         with pytest.raises(ValueError, match='E_SOURCE_TOL'):
-            radiance_table.load_source(path, solver, [550.], settings=contract['settings'], backend='numpy')
+            radiance_table.load_source(path, solver, [550.], settings=record['settings'], backend='numpy')
         with pytest.raises(ValueError, match='E_SOURCE_TOL'):
             radiance_table.restored_settings(path, solver.fuse_state, True, 'numpy')
         assert not output_complete(tmp_path, pack, path, solver.fuse_state, SimpleNamespace(reduced=True, backend='numpy'))
@@ -76,7 +76,10 @@ runpy.run_module(sys.argv.pop(1), run_name='__main__')
 @pytest.mark.parametrize('persistent', [False, True])
 def test_solve_arguments_cross_process(tmp_path, persistent):
     import tempfile
-    with tempfile.TemporaryDirectory(prefix='tol-') as d, (tmp_path/'service.log').open('w') as log:
+    from sosfuse2.checks import testkit
+
+    scratch = testkit.socket_root('tol-') if persistent else tempfile.TemporaryDirectory(prefix='tol-')
+    with scratch as d, (tmp_path/'service.log').open('w') as log:
         root = Path(d)
         env = dict(paths.child_env(), TOL_CALLS=str(tmp_path/'calls'))
         cmd = [sys.executable, '-B', '-c', SPY]

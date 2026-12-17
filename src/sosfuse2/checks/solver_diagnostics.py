@@ -21,16 +21,6 @@ if __name__ == '__main__':
 from sosfuse2.foundation import paths
 from sosfuse2.foundation.host_limits import monitor
 
-for key in (
-    'OMP_NUM_THREADS',
-    'OPENBLAS_NUM_THREADS',
-    'VECLIB_MAXIMUM_THREADS',
-    'MKL_NUM_THREADS',
-    'NUMEXPR_NUM_THREADS',
-    'BLIS_NUM_THREADS',
-):
-    os.environ.setdefault(key, os.environ.get('OMP_NUM_THREADS', str(os.cpu_count() or 1)))
-
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
@@ -216,6 +206,15 @@ def probe_state(args, output, wavelengths, state=None, cache=None):
 
 
 def main():
+    for key in (
+        'OMP_NUM_THREADS',
+        'OPENBLAS_NUM_THREADS',
+        'VECLIB_MAXIMUM_THREADS',
+        'MKL_NUM_THREADS',
+        'NUMEXPR_NUM_THREADS',
+        'BLIS_NUM_THREADS',
+    ):
+        os.environ.setdefault(key, os.environ.get('OMP_NUM_THREADS', str(os.cpu_count() or 1)))
     args = parser().parse_args()
     output = (args.work or paths.work_root() / 'run').resolve()
     # sosfuse2 public split: run folders live under the work root (SOSFUSE2_WORK_ROOT or the XDG cache), never inside the package
@@ -231,7 +230,7 @@ def main():
     if args.repeats < 1 or args.max_eval < 2:
         raise ValueError('E_ITERATIONS: repeats>=1 and max-eval>=2')
     if args.tolerance != 0.005:
-        raise ValueError('E_CONVERGENCE_CONTRACT: fixed source/observer tolerance is 0.5%')
+        raise ValueError('E_CONVERGENCE_TOL: fixed source/observer tolerance is 0.5%')
     output.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault('CUPY_CACHE_DIR', str(output / 'nvrtc_cache'))
     os.environ['CUDA_CACHE_PATH'] = str(output / 'cuda_driver_cache')
@@ -247,7 +246,7 @@ def main():
             if any(getattr(args, k, None) not in (None, v) for k, v in LEGACY.items()):
                 raise ValueError(
                     'E_PROFILE_VALIDATION: selftest and validate-mac require the exp8/triangle/keep configuration; '
-                    'run enabled density profiles through jobs/run_state.py or checks/gate.py'
+                    'run enabled density profiles through jobs/run_state.py or checks/reference_checks.py'
                 )
             from sosfuse2.checks.validate import validate
 
@@ -275,7 +274,7 @@ def main():
             )
         if args.states:
             if args.grid != 'full' or args.wavelengths != '15':
-                raise ValueError('E_STATES_CONTRACT: 40 states require full grid and 15 wavelengths')
+                raise ValueError('E_STATES_GRID: 40 states require full grid and 15 wavelengths')
             states = json.loads((paths.ASSETS / 'states_v1.json').read_text())['states']
             reports = []
             if len(states) != 40:

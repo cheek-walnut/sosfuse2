@@ -1,7 +1,7 @@
 """Native checks of Fourier corner contraction and full/compact sample views.
 
 These exercise the actual C++ stages. Warp shuffles and GPU scheduling are not
-simulated; their numerical validation belongs to the CUDA fixed-fixture gate.
+simulated; their numerical validation belongs to the CUDA fixed-fixture check.
 """
 
 import ctypes
@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 
 from sosfuse2.checks import testkit
-from sosfuse2.foundation import paths
 from sosfuse2.tests.test_kernel_static import STUB
 from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
 
@@ -37,7 +36,7 @@ def test_native_fourier_and_views(tmp_path, waves, strato, combined, order):
         + STUB
         + SYNTAX_STUB_EXTRA
         + '\nDim blockIdx{},threadIdx{},blockDim{};extern "C" { float4 shared_vectors[25000]; }\n'
-        + f'#include "{paths.KERNEL_CU}"\n'
+        + f'#include "{testkit.write_kernel(tmp_path)}"\n'
         + r'''
 extern "C" void contract(const float *y, const float *coeff, int live_a, int live_s,
                          float *out, float *strato_out, float *last, float *strato_last, int *tags_out) {

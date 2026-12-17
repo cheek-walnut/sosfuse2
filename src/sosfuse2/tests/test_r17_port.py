@@ -171,7 +171,7 @@ class PreviewReuse(unittest.TestCase):
             from sosfuse2.atmosphere.components import physics, optics_state
 
             (out / 'meta.json').write_text(
-                json.dumps(dict(complete=True, contract='v4', physics=physics(), optics_state=optics_state({})))
+                json.dumps(dict(complete=True, record_format='v4', physics=physics(), optics_state=optics_state({})))
             )
             with patch.object(pm, 'previews', wraps=pm.previews) as rendered:
                 pm.pack_state(out, tmp / label / 'pack', 'gzip')
@@ -226,7 +226,7 @@ class Nphi(unittest.TestCase):
         self.assertGreater(rays[32], 0)
 
 
-# Production flag sets: C3 (+automatic STRATO/PROFILE), C3_nostrato,
+# Production flag sets: C3 (+automatic STRATO), C3_nostrato,
 # C3 with the automatic TROPO_MIE/AEROSOL_2L, and none.
 SPECS = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0), (1, 2, 0), (0, 2, 0))  # precompile.py SPECS
 
@@ -235,9 +235,9 @@ def flag_sets():
     c3 = json.loads((HERE / 'backends/configs/C3.json').read_text())['kernel_flags']
     off = json.loads((HERE / 'backends/configs/C3_nostrato.json').read_text())['kernel_flags']
     return dict(
-        c3=c3 + ['STRATO', 'PROFILE'],
-        c3_nostrato=off + ['PROFILE'],
-        c3_tropo=c3 + ['STRATO', 'PROFILE', 'TROPO_MIE', 'AEROSOL_2L'],
+        c3=c3 + ['STRATO'],
+        c3_nostrato=off,
+        c3_tropo=c3 + ['STRATO', 'TROPO_MIE', 'AEROSOL_2L'],
         none=[],
     )
 
@@ -277,26 +277,29 @@ def token_digest(kernel, jobs=8):
 @unittest.skipIf(shutil.which('clang++') is None, 'clang++ required for lexical preprocessing')
 class KernelFlagsParse(unittest.TestCase):
     def test_production_and_new_flags_parse(self):
-        _, rows = token_digest(HERE / 'backends/kernel.cu')
+        from sosfuse2.checks import testkit
+
+        stub = Path(tempfile.mkdtemp(prefix='r17-stub-'))
+        self.addCleanup(shutil.rmtree, stub, ignore_errors=True)
+        kernel = testkit.write_kernel(stub)
+        _, rows = token_digest(kernel)
         self.assertEqual(len(rows), 56)  # four physical sets x FW1/FW15 x six roles + ray-limit
         # Host C++ must declare every CUDA builtin visible during template
         # parsing, including methods discarded by a selected transport policy.
         from sosfuse2.tests.test_kernel_static import STUB
         from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
 
-        stub = Path(tempfile.mkdtemp(prefix='r17-stub-'))
-        self.addCleanup(shutil.rmtree, stub, ignore_errors=True)
         (stub / 'stub.h').write_text(
             STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n'
         )
         failures = []
         for label, base in cases():
             plain = subprocess.check_output(
-                ['clang++', '-E', '-P', '-x', 'c++', *base, str(HERE / 'backends/kernel.cu')], text=True
+                ['clang++', '-E', '-P', '-x', 'c++', *base, str(kernel)], text=True
             )
             fast = subprocess.check_output(
                 ['clang++', '-E', '-P', '-x', 'c++', *base, '-DSOSFUSE2_FASTMATH',
-                 str(HERE / 'backends/kernel.cu')], text=True
+                 str(kernel)], text=True
             )
             self.assertNotEqual(fast, plain, label)
             for mode in ([], ['-DSOSFUSE2_FASTMATH']):
@@ -304,7 +307,7 @@ class KernelFlagsParse(unittest.TestCase):
                     [
                         'clang++', '-std=c++17', '-ffp-contract=off', '-fsyntax-only',
                         '-x', 'c++', '-include', str(stub / 'stub.h'),
-                        *base, *mode, str(HERE / 'backends/kernel.cu'),
+                        *base, *mode, str(kernel),
                     ],
                     capture_output=True,
                     text=True,
@@ -335,7 +338,7 @@ class Stage1Wiring(unittest.TestCase):
     def kernel(self, profile_name):
         from sosfuse2.backends import device_profile
 
-        flags = sorted(set(json.loads((HERE / 'backends/configs/C3.json').read_text())['kernel_flags']) | {'STRATO', 'PROFILE'})
+        flags = sorted(set(json.loads((HERE / 'backends/configs/C3.json').read_text())['kernel_flags']) | {'STRATO'})
         k = source_solver.Kernel(1, backend='numpy', block_size=256, flags=flags)
         props = dict(sharedMemPerBlockOptin=1 << 20, sharedMemPerBlock=49152, multiProcessorCount=68)
         k.xp = SimpleNamespace(
@@ -510,7 +513,7 @@ class PipelineRunnerSeam(unittest.TestCase):
 
 if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] == '--print-main-digest':
-        # Maintenance: digest of a given kernel.cu (e.g. `git show main:src/sosfuse2/backends/kernel.cu > k.cu`).
+        # Maintenance: digest of a given kernel.cu (e.g. a previously assembled source).
         print(token_digest(Path(sys.argv[2]))[0])
         raise SystemExit(0)
     unittest.main(verbosity=2)

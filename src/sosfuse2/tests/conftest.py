@@ -26,7 +26,7 @@ HEAVY_FILES = frozenset({
     'test_cpu_replay.py',
     'test_density_order.py',
     'test_extended_top.py',
-    'test_gate.py',
+    'test_reference_checks.py',
     'test_host_cache.py',
     'test_layered_default.py',
     'test_offline_cpu.py',
@@ -85,7 +85,7 @@ def synthetic_minor_work(tmp_path_factory):
     from sosfuse2.foundation import paths
     from sosfuse2.checks import testkit
 
-    original = paths.work_root()
+    original = paths.work_root(create=False)
     if os.environ.get('SOSFUSE2_OFFLINE', '') in ('', '0'):
         try:
             iprt.inputs()
@@ -95,7 +95,8 @@ def synthetic_minor_work(tmp_path_factory):
             FETCH_FAILURE[:] = [str(e)]
     root = tmp_path_factory.mktemp('synthetic-optics')
     if (original / 'iprt').is_dir():
-        shutil.copytree(original / 'iprt', root / 'iprt')
+        # Another worker may still be downloading into this folder.
+        shutil.copytree(original / 'iprt', root / 'iprt', ignore=shutil.ignore_patterns('*.tmp'))
     testkit.synthetic_o4(root)
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv('SOSFUSE2_WORK_ROOT', str(root))

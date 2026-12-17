@@ -5,6 +5,13 @@ OMP_NUM_THREADS. Prints one integer, or every source read with --explain."""
 import math, os, subprocess, sys
 
 
+def omp_threads():
+    """Use the first OpenMP nesting level for a single thread budget."""
+    first = os.environ.get('OMP_NUM_THREADS', '').partition(',')[0].strip()
+    count = int(first) if first.isdecimal() else 0
+    return count or os.cpu_count() or 1
+
+
 def cores():
     seen = {}
     try:

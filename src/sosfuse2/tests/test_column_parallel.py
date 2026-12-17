@@ -104,7 +104,7 @@ class ColumnParallelTests(unittest.TestCase):
         events = [json.loads(line) for line in text.getvalue().splitlines() if '"column_parallel"' in line]
         return np.asarray(value), events
 
-    def test_parallel_bytes_equal_serial(self):
+    def test_parallel_matches_serial(self):
         self.assertGreaterEqual(self.rays, column_parallel.MIN_RAYS)
         for kind in ('strato', 'density', 'endpoint'):
             a, events = self.run_kind(kind, 1)
@@ -114,7 +114,7 @@ class ColumnParallelTests(unittest.TestCase):
             assert_equivalent(b, a, rtol=1e-3)
             self.assertTrue(np.isfinite(a).all())
 
-    def test_worker_failure_falls_back_to_serial_bytes(self):
+    def test_worker_failure_falls_back_to_serial(self):
         freeze = column_parallel.freeze
         flaky = lambda namespace, names: freeze(
             SimpleNamespace(
@@ -182,10 +182,6 @@ def test_worker_source_drift_keeps_parent_reason_and_serial_result(tmp_path, mon
     assert [(e['result'], e['reason']) for e in events] == [('fallback', 'E_COLUMN_WORKER_SOURCE_DRIFT')]
 
 
-if __name__ == '__main__':
-    unittest.main(verbosity=2)
-
-
 def test_strato_table_threads_keep_irregular_cell_ownership(monkeypatch):
     from types import SimpleNamespace
     from sosfuse2.atmosphere import stratosphere
@@ -206,3 +202,7 @@ def test_strato_table_threads_keep_irregular_cell_ownership(monkeypatch):
     column_table.fill(serial, 'strato', starts, offsets, dirs, old, profile)
     column_parallel.parallel_columns(parallel, 'strato', starts, offsets, dirs, old, profile, count=3)
     np.testing.assert_array_equal(parallel, serial)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

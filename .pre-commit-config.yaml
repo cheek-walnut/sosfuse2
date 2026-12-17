@@ -1,4 +1,4 @@
-# Commit gate. Only fatal ruff rules (syntax errors, undefined names) block; the default ruff set is report-only.
+# Commit check. Only fatal ruff rules (syntax errors, undefined names) block; the default ruff set is report-only.
 # ruff excludes (docs) live in pyproject.toml [tool.ruff] (force-exclude = true).
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit

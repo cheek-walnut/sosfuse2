@@ -33,10 +33,10 @@ def settings(state):
 
 def test_shared_identity_and_comment_mutation(state, monkeypatch):
     assert runner.package_hashes is content_identity.package_hashes
-    assert runner.CONTRACT_VERSION == 'v5'
+    assert runner.RECORD_FORMAT == 'v6'
     cfg = settings(state)
     baseline_hashes = runner.package_hashes()
-    baseline = runner.signed_contract(state, cfg, 'numpy', True, 'depolarizing')
+    baseline = runner.signed_record(state, cfg, 'numpy', True, 'depolarizing')
     original = Path.read_bytes
     suffix = b'\n# Additional explanation.\n'
 
@@ -46,20 +46,20 @@ def test_shared_identity_and_comment_mutation(state, monkeypatch):
 
     monkeypatch.setattr(Path, 'read_bytes', read)
     assert runner.package_hashes() == baseline_hashes
-    assert runner.signed_contract(state, cfg, 'numpy', True, 'depolarizing') == baseline
+    assert runner.signed_record(state, cfg, 'numpy', True, 'depolarizing') == baseline
     suffix = b'\nIDENTITY_PROBE = 1\n'
     assert runner.package_hashes() != baseline_hashes
-    assert runner.signed_contract(state, cfg, 'numpy', True, 'depolarizing')[0] != baseline[0]
+    assert runner.signed_record(state, cfg, 'numpy', True, 'depolarizing')[0] != baseline[0]
 
 
 def test_state_labels_and_parameters(state):
     cfg = settings(state)
-    before = runner.signed_contract(state, cfg, 'numpy', True, 'depolarizing')[0]
+    before = runner.signed_record(state, cfg, 'numpy', True, 'depolarizing')[0]
     changed = copy.deepcopy(state)
     changed.update(description='Updated description', group='diagnostic')
-    assert runner.signed_contract(changed, cfg, 'numpy', True, 'depolarizing')[0] == before
+    assert runner.signed_record(changed, cfg, 'numpy', True, 'depolarizing')[0] == before
     changed['parameters']['aod550'] += 0.01
-    assert runner.signed_contract(changed, cfg, 'numpy', True, 'depolarizing')[0] != before
+    assert runner.signed_record(changed, cfg, 'numpy', True, 'depolarizing')[0] != before
 
 
 @pytest.mark.parametrize('layer', ['stratosphere', 'troposphere'])
@@ -104,11 +104,11 @@ def test_external_table_link_to_bundled_data_keeps_its_digest(tmp_path, state):
 
 def source(path, state, cfg, version):
     solver = SimpleNamespace(fuse_state=state, geo=SimpleNamespace(h=np.array([0.0]), chi=np.array([0.0])))
-    contract = dict(contract=version, state=dict(canonical_state(state), description='Stored description', group='stored'),
+    record = dict(record_format=version, state=dict(canonical_state(state), description='Stored description', group='stored'),
                     settings=cfg, anderson_tol=cfg['anderson_tol'], backend='numpy', polarization_model='depolarizing')
     np.savez(path, source=np.ones((1, 571, 1), 'f4'), h=solver.geo.h, chi=solver.geo.chi,
              wavelength_nm=cfg['wavelengths_nm'], physics=json.dumps(physics()),
-             optics_state=json.dumps(optics_state(state)), source_contract=json.dumps(contract))
+             optics_state=json.dumps(optics_state(state)), source_record=json.dumps(record))
     return solver
 
 
@@ -126,10 +126,10 @@ def test_stored_labels_and_legacy_order(tmp_path, state, version, order):
     changed = copy.deepcopy(state)
     changed['parameters']['aod550'] += 0.1
     solver.fuse_state = changed
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT: state differs'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD: state differs'):
         radiance_table.load_source(path, solver, [550.0], settings=cfg, backend='numpy', full_settings=True)
     if order == 16:
-        with pytest.raises(ValueError, match='E_SOURCE_CONTRACT: state differs'):
+        with pytest.raises(ValueError, match='E_SOURCE_RECORD: state differs'):
             radiance_table.restored_settings(path, changed, True, 'numpy')
 
 
@@ -390,7 +390,7 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
 
     monkeypatch.setattr(runner, 'phase', phase)
     monkeypatch.setattr(runner, 'resolve_settings', lambda *_: cfg)
-    monkeypatch.setattr(runner, 'signed_contract', lambda *_: ('mock', {}))
+    monkeypatch.setattr(runner, 'signed_record', lambda *_: ('mock', {}))
     monkeypatch.setattr(runner, 'create_configured', create)
     monkeypatch.setattr(runner, 'register_geometry', lambda *_: geometry)
     monkeypatch.setattr(runner, 'release_geometry', lambda *_: None)
@@ -414,28 +414,28 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
     assert events == ['admit', 'table_done', 'free', 'admit']
 
 
-@pytest.mark.parametrize('version', ['v3', 'v4'])
+@pytest.mark.parametrize('version', ['v3', 'v4', 'v5'])
 @pytest.mark.parametrize('entry', [runner.run, runner.run_extra])
 def test_old_output_rejected_before_work(run_args, state, version, entry, monkeypatch):
     out = run_args.work_root / 'out' / 'target'
     out.mkdir(parents=True)
     effective = runner.effective_state(dict(state, runnable=True), run_args)
     cfg = settings(effective)
-    derived = runner.extra_contract(cfg, run_args.extra_elevations, run_args.source_out_name) if entry is runner.run_extra else None
-    current = runner.signed_contract(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
+    derived = runner.extra_record(cfg, run_args.extra_elevations, run_args.source_out_name) if entry is runner.run_extra else None
+    current = runner.signed_record(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
     with monkeypatch.context() as patch:
-        patch.setattr(runner, 'CONTRACT_VERSION', version)
-        old = runner.signed_contract(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
-    assert old != current  # Only the contract version differs in these signed inputs.
+        patch.setattr(runner, 'RECORD_FORMAT', version)
+        old = runner.signed_record(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
+    assert old != current  # Only the format version differs in these signed inputs.
     (out / 'meta.json').write_text(json.dumps(dict(contract=version, signature=old, optics_state=optics_state(state))))
     with pytest.raises(RuntimeError, match='E_OUTPUT_IDENTITY') as caught:
         entry(run_args)
     assert f"E_OUTPUT_IDENTITY: {out}: signature differs (stored format='{version}')." in str(caught.value)
-    assert 'use a separate output root or inspect and move the old output.' in str(caught.value)
+    assert 'rerun with a new --work-root or --out-name.' in str(caught.value)
     assert not (out / 'table.npz').exists()
 
 
-@pytest.mark.parametrize('version', ['v3', 'v4'])
+@pytest.mark.parametrize('version', ['v3', 'v4', 'v5'])
 def test_old_extra_source_rejected_with_reason(run_args, state, monkeypatch, version):
     from sosfuse2.backends import compile_cache
     from sosfuse2.atmosphere import density
@@ -451,7 +451,7 @@ def test_old_extra_source_rejected_with_reason(run_args, state, monkeypatch, ver
                 id=state['id'], settings=settings(state), backend='numpy', polarization_model='depolarizing',
                 mode='reduced-validation', code_hashes={'module': 'old'}, density=density.build(state)['meta'])
     (out / 'meta.json').write_text(json.dumps(meta))
-    with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: source meta differs: contract,code_hashes'):
+    with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: source meta differs: record_format,code_hashes'):
         runner.run_extra(run_args)
 
 
@@ -471,7 +471,7 @@ def stale_source(run_args, state, monkeypatch):
     source_dir = run_args.work_root / 'tmp' / 'source'
     source_dir.mkdir(parents=True)
     (source_dir / 'source.npz').touch()
-    meta = dict(complete=True, contract=runner.CONTRACT_VERSION, physics=physics(), optics_state=optics_state(state),
+    meta = dict(complete=True, record_format=runner.RECORD_FORMAT, physics=physics(), optics_state=optics_state(state),
                 id=state['id'], settings=settings(state), backend='numpy', polarization_model='depolarizing',
                 mode='reduced-validation', code_hashes={'module': 'current'})
     (out / 'meta.json').write_text(json.dumps(meta))
@@ -592,11 +592,11 @@ def test_persistent_disconnect_preserves_reason(tmp_path, monkeypatch):
 
 
 def test_query_cache_uses_source_identity(tmp_path, monkeypatch):
-    from sosfuse2.precompute import endpoint_contract, host_cache
+    from sosfuse2.precompute import endpoint_identity, host_cache
     from sosfuse2.jobs import pipeline_execution
 
     monkeypatch.setattr(host_cache, 'enabled', lambda: True)
-    monkeypatch.setattr(endpoint_contract, 'identity', lambda solver: ({}, 'geometry'))
+    monkeypatch.setattr(endpoint_identity, 'identity', lambda solver: ({}, 'geometry'))
     solver = SimpleNamespace(host_cache_root=tmp_path, geo=SimpleNamespace(),
                              ctx=SimpleNamespace(b=SimpleNamespace(sh=SimpleNamespace(OBS=0.1), R=6371.0)))
     observed = []
@@ -631,7 +631,7 @@ def test_extra_source_without_density_is_rejected(run_args, state, monkeypatch):
     source_dir = run_args.work_root / 'tmp/source'
     source_dir.mkdir(parents=True)
     (source_dir / 'source.npz').touch()
-    meta = dict(complete=True, contract=runner.CONTRACT_VERSION, physics=physics(), optics_state=optics_state(state),
+    meta = dict(complete=True, record_format=runner.RECORD_FORMAT, physics=physics(), optics_state=optics_state(state),
                 id=state['id'], settings=settings(state), backend='numpy', polarization_model='depolarizing',
                 mode='reduced-validation', code_hashes={'module': 'current'})
     (out / 'meta.json').write_text(json.dumps(meta))
@@ -687,7 +687,7 @@ def test_block_size_alone_is_signed(state, monkeypatch):
     assert explicit['kernel']['block_size'] == 256
     monkeypatch.setenv('SOSFUSE2_BLOCK_SIZE', '256')
     assert explicit == runner.resolve_settings(runner.settings_for(default_args), state)
-    assert runner.signed_contract(state, default, 'numpy', True, 'depolarizing')[0] != runner.signed_contract(
+    assert runner.signed_record(state, default, 'numpy', True, 'depolarizing')[0] != runner.signed_record(
         state, explicit, 'numpy', True, 'depolarizing'
     )[0]
 
@@ -719,7 +719,7 @@ def test_interrupted_rerun_invalidates_meta_before_replacing_source(tmp_path, st
         run_storage.write_run_arrays(
             out, prepare, np.ones((1, 1, 1, 1)), np.array([550.]), np.array([-3.]), np.array([40.]), np.array([0.]),
             fields=[field], h=[0], chi=[0], moments=[], order=16, physical=physics(), optics=optics_state(state),
-            contract=dict(state=canonical_state(state), anderson_tol=1e-3, settings={}, backend='numpy',
+            record=dict(state=canonical_state(state), anderson_tol=1e-3, settings={}, backend='numpy',
                           polarization_model='depolarizing'),
         )
     assert json.loads(meta.read_text()) == {'complete': False, 'signature': 'original'}
@@ -747,7 +747,7 @@ def test_block_256_from_the_environment_is_not_rebuilt_at_128(tmp_path, state, m
 def test_block_size_option_alone_restores_on_the_legacy_grid_and_odd_values_are_refused(tmp_path, state, monkeypatch):
     """A source recorded with --block-size 256 alone restores from its settings even when it looks like the legacy
     grid (L 32, default axes), whose rebuild would take the kernel of the environment; a recorded block size the runner
-    cannot record, or a kernel entry that is not an object, is E_SOURCE_CONTRACT."""
+    cannot record, or a kernel entry that is not an object, is E_SOURCE_RECORD."""
     monkeypatch.delenv('SOSFUSE2_BLOCK_SIZE', raising=False)
     monkeypatch.delenv('SOSFUSE2_KERNEL_FLAGS', raising=False)
     cfg = runner.resolve_settings(runner.settings_for(SimpleNamespace(reduced=True, settings_json=None, block_size=256)),
@@ -761,7 +761,7 @@ def test_block_size_option_alone_restores_on_the_legacy_grid_and_odd_values_are_
     assert radiance_table.load_source(path, solver, [550.0], settings=restored, backend='numpy').shape == (1, 571, 1)
     for kernel in (dict(cfg['kernel'], block_size=64), 'bad', dict(cfg['kernel'], block_size=True)):
         source(path, state, dict(cfg, kernel=kernel), 'v5')
-        with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+        with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
             radiance_table.restored_settings(path, state, True, 'numpy')
-        with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+        with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
             radiance_table.load_source(path, solver, [550.0], settings=dict(cfg, kernel=kernel), backend='numpy')

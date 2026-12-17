@@ -18,9 +18,12 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
-sys.dont_write_bytecode = True
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
 import numpy as np
+from sosfuse2.atmosphere.components import NCOMP
 from sosfuse2.solve import ray_geometry as G
 from sosfuse2.foundation.timers import TIMERS
 
@@ -40,10 +43,10 @@ def same(a, b, step=1 << 26):
 
 
 def od(end_col, ext, rays):
-    """kernel.cu boundary attenuation operand: od+=end_col[3*ray+k]*ext[k*FW+w] (FP32, k order)."""
+    """kernel.cu boundary attenuation operand: od+=end_col[NCOMP*ray+k]*ext[k*FW+w] (FP32, k order)."""
     e = np.asarray(end_col)[rays].astype('f4')
     out = np.zeros((len(rays), ext.shape[1]), 'f4')
-    for k in range(3):
+    for k in range(NCOMP):
         out = out + e[:, k, None] * ext[k][None, :].astype('f4')
     return out
 
@@ -52,7 +55,11 @@ def main(work, v1_source):
     work = Path(work)
     cache = work / 'cache'
     cache.mkdir(parents=True, exist_ok=True)
-    G.ResidentGeometry._host_test = True
+    with mock.patch.object(G.ResidentGeometry, '_host_test', True):
+        return _run_main(work, cache, v1_source)
+
+
+def _run_main(work, cache, v1_source):
     solvers = {}
     for H in (1.0, 1.2, 3.0):
         st = copy.deepcopy(G.normal_state())
@@ -171,7 +178,6 @@ def main(work, v1_source):
         and report['column_timing_full_grid_H3']['identical']
         and report['cases'][0]['stats']['legacy_cells_read'] == 1500
     )
-    G.ResidentGeometry._host_test = False
     (work / 'a7_two_layer.json').write_text(json.dumps(report, indent=1) + '\n')
     print('A7 PASS' if report['pass_'] else 'A7 FAIL', flush=True)
     return report['pass_']

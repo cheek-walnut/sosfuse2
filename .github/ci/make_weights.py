@@ -23,6 +23,9 @@ def test_key(nodeid, source_file=None):
     path, separator, remainder = nodeid.partition("::")
     if not separator or not remainder:
         raise ValueError(f"node ID has no test name: {nodeid!r}")
+    if path and not path.endswith(".py"):
+        remainder = f"{path}::{remainder}"
+        path = ""
     filename = Path(path).name if path else source_file
     if not filename:
         raise ValueError(f"node ID has no file name; use --source-file: {nodeid!r}")

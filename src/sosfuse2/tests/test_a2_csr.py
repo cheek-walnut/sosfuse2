@@ -3,7 +3,8 @@
 Oracle = the unmodified scripts/sosfuse/geometry.py Bundle (read-only import).
 Synthetic 100k rays (duplicate endpoints, 1e-12 positive intervals, rays with
 no positive interval, random lower bits, two edge widths) + real cells.
-Writes only the JSON log given on the command line.
+Writes the JSON log given on the command line and the working folders
+a2_selftest_geometry and a2_full_geometry next to it.
 """
 
 import json
@@ -11,7 +12,8 @@ import sys
 import time
 from pathlib import Path
 
-sys.dont_write_bytecode = True
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.checks import testkit
 
@@ -20,10 +22,13 @@ if _SKY is None:  # the v1 oracle lives in the upstream checkout (manifest: sibl
     import pytest
 
     pytest.skip(f'v1 oracle scripts/sosfuse needs {testkit.ENV}', allow_module_level=True)
+_ORACLE_DIR = testkit.sky_sos('scripts', 'sosfuse')
 sys.path.append(
-    str(testkit.sky_sos('scripts', 'sosfuse').parent)
+    str(_ORACLE_DIR.parent)
 )  # appended: the installed sosfuse2 package stays first
-from sosfuse.geometry import Bundle as OldBundle  # read-only oracle
+import sosfuse.geometry as _old_geometry  # read-only oracle
+assert Path(_old_geometry.__file__).resolve().is_relative_to(_ORACLE_DIR.resolve()), _old_geometry.__file__
+OldBundle = _old_geometry.Bundle
 from sosfuse2.solve.ray_geometry import Bundle, create, TransientGeometry
 
 from sosfuse2.checks.numerical_checks import within_tol

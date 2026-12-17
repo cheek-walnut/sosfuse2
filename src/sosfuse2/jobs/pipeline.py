@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,7 @@ PREP_WORKER_ENV = (
     'SOSFUSE2_GROUND_WORKERS',
     'SOSFUSE2_GEOMETRY_WORKERS',
 )
-SAFE_ID = re.compile(r'[A-Za-z0-9_-]+\Z')
+SAFE_ID = re.compile(r'(?!(?i:GPU_SERVICE)\Z)[A-Za-z0-9_-]+\Z')
 SAMPLE_INTERVAL = 0.1
 TERMINATE_GRACE = 2.0
 SERVICE_START_SECONDS = 30  # wait for the persistent service's ready file
@@ -214,7 +215,11 @@ def parser():
     p.add_argument(
         '--rss-gb', type=float, help='Per state process; default from the host RAM and --workers ([default_rss_gb])'
     )
-    p.add_argument('--gpu-lock', type=Path, help='GPU lock file (default: a per-user file in the temporary folder)')
+    p.add_argument(
+        '--gpu-lock', type=Path,
+        help='GPU lock file (default: per user and first visible device in the temporary folder). '
+        'A device number and its UUID select different lock files.',
+    )
     p.add_argument('--persistent', action='store_true', help='Resident service with interleaved state solves')
     p.add_argument(
         '--gpu-active',
@@ -284,6 +289,8 @@ def fill_backend(a):
     that was filled in. A second call changes nothing."""
     from sosfuse2.backends.flags_env import resolve_backend
 
+    if not hasattr(a, '_requested_reduced'):
+        a._requested_reduced = a.reduced
     a.backend, a.reduced, notes = resolve_backend(a.backend, a.reduced)
     for note in notes:
         print('pipeline: ' + note, file=sys.stderr, flush=True)
@@ -293,22 +300,17 @@ def fill_backend(a):
 def default_gpu_lock(gpu=None):
     """Lock file shared by one user's pipelines on this host: the temporary folder with the user id in the name.
 
-    It depends only on the user id and the temporary folder, so pipelines started from different sessions of one user
-    agree on it. A home folder is not used because it can be shared between hosts that each have their own GPU.
+    The first visible device selects the lock. Device numbers and UUIDs are separate identifiers
+    even when they refer to the same device.
     """
     user = f'-{os.getuid()}' if hasattr(os, 'getuid') else ''
-    device = '' if gpu is None else f'-gpu{gpu}'
+    if gpu is None:
+        gpu = os.environ.get('CUDA_VISIBLE_DEVICES', '').split(',')[0].strip()
+    device = '' if str(gpu) in ('', '0') else '-gpu' + str(gpu).replace('/', '_')
     return Path(tempfile.gettempdir()) / f'sosfuse2_gpu{user}{device}.lock'
 
 
-def validate(a):
-    """Complete read-only preflight before starting any state process."""
-    a = fill_backend(a)
-    if a.work_root is None:
-        raise ValueError('E_PIPELINE_ARGUMENTS: --work-root required')
-    ids = a.ids.split(',')
-    if not ids or any(not SAFE_ID.fullmatch(i) for i in ids) or len(set(ids)) != len(ids):
-        raise ValueError('E_PIPELINE_IDS: nonempty, unique safe IDs required')
+def _validate_budgets_and_mode(a, ids):
     if not 1 <= a.threads <= (os.cpu_count() or 1):
         raise ValueError('E_PIPELINE_CPU_BUDGET: invalid per-child threads')
     a.workers = auto_workers(len(ids), a.threads, a.backend, a.persistent) if a.workers == 'auto' else int(a.workers)
@@ -332,11 +334,14 @@ def validate(a):
         raise ValueError('E_PIPELINE_MODE: numpy requires reduced')
     if sys.platform == 'darwin' and (a.backend != 'numpy' or not a.reduced):
         raise ValueError('E_PIPELINE_MODE: Mac requires numpy + reduced')
+
+
+def _read_queue_states(path, ids):
     try:
-        doc = json.loads(a.states.read_text())
+        doc = json.loads(path.read_text())
         states = list(doc['states'])
         if doc.get('parent'):
-            inherited = json.loads((a.states.parent / doc['parent']).read_text())['states']
+            inherited = json.loads((path.parent / doc['parent']).read_text())['states']
             own = {s['id'] for s in states}
             states.extend(s for s in inherited if s['id'] not in own)
         for i in ids:
@@ -344,23 +349,29 @@ def validate(a):
                 raise ValueError('E_PIPELINE_STATE_ID: exactly one runnable state required for ' + i)
     except (OSError, KeyError, TypeError, AttributeError, json.JSONDecodeError) as e:
         raise ValueError('E_PIPELINE_STATES_INPUT: invalid states or parent input') from e
-    if a.backend == 'cupy':
-        # Same first-light split rule as the runner, for every state before any process starts (split profile: C2 8.6 s launches).
-        from sosfuse2.backends.device_profile import first_light_split_error, select, smi_device_name
+    return states
 
-        pname, profile, _ = select(smi_device_name())
-        flags = [f for f in os.environ.get('SOSFUSE2_KERNEL_FLAGS', '').replace(' ', '').split(',') if f]
-        for i in ids:
-            st = next(s for s in states if s['id'] == i and s.get('runnable'))
-            layer = st.get('stratosphere') if isinstance(st.get('stratosphere'), dict) else {}
-            on = a.stratosphere == 'on' or layer.get('status') == 'enabled'
-            try:
-                tau = float(st.get('parameters', st).get('stratosphere_tau550', 0.0) or 0.0)
-            except (TypeError, ValueError):
-                tau = 0.0
-            err = first_light_split_error(flags, on and tau > 0, pname, profile)
-            if err:
-                raise ValueError(err.replace('E_LAUNCH_BUDGET_CONFIG', 'E_LAUNCH_BUDGET_CONFIG ' + i, 1))
+
+def _validate_first_light(a, states, ids):
+    # Same first-light split rule as the runner, for every state before any process starts (split profile: C2 8.6 s launches).
+    from sosfuse2.backends.device_profile import first_light_split_error, select, smi_device_name
+
+    pname, profile, _ = select(smi_device_name())
+    flags = [f for f in os.environ.get('SOSFUSE2_KERNEL_FLAGS', '').replace(' ', '').split(',') if f]
+    for i in ids:
+        st = next(s for s in states if s['id'] == i and s.get('runnable'))
+        layer = st.get('stratosphere') if isinstance(st.get('stratosphere'), dict) else {}
+        on = a.stratosphere == 'on' or layer.get('status') == 'enabled'
+        try:
+            tau = float(st.get('parameters', st).get('stratosphere_tau550', 0.0) or 0.0)
+        except (TypeError, ValueError):
+            tau = 0.0
+        err = first_light_split_error(flags, on and tau > 0, pname, profile)
+        if err:
+            raise ValueError(err.replace('E_LAUNCH_BUDGET_CONFIG', 'E_LAUNCH_BUDGET_CONFIG ' + i, 1))
+
+
+def _validate_queue_inputs(a, states, ids):
     if a.runner is not None and not a.runner.is_file():
         raise ValueError('E_PIPELINE_RUNNER: runner must be a Python file')
     if a.settings_json is not None and not a.settings_json.is_file():
@@ -376,6 +387,9 @@ def validate(a):
             raise ValueError('E_PIPELINE_SETTINGS: invalid settings-json') from exc
         selected = [s for s in states if s['id'] in ids and s.get('runnable')]
         check_queue_transport(queue_settings, selected, persistent=a.persistent, gpu_lock=not a.legacy)
+
+
+def _resolve_queue_paths(a, ids):
     a.ids = ids
     a.states = a.states.resolve()
     a.work_root = a.work_root.resolve()
@@ -394,6 +408,22 @@ def validate(a):
     if a.gpu_lock is not None:
         a.gpu_lock = a.gpu_lock.resolve()
     return a
+
+
+def validate(a):
+    """Complete read-only preflight before starting any state process."""
+    a = fill_backend(a)
+    if a.work_root is None:
+        raise ValueError('E_PIPELINE_ARGUMENTS: --work-root required')
+    ids = a.ids.split(',')
+    if not ids or any(not SAFE_ID.fullmatch(i) for i in ids) or len(set(ids)) != len(ids):
+        raise ValueError('E_PIPELINE_IDS: nonempty, unique safe IDs required')
+    _validate_budgets_and_mode(a, ids)
+    states = _read_queue_states(a.states, ids)
+    if a.backend == 'cupy':
+        _validate_first_light(a, states, ids)
+    _validate_queue_inputs(a, states, ids)
+    return _resolve_queue_paths(a, ids)
 
 
 def child_command(a, state_id):
@@ -425,6 +455,8 @@ def child_command(a, state_id):
         if value is not None:
             cmd.extend(['--' + key.replace('_', '-'), str(value)])
     for key in ('reduced', 'fixed_boxes', 'keep_geometry'):
+        if key == 'reduced' and a.runner is None and not getattr(a, '_requested_reduced', a.reduced):
+            continue
         if getattr(a, key):
             cmd.append('--' + key.replace('_', '-'))
     return cmd
@@ -470,7 +502,7 @@ def kill_group(pid, signum):
         return False
     except PermissionError:
         if sys.platform != 'darwin':
-            raise  # macOS: EPERM for an all-zombie group (see cleanup)
+            raise  # macOS: EPERM for an all-zombie group
         return False
     return True
 
@@ -721,7 +753,15 @@ def write_whole(path, text):
     move a whole file, and it is removed when the write or the move fails."""
     part = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.part')
     try:
-        part.write_text(text)
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        mode = None
+    stream = part.open('x')
+    try:
+        with stream:
+            if mode is not None and stat.S_ISREG(mode):
+                os.fchmod(stream.fileno(), stat.S_IMODE(mode))
+            stream.write(text)
         os.replace(part, path)
     except BaseException:
         with contextlib.suppress(OSError):

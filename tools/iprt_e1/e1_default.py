@@ -25,6 +25,7 @@ import hashlib
 import io
 import json
 import math
+import os
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -167,6 +168,39 @@ def directions():
     return vza, az
 
 
+def _same_path(a, b):
+    a, b = Path(a), Path(b)
+    return a.resolve() == b.resolve() or (a.exists() and b.exists() and os.path.samefile(a, b))
+
+
+def _output_paths(out, szas):
+    out = Path(out)
+    paths = [out / 'source.npz', out / 'solve.json', out / 'settings_resolved_input.json']
+    for sza in szas:
+        paths.extend([out / f'engine{sza}.npz', out / f'stokes{sza}.npz'])
+    return paths
+
+
+def _check_source_conflicts(plans):
+    """Verify before any write that no output overwrites an input source of this command.
+
+    Re-querying a run's own source.npz is allowed because writing that file is skipped; any other overlap
+    (including across twilight and daytime sub-runs) is refused with E_E1_SOURCE.
+    """
+    for i, (out, _own_source, szas) in enumerate(plans):
+        out_source = Path(out) / 'source.npz'
+        outputs = _output_paths(out, szas)
+        for j, (_, other_source, _) in enumerate(plans):
+            if other_source is None:
+                continue
+            for target in outputs:
+                if not _same_path(other_source, target):
+                    continue
+                if i == j and target == out_source:
+                    continue
+                raise ValueError(f'E_E1_SOURCE: output {target} would overwrite input source {other_source}')
+
+
 def run(out, settings_path, work, source=None, *, case='e1', szas=None, diagnostic_low_chi=False):
     from case_stokes import ANGLES, write_stokes, check_frame
 
@@ -174,6 +208,8 @@ def run(out, settings_path, work, source=None, *, case='e1', szas=None, diagnost
     from sosfuse2.solve.ray_geometry_cpu import build_cells, ensure_column, host_geometry
     from sosfuse2.solve.source_iteration import Solver
 
+    wanted_szas = szas or ANGLES[case]
+    _check_source_conflicts([(out, source, wanted_szas)])
     manifest = out / 'solve.json'
     manifest.write_text(json.dumps(dict(case=case, status='incomplete')) + '\n')
     try:
@@ -201,7 +237,7 @@ def run(out, settings_path, work, source=None, *, case='e1', szas=None, diagnost
         vza, az = directions()
         digests = {}
         check_frame(s, host)
-        for sza in szas or ANGLES[case]:
+        for sza in wanted_szas:
             first = np.pi * s.query(90 - sza, 90 - vza, az, field, first=True)[:, 0, 0] / s.solar[0]
             multiple = np.pi * s.query(90 - sza, 90 - vza, az, field, first=False)[:, 0, 0] / s.solar[0]
             if not np.isfinite(first + multiple).all() or np.any(first + multiple <= 0):
@@ -212,9 +248,12 @@ def run(out, settings_path, work, source=None, *, case='e1', szas=None, diagnost
             stokes_path = write_stokes(out, s, host, sza, vza, az, first, multiple)
             digests[stokes_path.name] = hashlib.sha256(stokes_path.read_bytes()).hexdigest()
         source_path = out / 'source.npz'
-        np.savez_compressed(source_path, source=host, h=s.geo.h, chi=s.geo.chi,
-                            settings=np.array(source_settings(cfg, s)))
-        source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
+        if source is not None and _same_path(source, source_path):
+            source_sha = info['reused_source_sha256']
+        else:
+            np.savez_compressed(source_path, source=host, h=s.geo.h, chi=s.geo.chi,
+                                settings=np.array(source_settings(cfg, s)))
+            source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
         log = s.kernel.launch_log
         record = dict(case=case, status='complete', settings=settings, config=cfg, inputs=inputs,
                       grid=[len(s.geo.h), len(s.geo.chi)],
@@ -222,7 +261,7 @@ def run(out, settings_path, work, source=None, *, case='e1', szas=None, diagnost
                       kernel_kinds=sorted(log.get('by_kind', {})), launch_log=log, metrics=s.kernel.metrics,
                       solve={k: v for k, v in info.items() if k != 'history'}, history=info.get('history'),
                       seconds=dict(prepare=prepared - start, source=solved - prepared, total=perf_counter() - start),
-                      source_by_sza={str(sza): source_sha for sza in szas or ANGLES[case]},
+                      source_by_sza={str(sza): source_sha for sza in wanted_szas},
                       sha256=digests, pool_peaks=s.kernel.pool_peaks)
         manifest.write_text(json.dumps(record, indent=1, default=str) + '\n')
     except Exception as exc:
@@ -240,10 +279,19 @@ def run_case(args, szas):
     wanted = szas or ANGLES[args.case]
     work = args.work or args.out / 'work'
     if args.diagnostic_low_chi:
+        _check_source_conflicts([(args.out, getattr(args, 'source', None), wanted)])
         run(args.out, args.settings, work, args.source, case=args.case, szas=wanted, diagnostic_low_chi=True)
         return
     twilight = [s for s in wanted if s >= 85]
     day = [s for s in wanted if s < 85]
+    twilight_source = getattr(args, 'source', None)
+    day_source = getattr(args, 'day_source', None) or (twilight_source if not twilight else None)
+    plans = []
+    if twilight:
+        plans.append((args.out, twilight_source, twilight))
+    if day:
+        plans.append((args.out / 'day', day_source, day))
+    _check_source_conflicts(plans)
     try:
         if day and json.loads(args.day_settings.read_text()).get('chi_day_step_deg') not in DAY_STEPS_DEG:
             raise ValueError('E_IPRT_GRID: day settings need chi_day_step_deg of '
@@ -262,12 +310,11 @@ def run_case(args, szas):
             (args.out / 'day' / 'solve.json').write_text(mark)
         raise
     if twilight:
-        run(args.out, args.settings, work, args.source, case=args.case, szas=twilight)
+        run(args.out, args.settings, work, twilight_source, case=args.case, szas=twilight)
     if day:
         day_out = args.out / 'day'
         day_out.mkdir(parents=True, exist_ok=True)
-        source = args.day_source or (args.source if not twilight else None)
-        run(day_out, args.day_settings, work / 'day', source, case=args.case, szas=day)
+        run(day_out, args.day_settings, work / 'day', day_source, case=args.case, szas=day)
 
 
 def load_engine(path, raw=None):

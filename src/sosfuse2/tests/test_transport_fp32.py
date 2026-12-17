@@ -10,7 +10,6 @@ import pytest
 
 from sosfuse2.backends.arithmetic import basis, norm_constants
 from sosfuse2.checks import testkit
-from sosfuse2.foundation import paths
 from sosfuse2.jobs.pipeline_execution import _transport_payload, promote_bundle
 from sosfuse2.solve.ray_geometry import Bundle, ResidentGeometry, device_geometry, device_paths
 from sosfuse2.solve.source_iteration import _anderson_weights
@@ -26,7 +25,7 @@ def native(tmp_path_factory):
     cpp.write_text(
         '#include <math.h>\n' + STUB + SYNTAX_STUB_EXTRA +
         '\nDim blockIdx{}, threadIdx{}, blockDim{}; extern "C" { float4 shared_vectors[25000]; }\n' +
-        f'#include "{paths.KERNEL_CU}"\n' + r'''
+        f'#include "{testkit.write_kernel(folder)}"\n' + r'''
 extern "C" void panels(const float *p, const RayGeometry *r, const PathEdge *edges, int low,
                        int n, const float *u, float *height, float *width, int *lit) {
     const auto path = path_segment(p, *r, edges, low);

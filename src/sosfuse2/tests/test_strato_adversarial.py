@@ -112,7 +112,7 @@ def accurate_legendre_rule(n):
     return x, 2 / ((1 - x * x) * derivative * derivative)
 
 
-class OpticalContract(unittest.TestCase):
+class OpticalChecks(unittest.TestCase):
     def test_A01_A02_zero_short_circuit(self):
         for tau in (0.0, -0.0):
             with (
@@ -302,7 +302,7 @@ class OpticalContract(unittest.TestCase):
             assert_equivalent(before[key], after[key])
 
 
-class TransportContract(unittest.TestCase):
+class TransportChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from sosfuse2.solve.ray_geometry import create, normal_state, TransientGeometry
@@ -588,11 +588,13 @@ class TransportContract(unittest.TestCase):
             np.testing.assert_array_equal(getattr(s, key), getattr(self.s, key))
 
 
-class BaselineContract(unittest.TestCase):
+class BaselineChecks(unittest.TestCase):
     def test_A20_frozen_math_tokens_all_declared_variants(self):
         import subprocess, re, itertools
 
-        current = paths.PKG / 'backends/kernel.cu'
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        current = testkit.write_kernel(folder.name)
         baseline = paths.ASSETS / 'kernel_strato_off_baseline.cu'
         self.assertTrue(baseline.exists(), 'original CUDA fixture required; no silent skip')
         testkit.require_tool(
@@ -634,10 +636,10 @@ class BaselineContract(unittest.TestCase):
                 for name in ('clip', 'hg'):
                     self.assertEqual(body(before, name), body(after, name), name)
 
-    # G-P/G-T/G-F (gate.py) cover the numerical regression checks.
+    # G-P/G-T/G-F (reference_checks.py) cover the numerical regression checks.
 
 
-class ColorContract(unittest.TestCase):
+class ColorChecks(unittest.TestCase):
     def test_A18_color_source_cache_tracks_table_contents(self):
         # Exercise the real run()/persistent-cache decision with cheap optical
         # solver doubles. A fresh run after an input-table edit must solve anew.
@@ -802,7 +804,7 @@ class ColorContract(unittest.TestCase):
 
 
 class AggregateArtifacts(unittest.TestCase):
-    def test_A21_first_order_artifact_separate_from_total_gate(self):
+    def test_A21_first_order_artifact_separate_from_total_check(self):
         import csv
 
         color = _strato_colors(self)
@@ -888,7 +890,7 @@ class AggregateArtifacts(unittest.TestCase):
 
         folder = Path(os.environ.get('SOSFUSE2_STRATO_COLOR_ARTIFACT', str(_color_root / 'colors')))
         if not (folder / 'color_summary.json').exists():
-            self.skipTest('full V5 aggregate not yet supplied; completion gate remains open')
+            self.skipTest('full V5 aggregate not yet supplied; completion check is pending')
         summary = json.loads((folder / 'color_summary.json').read_text())
         self.assertTrue(summary['pass_'])
         self.assertEqual(summary['spectra_shape'], [9, 9, 4, 3, 15])
@@ -924,13 +926,15 @@ class AggregateArtifacts(unittest.TestCase):
                     if not path.is_absolute():
                         path = color.ROOT / path
                     optics = path.read_bytes()
-                paths = [
-                    color.ROOT / name
-                    for name in ('backends/numpy_reference.py', 'atmosphere/stratosphere.py',
-                                 'solve/source_solver.py', 'backends/kernel.cu', 'solve/ray_geometry.py')
+                inputs = [
+                    (color.ROOT / 'backends/numpy_reference.py').read_bytes(),
+                    (color.ROOT / 'atmosphere/stratosphere.py').read_bytes(),
+                    (color.ROOT / 'solve/source_solver.py').read_bytes(),
+                    paths.kernel_bytes(),
+                    (color.ROOT / 'solve/ray_geometry.py').read_bytes(),
                 ]
                 identity = hashlib.sha256(
-                    json.dumps(state_cfg, sort_keys=True).encode() + b''.join(p.read_bytes() for p in paths) + optics
+                    json.dumps(state_cfg, sort_keys=True).encode() + b''.join(inputs) + optics
                 ).hexdigest()
                 self.assertEqual(stats['identity'], identity, 'source artifact is stale relative to current inputs')
                 with np.load(sub / 'radiance.npz', allow_pickle=False) as r:
@@ -955,6 +959,34 @@ class AggregateArtifacts(unittest.TestCase):
                 profile = img.info.get('icc_profile', b'')
                 self.assertEqual(profile, (Path(color.__file__).with_name('assets') / 'display_p3.icc').read_bytes())
                 self.assertEqual(img.info.get('color_space'), 'Display P3')
+
+    def test_generator_skips_output_on_failed_checks(self):
+        from sosfuse2.asset_tools import generate_strato_optics as gen
+
+        out = OUT / 'failed_strato_optics.json'
+        out.write_text('keep')
+        failed = dict(checks=dict(ensemble_convergence=dict(pass_=False)), pass_=False)
+        with (
+            patch.object(gen, 'build', return_value=failed),
+            patch.object(sys, 'argv', ['generate_strato_optics', '--out', str(out)]),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            gen.main()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(out.read_text(), 'keep')
+
+
+def test_strato_sh_aux_error_reports_order_rows():
+    from sosfuse2.solve.strato_sh_aux import strato_sh_aux
+
+    for order, expected_rows in ((16, 316), (24, 660), (32, 1132)):
+        bad = np.zeros((2, expected_rows - 1, 1), dtype='f4')
+        try:
+            strato_sh_aux(bad, L=order)
+        except ValueError as exc:
+            assert str(exc) == f'E_STRATO_SH_SOURCE: FP32 [cell,{expected_rows},W] required'
+        else:
+            raise AssertionError(f'expected E_STRATO_SH_SOURCE for L={order}')
 
 
 if __name__ == '__main__':

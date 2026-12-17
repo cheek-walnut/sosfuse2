@@ -66,7 +66,7 @@ def test_table_preview_compression(tmp_path, monkeypatch):
         view_elevation_deg=np.linspace(80, 10, 4, dtype=np.float32),
         relative_azimuth_deg=np.linspace(15, 165, 6, dtype=np.float32),
     )
-    meta = {'contract': 'synthetic preview table'}
+    meta = {'record_format': 'synthetic preview table'}
     levels = []
     save = Image.Image.save
 
@@ -104,3 +104,42 @@ def test_table_preview_compression(tmp_path, monkeypatch):
     monkeypatch.setattr(pack_state, 'PREVIEW_PNG_LEVEL', 9)
     np.testing.assert_array_equal(render('runner'), expected)
     assert levels == [product_level, product_level, 1, 1, 9, 9]
+
+
+def test_enable_spectral_previews_is_idempotent_and_avoids_double_load(tmp_path, monkeypatch):
+    """Repeated preview setup leaves pack_state.previews unchanged and loads 1/15-band tables once."""
+    from sosfuse2.jobs import run_storage
+
+    original = pack_state.previews
+    run_storage.enable_spectral_previews(pack_state)
+    run_storage.enable_spectral_previews(pack_state)
+    assert pack_state.previews is original
+
+    for count, wl in ((1, np.array([550.0], 'f4')), (15, (360 + (np.arange(15) + 0.5) * 470 / 15).astype('f4'))):
+        out = tmp_path / f'w{count}'
+        out.mkdir()
+        radiance = np.ones((2, 4, 6, count), dtype=np.float32) * 0.25
+        np.savez(
+            out / 'table.npz',
+            radiance=radiance,
+            solar_elevation_deg=np.array([-3, -6], dtype=np.float32),
+            wavelength_nm=wl,
+            view_elevation_deg=np.linspace(80, 10, 4, dtype=np.float32),
+            relative_azimuth_deg=np.linspace(15, 165, 6, dtype=np.float32),
+        )
+        (out / 'meta.json').write_text(json.dumps({'record_format': 'synthetic preview table', 'complete': True}))
+        real_load = np.load
+        table_loads = []
+
+        def counting_load(file, *args, **kwargs):
+            if str(file).endswith('table.npz'):
+                table_loads.append(file)
+            return real_load(file, *args, **kwargs)
+
+        monkeypatch.setattr(np, 'load', counting_load)
+        pack_dir = tmp_path / f'pack_{count}'
+        monkeypatch.setattr(pack_state, 'pack_state', lambda o, p, c, started=None, **kw: (pack_state.previews(o), p)[1])
+        run_storage.pack_output(out, pack_dir, 0.0, 'sig', verify=lambda p, s: None)
+        assert pack_state.previews is original
+        assert len(table_loads) == 1
+        monkeypatch.setattr(np, 'load', real_load)

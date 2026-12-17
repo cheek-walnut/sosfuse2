@@ -15,7 +15,9 @@ import sys
 from pathlib import Path
 
 # The host-only entry point runs the standalone stratosphere checks.
-if '--host-only' in sys.argv:
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
+if __name__ == '__main__' and '--host-only' in sys.argv:
     import argparse
     from sosfuse2.tests.test_strato_parallel_host import run as run_strato_host
 
@@ -25,7 +27,6 @@ if '--host-only' in sys.argv:
     option = parser.parse_args()
     raise SystemExit(0 if run_strato_host(option.out, occupancy_only=False)['pass_'] else 1)
 
-sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.solve.ray_geometry import create, TransientGeometry
 from sosfuse2.solve.source_solver import sh_aux, KPAD

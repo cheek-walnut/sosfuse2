@@ -16,7 +16,7 @@ import numpy as np
 
 from sosfuse2.atmosphere import spectral
 from sosfuse2.backends.device_profile import profiles
-from sosfuse2.checks.gate import differing_axes, table_axes
+from sosfuse2.checks.reference_checks import differing_axes, table_axes
 from sosfuse2.outputs.radiance_table import TABLE_AXES
 
 
@@ -33,6 +33,7 @@ def sha(path):
 
 def installed_wheel(path):
     from sosfuse2 import __version__
+    from sosfuse2.foundation import dependencies
     from sosfuse2.foundation.paths import PKG
 
     if path is None or md.version('sosfuse2') != __version__ or os.environ.get('PYTHONPATH'):
@@ -41,7 +42,7 @@ def installed_wheel(path):
         if f'sosfuse2-{__version__}.dist-info/METADATA' not in archive.namelist():
             raise ValueError('E_WHEEL_VERSION')
         members = [p for p in archive.namelist() if p.startswith('sosfuse2/') and not p.endswith('/')]
-        if 'sosfuse2/backends/kernel.cu' not in members:
+        if any(f'sosfuse2/{part}' not in members for part in dependencies.CUDA_PARTS):
             raise ValueError('E_WHEEL_CONTENTS')
         for name in members:
             if (PKG.parent / name).read_bytes() != archive.read(name):

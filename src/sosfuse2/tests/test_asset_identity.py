@@ -82,11 +82,11 @@ def published_block(block):
 def test_old_table_and_source_physics(version):
     new = current_block()
     old = published_block(new)
-    meta = dict(signature='test', contract=version, settings=dict(spectral=old), physics=old['physics'],
+    meta = dict(signature='test', record_format=version, settings=dict(spectral=old), physics=old['physics'],
                 optics_state=dict(no2_du=0.207, o4=False, n0=2.5469e25))
     assert SP.table_block(meta) == old
     SP.check_asset(old)
-    SP.check_contract(old, new)
+    SP.check_same_spectral(old, new)
     components.check_current(old['physics'], what='source')
     for a, b in zip(SP.representative(old, SP.PRODUCT['wavelengths_nm']),
                     SP.representative(new, SP.PRODUCT['wavelengths_nm'])):
@@ -96,7 +96,7 @@ def test_old_table_and_source_physics(version):
     np.testing.assert_array_equal(got['no2'], expected['no2'])
 
 
-@pytest.mark.parametrize('field,code', [('asset_sha256', 'E_SPECTRAL_CONTRACT'),
+@pytest.mark.parametrize('field,code', [('asset_sha256', 'E_SPECTRAL_MISMATCH'),
                                      ('temperature_asset_sha256', 'E_OZONE_T_ASSET_SHA'),
                                      ('ozone_sigma_asset_sha256', 'E_OZONE_T_ASSET_SHA')])
 def test_unknown_digest_refused(field, code):
@@ -233,14 +233,14 @@ def test_saved_source_restores_registered_assets(tmp_path, version):
         reduced=True, settings_json=SimpleNamespace(read_text=lambda: json.dumps(raw)))), state)
     old = copy.deepcopy(cfg)
     old['spectral'] = published_block(cfg['spectral'])
-    contract = dict(contract=version, state=components.canonical_state(state), settings=old, anderson_tol=old['anderson_tol'],
+    record = dict(record_format=version, state=components.canonical_state(state), settings=old, anderson_tol=old['anderson_tol'],
                     backend='numpy', polarization_model='depolarizing')
     path = tmp_path / 'source.npz'
     solver = SimpleNamespace(fuse_state=state, geo=SimpleNamespace(h=np.array([0.]), chi=np.array([0.])))
     payload = dict(wavelength_nm=cfg['wavelengths_nm'], h=solver.geo.h, chi=solver.geo.chi,
                    source=np.ones((1, 1, 45), 'f4'), physics=json.dumps(old['spectral']['physics']),
                    optics_state=json.dumps(components.optics_state(state)))
-    np.savez(path, **payload, source_contract=json.dumps(contract))
+    np.savez(path, **payload, source_record=json.dumps(record))
     assert radiance_table.restored_settings(path, state, True, 'numpy') == old
     np.testing.assert_array_equal(radiance_table.load_source(path, solver, cfg['wavelengths_nm'], settings=cfg,
                                                        backend='numpy', full_settings=True), payload['source'])
@@ -250,7 +250,7 @@ def test_saved_source_restores_registered_assets(tmp_path, version):
     assert not SP.same_settings(changed, cfg)
     changed = copy.deepcopy(old)
     changed['spectral']['temperature_asset_sha256'] = '0' * 64
-    contract['settings'] = changed
-    np.savez(path, **payload, source_contract=json.dumps(contract))
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    record['settings'] = changed
+    np.savez(path, **payload, source_record=json.dumps(record))
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.restored_settings(path, state, True, 'numpy')

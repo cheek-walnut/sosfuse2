@@ -18,7 +18,7 @@ from sosfuse2.atmosphere import density
 from sosfuse2.backends import numpy_reference as nr
 from sosfuse2.backends import vram_budget
 from sosfuse2.backends.sh_layout import FastTransport, kernel_source
-from sosfuse2.foundation import paths, top
+from sosfuse2.foundation import top
 from sosfuse2.jobs import pipeline_execution
 from sosfuse2.solve import configuration, engine, source_solver, transport_launch
 from sosfuse2.solve.build import create_configured
@@ -55,9 +55,9 @@ def solver(folder, state, backend='numpy', raw=None):
 def saved_source(path, state, cfg):
     from sosfuse2.atmosphere.components import canonical_state
 
-    contract = dict(state=canonical_state(state), settings=cfg, anderson_tol=cfg['anderson_tol'],
+    record = dict(state=canonical_state(state), settings=cfg, anderson_tol=cfg['anderson_tol'],
                     backend='numpy', polarization_model='depolarizing')
-    np.savez(path, wavelength_nm=cfg['wavelengths_nm'], source_contract=json.dumps(contract))
+    np.savez(path, wavelength_nm=cfg['wavelengths_nm'], source_record=json.dumps(record))
 
 
 def test_full_layered_source_restores(tmp_path):
@@ -81,7 +81,7 @@ def test_layered_signature_grid_matches_output(tmp_path, monkeypatch):
     signed = []
     original = run_state.grid_metadata
     monkeypatch.setattr(run_state, 'grid_metadata', lambda *a, **kw: signed.append(original(*a, **kw)) or signed[-1])
-    run_state.signed_contract(state, cfg, 'numpy', False, 'depolarizing')
+    run_state.signed_record(state, cfg, 'numpy', False, 'depolarizing')
 
     # The heights the solver is built on, which the output records as grid_metadata(cfg, geo.h), taken from the
     # geometry handed to the solver.
@@ -487,10 +487,10 @@ def test_layered_kernel_roles_and_symbol_free_source():
     # Without the symbol no line of the shell code remains, so every other build keeps its tokens.
     if shutil.which('unifdef') is None:
         pytest.skip('unifdef is not installed')
-    plain = subprocess.run(['unifdef', '-ULAYERED_AIR', str(paths.KERNEL_CU)], text=True, capture_output=True).stdout
+    plain = subprocess.run(['unifdef', '-ULAYERED_AIR'], input=kernel_source(), text=True, capture_output=True).stdout
     assert plain and not any(word in plain for word in ('LAYERED_AIR', 'AirLayers', 'LayerWalk', 'layer_air',
                                                         'layer_sun_column', 'air_layers'))
-    assert plain.count('\n') < Path(paths.KERNEL_CU).read_text().count('\n')
+    assert plain.count('\n') < kernel_source().count('\n')
 
 
 WALK_DRIVER = r"""
@@ -554,7 +554,7 @@ def walk_binary(tmp_path_factory):
 
     compiler = testkit.require_tool('clang++')
     folder = tmp_path_factory.mktemp('walk')
-    (folder / 'walk.cpp').write_text(WALK_DRIVER % kernel_shell_code(Path(paths.KERNEL_CU).read_text()))
+    (folder / 'walk.cpp').write_text(WALK_DRIVER % kernel_shell_code(kernel_source()))
     subprocess.run([compiler, '-std=c++17', '-O1', '-ffp-contract=off', '-o', str(folder / 'walk'), str(folder / 'walk.cpp')],
                    check=True, capture_output=True, text=True)
     return folder / 'walk'
@@ -1217,7 +1217,7 @@ def test_cuda_e1_near_solar_axis_transmission():
     radius = np.linalg.norm(p, axis=1)
     p5 = np.column_stack((p, radius - R, radius)).astype('f4')
     tail = density.layer_buffer(dict(layers=dict(edges=edges, air=air)))
-    code = kernel_shell_code(Path(paths.KERNEL_CU).read_text()) + r'''
+    code = kernel_shell_code(kernel_source()) + r'''
     extern "C" __global__ void batch(const float *tail, const float *p5, const float *d3, const float *aux3,
                                      const float *pd, const float *end, const float *tn, float *cuts, float *col) {
         const int ray = blockIdx.x, lane = threadIdx.x;
@@ -1294,7 +1294,7 @@ def grazing(tmp_path_factory):
     from sosfuse2.solve import ray_geometry as gm
 
     # Compile the production shell functions themselves, so the diagnostics use the same device arithmetic.
-    code = kernel_shell_code(Path(paths.KERNEL_CU).read_text()) + r'''
+    code = kernel_shell_code(kernel_source()) + r'''
     extern "C" __global__ void grazing(const float *tail, const float *p, const float *d,
                                         const float *aux, float pd, float *out) {
         AirLayers layers = air_layers(tail);
@@ -1383,7 +1383,7 @@ def test_absorbing_shell_first_and_multiple(tmp_path, backend, absorption_below)
     np.testing.assert_allclose(multiple[0, 0, 0] / s.solar[0], 20 * .5 * air[k] * (weights @ view), rtol=1e-3)
 
 
-def test_upper_shell_absorption_and_contract(tmp_path):
+def test_upper_shell_absorption_and_settings(tmp_path):
     import importlib.util
 
     path = Path(__file__).resolve().parents[3] / 'tools/iprt_e1/e1_default.py'
@@ -2084,3 +2084,112 @@ def test_absorbing_ray_columns_check_one_edge_vector_per_ray():
     for kw in (dict(old=None, edges=Rows()), dict(old=one_probe, edges=None)):
         with pytest.raises(ValueError, match='E_COLUMN_RAYS'):
             ray_columns.integrate(p, d, kw['old'], optics=opt, edges=kw['edges'])
+
+
+def test_e1_layered_rejects_duplicate_missing_and_extra_directions(tmp_path, monkeypatch):
+    """e1_layered.judge rejects duplicate, missing, extra or length-mismatched directions."""
+    import hashlib
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / 'tools' / 'iprt_e1' / 'e1_layered.py'
+    if not path.is_file():
+        pytest.skip('the repository tools are not beside this installation')
+    spec = importlib.util.spec_from_file_location('e1_layered_directions', path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    vza, vaa = np.asarray(tool.UNIQUE, float).T
+    ref = tmp_path / 'ref.nc'
+    ref.write_bytes(b'ref')
+    monkeypatch.setattr(tool, 'SMARTG_SHA256', hashlib.sha256(b'ref').hexdigest())
+    monkeypatch.setattr(tool, 'smartg', lambda source, sza: np.ones(len(tool.UNIQUE)))
+    np.savez(tmp_path / 'engine96.npz', vza=vza, vaa=vaa, piL=np.ones(len(vza)))
+
+    cases = (
+        (np.r_[vza[0], vza], np.r_[vaa[0], vaa], np.r_[99.0, np.ones(len(vza))]),  # wrong duplicate before valid row
+        (vza[:-1], vaa[:-1], np.ones(len(vza) - 1)),                               # missing direction
+        (np.r_[vza, 45.0], np.r_[vaa, 5.0], np.ones(len(vza) + 1)),                # extra direction
+        (vza, vaa, np.ones(len(vza) - 1)),                                         # mismatched lengths
+    )
+    for bv, ba, bp in cases:
+        np.savez(tmp_path / 'engine93.npz', vza=bv, vaa=ba, piL=bp)
+        with pytest.raises(ValueError, match='E_E1_OUTPUT'):
+            tool.judge(tmp_path, ref)
+
+
+def test_e1_default_preserves_own_source_and_rejects_cross_run_overlap(tmp_path, monkeypatch):
+    """Re-querying out/source.npz does not rewrite it, and overlapping inputs across twilight/day stop before any write."""
+    import hashlib
+
+    iprt_tools(monkeypatch)
+    import case_stokes
+    import e1_default as tool
+
+    # Own source.npz in run() is kept intact without rewriting.
+    out = tmp_path / 'own'
+    out.mkdir()
+    settings_path = out / 'settings.json'
+    settings_path.write_text('{}')
+    src = out / 'source.npz'
+    src.write_bytes(b'original-source-bytes')
+    orig_sha = hashlib.sha256(b'original-source-bytes').hexdigest()
+
+    vza, az = tool.directions()
+    fake_s = NS(
+        W=1,
+        solar=np.array([1.0]),
+        geo=NS(h=np.array([0.0]), chi=np.array([0.0]), query_n=12, monitor_n=12),
+        kernel=NS(flags=[], launch_log={}, metrics={}, pool_peaks={}, L=16,
+                  stage1_flags=lambda: (), deterministic=False, domain=NS(defines=lambda: ())),
+        query=lambda *a, **kw: np.ones((len(vza), 1, 1)),
+    )
+    monkeypatch.setattr(tool, 'create', lambda *a, **kw: (fake_s, None, None, {'query_n': 12}, None, {}))
+    monkeypatch.setattr(tool, 'reuse_source', lambda p, s, cfg: (
+        np.zeros((1, 4, 1), 'f4'), dict(reused_source=str(p), reused_source_sha256=orig_sha)
+    ))
+    monkeypatch.setattr(case_stokes, 'check_frame', lambda *a, **kw: None)
+    monkeypatch.setattr(case_stokes, 'write_stokes', lambda o, s, h, sza, *r: (
+        (o / f'stokes{sza}.npz').write_bytes(b'stokes') and (o / f'stokes{sza}.npz') or (o / f'stokes{sza}.npz')
+    ))
+    from sosfuse2.jobs import pipeline_execution
+    monkeypatch.setattr(pipeline_execution, 'release_device', lambda *a, **kw: None)
+
+    saved_paths = []
+    real_savez = tool.np.savez_compressed
+
+    def tracking_savez(path, *a, **kw):
+        saved_paths.append(Path(path))
+        return real_savez(path, *a, **kw)
+
+    monkeypatch.setattr(tool.np, 'savez_compressed', tracking_savez)
+    tool.run(out, settings_path, tmp_path / 'work', source=src, case='e1', szas=[96])
+    assert src not in saved_paths
+    assert src.read_bytes() == b'original-source-bytes'
+    record = json.loads((out / 'solve.json').read_text())
+    assert record['source_by_sza']['96'] == orig_sha
+
+    # Cross-run overlap in run_case(): twilight output would overwrite day's --day-source (or vice versa).
+    tw_set = tmp_path / 'tw.json'
+    day_set = tmp_path / 'day.json'
+    tw_set.write_text('{}')
+    day_set.write_text(json.dumps({'chi_day_step_deg': 5}))
+    monkeypatch.setattr(tool, 'run', lambda *a, **kw: pytest.fail('run should not start on source overlap'))
+
+    cross1 = tmp_path / 'cross1'
+    cross1.mkdir()
+    (cross1 / 'source.npz').write_bytes(b'shared-twilight')
+    args1 = NS(out=cross1, work=None, diagnostic_low_chi=False, settings=tw_set, day_settings=day_set,
+               source=None, day_source=cross1 / 'source.npz', case='e1')
+    with pytest.raises(ValueError, match='E_E1_SOURCE'):
+        tool.run_case(args1, [80, 96])
+    assert not (cross1 / 'solve.json').exists() and not (cross1 / 'day').exists()
+    assert (cross1 / 'source.npz').read_bytes() == b'shared-twilight'
+
+    cross2 = tmp_path / 'cross2'
+    (cross2 / 'day').mkdir(parents=True)
+    (cross2 / 'day' / 'source.npz').write_bytes(b'shared-day')
+    args2 = NS(out=cross2, work=None, diagnostic_low_chi=False, settings=tw_set, day_settings=day_set,
+               source=cross2 / 'day' / 'source.npz', day_source=None, case='e1')
+    with pytest.raises(ValueError, match='E_E1_SOURCE'):
+        tool.run_case(args2, [80, 96])
+    assert not (cross2 / 'solve.json').exists() and not (cross2 / 'day' / 'solve.json').exists()
+    assert (cross2 / 'day' / 'source.npz').read_bytes() == b'shared-day'

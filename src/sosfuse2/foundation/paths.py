@@ -1,7 +1,7 @@
 """Package-relative locations and the writable work root (public split; provenance keys: docs/PROVENANCE_V3.md).
 
 Three kinds of paths, never mixed:
-  read-only package resources  -> PKG, ASSETS, FIXTURES, ACCEPTED, NATIVE, CONFIGS, GATE
+  read-only package resources  -> PKG, ASSETS, FIXTURES, ACCEPTED, NATIVE, CONFIGS, REFERENCE_DATA
   writable caches and outputs  -> work_root()  (SOSFUSE2_WORK_ROOT, else $XDG_CACHE_HOME/sosfuse2, else ~/.cache/sosfuse2)
   upstream research extras      -> sky_sos_root()  (SOSFUSE2_SKY_SOS_ROOT; None when the package runs on its own)
 Provenance keys are package-relative ('sosfuse2/solve/source_solver.py'), see rel().
@@ -36,9 +36,13 @@ FIXTURES = PKG / 'checks/fixtures'
 ACCEPTED = PKG / 'solve'  # context factory location; source_solver.load_engine retains isolated engine module copies
 NATIVE = PKG / 'backends/native'
 CONFIGS = PKG / 'backends/configs'
-GATE = PKG / 'checks/gate_data'
-KERNEL_CU = PKG / dependencies.CUDA_SOURCE
+REFERENCE_DATA = PKG / 'checks/reference_data'
 SRC = PKG.parent  # directory that makes `import sosfuse2` work (src/ in-tree, site-packages when installed)
+
+
+def kernel_bytes():
+    """Join the CUDA source in compilation order without adding separators."""
+    return b''.join((PKG / part).read_bytes() for part in dependencies.CUDA_PARTS)
 
 
 def work_root(*, create=True):

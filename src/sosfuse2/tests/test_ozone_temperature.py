@@ -4,10 +4,10 @@ Fast (plain pytest; no GPU, no solve):
   ① test_01_default_path_unchanged        233K / 213 / 253 / point: same block fields, block_key and SPEC arithmetic
      test_01b_product_default_is_aprime    P2: {} on the product grid = BM45 + profile_mean; named treatments and modes kept
   ② test_02_research_sigma_bar            sigma_bar == research Model.averages(shape)[1], rtol 1e-12, both q shapes
-  ③ test_03_identity_and_conflicts        block_key / check_contract refuse cross consumption; settings conflicts
-     test_03b_contract_hashes              signed_contract code_hashes and gate.code_identity carry the A′ assets
+  ③ test_03_identity_and_conflicts        block_key / check_same_spectral refuse cross consumption; settings conflicts
+     test_03b_record_hashes              signed_record code_hashes and reference_checks.code_identity carry the A′ assets
   ④ test_04_resolver                      per-state q shape, pinned mismatch, external tables, cfg never shared
-     test_04b_resolver_call_sites          create_configured / plan_queue.probe / gate worker (FX-AP) go through the resolver
+     test_04b_resolver_call_sites          create_configured / plan_queue.probe / reference worker (FX-AP) go through the resolver
      test_04c_scheduler_presign            gpu_sched_v3 expected settings + pre-signature use the resolved cfg
   ⑤ test_05_commutation                   bin mean then layer mean == layer mean then bin mean (1e-12)
      test_05b_band_definitions             band vs point sampling (diagnostic, comparison-only definition)
@@ -155,7 +155,7 @@ def test_01_default_path_unchanged(monkeypatch):
         'point_definition',
     }
     A = SP.asset()
-    # The fixed-233 K product (settings naming 233K, or naming spectral_mode like the gate fixtures): band mode, the
+    # The fixed-233 K product (settings naming 233K, or naming spectral_mode like the reference fixtures): band mode, the
     # fixed 233 K column, and the SPEC table built from that very block.
     default = explicit['spectral']
     assert (default['mode'], default['ozone_column'], default['bin_edges_nm']) == (
@@ -257,7 +257,7 @@ def test_01b_product_default_is_aprime():
     for mode in ('band', 'point'):
         assert settings({'spectral_mode': mode, 'wavelengths': 3})['spectral']['ozone_column'] == 'ozone_233K'
     assert 'spectral' not in settings({}, reduced=True) and 'spectral' not in settings({'spectral_mode': 'legacy'})
-    raises('E_SPECTRAL_CONTRACT', lambda: settings({'ozone_profile': 'usstd76', 'ozone_temperature': '233K'}))
+    raises('E_SPECTRAL_MISMATCH', lambda: settings({'ozone_profile': 'usstd76', 'ozone_temperature': '233K'}))
 
 
 # ② ------------------------------------------------------------------------------------------------------------------
@@ -290,7 +290,7 @@ def test_03_identity_and_conflicts():
     mean = block()
     assert 'ozone_column' not in mean and mean['ozone_temperature_rule'] == OT.RULE
     assert SP.block_key(default) != SP.block_key(mean) != SP.block_key(block('usstd76'))
-    SP.check_contract(mean, copy.deepcopy(mean))
+    SP.check_same_spectral(mean, copy.deepcopy(mean))
     usstd = block('usstd76')
     changed = copy.deepcopy(usstd)
     changed['ozone_profile']['asset_sha256'] = '0' * 64
@@ -304,14 +304,14 @@ def test_03_identity_and_conflicts():
         (mean, dict(mean, ozone_temperature_rule='v0')),
         (None, mean),
     ):
-        raises('E_SPECTRAL_CONTRACT', lambda: SP.check_contract(table, weights))
+        raises('E_SPECTRAL_MISMATCH', lambda: SP.check_same_spectral(table, weights))
     # An unresolved settings block is never a consumable definition.
     loose = unresolved()
     assert loose['ozone_profile'] is None
     for call in (
         lambda: SP.block_key(loose),
         lambda: SP.spec_table(loose, WL),
-        lambda: SP.check_contract(loose, loose),
+        lambda: SP.check_same_spectral(loose, loose),
         lambda: SP.table_weights(loose, WL),
         lambda: SP.check_asset(loose),
         lambda: SP.check_state(loose, state()),
@@ -324,21 +324,21 @@ def test_03_identity_and_conflicts():
         {'spectral_mode': 'legacy'},
         {'spectral_mode': 'point'},
     ):
-        raises('E_SPECTRAL_CONTRACT', lambda: settings(dict(ozone_temperature='profile_mean', **raw)))
-    raises('E_SPECTRAL_CONTRACT', lambda: settings({'ozone_temperature': 'invalid'}))
+        raises('E_SPECTRAL_MISMATCH', lambda: settings(dict(ozone_temperature='profile_mean', **raw)))
+    raises('E_SPECTRAL_MISMATCH', lambda: settings({'ozone_temperature': 'invalid'}))
     raises(
-        'E_SPECTRAL_CONTRACT', lambda: settings(dict(FIXED, ozone_profile='usstd76'))
+        'E_SPECTRAL_MISMATCH', lambda: settings(dict(FIXED, ozone_profile='usstd76'))
     )  # 233K takes no spectral q shape
     raises('E_SETTINGS_KEYS', lambda: settings(dict(FIXED, ozone_column='ozone_233K')))  # as before A′
-    raises('E_SPECTRAL_CONTRACT', lambda: settings({'ozone_column': 'ozone_233K'}))  # {} is A′ since P2: refused there
+    raises('E_SPECTRAL_MISMATCH', lambda: settings({'ozone_column': 'ozone_233K'}))  # {} is A′ since P2: refused there
     raises('E_OZONE_SHAPE', lambda: unresolved(ozone_profile='invalid'))
     raises(
-        'E_SPECTRAL_CONTRACT',
+        'E_SPECTRAL_MISMATCH',
         lambda: SP.block(dict(spectral_mode='legacy', ozone_temperature='profile_mean'), [550.0], False),
     )
     forged = dict(mean, ozone_column='ozone_233K')
     for call in (lambda: SP.block_key(forged), lambda: SP.spec_table(forged, WL)):
-        raises('E_SPECTRAL_CONTRACT', call)
+        raises('E_SPECTRAL_MISMATCH', call)
     # A′ changes sigma only: E and the colour weights equal the fixed-column definition on the same bins.
     weights, info = SP.table_weights(mean, WL)
     base, _ = SP.table_weights(default, WL)
@@ -360,26 +360,26 @@ def test_03c_v4_fixed_provenance_lists(monkeypatch, tmp_path):
     h = V3.package_hashes()
     assert set(h) >= {f'sosfuse2/{n}.py' for n in paths.PRODUCTION_MODULES} | {
         f'sosfuse2/assets/{n}' for n in V3.DATA_ASSETS
-    } | {'sosfuse2/backends/kernel.cu', 'sosfuse2/backends/native/sh_cpu.cpp'}
+    } | {f'sosfuse2/{part}' for part in dependencies.CUDA_PARTS} | {'sosfuse2/backends/native/sh_cpu.cpp'}
     assert 'sosfuse2/checks/testkit.py' not in h and not any('/test_' in k for k in h)
     # The metadata fields are outside the signed dictionary. The version literal contributes through code_hashes.
     st = json.loads((paths.ASSETS / 'states_v2.json').read_text())['states'][0]
     cfg = V3.resolve_settings(settings(FIXED), st)
-    sig_a, _ = V3.signed_contract(st, cfg, 'numpy', False, 'depolarizing')
+    sig_a, _ = V3.signed_record(st, cfg, 'numpy', False, 'depolarizing')
     monkeypatch.setattr(V3, 'package_info', lambda: dict(package_version='9.9.9', package_commit='deadbeef'))
-    sig_b, _ = V3.signed_contract(st, cfg, 'numpy', False, 'depolarizing')
+    sig_b, _ = V3.signed_record(st, cfg, 'numpy', False, 'depolarizing')
     assert sig_a == sig_b
     # a listed file that is missing raises E_PACKAGE_FILE_MISSING instead of shrinking the hash set.
     monkeypatch.setattr(paths, 'PRODUCTION_MODULES', paths.PRODUCTION_MODULES + ('no_such_module',))
     with pytest.raises(RuntimeError, match='^E_PACKAGE_FILE_MISSING'):
         V3.package_hashes()
-    from sosfuse2.checks import gate
+    from sosfuse2.checks import reference_checks
 
-    with pytest.raises(gate.GateError, match='^E_PACKAGE_FILE_MISSING'):
-        gate.code_identity()
+    with pytest.raises(reference_checks.CheckError, match='^E_PACKAGE_FILE_MISSING'):
+        reference_checks.code_identity()
 
 
-def test_03b_contract_hashes(monkeypatch):
+def test_03b_record_hashes(monkeypatch):
     st = json.loads((paths.ASSETS / 'states_v2.json').read_text())['states'][0]
     rows = {}
     for name, raw, shape in (
@@ -391,9 +391,9 @@ def test_03b_contract_hashes(monkeypatch):
             copy.deepcopy(st), density=dict(density_profile='exp8', ozone_profile=shape, rayleigh_column='keep')
         )
         cfg = V3.resolve_settings(settings(raw), current)
-        rows[name] = V3.signed_contract(current, cfg, 'numpy', False, 'depolarizing')
+        rows[name] = V3.signed_record(current, cfg, 'numpy', False, 'depolarizing')
     # v4 provenance keys are package-relative (paths.rel): 'sosfuse2/assets/...'. Under v4 package_hashes() lists every
-    # data asset for every `contract` version (v3 hashed the A′ inputs only when the block used them), so the A′ keys are present in
+    # data asset for every format version (v3 hashed the A′ inputs only when the block used them), so the A′ keys are present in
     # all three rows; the A′-specific part is spectral.asset_hashes (test_01: {} for fixed blocks) and the signatures differ.
     extra = {paths.rel(OT.FINE), paths.rel(OT.TEMP)}
     assert extra == {'sosfuse2/assets/spectra_fine_temperature.json', 'sosfuse2/assets/temperature_usstd76.json'}
@@ -404,7 +404,7 @@ def test_03b_contract_hashes(monkeypatch):
     for p in (OT.FINE, OT.TEMP):
         assert rows['mean_tri'][1][paths.rel(p)] == OT.sha(p)
     assert len({sig for sig, _ in rows.values()}) == 3
-    # signed_contract refuses a block that is unresolved or resolved for another state.
+    # signed_record refuses a block that is unresolved or resolved for another state.
     current = dict(
         copy.deepcopy(st), density=dict(density_profile='exp8', ozone_profile='usstd76', rayleigh_column='keep')
     )
@@ -412,20 +412,20 @@ def test_03b_contract_hashes(monkeypatch):
         (settings(dict(ozone_temperature='profile_mean')), 'E_SPECTRAL_UNRESOLVED'),
         (dict(settings(FIXED), spectral=block('triangle')), 'E_SPECTRAL_OZONE_PROFILE_MISMATCH'),
     ):
-        raises(code, lambda: V3.signed_contract(current, cfg, 'numpy', False, 'depolarizing'))
-    # gate.code_identity (staged bless identity) = package_hashes() minus gate.py + fixtures/configs + the ozone asset: the A′
-    # assets and ozone_temperature.py enter through package_hashes, the ozone asset through its logical key.
-    from sosfuse2.checks import gate
+        raises(code, lambda: V3.signed_record(current, cfg, 'numpy', False, 'depolarizing'))
+    # Staged runs include the A′ assets and ozone_temperature.py through package_hashes.
+    # The check excludes both command modules and adds fixtures, configs and the ozone asset by logical key.
+    from sosfuse2.checks import reference_checks
 
-    before = gate.code_identity()
+    before = reference_checks.code_identity()
     h = V3.package_hashes()
     assert {paths.rel(OT.FINE), paths.rel(OT.TEMP), 'sosfuse2/atmosphere/ozone_temperature.py'} <= set(
         h
-    ) and 'sosfuse2/checks/gate.py' in h
+    ) and 'sosfuse2/checks/reference_checks.py' in h
     monkeypatch.setattr(
         V3, 'package_hashes', lambda: {k: v for k, v in h.items() if k != 'sosfuse2/atmosphere/ozone_temperature.py'}
     )
-    assert gate.code_identity() != before  # the identity depends on package_hashes
+    assert reference_checks.code_identity() != before  # the identity depends on package_hashes
 
 
 # ④ ------------------------------------------------------------------------------------------------------------------
@@ -476,11 +476,17 @@ def test_04c_superseded_profile_asset_digest():
     assert old['ozone_profile'] != b['ozone_profile'] and OT.same_profile_identity(
         old['ozone_profile'], b['ozone_profile']
     )
+    assert SP.block_key(old) == SP.block_key(b)
+    SP.check_same_spectral(old, b)
+    assert SP.same_settings({'spectral': old}, {'spectral': b})
     SP.check_asset(old)
     np.testing.assert_allclose(SP.representative(old, WL)[0], SP.representative(b, WL)[0], rtol=1e-5, atol=0)
     assert SP.resolve(old, state('usstd76'))['ozone_profile'] == b['ozone_profile']
     bad = copy.deepcopy(b)
     bad['ozone_profile']['asset_sha256'] = '0' * 64
+    assert SP.block_key(bad) != SP.block_key(b)
+    assert not SP.same_settings({'spectral': bad}, {'spectral': b})
+    raises('E_SPECTRAL_MISMATCH', lambda: SP.check_same_spectral(bad, b))
     raises('E_OZONE_T_ASSET_SHA', lambda: SP.check_asset(bad))
     raises('E_OZONE_T_ASSET_SHA', lambda: SP.resolve(bad, state('usstd76')))
     assert not OT.same_profile_identity(dict(name='triangle'), b['ozone_profile'])
@@ -534,21 +540,21 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
 
     monkeypatch.setattr(V3, 'create_configured', capture)
     from sosfuse2.jobs import plan_queue
-    from sosfuse2.checks import gate
+    from sosfuse2.checks import reference_checks
 
     snapshot = copy.deepcopy(loose)
     with pytest.raises(Stop):
         plan_queue.probe(st, loose, tmp_path / 'geo', tmp_path / 'probe')
     cfg, _ = captured.pop()
     assert loose == snapshot and cfg['spectral'] == SP.resolve(loose['spectral'], st)
-    # gate worker: the A′ fixture FX-AP (P2) is resolved for the fixture state; the other fixtures keep the fixed 233 K
+    # reference worker: the A′ fixture FX-AP (P2) is resolved for the fixture state; the other fixtures keep the fixed 233 K
     # column (their shared settings name spectral_mode), and the shared settings are never changed.
-    F = gate.load_fixtures()
+    F = reference_checks.load_fixtures()
     shared = copy.deepcopy(F['settings'])
-    assert 'ozone_temperature' not in shared and gate.fixture_settings(F, 'FX-AP') == dict(
+    assert 'ozone_temperature' not in shared and reference_checks.fixture_settings(F, 'FX-AP') == dict(
         shared, ozone_temperature='profile_mean'
     )
-    assert all(gate.fixture_settings(F, fx) == shared for fx in F['fixtures'] if fx != 'FX-AP')
+    assert all(reference_checks.fixture_settings(F, fx) == shared for fx in F['fixtures'] if fx != 'FX-AP')
     assert F['fixtures']['FX-AP']['golden'] == 'FX-AP' and ['FX-AP', 'golden'] in F['ratchet_pairs']
     assert {k: v for k, v in F['fixtures']['FX-AP'].items() if k not in ('golden', 'settings', 'note')} == {
         k: v for k, v in F['fixtures']['FX-C3'].items() if k not in ('golden', 'note')
@@ -557,9 +563,9 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
     monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)
     for fx in ('FX-AP', 'FX-C3'):
         with pytest.raises(Stop):
-            gate.worker('fixed', fx, tmp_path / f'gate_{fx}', 'numpy')
+            reference_checks.worker('fixed', fx, tmp_path / f'check_{fx}', 'numpy')
         cfg, s = captured.pop()
-        assert json.loads((tmp_path / f'gate_{fx}/settings.json').read_text()) == gate.fixture_settings(F, fx)
+        assert json.loads((tmp_path / f'check_{fx}/settings.json').read_text()) == reference_checks.fixture_settings(F, fx)
         if fx == 'FX-AP':
             assert (
                 cfg['spectral']['ozone_profile'] == OT.profile_identity('usstd76')
@@ -576,16 +582,16 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
             calls.append(json.loads(Path(cmd[cmd.index('--settings-json') + 1]).read_text()))
         return 0, [], None
 
-    monkeypatch.setattr(gate, 'child', fake_child)
+    monkeypatch.setattr(reference_checks, 'child', fake_child)
     for fx in ('FX-AP', 'FX-N'):
         with pytest.raises(OSError):
-            gate.run_fixture(F, fx, tmp_path / f'solve_{fx}', 'numpy', True)  # no pipeline output: stops after the call
-    assert calls == [gate.fixture_settings(F, 'FX-AP'), shared]
+            reference_checks.run_fixture(F, fx, tmp_path / f'solve_{fx}', 'numpy', True)  # no pipeline output: stops after the call
+    assert calls == [reference_checks.fixture_settings(F, 'FX-AP'), shared]
     # check_config / evaluate refuse a run whose recorded block is not the fixture's ozone treatment (D for FX-AP, A′ for FX-C3).
     mean, fixed = block('usstd76'), settings(FIXED)['spectral']
-    assert gate.ozone_mismatch(F, 'FX-AP', mean) == '' and gate.ozone_mismatch(F, 'FX-C3', fixed) == ''
+    assert reference_checks.ozone_mismatch(F, 'FX-AP', mean) == '' and reference_checks.ozone_mismatch(F, 'FX-C3', fixed) == ''
     for fx, b in (('FX-AP', fixed), ('FX-C3', mean), ('FX-AP', unresolved())):
-        assert gate.ozone_mismatch(F, fx, b).startswith('ozone_temperature requested')
+        assert reference_checks.ozone_mismatch(F, fx, b).startswith('ozone_temperature requested')
 
 
 def test_04c_scheduler_presign(tmp_path):
@@ -601,7 +607,7 @@ def test_04c_scheduler_presign(tmp_path):
     path.write_text(json.dumps(dict(ozone_temperature='profile_mean')))
     raws = V3.settings_for(SimpleNamespace(reduced=False, settings_json=path))
     raises(
-        'E_SPECTRAL_UNRESOLVED', lambda: V3.signed_contract(st, raws, 'cupy', False, 'depolarizing')
+        'E_SPECTRAL_UNRESOLVED', lambda: V3.signed_record(st, raws, 'cupy', False, 'depolarizing')
     )  # the old pre-sign
     cfg = sched.job_settings(V3, str(path), st, False)
     assert cfg == V3.resolve_settings(raws, V3.effective_state(st, SimpleNamespace()))
@@ -611,8 +617,8 @@ def test_04c_scheduler_presign(tmp_path):
     )
     # The runner signs (effective_state, resolve_settings(settings_for)) — verify_pack needs the same signature here.
     eff = V3.effective_state(st, SimpleNamespace(stratosphere=None))
-    runner = V3.signed_contract(eff, V3.resolve_settings(raws, eff), 'cupy', False, 'depolarizing')[0]
-    assert V3.signed_contract(st, cfg, 'cupy', False, 'depolarizing')[0] == runner
+    runner = V3.signed_record(eff, V3.resolve_settings(raws, eff), 'cupy', False, 'depolarizing')[0]
+    assert V3.signed_record(st, cfg, 'cupy', False, 'depolarizing')[0] == runner
     # The default job ({} = A′ since P2) is resolved for the state like the A′ file; a fixed-column job keeps the plain
     # settings_for cfg; a runner without a resolver (sosfuse) is untouched.
     plain_default = V3.settings_for(SimpleNamespace(reduced=False, settings_json=None))

@@ -207,7 +207,7 @@ def test_disabled_ground_sh_preserves_direct_convolution(tmp_path, waves, phase,
 def test_disabled_ground_sh_check_rejects_mutation(tmp_path, mutation):
     from sosfuse2.tests.ground_native import check_ground
 
-    source = paths.KERNEL_CU.read_text()
+    source = paths.kernel_bytes().decode('utf-8')
     if mutation == 'arithmetic':
         old = 'accw += (swc * gph[k + q]) * g[q];'
         assert source.count(old) == 1

@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from sosfuse2.checks import gate
+from sosfuse2.checks import reference_checks
 from sosfuse2.backends import flags, compile_cache
 
 
@@ -22,27 +22,27 @@ def test_repeat_modes(monkeypatch):
     a = dict(radiance=np.ones((2, 3)), source=np.ones((2, 3)))
     b = {k: v * (1 + 5e-6) for k, v in a.items()}
     monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '0')
-    r = gate.repeat_run(a, b)
+    r = reference_checks.repeat_run(a, b)
     assert r['pass_'] and 0 < r['repeat_max_rel'] < 1e-5
     monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '1')
-    assert gate.repeat_run(a, b)['pass_'] and not gate.repeat_run(a, b)['outputs_equal']
-    assert gate.repeat_run(a, a)['pass_']
+    assert reference_checks.repeat_run(a, b)['pass_'] and not reference_checks.repeat_run(a, b)['outputs_equal']
+    assert reference_checks.repeat_run(a, a)['pass_']
 
 
 @pytest.mark.parametrize('value', [1e-4, np.nan, np.inf])
 def test_repeat_rejects_bad_values(value):
-    assert not gate.repeat_arrays(np.array([value]), np.zeros(1))['pass_']
+    assert not reference_checks.repeat_arrays(np.array([value]), np.zeros(1))['pass_']
 
 
 def test_repeat_rejects_layout():
-    assert not gate.repeat_arrays(np.ones(2), np.ones((1, 2)))['pass_']
-    assert not gate.repeat_arrays(np.ones(2, 'f4'), np.ones(2, 'f8'))['pass_']
+    assert not reference_checks.repeat_arrays(np.ones(2), np.ones((1, 2)))['pass_']
+    assert not reference_checks.repeat_arrays(np.ones(2, 'f4'), np.ones(2, 'f8'))['pass_']
 
 
 def test_repeat_rejects_empty_samples():
     for data in ({'radiance': np.empty(0), 'source': np.empty(0)},
                  {'radiance': np.ones(1), 'source': np.empty(0)}):
-        result = gate.repeat_run(data, data)
+        result = reference_checks.repeat_run(data, data)
         assert not result['pass_']
         assert result['comparisons']['source']['reason'].startswith('E_REPEAT_EMPTY')
 
@@ -57,8 +57,8 @@ def test_solve_history_is_diagnostic_by_default(monkeypatch):
     )
     b = dict(a, solve=dict(evaluations=5, source_solve_sha256='warm'))
     monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '0')
-    r = gate.repeat_run(a, b)
+    r = reference_checks.repeat_run(a, b)
     assert r['pass_'] and r['evaluations_warning'] == 'W_REPEAT_EVALUATIONS_DIFFER'
     assert r['source_solve'] == ['cold', 'warm']
     monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '1')
-    assert gate.repeat_run(a, b)['pass_'] and not gate.repeat_run(a, b)['outputs_equal']
+    assert reference_checks.repeat_run(a, b)['pass_'] and not reference_checks.repeat_run(a, b)['outputs_equal']

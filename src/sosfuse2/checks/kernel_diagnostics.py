@@ -1,8 +1,8 @@
 """Two-stage numerical diagnostics; run with python -m sosfuse2.checks.kernel_diagnostics.
 
-Since gate v2 the blocking gate is gate.py; E1 (bootstrap <=1e-6)
+reference_checks.py runs the required checks; E1 (bootstrap <=1e-6)
 and E2 (15-lane observer <=1e-5) here are diagnostic records. CUDA must be invoked through the site's guarded GPU queue.
-Exit 1 preserves a failed check, exit 2 an exception; gate.json is written either way and contains every result. --display-atol is a radiance-unit
+Exit 1 preserves a failed check, exit 2 an exception; reference_checks.json is written either way and contains every result. --display-atol is a radiance-unit
 bound derived from the caller's display transform, never an arbitrary 1/255.
 Without it, stage 2 uses the stricter atol=0 sufficient condition.
 """
@@ -104,22 +104,25 @@ def main():
         schema=1,
         exact_tolerance=1e-6,
         selftest_tolerance=1e-5,
-        # Keys keep the recorded 1.3.x file names; values are content_identity.file_sha of the files after the move.
-        code_sha256={
+        # Keep the recorded names and hash the assembled CUDA source as one unit.
+        code_sha256={'kernel.cu': content_identity.kernel_sha()} | {
             name: content_identity.file_sha(paths.PKG / path)
-            for name, path in (('kernel.cu', 'backends/kernel.cu'), ('fused.py', 'solve/source_solver.py'),
-                               ('ksplit.py', 'solve/ksplit.py'), ('reference.py', 'backends/numpy_reference.py'),
-                               ('validate.py', 'checks/validate.py'),
-                               ('source_iteration.py', 'solve/source_iteration.py'))
+            for name, path in (
+                ('fused.py', 'solve/source_solver.py'),
+                ('ksplit.py', 'solve/ksplit.py'),
+                ('reference.py', 'backends/numpy_reference.py'),
+                ('validate.py', 'checks/validate.py'),
+                ('source_iteration.py', 'solve/source_iteration.py'),
+            )
         },
         exact={},
         approximate={},
     )
     try:
         return finish(out, report, args)
-    except Exception as exc:  # noqa: BLE001 - the reason is kept in gate.json (gate v2 rule)
-        report.update(code='E_GATE_EXCEPTION', error=f'{type(exc).__name__}: {exc}', **{'pass': False})
-        (out / 'gate.json').write_text(json.dumps(report, indent=2, default=str) + '\n')
+    except Exception as exc:  # noqa: BLE001 - the reason is kept in reference_checks.json
+        report.update(code='E_CHECK_EXCEPTION', error=f'{type(exc).__name__}: {exc}', **{'pass': False})
+        (out / 'reference_checks.json').write_text(json.dumps(report, indent=2, default=str) + '\n')
         print(json.dumps(dict(code=report['code'], error=report['error'])), flush=True)
         return 2
 
@@ -146,7 +149,7 @@ def finish(out, report, args):
                 report['approximate'] = dict(
                     rtol=0.001,
                     atol=atol,
-                    baseline_exact_gate_pass=row['pass'],
+                    baseline_exact_check_pass=row['pass'],
                     atol_source='caller display bound'
                     if args.display_atol is not None
                     else 'conservative zero; display transform unspecified',
@@ -160,12 +163,12 @@ def finish(out, report, args):
                 )
         except Exception as exc:  # noqa: BLE001 - Record each backend failure and continue with the next case.
             report['exact'][name] = dict(
-                error=f'{type(exc).__name__}: {exc}', code='E_GATE_EXCEPTION', **{'pass': False}
+                error=f'{type(exc).__name__}: {exc}', code='E_CHECK_EXCEPTION', **{'pass': False}
             )
     report['pass'] = all(v['pass'] for v in report['exact'].values()) and report['approximate'].get('pass_', False)
-    failed = any(v.get('code') == 'E_GATE_EXCEPTION' for v in report['exact'].values())
-    report['code'] = 'E_GATE_EXCEPTION' if failed else None
-    (out / 'gate.json').write_text(json.dumps(report, indent=2) + '\n')
+    failed = any(v.get('code') == 'E_CHECK_EXCEPTION' for v in report['exact'].values())
+    report['code'] = 'E_CHECK_EXCEPTION' if failed else None
+    (out / 'reference_checks.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2), flush=True)
     return 2 if failed else 0 if report['pass'] else 1
 

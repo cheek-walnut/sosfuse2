@@ -365,7 +365,7 @@ class CompactRays:
 
 def _boundary_all(cells, order, constants):
     """Compute (end_data, end_indices) for all cells, fast-pathing monotone hitting rays."""
-    from ..rays import column_table
+    from ..atmosphere import slant_columns
 
     opt = constants.get('density_optics')
     dom = constants.get('domain')
@@ -378,7 +378,7 @@ def _boundary_all(cells, order, constants):
             abs(dom.lower_end / step - round(dom.lower_end / step)) < 1e-9
             and abs(dom.air_end / step - round(dom.air_end / step)) < 1e-9
         )
-    fast_ok = (opt is not None or strat) and column_table.method() != 'gl24' and dom is not None and aligned
+    fast_ok = (opt is not None or strat) and slant_columns.method() != 'gl24' and dom is not None and aligned
     if fast_ok:
         R = 6371.0
         step = float(dom.step_km)
@@ -506,7 +506,7 @@ def _boundary_all(cells, order, constants):
 
 
 def _boundary_key(constants):
-    from ..rays import column_table
+    from ..atmosphere import slant_columns
 
     opt = constants.get('density_optics')
     strat = 'strato_ext' in constants
@@ -517,9 +517,9 @@ def _boundary_key(constants):
     dom = getattr(opt.get('old'), 'domain', constants.get('domain')) if opt is not None else constants.get('domain')
     dom_key = None if dom is None else (dom.top_km, dom.step_km, dom.lower_end, dom.air_end)
     if opt is None:
-        return (column_table.method(), None, dom_key, st_key)
+        return (slant_columns.method(), None, dom_key, st_key)
     return (
-        column_table.method(),
+        slant_columns.method(),
         int(opt['mask']),
         opt.get('air_surface'),
         dom_key,

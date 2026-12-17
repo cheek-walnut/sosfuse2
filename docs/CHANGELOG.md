@@ -3,6 +3,77 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.17.0
+
+Radiance tables from `run_state` equal those of 1.16.1 for the two full-grid states in [Tested configurations](TESTED.md).
+Night-sky band averages and downward views from ground level change as listed under Fixes.
+
+- **CUDA source layout.** The sections now live in separate files under `backends/kernel/`.
+  `transport.cu` lists the state and method declarations. Definitions are grouped by task,
+  with a separate file for the fast warm ray consumer. See `docs/KERNEL.md` for the map.
+  Each part closes its own preprocessor branches and lists related code. Package provenance
+  lists each part separately. The edited source changes the compilation cache key.
+
+Changed behaviour
+
+- **Table format v6.** Two keys change. The rest of the format follows v5. Readers still accept v3–v5 tables
+  and saved sources with the required solve settings. When both spellings occur, the new key wins. A run with
+  the same output name stops at an older signature (`E_OUTPUT_IDENTITY`). Use a new output name or work root.
+  Earlier runs cannot supply extra elevations (`E_EXTRA_SOURCE`).
+- **Reference checks.** Both old command forms still run and print the new name on standard error. The old
+  Python module imports the same implementation. The old source commit variable is read only when the new
+  one is unset. Update scripts that read the report or match error codes.
+
+| Previous name | New name |
+| --- | --- |
+| `gate`, `checks/gate.py` | `reference_checks`, `checks/reference_checks.py` |
+| `checks/gate_data/`, `paths.GATE` | `checks/reference_data/`, `paths.REFERENCE_DATA` |
+| `--pregate`, `GATE_SOURCE_COMMIT` | `--precheck`, `CHECK_SOURCE_COMMIT` |
+| `gate.json`, `gates` | `reference_checks.json`, `checks` |
+| Last output line `GATE {…}` | `CHECK {…}` |
+| `code_sha256` key `gate.py` | `reference_checks.py` |
+| `baseline_exact_gate_pass` | `baseline_exact_check_pass` |
+| `GateError`, `E_GATE_*` | `CheckError`, `E_CHECK_*` |
+| `precompute/endpoint_contract.py` | `precompute/endpoint_identity.py` |
+| `meta.json` → `contract`, `CONTRACT_VERSION` | `record_format`, `RECORD_FORMAT` |
+| `source.npz` → `source_contract` | `source_record` |
+| `signed_contract`, `extra_contract` | `signed_record`, `extra_record` |
+| `spectral.check_meta_contract`, `spectral.check_contract`, `CONTRACTS` | `check_meta_record`, `check_same_spectral`, `KNOWN_FORMATS` |
+| `E_SOURCE_CONTRACT`, `E_SPECTRAL_CONTRACT` | `E_SOURCE_RECORD`, `E_SPECTRAL_MISMATCH` |
+| `E_PHYSICS_CONTRACT`, `E_PROVENANCE_CONTRACT` | `E_PHYSICS_UNKNOWN`, `E_PROVENANCE_FORMAT` |
+| `E_GEOMETRY_CONTRACT_DRIFT` | `E_GEOMETRY_INPUT_DRIFT` |
+| `E_CONVERGENCE_CONTRACT`, `E_STATES_CONTRACT` | `E_CONVERGENCE_TOL`, `E_STATES_GRID` |
+| `E_INPUT_GATE`, `E_ENGINE_SIGNED_CONTRACT` | `E_INPUT_CHECK`, `E_ENGINE_SIGNATURE` |
+
+- **Caches.** Geometry and column caches rebuild once on first use. Native builds with `-march=native`
+  include the host CPU in the build key. If the CPU cannot be identified, reuse stays within the process.
+
+Fixes
+
+- **References.** Comparisons reject mismatched shapes and check the digest of the data they compare.
+  Updating anchors requires all reference runs and pairs. Recording CUDA baselines requires both solves.
+- **Shared caches and queues.** Cache transfers include only the named members of an endpoint set and
+  preserve damaged local files. Concurrent writers use separate temporary files. Queues using the same first
+  visible GPU identifier now share a default lock across work roots when they use the same temporary directory.
+  Pass a common `--gpu-lock` otherwise. A device number and a UUID still select different locks.
+- **Stored sources.** Batch tables restore the saved density settings. Table and first-order outputs and
+  their sidecars cannot overwrite the input source. Stokes readers reject arrays whose
+  shapes disagree with the coordinates and quantized headers that disagree with the stored arrays. Published
+  Stokes records keep the filenames of external optics tables without their absolute paths.
+- **Radiance.** Night-sky band averages integrate the linear interpolant up to each band edge, including
+  edges between samples. Downward views from ground level stop at the ground in the layered observer.
+- **Inputs and records.** Fine spectra must match every point of the 0.1 nm grid. Known earlier digests of
+  the standard ozone profile compare equal to the current digest. Invalid visibility values are rejected.
+  Nonfinite observer diagnostics in the solve history are written as JSON `null`. Asset generators check
+  their inputs and results before publishing output.
+- **Queue plans.** Generated commands respect `CUDA_VISIBLE_DEVICES`, omit empty queues and keep single-layer
+  geometry. The planner reports insufficient visible devices before starting work.
+- **CPU limits.** An unreadable container CPU quota is ignored with the warning `W_CPU_QUOTA` in place of an uncoded
+  error.
+- **Solver checks.** Anderson mixing handles an all-zero source without dividing by zero. MLX transport
+  rejects first-light calls when initialized without first light. Full-source diagnostics check the shape,
+  floating-point type and finite values after conversion to FP32.
+
 ## 1.16.1
 
 Changed behaviour

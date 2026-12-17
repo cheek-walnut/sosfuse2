@@ -43,7 +43,27 @@ def self_test():
     zero_assignments, _ = assign(records, 4, "file", zero_weights)
     assert set(zero_assignments.values()) == set(range(4))
     timing_self_test()
-    print("self-test passed: LPT, new and unknown files, coverage, order, test grouping, zero weights, timings")
+    # Caller PYTHONPATH must not leak into installed-package collection.
+    seen_env = []
+    real_run = subprocess.run
+    old_pp = os.environ.get("PYTHONPATH")
+    try:
+        os.environ["PYTHONPATH"] = "/uninstalled/checkout/src"
+        def fake_run(cmd, *, cwd, env, **kw):
+            seen_env.append(env["PYTHONPATH"])
+            Path(cmd[cmd.index("--ci-shard-report") + 1]).write_text('{"items":[],"group_weights":{}}', encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        subprocess.run = fake_run
+        with tempfile.TemporaryDirectory(prefix="ci-shard-env-") as scratch:
+            collect(sys.executable, Path(scratch), Path(scratch) / "report.json", None)
+    finally:
+        subprocess.run = real_run
+        if old_pp is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = old_pp
+    assert seen_env == [str(Path(__file__).resolve().parent)], seen_env
+    print("self-test passed: LPT, new and unknown files, coverage, order, test grouping, zero weights, timings, env")
 
 
 def timing_self_test():
@@ -83,6 +103,19 @@ def timing_self_test():
         stored = Path(scratch) / "weights.json"
         stored.write_text(json.dumps(short), encoding="utf-8")
         assert load_weights(stored) == short
+        # Pathless class::method node IDs with --source-file.
+        from make_weights import test_key
+
+        assert test_key("ExampleTests::test_one", "test_example.py") == (
+            "test_example.py",
+            "test_example.py::test_one",
+        )
+        try:
+            test_key("ExampleTests::test_one")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected ValueError for pathless class node without source_file")
 
 
 def counts_arg(value):
@@ -100,7 +133,7 @@ def collect(python, root, report, weights, shard=None):
     env.pop("SOSFUSE2_SKY_SOS_ROOT", None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     plugin_dir = str(Path(__file__).resolve().parent)
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, (plugin_dir, env.get("PYTHONPATH"))))
+    env["PYTHONPATH"] = plugin_dir
     command = [
         python, "-B", "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-p", "ci_shard",
         "--pyargs", "sosfuse2", "--ci-shard-report", str(report),

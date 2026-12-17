@@ -62,6 +62,13 @@ def legacy_module_aliases(*names):
                 setattr(package, name, old_attr)
 
 
+def write_kernel(folder):
+    """Materialize the translation unit for host compilers and test includes."""
+    path = Path(folder).resolve() / 'kernel.cu'
+    path.write_bytes(paths.kernel_bytes())
+    return path
+
+
 def require_tool(name):
     """Skip the calling test when an external executable (clang++, clang) is not on PATH (docs/CHECKS.md tier 1).
 

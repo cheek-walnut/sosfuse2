@@ -19,7 +19,7 @@ from sosfuse2.jobs import cache_store
 from sosfuse2.precompute import column_parallel
 from sosfuse2.rays import column_table
 from sosfuse2.atmosphere import density, tropo_profile
-from sosfuse2.checks import gate, testkit
+from sosfuse2.checks import reference_checks, testkit
 from sosfuse2.outputs import radiance_table, quantized_table
 from sosfuse2.tests import (
     test_b2_components,
@@ -103,17 +103,17 @@ def test_link_error_never_overwrites_racing_writer(tmp_path, monkeypatch):
         ('--fixtures', ''),
     ],
 )
-def test_gate_refuses_unknown_selection(tmp_path, args):
-    out = tmp_path / 'gate'
-    assert gate.main(['--pregate', '--out', str(out), *args]) == 2
-    report = json.loads((out / 'gate.json').read_text())
-    assert report['code'] == 'E_GATE_CONFIG'
+def test_reference_checks_refuses_unknown_selection(tmp_path, args):
+    out = tmp_path / 'reference_checks'
+    assert reference_checks.main(['--precheck', '--out', str(out), *args]) == 2
+    report = json.loads((out / 'reference_checks.json').read_text())
+    assert report['code'] == 'E_CHECK_CONFIG'
     assert not report['fixtures']
 
 
-def test_gate_refuses_empty_selection():
-    with pytest.raises(gate.GateError, match='E_GATE_CONFIG'):
-        gate.selected({'fixtures': {}}, SimpleNamespace(flagsets=None, fixtures=None))
+def test_reference_checks_refuses_empty_selection():
+    with pytest.raises(reference_checks.CheckError, match='E_CHECK_CONFIG'):
+        reference_checks.selected({'fixtures': {}}, SimpleNamespace(flagsets=None, fixtures=None))
 
 
 def test_extra_source_file_is_work_root_relative():
@@ -146,34 +146,34 @@ def _source_fixture(path):
         physics=np.array(json.dumps(physics())),
         optics_state=np.array(json.dumps(optics_state(state))),
     )
-    contract = dict(
+    record = dict(
         state=canonical_state(state), settings=dict(settings), anderson_tol=0.001, backend='numpy', polarization_model='depolarizing'
     )
-    np.savez(path, **arrays, source_contract=np.array(json.dumps(contract)))
-    return solver, settings, arrays, contract
+    np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
+    return solver, settings, arrays, record
 
 
-def test_source_contract_rejects_wrong_state_settings_and_missing(tmp_path, monkeypatch):
+def test_source_record_rejects_wrong_state_settings_and_missing(tmp_path, monkeypatch):
     for name in ('SOSFUSE2_KERNEL_FLAGS', 'SOSFUSE2_BLOCK_SIZE'):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / 'source.npz'
-    solver, settings, arrays, contract = _source_fixture(path)
+    solver, settings, arrays, record = _source_fixture(path)
     assert radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy').shape == (1, 571, 1)
     for key, value in [('ozone_du', 600.0), ('aod550', 0.4)]:
         changed = json.loads(json.dumps(solver.fuse_state))
         changed['parameters'][key] = value
-        with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+        with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
             radiance_table.load_source(
                 path, SimpleNamespace(fuse_state=changed, geo=solver.geo), [550.0], settings=settings, backend='numpy'
             )
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.load_source(path, solver, [550.0], settings=dict(settings, nphi=64), backend='numpy')
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.load_source(path, solver, [550.0], settings=settings, backend='cupy')
     assert radiance_table.load_source(
         path, solver, [550.0], settings=settings, backend='numpy', full_settings=True
     ).shape == (1, 571, 1)
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.load_source(
             path,
             solver,
@@ -182,12 +182,12 @@ def test_source_contract_rejects_wrong_state_settings_and_missing(tmp_path, monk
             backend='numpy',
             full_settings=True,
         )
-    contract['settings']['spectral'] = {'mode': 'different'}
-    np.savez(path, **arrays, source_contract=np.array(json.dumps(contract)))
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    record['settings']['spectral'] = {'mode': 'different'}
+    np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
     np.savez(path, **arrays)
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT: source contract missing'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD: source record missing'):
         radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
 
 
@@ -429,7 +429,7 @@ def test_strato_v1_without_full_source_still_reports(tmp_path, monkeypatch):
 
 
 def test_common_geometry_identity_tracks_endpoint_sources(tmp_path, monkeypatch):
-    from sosfuse2.precompute import endpoint_contract as gc
+    from sosfuse2.precompute import endpoint_identity as gc
 
     monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'gl24')
     original_root = gc.ROOT
@@ -468,9 +468,9 @@ def test_common_geometry_identity_tracks_endpoint_sources(tmp_path, monkeypatch)
 )
 def test_source_wavelength_shape_and_values_are_checked(tmp_path, stored, requested):
     path = tmp_path / 'source.npz'
-    solver, settings, arrays, contract = _source_fixture(path)
+    solver, settings, arrays, record = _source_fixture(path)
     arrays['wavelength_nm'] = stored
-    np.savez(path, **arrays, source_contract=np.array(json.dumps(contract)))
+    np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
     with pytest.raises(ValueError, match='^E_SOURCE_WAVELENGTH$'):
         radiance_table.load_source(path, solver, requested, settings=settings, backend='numpy')
 
@@ -508,10 +508,10 @@ def _multispectral_source(tmp_path, monkeypatch, count, block_size=128, strato=F
         physics=np.array(json.dumps(physics())),
         optics_state=np.array(json.dumps(optics_state(state))),
     )
-    contract = dict(state=canonical_state(state), settings=cfg, anderson_tol=cfg['anderson_tol'], backend='cupy', polarization_model='depolarizing')
+    record = dict(state=canonical_state(state), settings=cfg, anderson_tol=cfg['anderson_tol'], backend='cupy', polarization_model='depolarizing')
     path = tmp_path / 'source.npz'
-    np.savez(path, **arrays, source_contract=np.array(json.dumps(contract)))
-    return state, cfg, arrays, contract, path
+    np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
+    return state, cfg, arrays, record, path
 
 
 def test_replay_refuses_optics_replaced_between_wavelength_chunks(tmp_path, monkeypatch):
@@ -524,7 +524,7 @@ def test_replay_refuses_optics_replaced_between_wavelength_chunks(tmp_path, monk
     state['stratosphere']['optics_table'] = str(table)
     key = 'external/stratosphere/optics.json'
     record.update(state=canonical_state(state), external_optics_sha256={key: hashlib.sha256(b'original').hexdigest()})
-    np.savez(source, **arrays, source_contract=json.dumps(record))
+    np.savez(source, **arrays, source_record=json.dumps(record))
 
     def create(output, settings, waves, backend, state, block):
         return SimpleNamespace(W=len(waves), fuse_state=state,
@@ -545,17 +545,17 @@ def test_replay_refuses_optics_replaced_between_wavelength_chunks(tmp_path, monk
 
 
 def test_restored_source_rejects_changed_settings_and_shape(tmp_path, monkeypatch):
-    state, cfg, arrays, contract, path = _multispectral_source(tmp_path, monkeypatch, 45)
+    state, cfg, arrays, record, path = _multispectral_source(tmp_path, monkeypatch, 45)
     assert radiance_table.restored_settings(path, state, False, 'cupy') == cfg
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.restored_settings(path, state, False, 'numpy')
-    bad_contract = json.loads(json.dumps(contract))
-    bad_contract['settings']['spectral']['asset_sha256'] = 'changed'
-    np.savez(path, **arrays, source_contract=np.array(json.dumps(bad_contract)))
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    bad_record = json.loads(json.dumps(record))
+    bad_record['settings']['spectral']['asset_sha256'] = 'changed'
+    np.savez(path, **arrays, source_record=np.array(json.dumps(bad_record)))
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.restored_settings(path, state, False, 'cupy')
     arrays['wavelength_nm'] = arrays['wavelength_nm'][:-1]
-    np.savez(path, **arrays, source_contract=np.array(json.dumps(contract)))
+    np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
     with pytest.raises(ValueError, match='E_SOURCE_WAVELENGTH'):
         radiance_table.restored_settings(path, state, False, 'cupy')
 
@@ -563,9 +563,9 @@ def test_restored_source_rejects_changed_settings_and_shape(tmp_path, monkeypatc
 def test_restored_source_rejects_field_shape_before_slicing(tmp_path, monkeypatch):
     from sosfuse2.solve import build
 
-    state, cfg, arrays, contract, path = _multispectral_source(tmp_path, monkeypatch, 45)
+    state, cfg, arrays, record, path = _multispectral_source(tmp_path, monkeypatch, 45)
     arrays['source'] = arrays['source'][..., :-1]
-    np.savez(path, **arrays, source_contract=np.array(json.dumps(contract)))
+    np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
 
     def create(output, settings, waves, backend, state, block_size):
         return SimpleNamespace(
@@ -738,6 +738,8 @@ def test_batch_failure_status_and_continue(tmp_path, monkeypatch, capsys):
     assert 'TABLES ' + tmp_path.name + '/good done' in output
     monkeypatch.setattr(batch, 'process', lambda *args: 'done')
     assert batch.main() == 0
+    from sosfuse2.foundation import paths
+
     result = subprocess.run(
         [
             sys.executable,
@@ -749,6 +751,7 @@ def test_batch_failure_status_and_continue(tmp_path, monkeypatch, capsys):
             '--states',
             str(states),
         ],
+        env=paths.child_env(),
         capture_output=True,
         text=True,
     )
@@ -837,7 +840,8 @@ def test_kernel_stamp_rebuild_and_atomic_publication(tmp_path, monkeypatch, inva
 
     monkeypatch.setattr(engine.paths, 'work_root', lambda: tmp_path)
     monkeypatch.setattr(engine.shutil, 'which', lambda name: 'fake-compiler')
-    digest = hashlib.sha256((engine.paths.NATIVE / 'sh_cpu.cpp').read_bytes() + b'2').hexdigest()
+    monkeypatch.setattr(engine, '_native_cpu', lambda: b'test-cpu')
+    digest = hashlib.sha256((engine.paths.NATIVE / 'sh_cpu.cpp').read_bytes() + b'2\0test-cpu').hexdigest()
     target = tmp_path / 'build' / f'kernel_t2_{digest[:12]}.so'
     target.parent.mkdir()
     target.write_bytes(b'old')
@@ -999,8 +1003,8 @@ def test_batch_rechecks_completed_outputs_after_lock(tmp_path, monkeypatch, caps
     cfg['L'] = 32
     wl, hs, el, az = radiance_table.axes(True)
     source = tmp_path / 'tmp/late/source.npz'
-    contract = dict(state=canonical_state(state), settings=cfg, anderson_tol=.001, backend='numpy', polarization_model='depolarizing')
-    np.savez(source, wavelength_nm=wl, source_contract=json.dumps(contract))
+    record = dict(state=canonical_state(state), settings=cfg, anderson_tol=.001, backend='numpy', polarization_model='depolarizing')
+    np.savez(source, wavelength_nm=wl, source_record=json.dumps(record))
     signature, _ = batch.signature_of(state, 'numpy', True, wl, hs, len(el), len(az))
     argv.extend(['--reduced', '--backend', 'numpy'])
     ran = []
@@ -1017,7 +1021,7 @@ def test_batch_rechecks_completed_outputs_after_lock(tmp_path, monkeypatch, caps
                 radiance_table.save_table(out / 'table.npz', data, wl, hs, el, az)
                 meta = dict(complete=True, settings=cfg, anderson_tol=.001, signature=signature,
                             table_method=dict(runner='tables_from_sources'), source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(), id='late',
-                            contract=run_state.CONTRACT_VERSION, mode='reduced-validation', backend='numpy',
+                            record_format=run_state.RECORD_FORMAT, mode='reduced-validation', backend='numpy',
                             parameters=state['parameters'], physics=physics(), optics_state=optics_state(state))
                 (out / 'meta.json').write_text(json.dumps(meta))
                 for name in ('preview_m03.png', 'preview_m06.png'):
@@ -1049,7 +1053,7 @@ def test_legacy_batch_records_computed_stratosphere(tmp_path, monkeypatch, compu
     )
     wl, hs, el, az = tf.axes(True)
     source = tmp_path / 'source.npz'
-    np.savez(source, source_contract=json.dumps(dict(settings={'legacy': True})))
+    np.savez(source, source_record=json.dumps(dict(settings={'legacy': True})))
     monkeypatch.setattr(components, 'production_only', lambda: None)
     monkeypatch.setattr(tf, 'restored_settings', lambda *args: None)
     monkeypatch.setattr(batch, 'signature_of', lambda *args: ('sig', {}))
@@ -1143,15 +1147,15 @@ def test_replay_first_order_outputs_and_connection_lanes(tmp_path, monkeypatch, 
 
 def test_source_rejects_extra_wavelength_and_corrupt_archive(tmp_path):
     path = tmp_path / 'source.npz'
-    solver, settings, arrays, contract = _source_fixture(path)
+    solver, settings, arrays, record = _source_fixture(path)
     arrays['source'] = np.ones((1, 571, 2), 'f4')
-    np.savez(path, **arrays, source_contract=np.array(json.dumps(contract)))
+    np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
     with pytest.raises(ValueError, match='E_SOURCE_SHAPE'):
         radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
     path.write_bytes(b'not an archive')
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.restored_settings(path, solver.fuse_state, True, 'numpy')
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
 
 
@@ -1159,7 +1163,36 @@ def test_source_npy_is_not_an_archive(tmp_path):
     path = tmp_path / 'array.npy'
     np.save(path, np.ones(1))
     solver = SimpleNamespace(fuse_state={})
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.load_source(path, solver, [550.])
-    with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.restored_settings(path, {}, True, 'numpy')
+
+
+def test_native_kernel_cpu_identity(tmp_path, monkeypatch):
+    from sosfuse2.solve import engine
+
+    monkeypatch.setattr(engine.paths, 'work_root', lambda: tmp_path)
+    monkeypatch.setattr(engine.shutil, 'which', lambda name: 'fake-compiler')
+    monkeypatch.setattr(engine.subprocess, 'run', lambda args, **kw: Path(args[-1]).touch())
+    targets = set()
+    for cpu in (b'model1 flags1', b'model2 flags1', b'model2 flags2'):
+        monkeypatch.setattr(engine, '_native_cpu', lambda: cpu, raising=False)
+        targets.add(engine.compile_kernel())
+    assert len(targets) == 3
+
+
+def test_old_source_and_new_key_priority(tmp_path, monkeypatch):
+    for name in ('SOSFUSE2_KERNEL_FLAGS', 'SOSFUSE2_BLOCK_SIZE'):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / 'source.npz'
+    solver, settings, arrays, record = _source_fixture(path)
+    arrays['source_contract'] = json.dumps(record)
+    np.savez(path, **arrays)
+    assert radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy').shape == (1, 571, 1)
+    np.savez(path, **arrays, source_record='{}')
+    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
+        radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
+    arrays['source_contract'] = '{}'
+    np.savez(path, **arrays, source_record=json.dumps(record))
+    assert radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy').shape == (1, 571, 1)

@@ -28,8 +28,11 @@ POINTER = re.compile(r'`([A-Za-z0-9_./-]+\.(?:py|cu|cpp|json|md))(?:::([A-Za-z_]
 @pytest.fixture(scope='module')
 def texts():
     names = (*POINTED, 'README.md', 'docs/ENVIRONMENT.md')
-    if not (ROOT / 'pyproject.toml').is_file() or not all((ROOT / n).is_file() for n in names):
+    if not (ROOT / 'pyproject.toml').is_file():
         pytest.skip('AGENTS.md and docs/ are at the root of a source checkout, not in the installed package')
+    missing = [n for n in names if not (ROOT / n).is_file()]
+    if missing:
+        pytest.fail(f'missing checkout docs: {missing}')
     return {n: (ROOT / n).read_text(encoding='utf-8') for n in names}
 
 

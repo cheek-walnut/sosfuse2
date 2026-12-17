@@ -6,7 +6,7 @@ per-ray float contributions in NumPy FP64, without production batch boundaries.
 
 
 import numpy as np
-from sosfuse2.checks.gate import repeat_arrays
+from sosfuse2.checks.reference_checks import repeat_arrays
 import unittest
 from sosfuse2.backends.arithmetic import basis, cosine, norm_constants
 from sosfuse2.backends.sh_layout import kernel_source, count
@@ -160,7 +160,7 @@ class ProjectionBatches(unittest.TestCase):
                 raise unittest.SkipTest(f'CUDA device unavailable ({exc.status})') from exc
             raise
 
-    def test_contract(self):
+    def test_projection_batches(self):
         for L, W in ((16, 1), (16, 15), (24, 15), (32, 1), (32, 15)):
             for deterministic in (0, 1):
                 with self.subTest(L=L, W=W, deterministic=deterministic):

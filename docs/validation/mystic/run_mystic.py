@@ -332,7 +332,7 @@ def main():
             raise ValueError('E_INPUT_SHA: rerun inputs.py for the current optics.json')
         for name in ('tau_ledger.json', 'disort.json'):
             if not json.loads((H / 'out' / name).read_text())['passed']:
-                raise ValueError('E_INPUT_GATE ' + name)
+                raise ValueError('E_INPUT_CHECK ' + name)
         for path, digest in inputs.items():
             if sha(H / path) != digest:
                 raise ValueError('E_INPUT_SHA ' + path)

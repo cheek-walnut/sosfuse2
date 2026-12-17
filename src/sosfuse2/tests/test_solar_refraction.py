@@ -437,11 +437,11 @@ def stored_source(root, s, **options):
     cfg = settings_for(SimpleNamespace(settings_json=None, reduced=True))
     cfg.update(view_shape=[1, 1], **options)
     state = s.fuse_state
-    contract = dict(settings=cfg, anderson_tol=cfg['anderson_tol'], state=canonical_state(state),
+    record = dict(settings=cfg, anderson_tol=cfg['anderson_tol'], state=canonical_state(state),
                     backend='numpy', polarization_model='depolarizing')
     field = np.zeros((s.geo.ns, 10 + s.kernel.K, s.W), 'f4')
     write_source(root, [field], s.geo.h, s.geo.chi, s.wl, physical=physics(), optics=optics_state(state),
-                 contract=contract)
+                 record=record)
     return root / 'source.npz', cfg
 
 
@@ -454,9 +454,9 @@ def test_legacy_source_needs_complete_records(tmp_path, molecular):
     with np.load(path) as data:
         original = dict(data)
     for key in ('anderson_tol', 'settings', 'state', 'backend', 'polarization_model'):
-        record = json.loads(str(original['source_contract']))
+        record = json.loads(str(original['source_record']))
         del record[key]
-        np.savez(path, **dict(original, source_contract=json.dumps(record)))
+        np.savez(path, **dict(original, source_record=json.dumps(record)))
         with pytest.raises(ValueError, match='E_SOURCE_'):
             load()
     for key in ('physics', 'optics_state'):
@@ -470,7 +470,7 @@ def test_source_rejects_different_solar_setting(tmp_path, molecular):
         path, cfg = stored_source(tmp_path, molecular, **({'solar_refraction': True} if enabled else {}))
         request = dict(cfg, solar_refraction=not enabled)
         for full in (False, True):
-            with pytest.raises(ValueError, match='E_SOURCE_CONTRACT: .*solar refraction differs'):
+            with pytest.raises(ValueError, match='E_SOURCE_RECORD: .*solar refraction differs'):
                 radiance_table.load_source(path, molecular, molecular.wl, settings=request, backend='numpy',
                                            full_settings=full)
 
@@ -510,7 +510,7 @@ def test_partial_path_record(tmp_path, molecular):
     path, cfg = stored_source(tmp_path, molecular, solar_refraction=True, observer_refraction=True)
     with np.load(path) as data:
         saved = dict(data)
-    record = json.loads(str(saved['source_contract']))
+    record = json.loads(str(saved['source_record']))
     block = record.pop('refraction')
     assert block['mode'] == 'solar_view'
     assert block['bent_paths'] == ['sun_to_scatter', 'sun_to_ground', 'observer_view']
@@ -518,8 +518,8 @@ def test_partial_path_record(tmp_path, molecular):
     assert 'US76' in block['density'] and 'Ciddor' in block['dispersion']
     assert 'geometric' in block['solar_elevation'] and 'apparent' in block['view_elevation']
     for bad in (record, dict(record, refraction=dict(block, mode='off'))):
-        np.savez(path, **dict(saved, source_contract=json.dumps(bad)))
-        with pytest.raises(ValueError, match='E_SOURCE_CONTRACT'):
+        np.savez(path, **dict(saved, source_record=json.dumps(bad)))
+        with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
             radiance_table.load_source(path, molecular, molecular.wl, settings=cfg, backend='numpy')
 
 

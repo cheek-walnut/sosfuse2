@@ -242,10 +242,6 @@ class LaunchSplit(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
 
-if __name__ == '__main__':
-    unittest.main(verbosity=2)
-
-
 def test_launch_cells_non_ascii_digit_is_coded(monkeypatch):
     """str.isdigit() accepts superscript digits that int() refuses: they are E_LAUNCH_CELLS like any other bad value."""
     import pytest
@@ -293,5 +289,9 @@ def test_layered_caps_of_observer_queries(monkeypatch):
             launch = SimpleNamespace(ks=False, mode='fixed', step=1, W=1, ncell=1, fast_vprod=False, ground_sh_l=0)
             with pytest.raises(RuntimeError, match=f'^E_LAUNCH_BUDGET: .* of {kind} exceed .*; use {remedy}$'):
                 transport_launch._select_transport_kernels(kernel, launch, None, first, phase, None, None)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
 
 

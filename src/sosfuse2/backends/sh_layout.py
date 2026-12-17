@@ -1,11 +1,11 @@
 """SH transport layout; L32 renders the unchanged historical translation unit."""
 
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
 from sosfuse2.backends import vram_trace
+from sosfuse2.foundation import dependencies, paths
 from sosfuse2.foundation.harmonics import count, source_size as source_size
 
 
@@ -118,15 +118,26 @@ def kernel_source(L=32, combine=False):
     """kernel.cu for SH order L, optionally with the combined SH plane. Both choices are preprocessor symbols of kernel.cu
     (SH_L, SH_COMBINE); this only prepends their definitions, so the L32 unit without the combined plane is kernel.cu."""
     count(L)  # E_SH_L
-    code = Path(__file__).with_name('kernel.cu').read_text()
+    code = paths.kernel_bytes().decode('utf-8')
     head = (f'#define SH_L {L}\n' if L != 32 else '') + ('#define SH_COMBINE\n' if combine else '')
     return head + code
 
 
+def kernel_location(line, L=32, combine=False):
+    """Map a one-based compiler line to a package path and local line, excluding generated definitions."""
+    count(L)
+    local = line - (L != 32) - bool(combine)
+    if local > 0:
+        for part in dependencies.CUDA_PARTS:
+            size = (paths.PKG / part).read_bytes().count(b'\n')
+            if local <= size:
+                return part, local
+            local -= size
+    raise ValueError(f'Line {line} is outside the CUDA source parts')
+
+
 def combined_coefficients(src, c, L=32, xp=None, skip_thin=False):
     """FP32, separate multiply/add operations; never mutate the solver source."""
-    import numpy as np
-
     xp = np if xp is None else xp
     K = count(L)
     if src.ndim != 3 or src.shape[1] != 10 + 2 * K:
@@ -144,8 +155,6 @@ def combined_coefficients(src, c, L=32, xp=None, skip_thin=False):
 
 
 def combined_aux(src, c, L=32, xp=None, skip_thin=False):
-    import numpy as np
-
     xp = np if xp is None else xp
     with vram_trace.item('sh.combine_scratch'):
         values = combined_coefficients(src, c, L, xp, skip_thin)
@@ -159,8 +168,6 @@ def combined_aux(src, c, L=32, xp=None, skip_thin=False):
 
 def combined_aux_waves(src, c, layout, xp=None, skip_thin=False):
     """Combined FP32 [cell,mode,wave] padded to whole pairs for FastTransport."""
-    import numpy as np
-
     xp = np if xp is None else xp
     with vram_trace.item('sh.combine_scratch'):
         values = combined_coefficients(src, c, layout.L, xp, skip_thin)

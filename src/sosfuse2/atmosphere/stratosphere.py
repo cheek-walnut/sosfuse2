@@ -9,7 +9,9 @@ All distances are km; beta is km^-1; AOD is dimensionless.
 
 import hashlib, json, math, os
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
+from uuid import uuid4
 import numpy as np
 
 from ..foundation import content_identity as source_identity, dependencies, paths
@@ -328,7 +330,18 @@ def sun_lookup(q, r, sun, grid):
 
 
 GEOM_FIELDS = ('loc', 'w', 'sc', 'lit', 'col', 'st', 'ssc', 'ec', 're')
+# All wavelength bundles of one state share a single grid and profile key.
+_GEOM_LIMIT = 4
 _GEOM_MEMO = {}
+_GEOM_LOCK = Lock()
+
+
+def _remember_geometry(key, suncol, geom):
+    with _GEOM_LOCK:
+        _GEOM_MEMO.pop(key, None)
+        _GEOM_MEMO[key] = (suncol, geom)
+        if len(_GEOM_MEMO) > _GEOM_LIMIT:
+            del _GEOM_MEMO[next(iter(_GEOM_MEMO))]
 
 
 def _geometry_key(s, scope, profile):
@@ -374,14 +387,14 @@ def _sun_method(s):
 
 def _ground_geometry(s, scope, old, profile):
     """(suncol, per-cell [loc,w,sc,lit,col,st,ssc,ec,re]): the state-independent, expensive part of attach.
-    Always memoized in-process by _geometry_key (wavelength-independent: one state's FW15 bundles share it); STRATO_ATTACH_CACHE=<dir>
-    adds the on-disk copy."""
-    import os
+    Memoized by _geometry_key for recent grids. STRATO_ATTACH_CACHE=<dir> adds the on-disk copy."""
 
     root = os.environ.get('STRATO_ATTACH_CACHE', '').strip()
     key = _geometry_key(s, scope, profile)
-    if key in _GEOM_MEMO:
-        return _GEOM_MEMO[key]
+    with _GEOM_LOCK:
+        if key in _GEOM_MEMO:
+            _GEOM_MEMO[key] = _GEOM_MEMO.pop(key)
+            return _GEOM_MEMO[key]
     path = Path(root) / f'attach_geometry_{key}.npz' if root else None
     if path is not None and path.exists():
         with np.load(path, allow_pickle=False) as z:
@@ -389,22 +402,25 @@ def _ground_geometry(s, scope, old, profile):
             suncol = z['suncol']
             cat = {f: z[f] for f in GEOM_FIELDS}
         geom = [tuple(cat[f][off[i] : off[i + 1]] for f in GEOM_FIELDS) for i in range(len(off) - 1)]
-        _GEOM_MEMO[key] = (suncol, geom)
+        _remember_geometry(key, suncol, geom)
         return suncol, geom
     suncol = solar_grid(s, old, profile)
     geom = scope.strato_ground_cells(s, profile, suncol, _sun_method(s))
-    _GEOM_MEMO[key] = (suncol, geom)
+    _remember_geometry(key, suncol, geom)
     if path is not None:
         off = np.r_[0, np.cumsum([len(g[0]) for g in geom])].astype('i8')
-        tmp = path.with_suffix(f'.{os.getpid()}.tmp.npz')  # per process: concurrent writers never share it
+        tmp = path.with_suffix(f'.{os.getpid()}.{uuid4().hex}.tmp.npz')
         Path(root).mkdir(parents=True, exist_ok=True)
-        np.savez(
-            tmp,
-            offsets=off,
-            suncol=suncol,
-            **{f: np.concatenate([g[i] for g in geom]) for i, f in enumerate(GEOM_FIELDS)},
-        )
-        os.replace(tmp, path)
+        try:
+            np.savez(
+                tmp,
+                offsets=off,
+                suncol=suncol,
+                **{f: np.concatenate([g[i] for g in geom]) for i, f in enumerate(GEOM_FIELDS)},
+            )
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
     return suncol, geom
 
 

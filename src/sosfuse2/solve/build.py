@@ -1,9 +1,9 @@
 """Assemble a solver, its per-state engine context and geometry callbacks."""
 
-import os
 from functools import partial
 from pathlib import Path
 
+from ..foundation.available_cpus import omp_threads
 from .configuration import (
     check_layer_backend, check_refraction_backend, execution_domain, layer_heights, refined_chi, refined_heights,
 )
@@ -39,7 +39,7 @@ def create_configured(
     from sosfuse2.solve.source_solver import Kernel, load_engine
 
     engine = load_engine()
-    threads_budget = int(os.environ.get('OMP_NUM_THREADS', str(os.cpu_count() or 1)))
+    threads_budget = omp_threads()
     from sosfuse2.atmosphere.density import profile_step_km, kernel_kwargs
 
     kw = kernel_kwargs(profile_step_km(state))
@@ -77,7 +77,7 @@ def create_configured(
         # Representative values belong to the settings bins; a solver over a subset (geometry-only passes the first
         # wavelength) reads its own rows of the full table.
         if any(float(w) not in cfg['wavelengths_nm'] for w in wavelengths):
-            raise ValueError('E_SPECTRAL_CONTRACT: solver wavelengths outside the settings')
+            raise ValueError('E_SPECTRAL_MISMATCH: solver wavelengths outside the settings')
         spec = spectral.spec_table(cfg['spectral'], cfg['wavelengths_nm'], state)
     from sosfuse2.atmosphere import tropo_profile
 

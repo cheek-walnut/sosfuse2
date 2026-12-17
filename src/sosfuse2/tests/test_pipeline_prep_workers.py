@@ -453,3 +453,24 @@ def test_service_killed_by_another_after_the_grace_is_kept(tmp_path, monkeypatch
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
+
+def test_service_log_name_reserved():
+    for name in ('GPU_SERVICE', 'gpu_service', 'Gpu_Service'):
+        for mode in ([], ['--persistent']):
+            a = pl.parser().parse_args(['--ids', name, '--backend', 'numpy', *mode])
+            with pytest.raises(ValueError, match='E_PIPELINE_IDS'):
+                pl.validate(a)
+
+
+def test_summary_permissions(tmp_path):
+    path = tmp_path / 'summary.json'
+    previous = os.umask(0o022)
+    try:
+        pl.write_whole(path, 'first')
+        assert path.stat().st_mode & 0o777 == 0o644
+        path.chmod(0o600)
+        pl.write_whole(path, 'second')
+        assert path.stat().st_mode & 0o777 == 0o600
+    finally:
+        os.umask(previous)

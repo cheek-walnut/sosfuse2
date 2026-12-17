@@ -29,6 +29,7 @@ class WarmTransport:
         self.field_shape = (len(c['h']) * len(c['chi']), 10 + count(self.order), c['W'])
         self.mix = float(c['mix'])
         self.nrays = len(g['d'])
+        self.first_light = bool(first_light)
         with ref.flush_to_zero():
             self.basis = basis(g['d'][:, 2], self.order)
             _, _, pu, direct = ref.frame_terms(g)
@@ -168,6 +169,8 @@ class WarmTransport:
         return _ftz(linear * scale[..., None])
 
     def __call__(self, field, boundary=None, *, first=False):
+        if first and not self.first_light:
+            raise ValueError('E_MLX_FIRST_LIGHT: WarmTransport was initialized with first_light=False')
         if field.shape != self.field_shape:
             raise ValueError(f"expected source shape {self.field_shape}, received {field.shape}")
         waves = field.shape[-1]

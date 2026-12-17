@@ -221,9 +221,9 @@ def test_saved_source_settings_round_trip(tmp_path):
         cfg = v3.resolve_settings(
             settings(tmp_path, dict(raw, view_shape=[1, 2], solar_elevation_deg=[-3.0, -6.0])), state
         )
-        contract = dict(state=canonical_state(state), settings=cfg, anderson_tol=cfg['anderson_tol'], backend='cupy', polarization_model='depolarizing')
+        record = dict(state=canonical_state(state), settings=cfg, anderson_tol=cfg['anderson_tol'], backend='cupy', polarization_model='depolarizing')
         path = tmp_path / 'source.npz'
-        np.savez(path, wavelength_nm=cfg['wavelengths_nm'], source_contract=np.array(json.dumps(contract)))
+        np.savez(path, wavelength_nm=cfg['wavelengths_nm'], source_record=np.array(json.dumps(record)))
         assert radiance_table.restored_settings(path, state, False, 'cupy') == cfg, raw
 
 
@@ -244,15 +244,15 @@ def test_solver_grid_matches_settings_and_signature(tmp_path):
 
 def test_same_size_grids_stay_apart(tmp_path):
     # Two windows with the same node count give different nodes, so the geometry identity (coordinates included) differs.
-    from sosfuse2.precompute import endpoint_contract
+    from sosfuse2.precompute import endpoint_identity
 
     a, b = (settings(tmp_path, {'chi_refine_deg': w}) for w in ([88, 100], [86, 98]))
     assert a['nchi'] == b['nchi'] == 99
     geo_a, geo_b = solver_grid(tmp_path, a), solver_grid(tmp_path, b)
     assert not np.array_equal(geo_a.chi, geo_b.chi)
     assert (
-        endpoint_contract.identity(SimpleNamespace(geo=geo_a))[1]
-        != endpoint_contract.identity(SimpleNamespace(geo=geo_b))[1]
+        endpoint_identity.identity(SimpleNamespace(geo=geo_a))[1]
+        != endpoint_identity.identity(SimpleNamespace(geo=geo_b))[1]
     )
 
 

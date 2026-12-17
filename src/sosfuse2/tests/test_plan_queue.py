@@ -12,31 +12,12 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 from sosfuse2.foundation import paths
 from sosfuse2.jobs import pipeline, plan_queue
 from sosfuse2.checks import testkit
 
-
-# Historical key -> r11 source-hash key.
-COLUMN_KEY_R11 = {
-    '0b87806d026a4452932b3090886f2fe573a60c29335e638716ae9db4edaade7d': '08c0f2f8ca51e2187285b1e1aa5fb4b3aaae884e1d1ada337436ae056c0dd5c5',
-    '142edbdacf805123bfff331038d2d7d57e70768d7aa1bb2f5112c22f8ab0663e': '188a7b39d8d95b47b0a23f2168c7f546624a22ad6fd3807d8b75c499a1adec81',
-    '4cbb1fa3fc496f714779ff3da86496a1169e68e3ff152fa0a8590758c349c717': '199e7041fe125e8ec8d6d50ac92936386fa814fab56546a1518ffa4f55f69284',
-    '11d2ea963319dd73b102f68dbb4fb1f672433718b3d63e4c188c2f1f118a995d': '3758121abc5ab4e9c545f6a58c41703e8fabd5ca29d487d62e36c83877a3d591',
-    'beaef6d7348325485812b2c03766680af224a989366d6dceb9df9ca1d9c94020': 'cd1bf4e923cd6b4cf4235e92d49e9c913ae5221d1a24d9889a3d5fdb5c60525f',
-    'b2bdf15dce7ed85f2aad75aebf52f353cf65299e3201494bf71620eb4e7d35f8': 'c00745c0664fec3fe36d0d87c5645bd24c9a624f71b391b37e87504415b52bf8',
-}
-
-# Historical key -> r17 source-hash key.
-COLUMN_KEY_R17 = {
-    '0b87806d026a4452932b3090886f2fe573a60c29335e638716ae9db4edaade7d': 'f3d90e2803021bf58616e0ee76e81342b0b238d9045648c7ed003b595929e17c',
-    '142edbdacf805123bfff331038d2d7d57e70768d7aa1bb2f5112c22f8ab0663e': 'ba2b97c679554c7fc8bb32a91b5fc9ea9c40c71eef824d8c4016bdd647307d14',
-    '4cbb1fa3fc496f714779ff3da86496a1169e68e3ff152fa0a8590758c349c717': 'c89f61556f405dacedcb336c92d38888d998d7a60b2fa6f699efe00853720f27',
-    '11d2ea963319dd73b102f68dbb4fb1f672433718b3d63e4c188c2f1f118a995d': 'a53074ac23d46f49f9b9e377b085dfcf1fb425b42cae0d08dcc728d59948b47c',
-    'beaef6d7348325485812b2c03766680af224a989366d6dceb9df9ca1d9c94020': 'fd378f02fac49a25e451b56ac670c9878b56c9d453d0163cd8ca9ff8a3824980',
-    'b2bdf15dce7ed85f2aad75aebf52f353cf65299e3201494bf71620eb4e7d35f8': 'e1c3b3320dd3db873005ef6168d0f11161e31057fc7a5e8501f9d4131d83e069',
-}
 
 # Historical full keys are retained on the left; the corresponding source-hash keys are on the right.
 COLUMN_KEY_UPDATES = {
@@ -52,7 +33,7 @@ COLUMN_KEY_UPDATES = {
 def geometry_signature():
     from types import SimpleNamespace
     from sosfuse2.foundation.top import Domain
-    from sosfuse2.precompute.endpoint_contract import identity
+    from sosfuse2.precompute.endpoint_identity import identity
     from sosfuse2.rays.shell_segments import grids
     from sosfuse2.solve.configuration import refined_chi
 
@@ -116,7 +97,9 @@ def run_plan(out, states, **extra):
         ['--states', str(states), '--geometry-cache', str(DATA['geometry_cache']), '--out', str(out)]
         + sum((['--' + k.replace('_', '-'), str(v)] for k, v in extra.items()), [])
     )
-    return plan_queue.plan_queue(a)
+    with patch.dict(os.environ):
+        os.environ.pop('CUDA_VISIBLE_DEVICES', None)
+        return plan_queue.plan_queue(a)
 
 
 @unittest.skipIf(DATA is None, 'packed full-grid geometry cache and run logs not found (set SOSFUSE2_TEST_DATA_ROOT)')
@@ -436,8 +419,10 @@ def test_resources_warns_and_uses_the_pipeline_budget_when_the_cpu_probe_fails(m
     assert found['workers'] * found['column_workers'] <= 8
 
 
-def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path):
+def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
+    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
 
     a = SimpleNamespace(
         work_root=tmp_path / 'work', states=tmp_path / 'states.json', geometry_cache=tmp_path / 'geometry',
@@ -457,6 +442,46 @@ def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path):
     single = [dict(gpu=0, ids=['a'])]
     plan_queue.commands(a, single, None, None, tmp_path / 'plan.json', res)
     assert '--gpu-lock' not in single[0]['command'] and 'CUDA_VISIBLE_DEVICES' not in single[0]['command']
+    assert locks[0] == str(pipeline.default_gpu_lock())
+    assert '--keep-geometry' in single[0]['command']
+
+
+def test_visible_device_mapping(tmp_path, monkeypatch):
+    import pytest
+    import shlex
+
+    a = plan_queue.parser().parse_args(
+        ['--states', 'states.json', '--geometry-cache', 'geo', '--out', str(tmp_path / 'plan.json')]
+    )
+    res = dict(workers=1, column_workers=1)
+    for first, second in [('2', '3'), ('GPU-1234', 'GPU-5678')]:
+        monkeypatch.setenv('CUDA_VISIBLE_DEVICES', f'{first},{second}')
+        rows = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
+        plan_queue.commands(a, rows, None, None, a.out, res)
+        for row, device in zip(rows, (first, second)):
+            args = shlex.split(row['command'])
+            assert f'CUDA_VISIBLE_DEVICES={device}' in args
+            assert args[args.index('--gpu-lock') + 1] == str(pipeline.default_gpu_lock(device))
+        assert pipeline.default_gpu_lock() == pipeline.default_gpu_lock(first)
+        single = [dict(gpu=0, ids=['a'])]
+        plan_queue.commands(a, single, None, None, a.out, res)
+        assert f'CUDA_VISIBLE_DEVICES={first}' in shlex.split(single[0]['command'])
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '2')
+    with pytest.raises(ValueError, match='E_PLAN_ARGUMENTS'):
+        plan_queue.commands(a, rows, None, None, a.out, res)
+
+
+def test_idle_gpu_and_geometry_retention(tmp_path, monkeypatch):
+    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+    a = plan_queue.parser().parse_args(
+        ['--states', 'states.json', '--geometry-cache', 'geo', '--out', str(tmp_path / 'plan.json'),
+         '--geometry-layers', '1']
+    )
+    res = dict(workers=1, column_workers=1)
+    idle = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=[])]
+    plan_queue.commands(a, idle, None, None, a.out, res)
+    assert 'command' not in idle[1]
+    assert '--keep-geometry' in idle[0]['command']
 
 
 def test_planner_records_the_ground_keys_the_producer_asks_for(tmp_path, monkeypatch):
@@ -523,7 +548,10 @@ def test_ground_aerosol_record_has_unknown_cost_without_packed_geometry(tmp_path
         s = SimpleNamespace(
             geo=geo, kernel=SimpleNamespace(height=1.2, profile_n=1), fuse_state=state, density_optics=optics
         )
-        records = [dict(kind='ground_aerosol01', token=token, folder=str(tmp_path / 'host'))]
+        records = [
+            dict(kind='ground_aerosol01', token=token, folder=str(tmp_path / 'host')),
+            dict(kind='ground', token='b' * 64, folder=str(tmp_path / 'host')),
+        ]
         return SimpleNamespace(s=s, scope={}, records=records, old=None)
 
     monkeypatch.setattr(plan_queue, 'probe', probe)
@@ -534,6 +562,18 @@ def test_ground_aerosol_record_has_unknown_cost_without_packed_geometry(tmp_path
     item = plan['items']['host:' + token]
     assert item['kind'] == 'host_ground_aerosol01' and item['hit'] is False
     assert item['cost_seconds'] is None and item['file'] == str(tmp_path / 'host' / (token + '.hcache'))
+    from sosfuse2.atmosphere import stratosphere
+
+    monkeypatch.setattr(stratosphere, '_geometry_key', lambda *_: 'c' * 24)
+    active = dict(state, id='active', stratosphere=dict(status='enabled'))
+    active['parameters'] = dict(state.get('parameters', {}), stratosphere_tau550=0.1)
+    states.write_text(json.dumps(dict(states=[state, active])))
+    args.gpus = 3
+    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+    plan = plan_queue.plan_queue(args)
+    for key in (token, 'b' * 64):
+        assert plan['items']['host:' + key]['states'] == [state['id']]
+    assert 'GPU 2 order' not in plan_queue.summary(plan)
 
 
 def test_cost_profile_default_split_and_former_name(tmp_path):

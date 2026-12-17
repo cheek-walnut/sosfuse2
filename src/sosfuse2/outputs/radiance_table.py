@@ -17,7 +17,7 @@ Per-ray kernel arithmetic does not depend on the block partition (phase 2 has
 no cross-warp reduction in the `K_PHASE == 2` path of `sos_fused` in kernel.cu), so no approximation is introduced.
 """
 
-import argparse, json, os, sys, time
+import argparse, json, os, secrets, sys, time
 import zipfile
 import zlib
 from pathlib import Path
@@ -241,15 +241,35 @@ def table_meta_path(path):
     return path.with_name('meta.json' if path.name == 'table.npz' else path.name + '.meta.json')
 
 
+def _same_file(a, b):
+    a, b = Path(a), Path(b)
+    return a.resolve() == b.resolve() or (a.exists() and b.exists() and os.path.samefile(a, b))
+
+
+def _temp_path(path):
+    return Path(path).with_name(f'.{secrets.token_hex(8)}.tmp')  # short: the output name may fill the name limit
+
+
+def _write_json_atomic(path, data):
+    path = Path(path)
+    tmp = _temp_path(path)
+    f = tmp.open('x', encoding='utf-8')  # outside the try: a file this call did not create is not removed
+    try:
+        with f:
+            f.write(json.dumps(data, indent=2, allow_nan=False) + '\n')
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def mark_incomplete(table):
     meta_path = table_meta_path(table)
     if not (meta_path.exists() or table.exists()):
         return
     meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
     meta['complete'] = False
-    tmp = meta_path.with_name(meta_path.name + '.tmp')
-    tmp.write_text(json.dumps(meta, indent=2, allow_nan=False) + '\n')
-    os.replace(tmp, meta_path)
+    _write_json_atomic(meta_path, meta)
 
 
 def save_table(path, table, wl, hs, el, az):
@@ -261,35 +281,46 @@ def save_table(path, table, wl, hs, el, az):
 
 def _save_table(path, table, wl, hs, el, az):
     path = Path(path)
-    tmp = path.with_name(path.name + '.tmp')
-    with tmp.open('wb') as f:
-        np.savez_compressed(
-            f,
-            radiance=table,
-            wavelength_nm=wl.astype('f4'),
-            solar_elevation_deg=hs.astype('f4'),
-            view_elevation_deg=el.astype('f4'),
-            relative_azimuth_deg=az.astype('f4'),
-            units=np.array(UNITS),
-        )
-    os.replace(tmp, path)
+    tmp = _temp_path(path)
+    f = tmp.open('xb')
+    try:
+        with f:
+            np.savez_compressed(
+                f,
+                radiance=table,
+                wavelength_nm=wl.astype('f4'),
+                solar_elevation_deg=hs.astype('f4'),
+                view_elevation_deg=el.astype('f4'),
+                relative_azimuth_deg=az.astype('f4'),
+                units=np.array(UNITS),
+            )
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
-def check_source_density(contract, state):
-    """The density configuration a source records in its contract state (canonical_state) must be the reader's."""
+def check_source_density(record, state):
+    """The density configuration a source records in its saved state (canonical_state) must be the reader's."""
     from ..atmosphere.components import canonical_state
 
     def brief(d):
         keys = ('density_profile', 'ozone_profile', 'rayleigh_column', 'profile_step_km')
         return json.dumps(dict({k: d[k] for k in keys if k in d}, external_profile='external_profile' in d), sort_keys=True)
 
-    saved = contract.get('state') if isinstance(contract, dict) else None
+    saved = record.get('state') if isinstance(record, dict) else None
     density = saved.get('density') if isinstance(saved, dict) else None
     if not isinstance(density, dict):
         raise ValueError('E_SOURCE_DENSITY: the source records no density configuration')
     want = canonical_state(state)['density']
     if density != want:
         raise ValueError(f'E_SOURCE_DENSITY: source {brief(density)} vs requested {brief(want)}')
+
+
+def read_source_record(data):
+    """Prefer the current archive member even if the older one is also present."""
+    key = 'source_record' if 'source_record' in data else 'source_contract'
+    return json.loads(str(data[key]))
 
 
 def with_source_density(path, state):
@@ -302,22 +333,22 @@ def with_source_density(path, state):
         return state
     try:
         with np.load(path) as data:
-            contract = json.loads(str(data['source_contract'])) if 'source_contract' in data.files else None
-    except (OSError, EOFError, zipfile.BadZipFile, zlib.error, ValueError, TypeError):
-        return state  # the source readers report a damaged archive as E_SOURCE_CONTRACT
-    saved = contract.get('state') if isinstance(contract, dict) else None
+            record = read_source_record(data)
+    except (OSError, EOFError, zipfile.BadZipFile, zlib.error, ValueError, TypeError, KeyError):
+        return state  # the source readers report a damaged archive as E_SOURCE_RECORD
+    saved = record.get('state') if isinstance(record, dict) else None
     if not isinstance(saved, dict) or saved.get('id') != state.get('id') or not isinstance(saved.get('density'), dict):
         return state
     return dict(state, density=dict(saved['density']))
 
 
-def check_source_tol(contract, requested):
+def check_source_tol(record, requested):
     from ..solve.configuration import effective_tol
 
-    if not isinstance(contract, dict):
-        raise ValueError('E_SOURCE_TOL: source contract must be an object')
-    saved = contract.get('anderson_tol')
-    cfg = contract.get('settings')
+    if not isinstance(record, dict):
+        raise ValueError('E_SOURCE_TOL: source record must be an object')
+    saved = record.get('anderson_tol')
+    cfg = record.get('settings')
     if not isinstance(cfg, dict) or not isinstance(requested, dict):
         raise ValueError('E_SOURCE_TOL: source or requested settings missing')
     if saved != effective_tol(cfg) or saved != effective_tol(requested):
@@ -325,25 +356,25 @@ def check_source_tol(contract, requested):
     return saved
 
 
-def check_source_refraction(contract, requested):
+def check_source_refraction(record, requested):
     """Validate the saved beam model; the observer path can be selected at query time."""
     from ..solve.configuration import refraction_metadata
 
-    saved = contract['settings']
+    saved = record['settings']
     for cfg in (saved, requested):
         if any(type(cfg[k]) is not bool for k in ('solar_refraction', 'observer_refraction') if k in cfg):
-            raise ValueError('E_SOURCE_CONTRACT: unreadable refraction settings')
+            raise ValueError('E_SOURCE_RECORD: unreadable refraction settings')
         if cfg.get('observer_refraction') and not cfg.get('solar_refraction'):
-            raise ValueError('E_SOURCE_CONTRACT: observer refraction needs a refracted source')
+            raise ValueError('E_SOURCE_RECORD: observer refraction needs a refracted source')
     # Only the fields that select paths are compared; the descriptive sentences of the block may change between versions.
-    expected, recorded = refraction_metadata(saved).get('refraction'), contract.get('refraction')
+    expected, recorded = refraction_metadata(saved).get('refraction'), record.get('refraction')
     same = expected is None and recorded is None or (
         isinstance(expected, dict) and isinstance(recorded, dict)
         and all(recorded.get(k) == expected[k] for k in ('mode', 'bent_paths', 'straight_paths')))
     if not same:
-        raise ValueError('E_SOURCE_CONTRACT: missing or inconsistent refraction record')
+        raise ValueError('E_SOURCE_RECORD: missing or inconsistent refraction record')
     if saved.get('solar_refraction', False) != requested.get('solar_refraction', False):
-        raise ValueError('E_SOURCE_CONTRACT: solar refraction differs')
+        raise ValueError('E_SOURCE_RECORD: solar refraction differs')
 
 
 def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False):
@@ -351,7 +382,7 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
         with np.load(path) as f:
             data = {k: f[k] for k in f.files}
     except (EOFError, zipfile.BadZipFile, zlib.error, ValueError, TypeError) as exc:
-        raise ValueError(f'E_SOURCE_CONTRACT: unreadable source archive ({type(exc).__name__})') from exc
+        raise ValueError(f'E_SOURCE_RECORD: unreadable source archive ({type(exc).__name__})') from exc
     # A source is re-queried by this solver: its physics must be this code's (a source without the field is legacy, so
     # E_PHYSICS_MIXED; components.check_current).
     from ..atmosphere.components import check_current, check_optics, optics_state
@@ -359,18 +390,18 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     try:
         physical = json.loads(str(data['physics'])) if 'physics' in data else None
     except ValueError as exc:
-        raise ValueError('E_PHYSICS_CONTRACT: source physics unreadable') from exc
+        raise ValueError('E_PHYSICS_UNKNOWN: source physics unreadable') from exc
     check_current(physical, what='source')
-    if 'source_contract' not in data:
-        raise ValueError('E_SOURCE_CONTRACT: source contract missing')
     try:
-        contract = json.loads(str(data['source_contract']))
+        record = read_source_record(data)
+    except KeyError as exc:
+        raise ValueError('E_SOURCE_RECORD: source record missing') from exc
     except (TypeError, ValueError) as exc:
-        raise ValueError('E_SOURCE_CONTRACT: source contract unreadable') from exc
-    if not (isinstance(contract, dict) and isinstance(contract.get('state'), dict)):
-        raise ValueError('E_SOURCE_CONTRACT: source contract has no state')
-    check_source_density(contract, s.fuse_state)
-    check_external_optics(contract.get('external_optics_sha256', {}),
+        raise ValueError('E_SOURCE_RECORD: source record unreadable') from exc
+    if not (isinstance(record, dict) and isinstance(record.get('state'), dict)):
+        raise ValueError('E_SOURCE_RECORD: source record has no state')
+    check_source_density(record, s.fuse_state)
+    check_external_optics(record.get('external_optics_sha256', {}),
                           optics_table_hashes(s.fuse_state, external_only=True, solver=s))
     try:
         amounts = json.loads(str(data['optics_state'])) if 'optics_state' in data else None
@@ -379,7 +410,7 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     check_optics(amounts, optics_state(s.fuse_state))
     missing = {'wavelength_nm', 'h', 'chi', 'source'} - data.keys()
     if missing:
-        raise ValueError('E_SOURCE_CONTRACT: missing ' + ', '.join(sorted(missing)))
+        raise ValueError('E_SOURCE_RECORD: missing ' + ', '.join(sorted(missing)))
     source_wl = np.asarray(data['wavelength_nm'])
     wl = np.asarray(wl)
     if source_wl.shape != wl.shape or not np.allclose(source_wl, wl, rtol=0, atol=1e-9):
@@ -392,10 +423,10 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     from ..solve.configuration import kernel_settings
 
     try:
-        source_settings = contract['settings']
+        source_settings = record['settings']
         if not isinstance(source_settings, dict) or not isinstance(settings, dict):
             raise ValueError('settings missing')
-        if content_identity.state_identity(contract['state']) != canonical_state(s.fuse_state):
+        if content_identity.state_identity(record['state']) != canonical_state(s.fuse_state):
             raise ValueError('state differs')
         grid_keys = ('nr', 'nchi', 'nmu', 'nphi', 'path_n', 'L', 'interpolation', 'observer_km')
         if any(k not in source_settings or k not in settings for k in grid_keys):
@@ -414,12 +445,12 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
             # Flags come from the environment; the block size is the one this run records (--block-size alone too).
             if source_settings.get('kernel') != kernel_settings(recorded_block(settings)):
                 raise ValueError('kernel settings differ')
-        if contract['backend'] != backend or contract['polarization_model'] != 'depolarizing':
+        if record['backend'] != backend or record['polarization_model'] != 'depolarizing':
             raise ValueError('backend or polarization differs')
     except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError('E_SOURCE_CONTRACT: ' + str(exc)) from exc
-    check_source_tol(contract, settings)
-    check_source_refraction(contract, settings)
+        raise ValueError('E_SOURCE_RECORD: ' + str(exc)) from exc
+    check_source_tol(record, settings)
+    check_source_refraction(record, settings)
     return data['source']
 
 
@@ -435,55 +466,40 @@ def recorded_block(settings):
     return block
 
 
-def restored_settings(path, state, reduced, backend, external_optics=None):
-    """Require a matching recorded solve tolerance before restoring settings or selecting the legacy grid."""
-    from types import SimpleNamespace
-    from ..atmosphere.components import canonical_state
-    from ..atmosphere import density
-    from ..solve.configuration import check_refraction_backend, effective_tol, kernel_settings, resolve_settings, settings_for
-    from ..solve.engine import preset_settings
-
+def _read_source_settings(path):
     try:
         with np.load(path) as data:
             if 'wavelength_nm' not in data:
-                raise ValueError('E_SOURCE_CONTRACT: missing wavelength_nm')
+                raise ValueError('E_SOURCE_RECORD: missing wavelength_nm')
             wl = np.asarray(data['wavelength_nm'])
-            if 'source_contract' not in data.files:
-                raise ValueError('E_SOURCE_CONTRACT: source contract missing')
             try:
-                contract = json.loads(str(data['source_contract']))
-                cfg = contract['settings']
+                record = read_source_record(data)
+            except KeyError as exc:
+                raise ValueError('E_SOURCE_RECORD: source record missing') from exc
+            try:
+                cfg = record['settings']
                 if not isinstance(cfg, dict):
                     raise ValueError('settings missing')
             except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError('E_SOURCE_CONTRACT: ' + str(exc)) from exc
+                raise ValueError('E_SOURCE_RECORD: ' + str(exc)) from exc
     except (EOFError, zipfile.BadZipFile, zlib.error, ValueError, TypeError) as exc:
-        if str(exc).startswith('E_SOURCE_CONTRACT:'):
+        if str(exc).startswith('E_SOURCE_RECORD:'):
             raise
-        raise ValueError(f'E_SOURCE_CONTRACT: unreadable source archive ({type(exc).__name__})') from exc
-    check_source_density(contract, state)
-    if external_optics is None:
-        external_optics = optics_table_hashes(state, external_only=True)
-    check_external_optics(contract.get('external_optics_sha256', {}), external_optics)
-    check_source_tol(contract, cfg)
-    check_source_refraction(contract, cfg)
-    check_refraction_backend(cfg, backend)
-    if content_identity.state_identity(contract['state']) != canonical_state(state):
-        raise ValueError('E_SOURCE_CONTRACT: state differs')
-    if contract.get('backend') != backend or contract.get('polarization_model') != 'depolarizing':
-        raise ValueError('E_SOURCE_CONTRACT: backend or polarization differs')
-    try:
-        # The legacy grid is rebuilt with the kernel of the environment, so it serves only a source recorded with that
-        # kernel; one recorded with another block size (--block-size alone) is restored from its own settings below.
-        current_kernel = kernel_settings()
-    except ValueError as exc:
-        raise ValueError('E_SOURCE_CONTRACT: ' + str(exc)) from exc
+        raise ValueError(f'E_SOURCE_RECORD: unreadable source archive ({type(exc).__name__})') from exc
+    return record, cfg, wl
+
+
+def _uses_legacy_grid(cfg, state, wl, reduced, current_kernel, external_optics):
+    from ..atmosphere import density
+    from ..solve.configuration import effective_tol
+    from ..solve.engine import preset_settings
+
     legacy_wl, legacy_hs, el, az = axes(reduced)
     recorded = np.asarray(cfg.get('wavelengths_nm', legacy_wl))
     # build_solver rebuilds the unrefined 'selftest' or 'full' grid, so every grid count, quadrature and the observer
     # must be that grid's (a source with L=32 but its own nr, nphi or path_n is restored from its settings below).
     legacy_grid = preset_settings('selftest' if reduced else 'full')
-    if (
+    return (
         not external_optics  # Rebuild the configured solver that loaded these optical tables.
         and density.layers(state) is None
         and cfg.get('spectral') is None
@@ -500,27 +516,61 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
         and wl.shape == recorded.shape == legacy_wl.shape
         and np.allclose(wl, recorded, rtol=0, atol=1e-9)
         and np.allclose(wl, legacy_wl, rtol=0, atol=1e-9)
-    ):
+    )
+
+
+def _settings_input(cfg, state, reduced):
+    from ..atmosphere import density
+
+    raw = {k: v for k, v in cfg.items() if k not in ('spectral', 'kernel')}
+    if density.layers(state) is not None and not reduced:
+        # settings_for validates the grid before resolve_settings adds shell boundaries.
+        from ..rays.shell_segments import grids
+        from ..solve.configuration import refined_heights
+
+        raw['nr'] = len(refined_heights(grids(1)[0], cfg['h_refine'])) + len(cfg.get('upper_heights_km', ()))
+    block = cfg.get('spectral')
+    if block is None:
+        raw['spectral_mode'] = 'legacy'
+    else:
+        raw.update(spectral_mode=block['mode'], bin_edges_nm=block['bin_edges_nm'])
+        if block.get('ozone_temperature') == 'profile_mean':
+            raw.update(ozone_temperature='profile_mean', ozone_profile=block['ozone_profile']['name'])
+        else:
+            raw['ozone_temperature_K'] = {'ozone_213K': 213, 'ozone_233K': 233, 'ozone_253K': 253}[
+                block['ozone_column']
+            ]
+    return raw
+
+
+def restored_settings(path, state, reduced, backend, external_optics=None):
+    """Require a matching recorded solve tolerance before restoring settings or selecting the legacy grid."""
+    from types import SimpleNamespace
+    from ..atmosphere.components import canonical_state
+    from ..solve.configuration import check_refraction_backend, kernel_settings, resolve_settings, settings_for
+
+    record, cfg, wl = _read_source_settings(path)
+    check_source_density(record, state)
+    if external_optics is None:
+        external_optics = optics_table_hashes(state, external_only=True)
+    check_external_optics(record.get('external_optics_sha256', {}), external_optics)
+    check_source_tol(record, cfg)
+    check_source_refraction(record, cfg)
+    check_refraction_backend(cfg, backend)
+    if content_identity.state_identity(record['state']) != canonical_state(state):
+        raise ValueError('E_SOURCE_RECORD: state differs')
+    if record.get('backend') != backend or record.get('polarization_model') != 'depolarizing':
+        raise ValueError('E_SOURCE_RECORD: backend or polarization differs')
+    try:
+        # The legacy grid is rebuilt with the kernel of the environment, so it serves only a source recorded with that
+        # kernel; one recorded with another block size (--block-size alone) is restored from its own settings below.
+        current_kernel = kernel_settings()
+    except ValueError as exc:
+        raise ValueError('E_SOURCE_RECORD: ' + str(exc)) from exc
+    if _uses_legacy_grid(cfg, state, wl, reduced, current_kernel, external_optics):
         return None
     try:
-        raw = {k: v for k, v in cfg.items() if k not in ('spectral', 'kernel')}
-        if density.layers(state) is not None and not reduced:
-            # settings_for validates the grid before resolve_settings adds shell boundaries.
-            from ..rays.shell_segments import grids
-            from ..solve.configuration import refined_heights
-
-            raw['nr'] = len(refined_heights(grids(1)[0], cfg['h_refine'])) + len(cfg.get('upper_heights_km', ()))
-        block = cfg.get('spectral')
-        if block is None:
-            raw['spectral_mode'] = 'legacy'
-        else:
-            raw.update(spectral_mode=block['mode'], bin_edges_nm=block['bin_edges_nm'])
-            if block.get('ozone_temperature') == 'profile_mean':
-                raw.update(ozone_temperature='profile_mean', ozone_profile=block['ozone_profile']['name'])
-            else:
-                raw['ozone_temperature_K'] = {'ozone_213K': 213, 'ozone_233K': 233, 'ozone_253K': 253}[
-                    block['ozone_column']
-                ]
+        raw = _settings_input(cfg, state, reduced)
 
         class SettingsFile:
             def read_text(self):
@@ -541,7 +591,7 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
     except (KeyError, TypeError, ValueError) as exc:
         if str(exc) == 'E_SOURCE_WAVELENGTH':
             raise
-        raise ValueError('E_SOURCE_CONTRACT: ' + str(exc)) from exc
+        raise ValueError('E_SOURCE_RECORD: ' + str(exc)) from exc
     return cfg
 
 
@@ -551,7 +601,7 @@ def query_signature(state, backend, reduced, wl, hs, nr, nc, settings, hashes):
     from ..atmosphere.components import canonical_state, optics_state, physics
     from ..solve.configuration import effective_tol
 
-    contract = dict(
+    record = dict(
         physics=physics(),
         optics_state=optics_state(state),
         state=canonical_state(state),
@@ -564,8 +614,8 @@ def query_signature(state, backend, reduced, wl, hs, nr, nc, settings, hashes):
         code_hashes=hashes,
     )
     if settings is not None:
-        contract['settings'] = settings
-    return hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()
+        record['settings'] = settings
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
 
 
 def restored_axes(cfg):
@@ -695,11 +745,10 @@ def main():
         p.error('E_TABLE_GROUP: group must be positive')
     if a.batch < 1:
         p.error('E_TABLE_BATCH: batch must be positive')
-    # The table replaces the file at --out, so a source named there would be lost; stop before anything is read.
-    if a.out.resolve() == a.source.resolve() or (
-        a.out.exists() and a.source.exists() and os.path.samefile(a.out, a.source)
-    ):
-        p.error('E_TABLE_OUTPUT_IS_SOURCE: --out is the --source file; choose a different --out')
+    # The table and metadata replace these paths, so a source named there would be lost; stop before anything is read.
+    meta_path = table_meta_path(a.out)
+    if _same_file(a.out, a.source) or _same_file(meta_path, a.source):
+        p.error('E_TABLE_OUTPUT_IS_SOURCE: output path is the --source file; choose a different --out')
     from ..solve.configuration import numerical_environment, read_states
 
     state = next((s for s in read_states(a.states, True) if s['id'] == a.id), None)
@@ -718,9 +767,10 @@ def main():
                 settings.pop('observer_refraction', None)
     query_environment = numerical_environment('query')
     first_order_name = 'first_order.npz'
-    meta_path = table_meta_path(a.out)
     if a.out.name != 'table.npz':
         first_order_name = a.out.name + '.first_order.npz'
+    if settings and settings.get('export_first_order') and _same_file(a.out.with_name(first_order_name), a.source):
+        p.error('E_TABLE_OUTPUT_IS_SOURCE: first-order output is the --source file; choose a different --out')
     names = (a.out.name.casefold(), a.out.resolve().name.casefold())
     if (any(n in ('first_order.npz', 'meta.json') or n.endswith(('.first_order.npz', '.meta.json')) for n in names)
             or a.out.resolve() in (a.out.with_name(first_order_name).resolve(), meta_path.resolve())):
@@ -750,11 +800,11 @@ def main():
         mark_incomplete(a.out)
     save_table(a.out, table, wl, hs, el, az)
     from ..atmosphere.components import physics, optics_state
-    from ..solve.configuration import CONTRACT_VERSION, effective_tol
+    from ..solve.configuration import RECORD_FORMAT, effective_tol
 
     meta = dict(
         complete=True,
-        contract=CONTRACT_VERSION,
+        record_format=RECORD_FORMAT,
         physics=physics(),
         optics_state=optics_state(state),
         id=a.id,
@@ -771,9 +821,7 @@ def main():
         hashes = content_identity.package_hashes()
         hashes.update(optical_meta['external_optics_sha256'])
         meta['signature'] = query_signature(state, a.backend, a.reduced, wl, hs, len(el), len(az), settings, hashes)
-    tmp = meta_path.with_name(meta_path.name + '.tmp')
-    tmp.write_text(json.dumps(meta, indent=2, allow_nan=False) + '\n')
-    os.replace(tmp, meta_path)
+    _write_json_atomic(meta_path, meta)
     print(
         f'TABLE_FAST_DONE id={a.id} create_seconds={create_seconds:.2f} table_seconds={total:.2f} shape={list(table.shape)}',
         flush=True,

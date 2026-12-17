@@ -17,7 +17,7 @@ from unittest.mock import patch
 import numpy as np
 
 from sosfuse2.backends import numpy_reference as ref
-from sosfuse2.checks import gate
+from sosfuse2.checks import reference_checks
 from sosfuse2.jobs import run_state
 
 
@@ -82,12 +82,13 @@ def main():
         parser.error("--workers selects positive NumPy cell-worker counts")
     args.output.mkdir(parents=True, exist_ok=False)
     fixture = "FX-N"
-    spec = gate.load_fixtures()
-    environment = gate.fixture_env(spec, fixture)
-    baseline = gate.manifest()["golden"][fixture]
+    spec = reference_checks.load_fixtures()
+    environment = reference_checks.fixture_env(spec, fixture)
+    environment["SOSFUSE2_MLX"] = "0"
+    baseline = reference_checks.manifest()["golden"][fixture]
     if baseline["sha256"] != FX_N_SHA256:
         raise ValueError("FX-N manifest differs from the fixed comparison reference")
-    expected = gate.baseline_npz(baseline["file"], FX_N_SHA256)
+    expected = reference_checks.baseline_npz(baseline["file"], FX_N_SHA256)
     cycle_seconds = []
     create = run_state.create_configured
 
@@ -127,7 +128,7 @@ def main():
             scratch = stack.enter_context(TemporaryDirectory())
             pool = stack.enter_context(ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")))
             stack.enter_context(patch.object(TransientGeometry, "evaluate", parallel_evaluation(pool, args.workers, scratch)))
-        gate.worker("fixed", fixture, args.output, "numpy")
+        reference_checks.worker("fixed", fixture, args.output, "numpy")
         seconds = perf_counter() - start
     if len(cycle_seconds) != 9:
         raise RuntimeError(f"Expected nine warm FX-N cycles, measured {len(cycle_seconds)}")
@@ -136,13 +137,13 @@ def main():
         source = candidate["source"][-1]
     if radiance.shape != expected["radiance"].shape or source.shape != expected["source"].shape:
         raise ValueError("fixed fixture output shapes differ from the archived NumPy reference")
-    rad = gate.tolerance(radiance, expected["radiance"], 0.)
-    source_l2 = gate.l2_by_wavelength(source, expected["source"])
+    rad = reference_checks.tolerance(radiance, expected["radiance"], 0.)
+    source_l2 = reference_checks.l2_by_wavelength(source, expected["source"])
     report = dict(backend=args.backend, fixture=fixture, cell_workers=args.workers, reference_sha256=baseline["sha256"],
-                  worker_seconds=seconds, warm_cycle_seconds=cycle_seconds, rtol=gate.RTOL, atol=0.,
+                  worker_seconds=seconds, warm_cycle_seconds=cycle_seconds, rtol=reference_checks.RTOL, atol=0.,
                   radiance_max_rel=rad["max_rel"], radiance_elements=radiance.size,
                   source_l2_by_wavelength=source_l2.tolist(),
-                  passed=bool(rad["pass_"] and np.all(source_l2 <= gate.RTOL)))
+                  passed=bool(rad["pass_"] and np.all(source_l2 <= reference_checks.RTOL)))
     if args.backend == "mlx":
         report["transport_calls"] = transport.calls
         report["prepared_ray_groups"] = transport.preparations

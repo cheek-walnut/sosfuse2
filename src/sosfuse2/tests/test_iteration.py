@@ -185,3 +185,22 @@ def test_numpy_solve_records_no_ground_table(monkeypatch):
     solver.boxes = lambda field: np.broadcast_to(field[0, 0], (5, 7, 1)).copy()
     solver.solve(max_eval=16, tolerance=0.005)
     assert solver.timings['ground_sh_order'] == 0
+
+
+@pytest.mark.parametrize('storage', ['device', 'host'])
+def test_anderson_handles_zero_wavelength_without_invalid_divide(storage, monkeypatch):
+    """An all-zero wavelength mixes cleanly alongside active wavelengths without a zero-denominator error."""
+    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', storage)
+    waves = 3
+    ns = 2
+    forcing = np.linspace(0.05, 0.2, ns * 571 * waves, dtype='f4').reshape(ns, 571, waves)
+    forcing[:, :, 1] = 0.0
+    contraction = np.array([0.4, 0.0, 0.6], dtype='f4')[None, None, :]
+    solver = Solver(SimpleNamespace(W=waves, geo=SimpleNamespace(ns=ns), kernel=DummyKernel()), None, prepared=True)
+    solver.apply = lambda field: forcing + contraction * field
+    solver.boxes = lambda field: np.broadcast_to(field[0, 0], (5, 7, waves)).copy()
+    with np.errstate(invalid='raise', divide='raise'):
+        field, stats = solver.solve(max_eval=16, tolerance=1e-4)
+    assert all(stats['converged'])
+    np.testing.assert_array_equal(field[:, :, 1], 0.0)
+    np.testing.assert_allclose(field[:, :, [0, 2]], (forcing / (1 - contraction))[:, :, [0, 2]], rtol=1e-3, atol=0)

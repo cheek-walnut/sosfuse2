@@ -9,7 +9,7 @@ Physics identity of a product (table meta, spectral block, source.npz, q16 heade
   read on its own, never refused for the missing field.
 - Combining products (table + weights, a source with this solver, merges, comparisons) needs one identity:
   check_same refuses legacy with current as E_PHYSICS_MIXED.
-- A declared value this code does not know is E_PHYSICS_CONTRACT.
+- A declared value this code does not know is E_PHYSICS_UNKNOWN.
 """
 
 import copy
@@ -60,7 +60,7 @@ def column_record_chunk(buf, first, count):
 
 @contextmanager
 def _s1_reference():
-    """Private in-process test/gate fixture; never a production environment switch."""
+    """Private in-process test or reference fixture; never a production environment switch."""
     token = _REFERENCE.set(True)
     try:
         yield
@@ -74,7 +74,7 @@ def reference_active():
 
 def production_only():
     if reference_active():
-        raise ValueError('E_PHYSICS_REFERENCE: s1_reference is only for test/gate fixtures')
+        raise ValueError('E_PHYSICS_REFERENCE: s1_reference is only for test or reference fixtures')
 
 
 def _b2(o4_sha):
@@ -120,7 +120,7 @@ def identity(value):
                 return copy.deepcopy(value)
         except (KeyError, TypeError):
             pass
-    raise ValueError(f'E_PHYSICS_CONTRACT: unknown optical physics identity {value!r}')
+    raise ValueError(f'E_PHYSICS_UNKNOWN: unknown optical physics identity {value!r}')
 
 
 def check_physics(value):
@@ -209,7 +209,7 @@ def check_external_optics(recorded, current):
 
 
 def canonical_state(state):
-    """The state as contracts and signatures carry it: state_identity (no note or label keys) with the
+    """The state as records and signatures carry it: state_identity (no note or label keys) with the
     resolved density options and NO2 and O4 amounts filled in."""
     from .density import layers, options
 

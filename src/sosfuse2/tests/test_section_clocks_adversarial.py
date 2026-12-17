@@ -454,7 +454,7 @@ class IndependentEvidence(unittest.TestCase):
         Strip entire observer-only blocks, including their off branches, and supply
         independent no-ops. This cannot detect numerical edits common to both copies.
         """
-        source = paths.KERNEL_CU.read_text()
+        source = paths.kernel_bytes().decode('utf-8')
 
         def without_clocks(code):
             # Policy declarations are data, not observer code. Keep the independently
@@ -519,7 +519,7 @@ class IndependentEvidence(unittest.TestCase):
     def test_real_clock_macros_wrap_guard_and_actual_slot_expression(self):
         """Execute actual macros/index on host; synchronization remains a device limitation."""
         testkit.require_tool('clang++')
-        source = paths.KERNEL_CU.read_text()
+        source = paths.kernel_bytes().decode('utf-8')
         start = source.index('#ifdef EXP_SECTION_CLOCKS\n#define SECTION_PARAM')
         macros = source[start : source.index('#endif', start) + len('#endif')]
         slot = re.search(r'int64_t\s+slot\s*=\s*([^;]+);', source).group(1)
@@ -574,9 +574,9 @@ int main() {
 '''.replace('EXPRESSION', slot)
         )
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'clock_contract.cpp'
+            path = Path(directory) / 'clock_check.cpp'
             path.write_text(program)
-            executable = Path(directory) / 'clock_contract'
+            executable = Path(directory) / 'clock_check'
             compiled = subprocess.run(
                 ['clang++', '-std=c++17', str(path), '-o', str(executable)], capture_output=True, text=True
             )
@@ -624,7 +624,7 @@ class JudgeAdversarial(unittest.TestCase):
                     result, report = self.judge(data)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse(report['pass_'])
-                    # The fixed reference requires nonzero exit and a false gate.
+                    # The fixed reference requires nonzero exit and a failed check.
                     # Existing judge diagnostic max raises TypeError for strings
                     # after writing that false verdict (reported separately).
                     if not isinstance(value, str):

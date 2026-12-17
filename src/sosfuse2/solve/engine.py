@@ -3,7 +3,7 @@
 import collections, ctypes, hashlib, json, os, resource, shutil, subprocess, sys, tempfile, types, warnings
 from pathlib import Path
 from collections.abc import Mapping
-from functools import partial
+from functools import cache, partial
 import numpy as np
 from ..foundation import dependencies, paths
 from ..foundation.top import NORMALIZATION_TOP_KM, Domain
@@ -64,11 +64,33 @@ def fingerprint():
     return {paths.rel(p): source_identity.file_sha(p) for p in files}
 
 
+@cache
+def _native_cpu():
+    """Identify the CPU for -march=native. An incomplete probe limits reuse to this process."""
+    machine = os.uname().machine
+    try:
+        if sys.platform == 'darwin':
+            info = subprocess.check_output(
+                ['sysctl', 'machdep.cpu.brand_string', 'hw.optional'], text=True, stderr=subprocess.DEVNULL
+            )
+            model, _, flags = info.partition('\n')
+            model = model.partition(':')[2].strip()
+            features = flags.splitlines()
+        else:
+            info = Path('/proc/cpuinfo').read_text()
+            fields = [line.split(':', 1) for line in info.splitlines() if ':' in line]
+            model = sorted({v.strip() for k, v in fields if k.strip() in ('model name', 'CPU part', 'CPU implementer') and v.strip()})
+            features = {v.strip() for k, v in fields if k.strip() in ('flags', 'Features') and v.strip()}
+        if model and features:
+            return json.dumps([sys.platform, machine, model, sorted(features)]).encode()
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return machine.encode() + os.urandom(16)
+
+
 def compile_kernel(threads=2, force=False):
     source = paths.PKG / dependencies.NATIVE_SOURCE
-    digest = hashlib.sha256(source.read_bytes() + str(threads).encode()).hexdigest()
-    # build products are keyed by the source bytes and the thread count only, not by host, although built with
-    # -march=native; they live in the work root, never inside the package
+    digest = hashlib.sha256(source.read_bytes() + str(threads).encode() + b'\0' + _native_cpu()).hexdigest()
     target = paths.work_root() / 'build' / f'kernel_t{threads}_{digest[:12]}.so'
     target.parent.mkdir(parents=True, exist_ok=True)
     stamp = target.with_suffix('.json')

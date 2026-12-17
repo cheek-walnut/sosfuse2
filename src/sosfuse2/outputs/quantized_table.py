@@ -1,11 +1,11 @@
-"""Lossy radiance table store for the R3 bake.
+"""Lossy radiance table store for production table packs.
 
 table_q.npz holds ln(radiance) quantized to uint16 over [log_lo, log_hi] of each slice along the first axis (solar
 elevation: measured tables span W 25.7-26.0, with one elevation at most 6.4, so a
 per-state range would sit at the 26.2 limit and quantize 4x coarser), differenced (mod 2^16) along
 the delta axis (the second to last: relative azimuth for (solar, view, azimuth, wavelength)) and stored as two byte
 planes (high bytes, then low bytes), plus the coordinate arrays of table.npz verbatim. Both steps are lossless; the
-pack's zstd -10 gives about 3.8 MB per V14 state (36 tables: max rel 6.0e-5, slice W at most 7.9).
+pack's zstd -10 gives about 3.8 MB per production state (36 tables: max rel 6.0e-5, slice W at most 7.9).
 The rounding error in ln is at most W/(2*65535) for W = log_hi - log_lo of the slice, so the relative error is at
 most exp(W/131070) - 1; W <= 26.2 keeps it under 2e-4 (MAX_REL). Reader: I = exp(lo + q/65535*(hi - lo)) with lo, hi
 broadcast along the first axis. Every failure is explicit (E_TABLE_Q_*): zero, negative or non-finite radiance, a
@@ -68,7 +68,7 @@ def decode(lo, hi, planes, shape):
 
 def table_meta(table_npz):
     """Read the table metadata. A first-order input must be named by its total table's metadata."""
-    from ..atmosphere.spectral import check_meta_contract
+    from ..atmosphere.spectral import check_meta_record
     from .radiance_table import table_meta_path
 
     table = Path(table_npz)
@@ -82,12 +82,12 @@ def table_meta(table_npz):
     try:
         meta = json.loads(path.read_text()) if path.exists() else {}
     except (OSError, ValueError) as exc:
-        raise TableQError('E_PHYSICS_CONTRACT: table metadata unreadable') from exc
+        raise TableQError('E_PHYSICS_UNKNOWN: table metadata unreadable') from exc
     if first_order:
         first = meta.get('first_order') if isinstance(meta, dict) else None
         if not isinstance(first, dict) or first.get('file') != table.name:
             raise TableQError('E_TABLE_Q_METADATA: first-order file missing or different in table metadata')
-    check_meta_contract(meta)
+    check_meta_record(meta)
     return meta
 
 

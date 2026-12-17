@@ -1,4 +1,4 @@
-"""Per-execution upper boundary: CPU contracts and independent support integrals."""
+"""Per-execution upper boundary: CPU settings and independent support integrals."""
 
 import copy
 import ctypes
@@ -77,8 +77,8 @@ def test_settings_and_chi(tmp_path):
 
 
 def test_domains_and_cache_identity(tmp_path):
-    from sosfuse2.checks import gate
-    from sosfuse2.precompute import endpoint_contract
+    from sosfuse2.checks import reference_checks
+    from sosfuse2.precompute import endpoint_identity
 
     keys, columns, suns, endpoints, folders, tools = [], [], [], [], [], []
     for T in (120, 80, 120):
@@ -92,9 +92,9 @@ def test_domains_and_cache_identity(tmp_path):
         columns.append(ct.table_key(ct.molecular(optical, 0)))
         suns.append(shell.SunGeometry.identity(1, 1.2, {}, d))
         fake = NS(kernel=k, geo=NS(h=np.array([0., 80., T]), chi=np.array([0., 1.]), cfg={}), fuse_state=state())
-        endpoints.append(endpoint_contract.identity(fake))
+        endpoints.append(endpoint_identity.identity(fake))
         folders.append(engine.cell_folder(tmp_path, [0, 80], [0, 1], {}, d))
-        tools.append(gate.toolkey(dict(device={}, config=dict(flags=[], stage1=[], async_=False, L=16, block=128,
+        tools.append(reference_checks.toolkey(dict(device={}, config=dict(flags=[], stage1=[], async_=False, L=16, block=128,
                                                              profile_n=d.n, domain=d.identity()))))
     for seq in (keys, columns, suns, endpoints, folders, tools):
         assert seq[0] == seq[2] and seq[0] != seq[1]
@@ -135,9 +135,10 @@ def test_native_profiles_and_one_sided_simpson(tmp_path, air):
     compiler = shutil.which('clang++') or shutil.which('g++')
     if not compiler:
         pytest.skip('C++ compiler unavailable; NumPy support and Simpson checks above executed')
-    src = paths.KERNEL_CU.read_text()
+    src = paths.kernel_bytes().decode('utf-8')
     excerpt = src[src.index('struct ProfilePolicy {'):src.index('__device__ int ix(')]
-    excerpt += src[src.index('struct ProfileParams {'):src.index('#define POINT_INLINE')]
+    start = src.index('struct ProfileParams {')
+    excerpt += src[start:src.index('#endif // !LUT_ONLY', start)]
     cpp = tmp_path / 'profile.cpp'
     cpp.write_text('#include <cmath>\n#include <algorithm>\n#define __device__\n#define __forceinline__ inline\n'
                    '#define TRACE_MIN 1e-30f\n#define FW 1\n#define NCOMP 5\n#define STRATO\n#define AEROSOL_2L\n'
@@ -374,13 +375,13 @@ def test_reused_aerosol_column_matches_fresh_pack(tmp_path, monkeypatch, method,
     host = dict(starts=starts, dirs=rays, cell_off=np.arange(3), edges=edges,
                 edge_off=np.r_[0, counts.cumsum()], end_col=common['end_columns'].astype('f4'))
     geometry = ray_geometry.TwoLayerGeometry.__new__(ray_geometry.TwoLayerGeometry)
-    from sosfuse2.precompute import endpoint_contract
+    from sosfuse2.precompute import endpoint_identity
 
     s.geo.h, s.geo.cfg = np.array([0., 80., 120.]), {}
     with monkeypatch.context() as before:
-        before.setattr(endpoint_contract, 'VERSION', 'sosfuse2-geometry-contract-4')
-        old_key = endpoint_contract.identity(s)[1]
-    key = endpoint_contract.identity(s)[1]
+        before.setattr(endpoint_identity, 'VERSION', 'sosfuse2-geometry-identity-4')
+        old_key = endpoint_identity.identity(s)[1]
+    key = endpoint_identity.identity(s)[1]
     assert key != old_key
     cache = tmp_path / ('endpoints_' + key)
     cache.mkdir()
@@ -416,6 +417,7 @@ def test_precompile_uses_resolved_cache_over_environment(tmp_path, monkeypatch):
     cuda = NS(runtime=runtime, nvrtc=NS(getVersion=lambda: (1, 0)))
     monkeypatch.setitem(sys.modules, 'cupy', NS(cuda=cuda, __version__='test'))
     monkeypatch.setattr(source_solver, 'Kernel', lambda *a, **kw: NS(raw_kernel=lambda *a: None))
+    monkeypatch.setenv('CUPY_CACHE_DIR', '')
     monkeypatch.delenv('CUPY_CACHE_DIR', raising=False)
     precompile.one(((1, 0, 0), [], 128, str(cli_cache), 16, 1, 0.5))
     assert cli_cache.is_dir()

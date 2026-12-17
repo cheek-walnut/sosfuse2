@@ -41,14 +41,20 @@ def run_pair(tmp_path, record):
     ctx = multiprocessing.get_context('spawn')
     start, out = ctx.Event(), ctx.Queue()
     procs = [ctx.Process(target=attach_once, args=(str(tmp_path), record, start, out)) for _ in range(2)]
-    for p in procs:
-        p.start()
-    start.set()
-    results = [out.get(timeout=60) for _ in procs]
-    for p in procs:
-        p.join(timeout=60)
-        assert p.exitcode == 0
-    return results
+    try:
+        for p in procs:
+            p.start()
+        start.set()
+        results = [out.get(timeout=60) for _ in procs]
+        for p in procs:
+            p.join(timeout=60)
+            assert p.exitcode == 0
+        return results
+    finally:
+        for p in procs:
+            if p.is_alive():
+                p.terminate()
+                p.join(timeout=10)
 
 
 def test_two_writers_of_one_key_stay_private(tmp_path):

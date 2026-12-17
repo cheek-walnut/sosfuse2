@@ -38,6 +38,26 @@ def test_ground_horizon_keeps_its_path():
     np.testing.assert_allclose(first[1], first[0], rtol=1e-3)
 
 
+def test_ground_below_horizon_terminates_at_every_sza():
+    """From the ground, any view below horizontal ends at the ground; horizontal keeps its path,
+    and an elevated observer looking slightly below horizontal still traverses the atmosphere."""
+    edges = np.array([0., 1., 5., 20.])
+    tau = np.array([.1, .03, .002])
+    field = np.zeros((2, 2, 4))
+    field[..., :3] = 0.5
+    for sza in (31., 67.):
+        first, multiple = query(edges, tau, [0., 20.], [0., 180.], field, sza, [89.999, 90., 90.0000001, 90.001], 180.)
+        assert first[1] > 0 and multiple[1] > 0
+        np.testing.assert_allclose(first[1], first[0], rtol=1e-3)
+        np.testing.assert_allclose(multiple[1], multiple[0], rtol=1e-3)
+        np.testing.assert_array_equal(first[2:], 0.0)
+        np.testing.assert_array_equal(multiple[2:], 0.0)
+        single = query(edges, tau, [0., 20.], [0., 180.], field, np.float32(sza), np.float32([90.]), np.float32(180.))
+        np.testing.assert_allclose(single[0], first[1:2], rtol=1e-3)
+    elevated_first, elevated_multiple = query(edges, tau, [0., 20.], [0., 180.], field, 67., 90.5, 180., observer_km=10.)
+    assert elevated_first > 0 and elevated_multiple > 0
+
+
 def test_thick_shell_single_scattering():
     """tau = 100 in one shell seen straight down from its top with the Sun overhead: the single-scattering integral is
     (1 - exp(-2 tau)) / 2 times the phase function; a single 12-node segment misses it by about 3 %."""

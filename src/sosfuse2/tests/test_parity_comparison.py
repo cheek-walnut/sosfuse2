@@ -30,7 +30,7 @@ class MomentComparisonTests(unittest.TestCase):
         self.assertAlmostEqual(report['moment_l2_relative'], 2e-8)
         self.assertFalse(report['moment_pass_'])
 
-    def test_l2_gate_is_required_even_if_scaled_gate_passes(self):
+    def test_l2_check_is_required_even_if_scaled_check_passes(self):
         expected = np.array([[1.0], [0.001]])
         actual = expected.copy()
         actual[0, 0] += 2e-6

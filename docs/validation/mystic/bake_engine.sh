@@ -6,8 +6,8 @@ if (( $# < 1 )); then
   printf '%s\n' 'Usage: bake_engine.sh WORK [--arms A0,A1,A2] [--states ID,...] [--config FILE] [--arms-file FILE]' >&2
   exit 2
 fi
-mkdir -p "$1"
-WORK=$(cd "$1" && pwd)
+mkdir -p "$1" || exit 2
+WORK=$(cd "$1" && pwd) || exit 2
 shift
 ARMS=A0
 STATES=
@@ -39,8 +39,8 @@ for selected_id in "${selected[@]}"; do
     A0|A1|A2) ;;
     *) printf 'E_UNKNOWN_ARM: %s\n' "$selected_id" >&2; exit 2 ;;
   esac
-  mkdir -p "$WORK/engine/$selected_id"
-  "$PYTHON" -B "$HERE/prepare_arm.py" --work "$WORK" --config "$CONFIG" --arms-file "$ARMS_FILE" --arm "$selected_id" --status RUNNING
+  mkdir -p "$WORK/engine/$selected_id" || { failed=1; continue; }
+  "$PYTHON" -B "$HERE/prepare_arm.py" --work "$WORK" --config "$CONFIG" --arms-file "$ARMS_FILE" --arm "$selected_id" --status RUNNING || failed=1
   rc=0
   "$PYTHON" -B "$HERE/prepare_arm.py" --work "$WORK" --config "$CONFIG" --arms-file "$ARMS_FILE" --arm "$selected_id" \
     > "$WORK/engine/$selected_id/prepare.log" 2>&1 || rc=$?
@@ -51,11 +51,11 @@ for selected_id in "${selected[@]}"; do
       > "$WORK/engine/$selected_id/pipeline.log" 2>&1 || rc=$?
   fi
   if (( rc == 0 )); then
-    "$PYTHON" -B "$HERE/prepare_arm.py" --work "$WORK" --config "$CONFIG" --arms-file "$ARMS_FILE" --arm "$selected_id" --status DONE
+    "$PYTHON" -B "$HERE/prepare_arm.py" --work "$WORK" --config "$CONFIG" --arms-file "$ARMS_FILE" --arm "$selected_id" --status DONE || failed=1
   else
     failed=1
     "$PYTHON" -B "$HERE/prepare_arm.py" --work "$WORK" --config "$CONFIG" --arms-file "$ARMS_FILE" --arm "$selected_id" \
-      --status FAILED --reason "E_ARM_EXIT_$rc"
+      --status FAILED --reason "E_ARM_EXIT_$rc" || failed=1
   fi
 done
 exit "$failed"

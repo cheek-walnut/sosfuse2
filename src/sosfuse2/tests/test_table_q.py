@@ -11,7 +11,7 @@ SHAPE = (3, 4, 5, 2)
 
 def table(path, radiance, **override):
     path.with_name('meta.json').write_text(
-        json.dumps(dict(contract='v4', physics=physics(), optics_state=optics_state({})))
+        json.dumps(dict(record_format='v4', physics=physics(), optics_state=optics_state({})))
     )
     coords = dict(
         wavelength_nm=np.array([400.0, 500.0], 'f4'),
@@ -121,3 +121,17 @@ def test_reader_rejects_a_damaged_scalar_or_header(tmp_path):
         np.savez(tmp_path / 'bad.npz', **dict(good, **{key: value}))
         with pytest.raises(TableQError, match=code):
             load(tmp_path / 'bad.npz')
+
+
+@pytest.mark.parametrize('version', ['v3', 'v4', 'v5'])
+def test_old_table_format_and_new_key_priority(tmp_path, version):
+    path = table(tmp_path / 'table.npz', np.linspace(1, 2, np.prod(SHAPE)).reshape(SHAPE))
+    meta = dict(signature='signed', contract=version, physics=physics(), optics_state=optics_state({}))
+    sidecar = tmp_path / 'meta.json'
+    sidecar.write_text(json.dumps(meta))
+    assert save(path, tmp_path / 'q.npz')['physics'] == physics()
+    sidecar.write_text(json.dumps(dict(meta, record_format='v6', contract='unknown')))
+    assert save(path, tmp_path / 'q.npz')['physics'] == physics()
+    sidecar.write_text(json.dumps(dict(meta, record_format='unknown')))
+    with pytest.raises(ValueError, match='E_PROVENANCE_FORMAT'):
+        save(path, tmp_path / 'q.npz')

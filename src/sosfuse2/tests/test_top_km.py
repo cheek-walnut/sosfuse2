@@ -7,6 +7,8 @@ import textwrap
 
 import pytest
 
+from sosfuse2.foundation import paths
+
 
 def run_with_top(body, *args, top=96.0):
     code = (
@@ -14,7 +16,9 @@ def run_with_top(body, *args, top=96.0):
         f'domain = top.Domain({top!r}, .5, ({top!r},) if {top!r} > 80 else (), "vacuum" if {top!r} > 80 else None)\n'
         + textwrap.dedent(body)
     )
-    result = subprocess.run([sys.executable, '-B', '-c', code, *map(str, args)], text=True, capture_output=True)
+    result = subprocess.run(
+        [sys.executable, '-B', '-c', code, *map(str, args)], env=paths.child_env(), text=True, capture_output=True
+    )
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
 
@@ -106,10 +110,11 @@ def test_kernel_and_cpu_clip_and_interpolation(tmp_path):
         from sosfuse2.backends import numpy_reference
         from sosfuse2.backends.arithmetic import split
         from sosfuse2.foundation import paths
+        from sosfuse2.checks import testkit
         from sosfuse2.tests.test_kernel_static import STUB
         from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
         from sosfuse2.tests.test_strato_precision import extract_function
-        src = paths.KERNEL_CU.read_text()
+        src = paths.kernel_bytes().decode('utf-8')
         clip = extract_function(src, 'clip') + '\n'
         start = src.index('#ifndef PROFILE_N')
         profile = src[start:src.index('\n}\n', src.index('float profile_value(', start)) + 3]
@@ -119,6 +124,7 @@ def test_kernel_and_cpu_clip_and_interpolation(tmp_path):
                        'using std::min; using std::fminf; using std::fmaxf;\n' + clip + profile + path
                        + 'extern "C" float pv(float h,const float*t,int k){return profile_value(h,t,k);}\n'
                        + 'extern "C" float ph(float h){PathSegment path{0,1,h,6371.f+h,{},true,h>80.f};return path.height(0);}\n')
+        kernel = testkit.write_kernel(sys.argv[1])
         stub = Path(sys.argv[1]) / 'cuda_stub.h'
         stub.write_text(STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n')
         link = '-dynamiclib' if platform.system() == 'Darwin' else '-shared'
@@ -126,7 +132,7 @@ def test_kernel_and_cpu_clip_and_interpolation(tmp_path):
             domain = top.Domain(96., step, (96.,), 'vacuum')
             subprocess.run(['clang++', '-std=c++17', '-ffp-contract=off', '-fsyntax-only', '-x', 'c++', '-include',
                             str(stub), '-DFW=15', '-DK_FIRST=0', '-DK_PHASE=0', '-DK_BOUNDARY=0',
-                            *domain.defines(), str(paths.KERNEL_CU)], check=True)
+                            *domain.defines(), str(kernel)], check=True)
             library = Path(sys.argv[1]) / f'profile-{step}.so'
             subprocess.run(['clang++', '-std=c++17', '-O1', '-ffp-contract=off', '-fPIC', link,
                             *domain.defines(), str(cpp), '-o', str(library)], check=True)
@@ -327,12 +333,12 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
         import numpy as np
         from sosfuse2.atmosphere import density, stratosphere
         from sosfuse2.foundation import content_identity, paths
-        from sosfuse2.precompute import column_parallel, endpoint_contract, host_cache, sun_parallel
+        from sosfuse2.precompute import column_parallel, endpoint_identity, host_cache, sun_parallel
         from sosfuse2.rays import column_table, shell_segments
         from sosfuse2.solve import engine, source_solver
 
         assert 'foundation/top' in paths.PRODUCTION_MODULES
-        assert 'foundation/top.py' in engine.SOURCE_FILES and 'foundation/top.py' in endpoint_contract.UPSTREAM
+        assert 'foundation/top.py' in engine.SOURCE_FILES and 'foundation/top.py' in endpoint_identity.UPSTREAM
         path = paths.PKG / 'foundation' / 'top.py'
         z = np.arange(193) * .5
         sun = SimpleNamespace(h=np.array([0., 96.]), x=np.array([0., 1.]), col=np.zeros((2, 2, 5)))
@@ -355,7 +361,7 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
                 host_cache.sun_geometry(old, 1, root / 'local', 1.2, shared=root / 'shared')
             return dict(column=column_table.source_hash(),
                         sun=json.loads(shell_segments.SunGeometry.identity(1, 1.2, {'kind':'exp'}))['sources']['top.py'],
-                        endpoint=endpoint_contract.identity(s)[1], worker=column_parallel.source_hashes()['foundation/top.py'],
+                        endpoint=endpoint_identity.identity(s)[1], worker=column_parallel.source_hashes()['foundation/top.py'],
                         strato=stratosphere._geometry_key(s, None, {'center': 21., 'sigma': 3., 'norm': 1.}),
                         package=content_identity.package_hashes()['sosfuse2/foundation/top.py'],
                         engine=engine.fingerprint()['sosfuse2/foundation/top.py'], folder=folders[0])
@@ -403,21 +409,21 @@ def test_historical_and_independent_policies():
         import numpy as np
         import pytest
         from sosfuse2.atmosphere import density, ozone_temperature, stratosphere, tropo_profile
-        from sosfuse2.checks import gate
+        from sosfuse2.checks import reference_checks
         assert (top.NORMALIZATION_TOP_KM, density.ASSET_TOP_KM, density.ASSET_N, top.SUN_HEIGHT_INTERVALS) == (80, 80, 161, 80)
-        assert gate.LEGACY_PROFILE_N == 161
+        assert reference_checks.LEGACY_PROFILE_N == 161
         assert ozone_temperature.Z[-1] == 80
         assert tropo_profile.NORMALIZATION_TOP_KM == stratosphere.NORMALIZATION_TOP_KM == 80
         assert density.LEGACY_COLUMN == pytest.approx(8 * (-np.expm1(-80 / 8)), rel=1e-3)
         with pytest.raises(ValueError, match='E_STRATO_PROFILE_UNSUPPORTED'):
             stratosphere.profile_config(dict(stratosphere=dict(center_km=81)))
         meta = dict(device={}, config=dict(flags=[], stage1=[], async_=False, L=16, block=128))
-        assert gate.toolkey(meta) == gate.toolkey(dict(meta, config=dict(meta['config'], profile_n=161)))
-        assert gate.toolkey(meta)[0] != gate.toolkey(dict(meta, config=dict(meta['config'], profile_n=193)))[0]
-        F = gate.load_fixtures()
-        want = gate.expected_config(F, 'FX-C3')
+        assert reference_checks.toolkey(meta) == reference_checks.toolkey(dict(meta, config=dict(meta['config'], profile_n=161)))
+        assert reference_checks.toolkey(meta)[0] != reference_checks.toolkey(dict(meta, config=dict(meta['config'], profile_n=193)))[0]
+        F = reference_checks.load_fixtures()
+        want = reference_checks.expected_config(F, 'FX-C3')
         assert want['profile_n'] == 161
-        with pytest.raises(gate.GateError, match='profile_n requested 161 measured 193'):
-            gate.check_config(F, 'FX-C3', dict(backend='numpy', config=dict(want, profile_n=193)))
+        with pytest.raises(reference_checks.CheckError, match='profile_n requested 161 measured 193'):
+            reference_checks.check_config(F, 'FX-C3', dict(backend='numpy', config=dict(want, profile_n=193)))
         '''
     )

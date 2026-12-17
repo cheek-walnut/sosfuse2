@@ -57,12 +57,12 @@ def main():
     p.add_argument('--sigma-g', type=float, default=1.6)
     a = p.parse_args()
     d = build(a.imag_index, a.rg, a.sigma_g)
-    a.out.parent.mkdir(parents=True, exist_ok=True)
-    a.out.write_text(json.dumps(d, indent=2, allow_nan=False) + '\n')
     print(json.dumps(d['checks'], indent=2))
     print('MIE PASS' if d['pass_'] else 'MIE FAIL')
     if not d['pass_']:
         raise SystemExit(1)
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(d, indent=2, allow_nan=False) + '\n')
 
 
 if __name__ == '__main__':

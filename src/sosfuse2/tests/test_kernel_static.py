@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""C++ syntax / preprocessing gates, with explicit non-CUDA scope.
+"""C++ syntax / preprocessing checks, with explicit non-CUDA scope.
 
 Runs without the full repository on macOS/Linux (clang++, Python >=3.12).
 Syntax and unsupported flag conflicts are checked; numerical tolerance is the
 requirement. Historical token identity is not a requirement.
 """
 
-from sosfuse2.foundation import paths
 from sosfuse2.checks import testkit
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -66,7 +65,7 @@ def run(out, jobs=8):
 
     stub = out / 'cuda_builtins_stub.h'
     stub.write_text(STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n')
-    code = paths.PKG / 'backends/kernel.cu'
+    code = testkit.write_kernel(out)
     syntax = []
     legacy = [
         (),
@@ -107,11 +106,12 @@ def run(out, jobs=8):
             '-x',
             'c++',
             '-include',
-            str(stub),
+            stub.name,
             *defines(W, flags, spec),
-            str(code),
+            code.name,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        # Keep compiler diagnostics independent of the temporary folder.
+        result = subprocess.run(cmd, cwd=code.parent, capture_output=True, text=True)
         return dict(
             W=W,
             flags=list(flags),

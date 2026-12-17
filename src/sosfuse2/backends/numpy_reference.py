@@ -79,7 +79,7 @@ def flush_to_zero():
 
 
 def ftz_value(a):
-    """FTZ-B (gate v2, kernel.cu ftz_dv): a solar-boundary DS value as an FTZ FP32 build computes it. Components and their
+    """FTZ-B (kernel.cu ftz_dv): a solar-boundary DS value as an FTZ FP32 build computes it. Components and their
     sum below FLT_MIN count as 0; NaN passes (abs(NaN) < TRACE_MIN is False)."""
     h, l = (np.where(np.abs(x) < TRACE_MIN, F(0), x) for x in a)
     v = h + l
@@ -855,14 +855,14 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
 
 def boundary_end_columns(g, c, strat):
     """(component end columns, stratospheric end column or None) of the rays that end on the ground. The columns of the
-    selected density profiles and of the stratospheric layer follow the column method (rays/column_table.method), like
+    selected density profiles and of the stratospheric layer follow the column method (atmosphere/slant_columns.method), like
     the sidecars of the CUDA host preparation (source_solver.Kernel density_end_columns and strato_end_columns): the
     GL24 walk for gl24, the column table or the exact integral otherwise, over the cached ray ends of `g`. Without
     density optics the cached end columns are used as they are."""
     from ..atmosphere.components import MOLECULAR_COLUMNS
-    from ..rays import column_table
+    from ..atmosphere import slant_columns
 
-    walk = column_table.method() == 'gl24'
+    walk = slant_columns.method() == 'gl24'
     starts = np.ascontiguousarray(np.broadcast_to(g['p'], np.shape(g['d'])))
     endcol = g['end_columns']
     if 'density_optics' in c:
@@ -879,7 +879,7 @@ def boundary_end_columns(g, c, strat):
 
                 endcol[:, list(MOLECULAR_COLUMNS)] = exact_profile_columns(starts, g['d'], g['edges'][:, -1], opt)
             else:
-                corrected = column_table.integrate(starts, g['d'], opt['old'], optics=opt, edges=g['edges'])[1]
+                corrected = slant_columns.integrate(starts, g['d'], opt['old'], optics=opt, edges=g['edges'])[1]
                 for k, col in enumerate(MOLECULAR_COLUMNS):
                     if k >= 2 or opt['mask'] & (1 << k):
                         endcol[:, col] = corrected[:, k]
@@ -890,7 +890,7 @@ def boundary_end_columns(g, c, strat):
 
             stcol = columns(g['p'], g['d'], c['strato_old'], c['strato_profile'], 24).astype('f4')
         else:
-            stcol = column_table.integrate(
+            stcol = slant_columns.integrate(
                 starts, g['d'], c['strato_old'], profile=c['strato_profile'], edges=g['edges']
             )[2].astype('f4')
     return endcol, stcol

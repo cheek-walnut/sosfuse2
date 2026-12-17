@@ -1,5 +1,5 @@
 # Public CI = tier 1 of docs/CHECKS.md: build the sdist, install it outside the source tree, run the packaged tests
-# from the installed package (no SOSFUSE2_SKY_SOS_ROOT, no GPU). The CUDA gates (tier 2/3) are manual, see docs/CHECKS.md.
+# from the installed package (no SOSFUSE2_SKY_SOS_ROOT, no GPU). The CUDA checks (tier 2/3) are manual, see docs/CHECKS.md.
 name: ci
 
 on:
@@ -132,8 +132,8 @@ jobs:
       - name: Installed package smoke (resources readable)
         working-directory: ${{ runner.temp }}
         run: |
-          python -B -c "import sosfuse2, importlib.resources as r; p=r.files('sosfuse2'); \
-            [ (p/f).read_bytes() for f in ('backends/kernel.cu','backends/native/sh_cpu.cpp','assets/rgb_weights.npy','checks/gate_data/baselines/numpy/FX-C3.npz') ]; \
+          python -B -c "import sosfuse2, importlib.resources as r; from sosfuse2.foundation import dependencies; p=r.files('sosfuse2'); \
+            [ (p/f).read_bytes() for f in (*dependencies.CUDA_PARTS,'backends/native/sh_cpu.cpp','assets/rgb_weights.npy','checks/reference_data/baselines/numpy/FX-C3.npz') ]; \
             print(sosfuse2.__name__, p)"
       - name: Runner CPU and NumPy SIMD dispatch
         # NumPy picks its float32 kernels by CPU (X86_V3 = AVX2, X86_V4 = AVX-512); a failure seen on only some runners
@@ -152,7 +152,7 @@ jobs:
         # the longest files start first so that the file that bounds the shard's time does not wait for its turn.
         run: >-
           python -B -m pytest -q -p no:cacheprovider -rsxX --durations=25
-          -n "$(python -c 'import os; print(os.cpu_count() or 1)')" --dist loadfile
+          -n "$(python -c 'import os; print(os.cpu_count() or 1)')" --dist loadfile --no-loadscope-reorder
           -p ci_shard --pyargs sosfuse2 --ci-shard ${{ matrix.shard }}/${{ needs.shard-config.outputs.count }}
           --ci-shard-weights "$GITHUB_WORKSPACE/.github/ci/shard_weights.json" --ci-shard-order weight
 

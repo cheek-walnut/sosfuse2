@@ -151,7 +151,7 @@ def test_engine_checks_timing_for_each_solve(monkeypatch, fault):
     monkeypatch.setattr(stratosphere, 'table_path', lambda st: Path('optics'))
     monkeypatch.setattr(stratosphere, 'path_label', lambda path: path.name)
     monkeypatch.setattr(extract_engine, 'sha', lambda path: 'hash')
-    monkeypatch.setattr(run_state, 'signed_contract', lambda *args: ('signature', {}))
+    monkeypatch.setattr(run_state, 'signed_record', lambda *args: ('signature', {}))
     settings = dict(observer_km=0.1, kernel={'ground_sh': {'order': 24}})
     state = dict(parameters={}, stratosphere={})
     chunk = dict(converged=[True], tolerance=0.001)
@@ -162,9 +162,9 @@ def test_engine_checks_timing_for_each_solve(monkeypatch, fault):
         kernel=dict(deterministic=True), backend='cupy', signature='signature', source_solve=[chunk, chunk],
         timings=[dict(solve_worker={}, ground_sh_order=24) for _ in range(2)],
     )
-    contract = dict(engine_version='1.9.2', tolerance=0.001)
+    record = dict(engine_version='1.9.2', tolerance=0.001)
     if fault is None:
-        assert extract_engine.validate(meta, state, settings, contract)['signature'] == 'signature'
+        assert extract_engine.validate(meta, state, settings, record)['signature'] == 'signature'
         return
     code = 'E_ENGINE_GROUND_SH'
     if fault == 'missing_worker':
@@ -180,7 +180,7 @@ def test_engine_checks_timing_for_each_solve(monkeypatch, fault):
     else:
         meta['timings'][1]['ground_sh_order'] = 0
     with pytest.raises(ValueError, match=code):
-        extract_engine.validate(meta, state, settings, contract)
+        extract_engine.validate(meta, state, settings, record)
 
 
 @pytest.mark.parametrize('stage', ['prepare', 'extract'])
@@ -207,9 +207,9 @@ def test_engine_rejects_mismatched_observer(tmp_path, monkeypatch, stage):
             prepare_arm.main()
         assert not (dest / 'settings.json').exists()
     else:
-        contract = dict(settings=dict(settings, kernel={}), optics_sha256='digest', states_sha256='digest',
+        record = dict(settings=dict(settings, kernel={}), optics_sha256='digest', states_sha256='digest',
                         states_parent_sha256='digest')
-        dump(dest / 'contract.json', contract)
+        dump(dest / 'record.json', record)
         monkeypatch.setattr(extract_engine, 'sha', lambda path: 'digest')
         with pytest.raises(ValueError, match='E_MYSTIC_OBSERVER'):
             extract_engine.extract(tmp_path, config, {'settings': settings}, overrides, 'A0', [])
@@ -252,6 +252,8 @@ def test_public_csv_validates_records(tmp_path, monkeypatch, mode):
     se = math.sqrt(math.fsum((x - mean) ** 2 for x in values) / 15) / 4
     mean *= 1 + 1e-4 * (mode == 'mean_off')  # 1e-4 apart: the records are accepted to 1e-6 relative
     se *= 1 + 1e-4 * (mode == 'se_off')
+    half = T975[15] * se
+    ci_low, ci_high = mean - half, mean + half
     profile = dict(aod550=0.1, angstrom=1, ssa=0.9, scale_height_km=1, g=0.6, ozone_du=300, albedo=0.2, stratosphere_tau550=0.01)
     states = {sid: dict(solar=[1.0] * 30, state=dict(parameters=profile)) for sid in config['state_ids']}
     docs = {
@@ -263,7 +265,7 @@ def test_public_csv_validates_records(tmp_path, monkeypatch, mode):
             optics_sha256='sha', mc_manifest_sha256='sha', engine_pixels_sha256={'A0': 'sha'},
         ),
         'engine_pixels.A0.json': dict(
-            cases=cases, contract=dict(settings=settings, engine_version='1.9.2', engine_config_id='A0', optics_sha256='sha')
+            cases=cases, record=dict(settings=settings, engine_version='1.9.2', engine_config_id='A0', optics_sha256='sha')
         ),
     }
     mc, engine, comparisons = [], [], []
@@ -271,7 +273,7 @@ def test_public_csv_validates_records(tmp_path, monkeypatch, mode):
         entry = dict(case_id=cid, engine_config_id='A0', state_id=sid, sza_deg=sza,
                      view_elev_deg=p['elevation_deg'], view_azim_deg=p['azimuth_deg'])
         estimate_row = dict(entry, status='OK', n='16', discarded_seeds='0', mean=repr(mean), se=repr(se),
-                             ci_low='1', ci_high='1')
+                             ci_low=repr(ci_low), ci_high=repr(ci_high))
         comparisons.append(dict(estimate_row, metric='Y_ratio'))
         for wave in config['wavelength_nm']:
             engine.append(dict(entry, wavelength_nm=wave, status='ok', radiance=1))
@@ -289,8 +291,33 @@ def test_public_csv_validates_records(tmp_path, monkeypatch, mode):
             ns['main']()
         assert not output.exists()
     else:
+        import csv
+
         ns['main']()
         assert output.is_file()
+        lines = [line for line in output.read_text(encoding='utf-8').splitlines() if not line.startswith('#')]
+        rows = list(csv.DictReader(lines))
+        assert rows and {r['quantity'] for r in rows} == {'spectrum', 'luminance'}
+        single = [r for r in rows if r['state'] != 'mean8']
+        mean8 = [r for r in rows if r['state'] == 'mean8']
+        assert single and mean8
+        for row in single:
+            ratio = float(row['ratio'])
+            ratio_se = float(row['ratio_se'])
+            lo = float(row['ratio_ci_low'])
+            hi = float(row['ratio_ci_high'])
+            assert ratio == pytest.approx(mean, rel=1e-9)
+            assert ratio_se == pytest.approx(se, rel=1e-9, abs=1e-12)
+            assert lo == pytest.approx(ci_low, rel=1e-9)
+            assert hi == pytest.approx(ci_high, rel=1e-9)
+            if spread:
+                assert lo < ratio < hi
+            else:
+                assert lo == ratio == hi
+        for row in mean8:
+            assert float(row['ratio']) == pytest.approx(mean, rel=1e-9)
+            assert float(row['ratio_se']) == pytest.approx(se / math.sqrt(8), rel=1e-9, abs=1e-12)
+            assert row['ratio_ci_low'] == '' and row['ratio_ci_high'] == ''
 
 
 def test_scheduler_retries_failed_jobs_and_keeps_attempts(tmp_path, monkeypatch):

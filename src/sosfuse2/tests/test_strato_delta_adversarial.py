@@ -299,7 +299,7 @@ class Delta(unittest.TestCase):
         bd = abs(bad.astype('f8') - expected.astype('f8'))
         self.assertFalse(((bd / spacing <= 1) | (bd / np.maximum(abs(expected.astype('f8')), 1e-30) <= 1e-6)).all())
 
-    def test_D15_SH_gate_accepts_absolute_rejects_material_mismatch(self):
+    def test_D15_SH_check_accepts_absolute_rejects_material_mismatch(self):
         from sosfuse2.tests import test_strato_order as order
 
         with patch.object(order.numpy_reference, 'project', wraps=order.numpy_reference.project) as projection:
@@ -320,7 +320,7 @@ class Delta(unittest.TestCase):
         with patch.object(order.numpy_reference, 'project', side_effect=corrupt):
             self.assertFalse(order.run(OUT / 'mismatched_order')['pass_'])
         MEASUREMENTS['SH_max_absolute'] = max(r['moment_max_absolute'] for r in report['cases'])
-        MEASUREMENTS['SH_gate_injected_mismatch_rejected'] = True
+        MEASUREMENTS['SH_check_injected_mismatch_rejected'] = True
 
     def test_D16_D18_D22_adversarial_static_out_and_coverage(self):
         from sosfuse2.tests import test_kernel_static as static
@@ -347,14 +347,15 @@ class Delta(unittest.TestCase):
         )
         self.assertEqual(static.run(OUT / 'second_baseline_like_out', jobs=2), report)
 
-        kernel = MODULE / 'backends/kernel.cu'
+        kernel = OUT.resolve() / 'deliberate_candidate_mismatch/kernel.cu'
         bad_header = OUT / 'deliberate_syntax_failure.h'
         bad_header.write_text('#error E_TEST_CANDIDATE_SYNTAX\n')
         original = subprocess.run
 
         def reject_one_variant(command, *args, **kwargs):
             if '-fsyntax-only' in command:
-                self.assertEqual(command[-1], str(kernel))
+                self.assertEqual(kwargs['cwd'], kernel.parent)
+                self.assertEqual(command[-1], kernel.name)
                 if [opt for opt in command if opt.startswith('-D')] == static.defines(1, ()):
                     command = [*command[:-1], '-include', str(bad_header), command[-1]]
             return original(command, *args, **kwargs)
@@ -539,17 +540,21 @@ def main():
         unittest.TestSuite([Delta(args.case)]) if args.case else unittest.defaultTestLoader.loadTestsFromTestCase(Delta)
     )
     result = unittest.TextTestRunner(verbosity=2).run(suite)
+    executed = result.testsRun - len(result.skipped)
+    passed = result.wasSuccessful() and executed > 0
     report = dict(
         scope='round 3 bounded DELTA, frozen 22-case matrix',
         risk_class='D2',
         tests_run=result.testsRun,
-        pass_=result.wasSuccessful(),
+        tests_executed=executed,
+        pass_=passed,
         failures=[dict(test=str(t), traceback=e) for t, e in result.failures],
         errors=[dict(test=str(t), traceback=e) for t, e in result.errors],
+        skipped=[dict(test=str(t), reason=r) for t, r in result.skipped],
         measurements=MEASUREMENTS,
     )
     (OUT / 'delta_adversarial.json').write_text(json.dumps(report, indent=2) + '\n')
-    return 0 if result.wasSuccessful() else 1
+    return 0 if passed else 1
 
 
 if __name__ == '__main__':

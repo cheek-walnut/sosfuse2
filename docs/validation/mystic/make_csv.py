@@ -190,7 +190,7 @@ def main():
     optics = read(d / "optics.json")
     states = optics["states"]
     engine_pixels = read(d / "engine_pixels.A0.json")
-    engine_cfg = engine_pixels["contract"]
+    engine_cfg = engine_pixels["record"]
     engine_version = engine_cfg["engine_version"]
     settings = engine_cfg["settings"]
     # These settings are printed as fixed values in the public header.

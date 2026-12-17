@@ -91,7 +91,7 @@ def test_retired_sigma_invocation_and_fw1_preprocess():
         old_call = resolve_config(legacy + ('STRATO',), W=1)
     empty_call = resolve_config(('STRATO',), W=1)
     assert old_call == empty_call and not empty_call.c3_fw15
-    source = (paths.PKG / 'backends/kernel.cu').read_text()
+    source = paths.kernel_bytes().decode('utf-8')
     testkit.require_tool('clang')
     for role in ('transport', 'lut'):
         cfg = resolve_config(('STRATO',), role=role, W=1)
@@ -242,7 +242,7 @@ def test_ksplit_zero_records_reason_without_fallback(monkeypatch, capsys, recwar
 def test_retired_names_do_not_change_cache_or_toolkey(monkeypatch):
     import pytest
     from sosfuse2.backends.compile_cache import cache_key
-    from sosfuse2.checks.gate import toolkey
+    from sosfuse2.checks.reference_checks import toolkey
 
     monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', '')
     plain = cache_key('synthetic', {'nvrtc': [12, 8]}, 256)

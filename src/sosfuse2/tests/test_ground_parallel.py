@@ -58,7 +58,7 @@ class GroundTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        with mock.patch.dict(os.environ, {'SOSFUSE2_SUN_WORKERS': '1', gp.ENV: '1'}):
+        with mock.patch.dict(os.environ, {'SOSFUSE2_SUN_WORKERS': '1', gp.ENV: '1', 'SOSFUSE2_SUN_METHOD': 'gl'}):
             s, cls.scope, _ = ray_geometry.create(Path(cls.tmp.name) / 'prepare', 'selftest', [550.0], 'numpy')
         # Real incoming quadratures at illuminated, terminator, shadow and altitude cells.
         s.geo.h = np.array([0.1, 25.0])
@@ -76,13 +76,16 @@ class GroundTests(unittest.TestCase):
 
     def check_close(self, a, b):
         self.assertEqual(len(a), len(b))
-        for ra, rb in zip(a, b):
-            for x, y in zip(ra, rb):
+        for ra, rb in zip(a, b, strict=True):
+            for x, y in zip(ra, rb, strict=True):
                 assert_equivalent(x, y)
 
     def mapped(self, call, workers, fail=False):
         log = io.StringIO()
-        with mock.patch.dict(os.environ, {gp.ENV: str(workers)}), contextlib.redirect_stdout(log):
+        with (
+            mock.patch.dict(os.environ, {gp.ENV: str(workers), 'SOSFUSE2_SUN_METHOD': 'gl'}),
+            contextlib.redirect_stdout(log),
+        ):
             if fail:
                 with mock.patch.object(gp, '_run', fail_cell):
                     value = call()
@@ -128,7 +131,7 @@ class GroundTests(unittest.TestCase):
 
     def test_strato_entry_and_noprefix(self):
         with (
-            mock.patch.dict(os.environ, {'STRATO_ATTACH_CACHE': '', 'SOSFUSE2_STRATO_HOST_NOPREFIX': '1'}),
+            mock.patch.dict(os.environ, {'STRATO_ATTACH_CACHE': '', 'SOSFUSE2_STRATO_HOST_NOPREFIX': '1', 'SOSFUSE2_SUN_METHOD': 'gl'}),
             mock.patch.object(st, 'solar_grid', return_value=self.suncol),
         ):
             expected = accepted(
@@ -162,6 +165,28 @@ class GroundTests(unittest.TestCase):
                 mock.patch.object(hl, '_quota_limits', return_value=[8]),
             ):
                 self.assertEqual(cp.default_workers(), 4)
+            # Corrupt or unreadable cpu.max and unreadable /proc are skipped cleanly.
+            (root / 'a/b/cpu.max').write_text('not-a-quota')
+            self.assertEqual(min(cp._quota_limits('0::/a/b', mount)), 2)
+            (root / 'a/b/cpu.max').write_text('100000 0')
+            self.assertEqual(min(cp._quota_limits('0::/a/b', mount)), 2)
+            orig_read = Path.read_text
+
+            def deny_b(p, *a, **kw):
+                if p == root / 'a/b/cpu.max':
+                    raise PermissionError('denied')
+                return orig_read(p, *a, **kw)
+
+            with mock.patch.object(hl.Path, 'read_text', deny_b), self.assertWarnsRegex(UserWarning, '^W_CPU_QUOTA'):
+                self.assertEqual(min(cp._quota_limits('0::/a/b', mount)), 2)
+            with (
+                mock.patch.object(hl.os, 'sched_getaffinity', return_value=set(range(4)), create=True),
+                mock.patch.object(hl.Path, 'read_text', side_effect=PermissionError('proc denied')),
+                self.assertWarnsRegex(UserWarning, '^W_CPU_QUOTA'),
+            ):
+                self.assertEqual(cp.default_workers(), 4)
+            with self.assertRaises(ValueError):
+                self.check_close([[np.ones(2), np.ones(2)]], [[np.ones(2)]])
         with mock.patch.dict(os.environ, {gp.ENV: ''}), mock.patch.object(gp, 'default_workers', return_value=3):
             self.assertEqual(gp.workers(), 3)
         for value in ('0', '-1', 'invalid'):

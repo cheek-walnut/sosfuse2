@@ -85,6 +85,22 @@ def score(engine, reference):
     return dict(stats, worst_vza_vaa=UNIQUE[int(np.abs(r).argmax())], checks=checks, passed=all(checks.values()))
 
 
+def _load_engine(path):
+    with np.load(path) as data:
+        if not {'vza', 'vaa', 'piL'} <= set(data.files):
+            raise ValueError(f'E_E1_OUTPUT: {path.name} needs vza, vaa and piL')
+        vza, vaa = np.asarray(data['vza'], float), np.asarray(data['vaa'], float)
+        values = np.asarray(data['piL'], float)
+    if vza.ndim != 1 or vaa.ndim != 1 or values.ndim != 1 or not (len(vza) == len(vaa) == len(values)):
+        raise ValueError(f'E_E1_OUTPUT: {path.name} needs equally sized one-dimensional vza, vaa and piL')
+    keys = list(zip(vza.tolist(), vaa.tolist()))
+    table = dict(zip(keys, values))
+    wanted = [(float(v), float(a)) for v, a in UNIQUE]
+    if len(keys) != len(wanted) or len(table) != len(wanted) or set(table) != set(wanted):
+        raise ValueError(f'E_E1_OUTPUT: {path.name} must hold the {len(wanted)} directions of the case once each')
+    return np.array([table[k] for k in wanted])
+
+
 def judge(out, reference):
     snapshot = reference.read_bytes()  # the digest and both angles are read from these bytes
     digest = hashlib.sha256(snapshot).hexdigest()
@@ -97,9 +113,7 @@ def judge(out, reference):
         print(json.dumps(report, indent=1))
         return 2
     for sza in (93, 96):
-        with np.load(out / f'engine{sza}.npz') as data:
-            got = dict(zip(zip(data['vza'].tolist(), data['vaa'].tolist()), data['piL']))
-        report[str(sza)] = score([got[float(v), float(a)] for v, a in UNIQUE], smartg(snapshot, sza))
+        report[str(sza)] = score(_load_engine(out / f'engine{sza}.npz'), smartg(snapshot, sza))
     print(json.dumps(report, indent=1))
     return 0 if all(report[s]['passed'] for s in ('93', '96')) else 1
 

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from sosfuse2.precompute import column_cache, endpoint_contract, host_cache, sun_parallel
+from sosfuse2.precompute import column_cache, endpoint_identity, host_cache, sun_parallel
 from sosfuse2.atmosphere import density, spectral
 from sosfuse2.foundation import paths
 from sosfuse2.solve import ray_geometry as gm
@@ -80,7 +80,7 @@ def test_column_producers_invalidate_caches_but_coefficients_only_sign_products(
         ):
             host_cache.sun_geometry(old, 1, tmp_path / 'local', 1.2, shared=tmp_path / 'shared')
         return dict(
-            geometry=endpoint_contract.identity(s)[1],
+            geometry=endpoint_identity.identity(s)[1],
             legacy_geometry=gm.identity(s, 2)[1],
             host=host_cache.digest(host_cache.context(s, optics)[1]),
             sun=folders[0],

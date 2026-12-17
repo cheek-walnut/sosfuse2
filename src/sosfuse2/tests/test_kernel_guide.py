@@ -1,4 +1,4 @@
-"""The guide to backends/kernel.cu follows the code.
+"""The guide to backends/kernel/ follows the code.
 
 kernel.cu carries a map at its top, a marker line at the start of each section and a comment above each entry point
 (a function the host launches by name). docs/KERNEL.md explains them and adds the tables a contributor needs to change
@@ -31,7 +31,8 @@ import textwrap
 import pytest
 
 from sosfuse2.backends import flags
-from sosfuse2.foundation import paths
+from sosfuse2.backends.sh_layout import kernel_location
+from sosfuse2.foundation import dependencies, paths
 
 ROOT = paths.PKG.parent.parent
 GUIDE = ROOT / 'docs/KERNEL.md'
@@ -50,7 +51,7 @@ MAP_HEAD = (
     'point comments in step with the code and prints them again after a change; docs/KERNEL.md '
     'explains how to use them. A section starts at a marker, a comment line of four dashes, the '
     'section name and four dashes, and ends at the next marker; markers indented by four spaces '
-    'divide the Transport struct. An entry point is a '
+    'group the declarations in Transport. An entry point is a '
     'function the host launches by name. The comment above it gives the preprocessor conditions '
     'around it and the earlier sections whose names its section uses; docs/KERNEL.md lists the host '
     'functions that name it.'
@@ -58,7 +59,7 @@ MAP_HEAD = (
 
 
 def kernel_text():
-    return paths.KERNEL_CU.read_text(encoding='utf-8')
+    return paths.kernel_bytes().decode('utf-8')
 
 
 def code_only(text):
@@ -439,6 +440,26 @@ def pointer_exists(pointer):
     return found is not None and (not member or defined(found, member))
 
 
+def test_kernel_parts_and_compiler_lines():
+    parts = dependencies.CUDA_PARTS
+    assert set(parts) == {p.relative_to(paths.PKG).as_posix() for p in (paths.PKG / 'backends/kernel').glob('*.cu')}
+    assert len(parts) == len(set(parts)) and set(parts) <= dependencies.FILES.keys()
+    line = 1
+    for part in parts:
+        lines = (paths.PKG / part).read_text(encoding='utf-8').splitlines(keepends=True)
+        # Parse each part separately so a conditional cannot close in another file.
+        entry_points(''.join(lines))
+        assert lines[-1].endswith('\n')
+        if line > 1:
+            assert MARKER.fullmatch(lines[0].rstrip()) and lines[0].startswith('//')
+        assert kernel_location(line) == (part, 1)
+        line += len(lines)
+        assert kernel_location(line + 1, 16, True) == (part, len(lines))
+    for outside in (1, 2, line + 2):
+        with pytest.raises(ValueError):
+            kernel_location(outside, 16, True)
+
+
 def test_map_and_entry_comments_match_the_code():
     text = kernel_text()
     lines = text.split('\n')
@@ -470,6 +491,9 @@ def test_guide_lists_the_sections_and_entry_points():
     listed = table(document, '## Sections')
     expected = [[str(number), name] for number, name, _, _ in top]
     assert [row[:2] for row in listed] == expected, 'docs/KERNEL.md, Sections: numbers and names follow kernel.cu'
+    for row, (_, _, start, _) in zip(listed, top, strict=True):
+        part, _ = kernel_location(start + 1)
+        assert row[3] == f'`{part.removeprefix("backends/kernel/")}`'
     code = code_only(text).split('\n')
 
     def occurs(name, number):
@@ -486,6 +510,11 @@ def test_guide_lists_the_sections_and_entry_points():
     assert re.findall(r'"([^"]+)"', parts) == marks[number], 'the Transport parts follow the indented markers'
     strays = [n for n in re.findall(r'`(\w+)`', parts) if not occurs(n, number)]
     assert not strays, f'docs/KERNEL.md, Transport parts: names that do not occur in the section: {strays}'
+    # Every declared method has an out-of-class definition, including all sample_view overloads.
+    declaration = '\n'.join(code[top[number - 1][2]:top[number - 1][3]]).split('struct Transport :', 1)[1]
+    methods = re.findall(r'__device__[^;{(]*?\b(\w+)\s*\(', declaration)
+    definitions = re.findall(r'Transport<Record>::(\w+)\s*\(', '\n'.join(code))
+    assert methods and sorted(methods) == sorted(definitions)
     listed = table(document, '## Entry points')
     assert [row[0].strip('`') for row in listed] == [r['name'] for r in rows], (
         'docs/KERNEL.md, Entry points: one row for each entry point, in file order'

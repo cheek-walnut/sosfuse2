@@ -85,6 +85,8 @@ def lowtran_free_troposphere(vis_km):
     rule (:3914-3920 for the 2 km anchor, :3933-3938 above), exponential joins between levels (EXPINT), the 2-10 km
     integral and a log least-squares scale height over 2..10 km."""
     v = float(vis_km)
+    if not math.isfinite(v) or v <= 0:
+        raise ValueError('E_TROPO_PROFILE_VALUE: visibility must be finite and positive')
     j = next((k for k in range(1, 5) if v >= LOWTRAN_VS[k]), 4)
     c = 1.0 / (1.0 / LOWTRAN_VS[j] - 1.0 / LOWTRAN_VS[j - 1])
     h2 = LOWTRAN_HZ2K_2KM
@@ -94,8 +96,13 @@ def lowtran_free_troposphere(vis_km):
     for z, (f23, f50) in enumerate(zip(LOWTRAN_FAWI23, LOWTRAN_FAWI50), 3):
         upper.append(f23 if v <= 23.0 else c * ((f23 - f50) / v + f50 / 23.0 - f23 / 50.0) if z <= 4 else f50)
     b = np.array([anchor] + upper)
+    if not np.isfinite(b).all() or np.any(b <= 0):
+        raise ValueError('E_TROPO_PROFILE_VALUE: visibility gives invalid extinction for logarithms')
+    slope = float(np.polyfit(np.arange(2.0, 11.0) - 2.0, np.log(b), 1)[0])
+    if slope >= 0 or np.any(b[:-1] == b[1:]):
+        raise ValueError('E_TROPO_PROFILE_VALUE: visibility gives extinction that does not fall with height')
     tau = float(np.sum((b[:-1] - b[1:]) / np.log(b[:-1] / b[1:])))
-    return tau, float(-1.0 / np.polyfit(np.arange(2.0, 11.0) - 2.0, np.log(b), 1)[0])
+    return tau, -1.0 / slope
 
 
 def _number(block, key, low, high, low_open=True):

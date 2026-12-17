@@ -197,10 +197,10 @@ def integrate(p, d, old, n=24, *, legacy=False, optics=None, profile=None, edges
         base, _, st = integrate(p, d, old, n, legacy=legacy, profile=profile, edges=edges, main=main)
         return base, corrected, st
     if main:
-        from . import column_table
+        from ..atmosphere import slant_columns
 
-        if column_table.method() != 'gl24':
-            return column_table.integrate(p, d, old, legacy=legacy, optics=optics, profile=profile, edges=edges)
+        if slant_columns.method() != 'gl24':
+            return slant_columns.integrate(p, d, old, legacy=legacy, optics=optics, profile=profile, edges=edges)
     from ..atmosphere.density import molecular_profiles
     from ..atmosphere import stratosphere
     from ..atmosphere.stratosphere import density

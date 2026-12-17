@@ -1,16 +1,16 @@
 """Opt-in process parallelism for the cold column builds (source_solver.Kernel.strato_end_columns / density_end_columns
 and the host-cache endpoint02 build, host_cache.endpoint_columns).
 
-Numerical equivalence with the serial loop is checked at rtol 1e-6: the same 2048-ray chunks (solve/source_solver.py build loops), the same
+Numerical equivalence with the serial loop is checked at rtol 1e-3: the same 2048-ray chunks (solve/source_solver.py build loops), the same
 per-chunk call (stratosphere.columns / density.correct_columns) on equal input bytes, and each chunk's result is
 placed at its own index; no sum crosses a chunk.  Workers are spawned processes (no GIL; never a fork of a parent
 that may hold CUDA or threads).  Module functions and minimal state bindings travel by pickle.
 Workers check the source hashes recorded when the parent imports this module before running any task.
-Only gl24 uses processes. The default table-v1 method uses column_table.fill and can split large stratospheric
+Only gl24 uses processes. The default table-v1 method uses slant_columns.fill and can split large stratospheric
 bundles across threads that share the same read-only table.
 
 The process count is SOSFUSE2_COLUMN_WORKERS; unset = all usable CPUs (default_workers), 1 = the serial loop.
-pipeline.py exports max(--threads, usable CPUs // concurrent states) unless the variable is set (pipeline.prep_workers).  The worker count enters no cache key: column_cache.cache_key hashes stratosphere.py, density.py, the
+pipeline.py exports max(--threads, column_budget // concurrent states) unless the variable is set (pipeline.prep_workers; column_budget = cpu_budget()).  The worker count enters no cache key: column_cache.cache_key hashes stratosphere.py, density.py, the
 accepted sources and the engine.  test_column_parallel.py checks shape, dtype and numerical tolerance.
 """
 
@@ -159,17 +159,17 @@ def _event(kind, count, rays, tasks, result, reason, started):
 def _strato_table_columns(out, starts, cell_off, dirs, old, profile, count):
     """Apply the same interpolant on disjoint cell ranges with one shared table."""
     from concurrent.futures import ThreadPoolExecutor
-    from ..rays import column_table
+    from ..atmosphere import slant_columns
 
     # Build once before worker threads enter the lookup. The tables are read-only.
-    column_table.tables(column_table.strato(profile))
+    slant_columns.tables(slant_columns.strato(profile))
     span = CHUNK * TASK_CHUNKS
     cuts = np.unique(np.r_[0, np.searchsorted(cell_off, np.arange(span, len(dirs), span)), len(starts)])
 
     def fill(pair):
         first, last = pair
         lo, hi = cell_off[first], cell_off[last]
-        return column_table.fill(
+        return slant_columns.fill(
             out[lo:hi], 'strato', starts[first:last], cell_off[first:last + 1] - lo,
             dirs[lo:hi], old, profile,
         )
@@ -186,9 +186,9 @@ def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count=No
     kind 'density': out = end_col copy; out[a:b] = correct_columns(..., out[a:b], ...); parameter = density optics.
     False: one worker, a bundle below MIN_RAYS, or a failure of the parallel machinery (reason printed;
     a numerical error then recurs in the serial loop and is raised there)."""
-    from ..rays import column_table
+    from ..atmosphere import slant_columns
 
-    method = column_table.method()
+    method = slant_columns.method()
     if method != 'gl24':
         if method == 'table-v1' and kind == 'strato' and dirs is not None and len(dirs) >= MIN_RAYS:
             try:
@@ -197,7 +197,7 @@ def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count=No
                 count = 1
             if count > 1 and len(starts) > 1:
                 return _strato_table_columns(out, starts, cell_off, dirs, old, parameter, count)
-        return column_table.fill(out, kind, starts, cell_off, dirs, old, parameter)
+        return slant_columns.fill(out, kind, starts, cell_off, dirs, old, parameter)
     count = workers() if count is None else int(count)
     rays = len(dirs)
     if count <= 1 or rays < MIN_RAYS:

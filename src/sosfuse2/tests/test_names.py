@@ -10,11 +10,11 @@ import ast
 
 from sosfuse2.foundation import paths
 
-# Modules that got a new name in 1.4.0.
+# Renamed modules whose names are reserved.
 RENAMED = (
-    'available_cpus', 'content_identity', 'endpoint_contract', 'engine_core', 'extinction', 'flags',
+    'available_cpus', 'content_identity', 'endpoint_identity', 'engine_core', 'extinction', 'flags',
     'incoming_quadrature', 'incoming_rings', 'kernel_diagnostics', 'ksplit_tolerance', 'numpy_reference',
-    'preview_functions', 'quantized_table', 'radiance_table', 'ray_geometry', 'ray_geometry_cpu',
+    'reference_checks', 'preview_functions', 'quantized_table', 'radiance_table', 'ray_geometry', 'ray_geometry_cpu',
     'ray_geometry_parallel', 'run_state', 'shell_segments', 'solver_diagnostics', 'source_solver', 'strato_sh_aux',
     'stratosphere_checks', 'testkit', 'validation_evidence', 'zenith_interpolation',
 )

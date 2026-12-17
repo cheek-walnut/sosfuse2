@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Actual PROFILE C++ helper/sample path vs operation-matched NumPy; lane parity."""
 
-from sosfuse2.foundation import paths
 import argparse, copy, ctypes, itertools, json, subprocess, sys
 from pathlib import Path
 
@@ -21,7 +20,7 @@ from sosfuse2.checks.numerical_checks import within_tol
 
 
 def compile_native(out):
-    kernel = (paths.PKG / 'backends/kernel.cu').resolve()
+    kernel = testkit.write_kernel(out)
     stub_text = STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n'
     cpp = out / 'profile_host.cpp'
     lib = out / 'profile_host.dylib'
@@ -79,7 +78,7 @@ extern "C" void sample_c(const double*p,const double*d,const float*B,const float
 
 def run(out):
     out.mkdir(parents=True, exist_ok=True)
-    kernel = (paths.PKG / 'backends/kernel.cu').resolve()
+    kernel = testkit.write_kernel(out)
     testkit.require_tool('clang++')
     stub = out / 'stub.h'
     stub.write_text(STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n')
@@ -130,6 +129,7 @@ def run(out):
         maxerr = 0.0
         maxrel = 0.0
         maxh = 0.0
+        finite = True
         for seg in range(g['edges'].shape[1] - 1):
             for step in range(len(c['u'])):
                 q = numpy_reference.sample(g, seg, step, c)
@@ -162,12 +162,18 @@ def run(out):
                         float(c['density_optics']['air_surface']),
                         outp.ctypes.data,
                     )
-                    maxh = max(maxh, float(abs(outp[0] - q['h'][row])))
+                    if not (np.isfinite(outp[0]) and np.isfinite(q['h'][row])):
+                        finite = False
+                    else:
+                        maxh = max(maxh, float(abs(outp[0] - q['h'][row])))
                     for col, bit in ((0, 1), (2, 2)):
                         if mask & bit:
                             got, want = float(outp[col + 1]), float(q['prof'][row, col])
-                            maxerr = max(maxerr, abs(got - want))
-                            maxrel = max(maxrel, abs(got - want) / abs(want) if want else (0.0 if got == 0 else float('inf')))
+                            if not (np.isfinite(got) and np.isfinite(want)):
+                                finite = False
+                            else:
+                                maxerr = max(maxerr, abs(got - want))
+                                maxrel = max(maxrel, abs(got - want) / abs(want) if want else (0.0 if got == 0 else float('inf')))
                             matched += 1
         samples.append(
             dict(
@@ -177,7 +183,8 @@ def run(out):
                 profile_sample_max_relative=maxrel,
                 height_sample_max_absolute=maxh,
                 selected_samples=matched,
-                pass_=helper and maxrel <= 1e-3,  # FP32 kernel sample against the reference: rtol 1e-3, atol 0
+                finite=finite,
+                pass_=helper and matched > 0 and finite and maxrel <= 1e-3,  # FP32 kernel sample against the reference: rtol 1e-3, atol 0
             )
         )
         field = rng.normal(0, 1e-5, (s.geo.ns, 1132 if strato else 571, 15)).astype('f4')

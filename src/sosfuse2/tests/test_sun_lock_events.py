@@ -1,8 +1,8 @@
 """PHASE event fields and serialization of concurrent solar table builds."""
 
+from concurrent.futures import ThreadPoolExecutor
 from sosfuse2.foundation import paths
 import re
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,12 +59,10 @@ def test_concurrent_sun_builds_are_serialized(tmp_path):
             self.build_seconds = 0.0
 
     old = SimpleNamespace(SunGeometry=Sun, Z=80.0)
-    with mock.patch.object(sun_parallel, 'prebuild', prebuild):
-        threads = [threading.Thread(target=host_cache.sun_geometry, args=(old, 4, tmp_path, 1.2)) for _ in range(3)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+    with mock.patch.object(sun_parallel, 'prebuild', prebuild), ThreadPoolExecutor(max_workers=3) as pool:
+        futs = [pool.submit(host_cache.sun_geometry, old, 4, tmp_path, 1.2) for _ in range(3)]
+        for f in futs:
+            f.result()
     assert max(peak) == 1 and len(built) == 1
 
 
@@ -94,15 +92,10 @@ def test_states_share_one_table_through_the_geometry_cache(tmp_path):
     old, prebuild, built = _fake(tmp_path)
     shared = tmp_path / 'geometry'
     states = [tmp_path / f'state{i}' for i in range(3)] + [tmp_path / 'state3' / 'aerosol_profile' / 'tagA']
-    with mock.patch.object(sun_parallel, 'prebuild', prebuild):
-        threads = [
-            threading.Thread(target=host_cache.sun_geometry, args=(old, 4, s, 1.2), kwargs=dict(shared=shared))
-            for s in states
-        ]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+    with mock.patch.object(sun_parallel, 'prebuild', prebuild), ThreadPoolExecutor(max_workers=len(states)) as pool:
+        futs = [pool.submit(host_cache.sun_geometry, old, 4, s, 1.2, shared=shared) for s in states]
+        for f in futs:
+            f.result()
     # One table for the three plain states, a separate one for the aerosol profile; nothing in the state folders.
     assert len(built) == 2 and all(shared in b.parents for b in built)
     assert any('aerosol_profile' in b.parts for b in built)
