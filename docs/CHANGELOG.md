@@ -53,9 +53,10 @@ Fixes
 - **References.** Comparisons reject mismatched shapes and check the digest of the data they compare.
   Updating anchors requires all reference runs and pairs. Recording CUDA baselines requires both solves.
 - **Shared caches and queues.** Cache transfers include only the named members of an endpoint set and
-  preserve damaged local files. Concurrent writers use separate temporary files. Queues using the same first
-  visible GPU identifier now share a default lock across work roots when they use the same temporary directory.
-  Pass a common `--gpu-lock` otherwise. A device number and a UUID still select different locks.
+  preserve damaged local files. Concurrent writers use separate temporary files. A queue started directly
+  with `CUDA_VISIBLE_DEVICES` and one planned by `plan_queue` now use the same default lock for the same device
+  number; before, they used different locks and could run on one GPU together. Both need the same temporary
+  directory, or a common `--gpu-lock`. A device number and a UUID still select different locks.
 - **Stored sources.** Batch tables restore the saved density settings. Table and first-order outputs and
   their sidecars cannot overwrite the input source. Stokes readers reject arrays whose
   shapes disagree with the coordinates and quantized headers that disagree with the stored arrays. Published
