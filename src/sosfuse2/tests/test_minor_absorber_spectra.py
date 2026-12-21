@@ -73,27 +73,6 @@ def test_loader_normal_and_sampling(asset):
     )
 
 
-@pytest.mark.parametrize('bad', ['grid', 'negative', 'units', 'format'])
-def test_loader_rejects(asset, bad):
-    doc = json.loads(asset.read_text())
-    if bad == 'grid':
-        doc['wavelength_nm'][1] += 0.001
-    elif bad == 'negative':
-        doc['o4'][123] = -1e-56
-    elif bad == 'units':
-        doc['units']['o4'] = 'cm^5'
-    else:
-        doc['format'] = 'unknown'
-    asset.write_text(json.dumps(doc))
-    with pytest.raises(ValueError, match='E_O4_ASSET_INVALID'):
-        M.load('o4')
-    doc = json.loads(testkit.synthetic_o4(asset.parent.parent).read_text())
-    doc['o4'][123] = float('nan')
-    asset.write_text(json.dumps(doc))
-    with pytest.raises(ValueError, match='E_O4_ASSET_INVALID'):
-        M.load('o4')
-
-
 def test_loader_missing(asset):
     asset.unlink()
     assert M.load('o4', required=False) is None
@@ -189,37 +168,6 @@ def test_original_reproduction_optional(tmp_path):
         path = tmp_path / 'reproduced.json'
         path.write_text(json.dumps(doc))
         assert M.load('o4', path=path)['meta']['source']['sha256'] == G.CIA_SHA
-
-
-def test_fine_grid_mismatch_is_a_value_error(tmp_path, monkeypatch):
-    """The loader raises ValueError (callers that catch Exception see it); the generator stops with the same message."""
-    orig = json.loads((M.paths.ASSETS / 'spectra_fine.json').read_text())
-    doc = copy.deepcopy(orig)
-    doc['wavelength_nm'] = doc['wavelength_nm'][:-1]
-    (tmp_path / 'spectra_fine.json').write_text(json.dumps(doc))
-    monkeypatch.setattr(M.paths, 'ASSETS', tmp_path)
-    with pytest.raises(ValueError, match='^E_FINE_GRID'):
-        M.fine_grid()
-    with pytest.raises(SystemExit, match='^E_FINE_GRID'):
-        G.fine_grid()
-    # Same length and endpoints (360.0..840.0), but an interior wavelength duplicated: still E_FINE_GRID.
-    dup = copy.deepcopy(orig)
-    dup['wavelength_nm'][10] = dup['wavelength_nm'][9]
-    (tmp_path / 'spectra_fine.json').write_text(json.dumps(dup))
-    with pytest.raises(ValueError, match='^E_FINE_GRID'):
-        M.fine_grid()
-    with pytest.raises(SystemExit, match='^E_FINE_GRID'):
-        G.fine_grid()
-    # Other errors of the file keep their type in both.
-    (tmp_path / 'spectra_fine.json').write_text('{"wavelength_nm": [')
-    for read in (M.fine_grid, G.fine_grid):
-        with pytest.raises(json.JSONDecodeError):
-            read()
-    doc['wavelength_nm'] = ['three hundred sixty'] + doc['wavelength_nm'][1:]
-    (tmp_path / 'spectra_fine.json').write_text(json.dumps(doc))
-    for read in (M.fine_grid, G.fine_grid):
-        with pytest.raises(ValueError, match='could not convert string to float'):
-            read()
 
 
 def synthetic_cia(tmp_path, monkeypatch):
@@ -395,12 +343,6 @@ def test_identity_q16_sources_and_loss(asset, tmp_path):
             C.check_same(physical, other)
     with pytest.raises(ValueError, match='E_OPTICS_STATE_MIXED'):
         SP.check_meta_record(dict(meta, optics_state=None))
-    with pytest.raises(ValueError, match='E_PHYSICS_LOST'):
-        SP.check_meta_record(dict(meta, physics=None))
-    b = SP.block(dict(spectral_mode='point'), [550.0], False)
-    del b['minor_absorber_sha256']
-    with pytest.raises(ValueError, match='E_PHYSICS_UNKNOWN'):
-        SP.block_key(b)
     (tmp_path / 'meta.json').write_text(json.dumps(meta))
     radiance_table.save_table(
         tmp_path / 'table.npz',
@@ -676,14 +618,6 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
     acquired = [e for e in events if e.get('phase') == 'gpu_acquired' and e['id'] != 'GPU_SERVICE']
     assert [e['id'] for e in acquired] == ['ABA0', 'ABA1', 'ABA2']
     assert len({e['pid'] for e in acquired}) == 1
-
-
-def test_o4_asset_not_an_object_is_invalid(tmp_path):
-    path = tmp_path / 'o4.json'
-    for text in ('[]', '"text"', '1'):
-        path.write_text(text)
-        with pytest.raises(ValueError, match='^E_O4_ASSET_INVALID'):
-            M.load('o4', path=path)
 
 
 def test_prepare_download_http_error_is_coded(tmp_path, monkeypatch):

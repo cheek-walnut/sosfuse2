@@ -2,6 +2,20 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `reference_checks --all`, `--stage`, and `--gf`, named `gate` before 1.17.0. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.18.1
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Source-tree pytest | Full suite, macOS arm64, Python 3.14 | 2,251 passed, 176 skipped, 0 failed. | Candidate source. |
+| Installed-package pytest, CUDA | Full suite on CUDA, Linux x86_64, Python 3.12, `PERSISTENT_TEST_BACKEND=cupy`, `SOSFUSE2_OPTION_SMOKE_SLOW=1` | 2,101 passed, 317 skipped, 9 expected failures (the grazing cases of [Known failures](KNOWN_FAILURES.md)), 0 failed. Skips need MLX, research inputs, source-checkout tools or `clang++`. | Candidate wheel. |
+| CUDA regression | `reference_checks --all` | Passed, including G-T, G-H, and G-PS. | Candidate wheel. |
+| Full-grid CUDA comparison | `reference_checks --gf` vs fixed radiance table (`rtol = 1e-3`) | Maximum relative difference `7.944e-6`, as for 1.18.0. | Identical cold and warm radiance and source arrays. |
+| Comparison with 1.18.0 | `clear_34`, full grid, both on one GPU, cold and warm | Identical radiance. | Candidate wheel. |
+| Persistent queue | `pipeline --persistent --ids clear_33,clear_34 --workers 2`, both | Identical tables for both states; the queue's `clear_34` equals the `run_state` table. The queues took 156 s (1.18.0) and 160 s. | Candidate wheel. |
+| README full-grid command | `python -m sosfuse2 run_state --id clear_34 --backend cupy` on a 10 GB GPU, cold then warm twice | Cold 171 s, including compilation for the new cache keys (1.18.0: 121 s). Warm 83 s and 79 s; 1.18.0 took 86 s and 79 s in alternating order. | Candidate wheel. |
+| Offline CUDA compilation | `tools/check_cuda.py --arch sm_86 --resources` | 25 of 25 programs compiled; one of 143 entry points spills 4 bytes. | Candidate source. |
+| IPRT cases E1 and E2 | Not rerun | The last run is the one listed under release 1.16.0. | 1.16.0 release wheel and tools. |
+
 ## Release 1.18.0
 
 | Check | Case or reference | Result | Coverage |

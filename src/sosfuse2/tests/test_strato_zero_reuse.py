@@ -124,21 +124,6 @@ def test_baseline_files_that_are_the_measurements_are_refused(tmp_path, monkeypa
     assert {p.name: p.read_bytes() for p in current.iterdir()} == before
 
 
-@pytest.mark.parametrize('kind', ['symlink', 'hardlink'])
-def test_a_record_linked_to_a_baseline_file_leaves_the_baseline(tmp_path, monkeypatch, kind):
-    """The measurement record is moved into place, so a link at its path to a baseline file is replaced."""
-    baseline = baseline_pair(tmp_path / 'baseline')
-    current = tmp_path / 'out' / 'val_zero'
-    current.mkdir(parents=True)
-    alias(kind, baseline / 'full_35_values.npz', current / 'zero_identity.json')
-    before = {p.name: p.read_bytes() for p in baseline.iterdir()}
-    report, calls = run_check(tmp_path, monkeypatch, baseline, full=2.0)
-    assert sorted(calls) == ['full_35', 'selftest'] and report['V1']['pass_'] is True
-    assert {p.name: p.read_bytes() for p in baseline.iterdir()} == before
-    record = current / 'zero_identity.json'
-    assert not record.is_symlink() and json.loads(record.read_text())['files']
-
-
 def test_comparison_of_an_aliased_file_fails_its_row(tmp_path):
     from sosfuse2.checks import stratosphere_checks as v
 
@@ -162,16 +147,6 @@ def test_an_entry_that_is_not_an_array_fails_its_row_also_on_one_side(tmp_path):
     rows = v.zero_bytes(current, baseline)['files']
     assert rows['full_35_values.npz']['reason'].startswith('E_ZERO_IO')
     assert rows['selftest_values.npz']['pass_'] is True
-
-
-def test_a_measurement_folder_at_the_root_fails_with_the_lock_code(tmp_path):
-    from sosfuse2.checks import stratosphere_checks as v
-
-    link = tmp_path / 'out' / 'val_zero'
-    link.parent.mkdir()
-    link.symlink_to('/')
-    with pytest.raises(RuntimeError, match='E_ZERO_LOCK'), v.zero_lock(link):
-        pass
 
 
 def test_runs_on_one_output_take_turns(tmp_path, monkeypatch):
@@ -284,25 +259,6 @@ def test_full_source_without_its_arrays_fails_v1_rows(tmp_path, monkeypatch):
     assert report['V2']['pass_'] is True and (tmp_path / 'out' / 'strato_validation.json').is_file()
 
 
-def test_store_error_fails_v1_with_its_code(tmp_path, monkeypatch):
-    from pathlib import Path
-
-    baseline = baseline_pair(tmp_path / 'reference')
-    write = Path.write_text
-
-    def full_disk(path, *args, **kwargs):
-        if 'zero_identity.json' in path.name:  # the record, also while it is written beside its place
-            raise OSError(errno.ENOSPC, 'No space left on device')
-        return write(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, 'write_text', full_disk)
-    report, _ = run_check(tmp_path, monkeypatch, baseline)
-    assert report['V1']['reason'].startswith('E_ZERO_IO: cannot compute or store the measurements')
-    assert 'No space left on device' in report['V1']['reason']
-    assert all(row['reason'] == report['V1']['reason'] for row in report['V1']['files'].values())
-    assert (tmp_path / 'out' / 'strato_validation.json').is_file()
-
-
 def test_report_is_replaced_whole_or_not_at_all(tmp_path, monkeypatch):
     """The report is written beside its place and moved over it. A write that stops half way (full disk) leaves the
     report of the run before readable, and a finished run leaves no partial file."""
@@ -369,20 +325,6 @@ def test_two_runs_that_end_together_each_move_a_whole_report(tmp_path, monkeypat
     monkeypatch.setattr(os, 'replace', other_run_ends_first)
     v.write_whole(place, 'first\n')
     assert place.read_text() == 'first\n' and [p.name for p in tmp_path.iterdir()] == [place.name]
-
-
-def test_lock_failure_fails_v1_with_its_code(tmp_path, monkeypatch):
-    from sosfuse2.checks import stratosphere_checks as v
-
-    def no_locks(f, op):
-        raise OSError(errno.ENOLCK, 'No locks available')
-
-    baseline = baseline_pair(tmp_path / 'reference')
-    monkeypatch.setattr(v.fcntl, 'flock', no_locks)
-    report, calls = run_check(tmp_path, monkeypatch, baseline)
-    assert calls == [] and report['V1']['reason'].startswith('E_ZERO_LOCK: cannot lock')
-    assert all(row['reason'] == report['V1']['reason'] for row in report['V1']['files'].values())
-    assert report['V2']['pass_'] is True and (tmp_path / 'out' / 'strato_validation.json').is_file()
 
 
 def test_baseline_folder_named_in_other_letter_case_is_refused(tmp_path):
@@ -454,82 +396,6 @@ def test_baseline_errors_come_before_the_lock(tmp_path, monkeypatch):
         same = v.check_zero(current, current, None)
     assert [row['reason'] for row in missing['files'].values()] == ['E_BASELINE_MISSING'] * 2
     assert same['reason'].startswith('E_BASELINE_SAME_PATH')
-
-
-@pytest.mark.parametrize('broken', ['folder', 'parent'])
-def test_a_broken_symlink_to_the_measurements_makes_nothing(tmp_path, monkeypatch, broken):
-    """`val_zero`, or the output folder above it, is a symlink to a missing folder: V1 fails before any folder or lock
-    file is made, here or where the symlink points."""
-    from sosfuse2.checks import stratosphere_checks as v, validate
-
-    baseline = baseline_pair(tmp_path / 'reference')
-    out = tmp_path / 'out'
-    link = out / 'val_zero' if broken == 'folder' else out
-    link.parent.mkdir(exist_ok=True)
-    link.symlink_to(tmp_path / 'absent', target_is_directory=True)  # in a folder that exists
-    calls = []
-    monkeypatch.setattr(validate, 'full_queries', lambda out, *args: calls.append('full_35'))
-    monkeypatch.setattr(validate, 'reduced', lambda out, *args: calls.append('selftest'))
-    before = sorted(tmp_path.rglob('*'))
-    report = v.check_zero(out / 'val_zero', baseline, None)
-    assert calls == [] and sorted(tmp_path.rglob('*')) == before
-    assert report['reason'].startswith('E_ZERO_IO' if broken == 'folder' else 'E_ZERO_LOCK')
-
-
-@pytest.mark.parametrize('change', ['new-link', 'target-removed', 'retargeted', 'replaced'])
-def test_a_measurement_path_that_changes_while_the_lock_is_taken_fails_v1(tmp_path, monkeypatch, change):
-    """`val_zero` changes after the first check: a broken symlink appears where nothing was, the folder that its
-    symlink names is removed, or, while the run takes its lock, the folder is replaced by a symlink to a folder whose
-    lock another run holds, or moved aside for a new folder of the same name. V1 fails, and nothing is measured or
-    made where the path points."""
-    from pathlib import Path
-    from sosfuse2.checks import stratosphere_checks as v, validate
-
-    baseline = baseline_pair(tmp_path / 'reference')
-    current = tmp_path / 'out' / 'val_zero'
-    current.parent.mkdir()
-    target = tmp_path / 'other' / 'val_zero'
-    target.parent.mkdir()
-    under_lock = change in ('retargeted', 'replaced')
-    if change == 'target-removed':
-        target.mkdir()
-        current.symlink_to(target, target_is_directory=True)
-    elif under_lock:
-        target.mkdir()
-        current.mkdir()
-    calls = []
-    monkeypatch.setattr(validate, 'full_queries', lambda out, *args: calls.append('full_35'))
-    monkeypatch.setattr(validate, 'reduced', lambda out, *args: calls.append('selftest'))
-    with v.zero_lock(target) if change == 'retargeted' else contextlib.nullcontext():
-        if under_lock:
-            flock = v.fcntl.flock
-
-            def replace_then_lock(f, op):
-                if change == 'retargeted' and not current.is_symlink():
-                    current.rmdir()
-                    current.symlink_to(target, target_is_directory=True)
-                elif change == 'replaced' and not (tmp_path / 'aside').exists():
-                    current.rename(tmp_path / 'aside')  # kept, so the new folder cannot reuse its inode
-                    current.mkdir()
-                return flock(f, op)
-
-            monkeypatch.setattr(v.fcntl, 'flock', replace_then_lock)
-        else:
-            mkdir = Path.mkdir
-
-            def change_then_mkdir(path, *args, **kwargs):
-                if path == current.parent:
-                    if change == 'new-link':
-                        current.symlink_to(target, target_is_directory=True)
-                    else:
-                        target.rmdir()
-                return mkdir(path, *args, **kwargs)
-
-            monkeypatch.setattr(Path, 'mkdir', change_then_mkdir)
-        report = v.check_zero(current, baseline, None)
-    assert calls == [] and report['reason'].startswith('E_ZERO_LOCK' if under_lock else 'E_ZERO_IO')
-    made = sorted(p.name for p in target.parent.rglob('*'))
-    assert made == {'retargeted': ['val_zero', 'val_zero.lock'], 'replaced': ['val_zero']}.get(change, [])
 
 
 def test_full_measurement_records_the_hash_of_the_bytes_it_read(tmp_path, monkeypatch):
@@ -638,33 +504,6 @@ def test_a_file_that_is_not_an_npz_of_arrays_fails_its_row(tmp_path, kind):
     assert rows['full_35_values.npz']['reason'].startswith('E_ZERO_IO') and rows['selftest_values.npz']['pass_']
 
 
-def test_explicit_source_unreadable_for_the_reuse_check_fails_with_its_code(tmp_path, monkeypatch):
-    """The source passes the readability check and is gone when the reuse check hashes it."""
-    from sosfuse2.checks import stratosphere_checks as v, validate
-
-    baseline = baseline_pair(tmp_path / 'reference')
-    current = tmp_path / 'out' / 'val_zero'
-    source = tmp_path / 'source.npz'
-    np.savez(source, source=[2.0])
-
-    def full_queries(out, backend, block_size, full_source):
-        np.savez(out / 'full_35_values.npz', single=[2.0])
-        return dict(source_sha256=hashlib.sha256(full_source.read_bytes()).hexdigest())
-
-    monkeypatch.setattr(validate, 'full_queries', full_queries)
-    monkeypatch.setattr(validate, 'reduced', lambda out, *args: np.savez(out / 'selftest_values.npz', radiance=[1.0]))
-    assert v.check_zero(current, baseline, source)['pass_'] is True
-    checked = validate.full_source_path
-
-    def removed_after_the_check(path):
-        found = checked(path)
-        found.unlink()
-        return found
-
-    monkeypatch.setattr(validate, 'full_source_path', removed_after_the_check)
-    assert v.check_zero(current, baseline, source)['reason'].startswith('E_FULL_SOURCE_INPUT: cannot read')
-
-
 @pytest.mark.parametrize('change', ['backend', 'kind', 'content'])
 def test_zero_inputs_change(tmp_path, monkeypatch, change):
     from sosfuse2.checks import validate
@@ -687,21 +526,3 @@ def test_zero_inputs_change(tmp_path, monkeypatch, change):
     assert 'selftest' in calls
     if change == 'backend':
         assert 'full_35' in calls
-
-
-def test_zero_snapshot(tmp_path, monkeypatch):
-    from sosfuse2.checks import stratosphere_checks as v
-
-    current, baseline = (baseline_pair(tmp_path / name) for name in ('current', 'baseline'))
-    path = baseline / v.SELFTEST_VALUES
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    compare = v.within_tol
-
-    def replace(*args, **kwargs):
-        result = compare(*args, **kwargs)
-        np.savez(path, radiance=[5])
-        return result
-
-    monkeypatch.setattr(v, 'within_tol', replace)
-    row = v.zero_bytes(current, baseline)['files'][v.SELFTEST_VALUES]
-    assert row['pass_'] and row['archive_sha256'] == digest

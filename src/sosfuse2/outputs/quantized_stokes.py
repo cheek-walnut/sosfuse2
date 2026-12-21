@@ -4,8 +4,6 @@ The intensity code reserves zero for a dark sample. The two signed ratios
 use the same lossless byte-plane representation as a radiance table.
 """
 
-import math
-
 import numpy as np
 
 from .quantized_table import pack_u16_planes, unpack_u16_planes
@@ -86,28 +84,13 @@ def encode_stokes_q(i, q, u):
 def decode_stokes_q(log_lo, log_hi, planes, shape, *, dtype='f4'):
     """Reconstruct (I, Q, U) from stokes_q/1 log bounds and delta-encoded byte planes."""
     shape = tuple(int(n) for n in shape)
-    if len(shape) != 3 or any(n <= 0 for n in shape):
-        raise ValueError('E_STOKES_Q_HEADER: invalid shape')
     lo = np.asarray(log_lo, dtype='f8')
     hi = np.asarray(log_hi, dtype='f8')
-    if (
-        lo.shape != (shape[0],)
-        or hi.shape != (shape[0],)
-        or not (np.isfinite(lo).all() and np.isfinite(hi).all() and np.all(lo <= hi))
-        or float((hi - lo).max()) > STOKES_Q_MAX_WIDTH
-    ):
-        raise ValueError('E_STOKES_Q_HEADER: invalid log range')
     planes_arr = np.asarray(planes, dtype='u1')
-    if planes_arr.shape != (6, math.prod(shape)):
-        raise ValueError('E_STOKES_Q_HEADER: invalid planes shape')
     q_i = unpack_u16_planes(planes_arr[0:2], shape, 1)
     q_code = unpack_u16_planes(planes_arr[2:4], shape, 1).view('<i2')
     u_code = unpack_u16_planes(planes_arr[4:6], shape, 1).view('<i2')
-    if np.any(q_code == -32768) or np.any(u_code == -32768):
-        raise ValueError('E_STOKES_Q_DECODE: out-of-range polarisation code')
     pos = q_i > 0
-    if np.any(q_code[~pos]) or np.any(u_code[~pos]):
-        raise ValueError('E_STOKES_Q_DECODE: polarisation code where I == 0')
     lo_b, hi_b = lo[:, None, None], hi[:, None, None]
     scaled = lo_b + np.where(pos, q_i.astype('f8') - 1.0, 0.0) / STOKES_Q_LEVELS * (hi_b - lo_b)
     i_val = np.where(pos, np.exp(scaled), 0.0)

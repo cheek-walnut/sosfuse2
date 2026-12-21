@@ -47,9 +47,8 @@ Preview the lines you touched before applying a change. For example,
 clang-format --lines=10:18 src/sosfuse2/backends/kernel/fast_transport.cu
 ```
 
-Keep the archived kernels under `assets/` intact. If lines in a CUDA section move,
-run `python tools/refresh_kernel_guide.py --write` from the checkout and review the
-updated line numbers.
+Keep the archived kernels under `assets/` intact. If a CUDA section or entry point moves,
+update the tables in `docs/KERNEL.md` by hand.
 
 ## Worked example
 

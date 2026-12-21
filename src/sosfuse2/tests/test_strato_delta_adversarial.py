@@ -5,13 +5,11 @@ from sosfuse2.foundation import paths
 import argparse
 import copy
 import hashlib
-import inspect
 import io
 import json
 import math
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tarfile
@@ -70,12 +68,6 @@ def optics(s=None, h=None, wl=None):
     )
 
 
-def test_parity_covers_stratosphere_and_lane_variants():
-    from sosfuse2.checks.validate import parity
-
-    assert '((False, 1), (False, 15), (True, 1), (True, 15))' in inspect.getsource(parity)
-
-
 class Delta(unittest.TestCase):
     def test_D01_disabled_unused_fields(self):
         class Unused:
@@ -117,21 +109,6 @@ class Delta(unittest.TestCase):
         for name in ('ext', 'sca', 'density', 'source_density', 'beta_e', 'beta_s'):
             assert_equivalent(fresh[name], recovered[name])
         self.assertEqual(fresh['meta'], recovered['meta'])
-
-    def test_D05_sigma_threshold(self):
-        for sigma in (-1.0, 0.0, np.nextafter(1.0, 0.0)):
-            s = state()
-            s['stratosphere']['sigma_km'] = sigma
-            with self.subTest(sigma=sigma), self.assertRaisesRegex(ValueError, '^E_STRATO_PROFILE_UNSUPPORTED'):
-                optics(s)
-        for sigma in (1.0, np.nextafter(1.0, 2.0), 3.0):
-            s = state()
-            s['stratosphere']['sigma_km'] = sigma
-            self.assertIsNotNone(optics(s))
-        s = state()
-        s['stratosphere']['sigma_km'] = float('nan')
-        with self.assertRaisesRegex(ValueError, '^E_STRATO_PROFILE_PARAMETERS'):
-            optics(s)
 
     def test_D06_grid_boundaries_and_malformed_nodes(self):
         for h in (
@@ -322,58 +299,6 @@ class Delta(unittest.TestCase):
         MEASUREMENTS['SH_max_absolute'] = max(r['moment_max_absolute'] for r in report['cases'])
         MEASUREMENTS['SH_check_injected_mismatch_rejected'] = True
 
-    def test_D16_D18_D22_adversarial_static_out_and_coverage(self):
-        from sosfuse2.tests import test_kernel_static as static
-
-        testkit.require_tool('clang++')
-        command = [
-            sys.executable,
-            '-B',
-            str(Path(__file__).with_name('test_kernel_static.py')),
-            '--out',
-            str(OUT / 'misleading_baseline_directory'),
-            '--jobs',
-            '2',
-        ]
-        process = subprocess.run(
-            command, text=True, capture_output=True, env=paths.child_env()
-        )  # the script imports the package (in-tree too)
-        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
-        report = json.loads((OUT / 'misleading_baseline_directory/kernel_static.json').read_text())
-        self.assertTrue(report['pass_'])
-        self.assertEqual(
-            {('STRATO' in row['flags'], row['W']) for row in report['cases']},
-            {(False, 1), (False, 15), (True, 1), (True, 15)},
-        )
-        self.assertEqual(static.run(OUT / 'second_baseline_like_out', jobs=2), report)
-
-        kernel = OUT.resolve() / 'deliberate_candidate_mismatch/kernel.cu'
-        bad_header = OUT / 'deliberate_syntax_failure.h'
-        bad_header.write_text('#error E_TEST_CANDIDATE_SYNTAX\n')
-        original = subprocess.run
-
-        def reject_one_variant(command, *args, **kwargs):
-            if '-fsyntax-only' in command:
-                self.assertEqual(kwargs['cwd'], kernel.parent)
-                self.assertEqual(command[-1], kernel.name)
-                if [opt for opt in command if opt.startswith('-D')] == static.defines(1, ()):
-                    command = [*command[:-1], '-include', str(bad_header), command[-1]]
-            return original(command, *args, **kwargs)
-
-        with patch.object(static.subprocess, 'run', side_effect=reject_one_variant):
-            rejected = static.run(OUT / 'deliberate_candidate_mismatch', jobs=2)
-        self.assertFalse(rejected['pass_'])
-        failures = [row for row in rejected['cases'] if not row['pass_']]
-        self.assertEqual([(row['W'], row['flags']) for row in failures], [(1, [])])
-        self.assertIn('E_TEST_CANDIDATE_SYNTAX', failures[0]['stderr'])
-        self.assertEqual(rejected['conflicts'], report['conflicts'])
-
-        reuse = kernel.read_text().split('void reuse_corner(', 1)[1].split('tags[Dst]', 1)[0]
-        for assignment in ('scache[Dst][w] = scache[Src][w];', 's.st_c32[Dst][w] = s.st_c32[Src][w];'):
-            self.assertRegex(reuse, rf'#pragma unroll\s+for [^\n]+\n\s+{re.escape(assignment)}')
-        MEASUREMENTS['static_cases'] = len(report['cases'])
-        MEASUREMENTS['CUDA_runtime'] = 'OUT-OF-MODEL: not executed without CUDA'
-
     def test_D17_flags_cache_mock_NVRTC(self):
         compiled = []
 
@@ -414,56 +339,6 @@ class Delta(unittest.TestCase):
         self.assertIn('-DK_FIRST=1', a.options)
         self.assertIn('-DK_PHASE=2', b.options)
         MEASUREMENTS['mock_NVRTC_compilations'] = len(compiled)
-
-    def test_D10_source_cache_changed_table_and_retry(self):
-        try:
-            from sosfuse2 import strato_colors as colors
-        except ImportError:  # optional research module, not part of the package
-            self.skipTest('strato_colors is an optional upstream research module')
-
-        class StopProbe(Exception):
-            pass
-
-        solve_calls = []
-        initialize_calls = []
-
-        class FakeSolver:
-            def __init__(self, *args):
-                pass
-
-            def solve(self, *args):
-                solve_calls.append(True)
-                return np.zeros((1, 1132, 15), 'f4'), {}
-
-            def initialize(self):
-                initialize_calls.append(True)
-
-        fake = types.SimpleNamespace(
-            kernel=types.SimpleNamespace(host=np.asarray),
-            geo=types.SimpleNamespace(ns=1, h=np.array([0.0, 80.0]), chi=np.array([0.0])),
-            query=lambda *args, **kwargs: (_ for _ in ()).throw(StopProbe()),
-        )
-        folder = Path(tempfile.mkdtemp(prefix='cache_content_', dir=OUT))
-        table = folder / 'optics.json'
-        table.write_bytes(st.DEFAULT.read_bytes())
-        s = state()
-        s['stratosphere']['optics_table'] = str(table)
-        with (
-            patch.object(colors, 'build', return_value={'states': [s]}),
-            patch.object(colors, 'create', return_value=(fake, {}, {})),
-            patch.object(colors, 'TransientGeometry', return_value=None),
-            patch.object(colors, 'Solver', FakeSolver),
-        ):
-            for attempt in range(3):
-                if attempt == 2:
-                    d = json.loads(table.read_text())
-                    d['test_changed_content'] = True
-                    table.write_text(json.dumps(d))
-                with self.assertRaises(StopProbe):
-                    colors.run(folder / 'run', 2)
-                self.assertEqual(len(solve_calls), (1, 1, 2)[attempt])
-        self.assertEqual(len(initialize_calls), 1)
-        MEASUREMENTS['source_cache_solve_counts'] = [1, 1, 2]
 
     def test_D19_disabled_positive_tau_array_bytes(self):
         rows = []

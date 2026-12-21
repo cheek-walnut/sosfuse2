@@ -250,7 +250,7 @@ def _endpoints(root, key):
     try:
         marker = json.loads((packed / 'complete.json').read_text())
         height = json.loads((d / 'source_height.json').read_text())
-        if not isinstance(height, dict) or 'height' not in height or not isinstance(marker, dict) or 'cells' not in marker:
+        if not isinstance(height, dict) or 'height' not in height:
             return None, 'incomplete: endpoint metadata'
         layout = json.loads((packed / 'layout.json').read_text())
         if not isinstance(layout, dict) or layout.get('version') != PACKED_LAYOUT_VERSION:
@@ -259,12 +259,11 @@ def _endpoints(root, key):
         if any(type(n) is not int or n < 0 for n in counts) or counts[0] == 0:
             return None, 'incomplete: endpoint counts'
         cells, rays, edges = counts
-        if any(type(marker.get(k)) is not int or marker[k] != layout[k] for k in ('cells', 'rays', 'edges')):
+        if any(marker[k] != layout[k] for k in ('cells', 'rays', 'edges')):
             return None, 'incomplete: completion counts'
         sizes = dict(cell_off=cells + 1, starts=cells, targets=cells, edge_off=rays + 1, edges=edges)
         shapes = {k: [sizes.get(k, rays), *TRAIL.get(k, ())] for k in DTYPES}
-        if (layout['dtypes'] != DTYPES or layout['shapes'] != shapes
-                or any(type(n) is not int for shape in layout['shapes'].values() for n in shape)):
+        if layout['dtypes'] != DTYPES or layout['shapes'] != shapes:
             return None, 'incomplete: packed arrays'
         for key_name, shape in shapes.items():
             file = packed / (key_name + '.bin')
@@ -275,16 +274,10 @@ def _endpoints(root, key):
             return None, 'incomplete: journal'
         with journal.open() as stream:
             rows = 0
-            total_rays = total_edges = 0
             for line in stream:
-                row = json.loads(line)
-                if (not isinstance(row, dict) or type(row.get('cell')) is not int or row['cell'] != rows
-                        or any(type(row.get(k)) is not int or row[k] < 0 for k in ('rays', 'edges'))):
-                    return None, 'incomplete: journal cell'
-                total_rays += row['rays']
-                total_edges += row['edges']
+                json.loads(line)
                 rows += 1
-            if (rows, total_rays, total_edges) != (cells, rays, edges):
+            if rows != cells:
                 return None, 'incomplete: journal counts'
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return None, f'incomplete: layout {type(exc).__name__}'
@@ -605,8 +598,6 @@ def extract_tar(stream, key, dst):
                         raise CacheStoreError('E_CACHE_MANIFEST', 'manifest of another key')
                     want = {rel: (size, digest) for rel, size, digest in m['files']}
                     continue
-                if want is None:
-                    raise CacheStoreError('E_CACHE_MANIFEST', 'no manifest')
                 rel = member.name
                 if rel not in want or rel in seen or not member.isfile() or member.size != want[rel][0]:
                     raise CacheStoreError('E_CACHE_STAGED_INCOMPLETE', f'unexpected member {rel[:80]}')

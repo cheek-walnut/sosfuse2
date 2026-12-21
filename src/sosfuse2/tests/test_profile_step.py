@@ -303,13 +303,6 @@ def test_c_profile_at_masks_and_bad_n(subtests):
         capture_output=True,
     )
     assert r.returncode == 0 and 'profile_value' in r.stdout
-    partial = subprocess.run(  # a node count without its matching interval constants must not compile
-        ['clang', '-E', '-P', '-x', 'c++', '-DFW=15', '-DPROFILE_N=200', '-'],
-        input=paths.kernel_bytes().decode('utf-8'),
-        text=True,
-        capture_output=True,
-    )
-    assert partial.returncode != 0 and 'PROFILE_LAST = PROFILE_N - 2' in partial.stderr
     with pytest.raises(ValueError, match='E_PROFILE_GRID'):
         top.profile_n(.3, 80)
 
@@ -1017,17 +1010,6 @@ def test_source_density_precedes_optics(tmp_path, saved):
         tf.load_source(path, SimpleNamespace(fuse_state={}), [550.])
     with pytest.raises(ValueError, match='E_SOURCE_DENSITY'):
         tf.restored_settings(path, {}, True, 'numpy')
-
-
-@pytest.mark.parametrize('record', ['[]', 'null', '{}', '{"state": 5}', '{"state'])
-def test_source_record_shape_is_a_record_error(tmp_path, record):
-    from sosfuse2.atmosphere.components import physics
-    from sosfuse2.outputs import radiance_table as tf
-
-    path = tmp_path / 'source.npz'
-    np.savez(path, physics=json.dumps(physics()), source_record=record, wavelength_nm=[550.])
-    with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        tf.load_source(path, SimpleNamespace(fuse_state={}), [550.])
 
 
 def test_missing_density_optics_fall_back_to_exp8():

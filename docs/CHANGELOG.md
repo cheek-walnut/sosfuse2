@@ -3,6 +3,26 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.18.1
+
+Radiance tables from `run_state` equal those of 1.18.0 for `clear_34` on the full grid, alone and in a persistent queue. Cache keys of package code and CUDA programs change, so earlier caches are rebuilt.
+
+- **Fewer internal checks.** Checks that repeat a condition an earlier step already
+  guarantees, field-by-field checks of tables, Stokes archives, sources, caches and bundled
+  assets that the engine wrote itself (after the identity or hash check, which stays), and
+  wrappers that only renamed an exception Python raises on the next line are removed. A file
+  damaged by hand now fails with the underlying Python error instead of an `E_` code. Checks of
+  user input, of non-finite values, of results arriving out of order, of sources written by
+  older versions and of unsupported physics combinations are unchanged.
+- **CUDA source.** `#error` blocks for preprocessor combinations the host never builds are
+  removed. The compiled code of every supported combination is unchanged.
+- **Tests.** Tests that only exercised the removed checks, tests that compared documentation
+  tables or source text with the code, the boundary literal inventory and the syntax check of
+  retired kernel flags are removed.
+- **Kernel guide.** [docs/KERNEL.md](KERNEL.md) is maintained by hand; its compile-symbol table
+  is replaced by a list of the places that define those symbols, and `tools/refresh_kernel_guide.py`
+  is removed.
+
 ## 1.18.0
 
 Radiance tables from `run_state` equal those of 1.17.0 for `clear_34` on the full grid, alone and in a persistent queue. Cache keys of package code, CUDA programs and the native column library change, so earlier caches are rebuilt.

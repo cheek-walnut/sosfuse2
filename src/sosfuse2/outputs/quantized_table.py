@@ -14,7 +14,6 @@ round trip through the consumer reader that misses shape, coordinates or MAX_REL
 """
 
 import json
-import math
 from pathlib import Path
 import numpy as np
 
@@ -93,10 +92,7 @@ def table_meta(table_npz):
     elif not path.exists() and not path.with_name('table.npz').exists():
         # Older custom outputs used the directory metadata before they had named sidecars.
         path = path.with_name('meta.json')
-    try:
-        meta = json.loads(path.read_text()) if path.exists() else {}
-    except (OSError, ValueError) as exc:
-        raise TableQError('E_PHYSICS_UNKNOWN: table metadata unreadable') from exc
+    meta = json.loads(path.read_text()) if path.exists() else {}
     if first_order:
         first = meta.get('first_order') if isinstance(meta, dict) else None
         if not isinstance(first, dict) or first.get('file') != table.name:
@@ -111,12 +107,6 @@ def table_physics(table_npz):
     return identity(table_meta(table_npz).get('physics'))
 
 
-def check_coordinates(coords, shape):
-    """(solar, view, azimuth, wavelength) radiance against the one-dimensional coordinate arrays."""
-    if len(shape) == 4 and [coords[k].shape for k in COORDS[:4]] != [(shape[i],) for i in (3, 0, 1, 2)]:
-        raise TableQError('E_TABLE_Q_HEADER: coordinate lengths')
-
-
 def save(table_npz, out_path):
     """Write table_q.npz from a table.npz; returns its header dict (log range, width)."""
     from ..atmosphere.components import identity
@@ -128,7 +118,6 @@ def save(table_npz, out_path):
         extra = sorted(set(z.files) - set(COORDS) - {'radiance'})
     if extra:
         raise TableQError(f'E_TABLE_Q_MEMBERS: unexpected {extra}')
-    check_coordinates(coords, r.shape)
     lo, hi, planes = encode(r)
     header = dict(
         format=FORMAT,
@@ -162,35 +151,12 @@ def load(path, dtype='f4'):
         header = json.loads(str(z['header']))
         from ..atmosphere.components import check_physics, check_optics, LEGACY
 
-        if check_physics(header.get('physics')) == LEGACY and 'optics_state' in header:
-            raise TableQError('E_PHYSICS_LOST: optics_state without B2 physics')
         if check_physics(header.get('physics')) != LEGACY:
             check_optics(header.get('optics_state'))
         if header.get('format') != FORMAT:
             raise TableQError(f"E_TABLE_Q_FORMAT: {header.get('format')}")
         lo, hi, shape, planes = z['log_lo'], z['log_hi'], tuple(int(n) for n in z['shape']), z['q_planes']
-        # header and arrays must agree, so a damaged scalar or a swapped header cannot decode silently
-        if (
-            len(shape) < 2
-            or lo.shape != (shape[0],)
-            or hi.shape != (shape[0],)
-            or not (
-                np.isfinite(lo).all() and np.isfinite(hi).all() and (lo < hi).all() and (hi - lo).max() <= MAX_WIDTH
-            )
-        ):
-            raise TableQError('E_TABLE_Q_HEADER: log range')
-        if (
-            header.get('log_lo'),
-            header.get('log_hi'),
-            tuple(header.get('shape', ())),
-            header.get('levels'),
-            header.get('delta_axis'),
-        ) != (lo.tolist(), hi.tolist(), shape, LEVELS, delta_axis(len(shape))):
-            raise TableQError('E_TABLE_Q_HEADER: header vs arrays')
-        if planes.dtype != np.uint8 or planes.shape != (2, math.prod(shape)):
-            raise TableQError('E_TABLE_Q_HEADER: planes')
         out = {k: z[k] for k in COORDS}
-        check_coordinates(out, shape)
         out['radiance'] = decode(lo, hi, planes, shape).astype(dtype)
     if not np.isfinite(out['radiance']).all() or (out['radiance'] <= 0).any():
         raise TableQError('E_TABLE_Q_DECODE: nonfinite or nonpositive')

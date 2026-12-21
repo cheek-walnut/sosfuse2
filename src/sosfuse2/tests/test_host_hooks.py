@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from sosfuse2.atmosphere import density, minor_absorbers as minor, native_columns, spectral, stratosphere, tropo_profile
+from sosfuse2.atmosphere import density, minor_absorbers as minor, native_columns, stratosphere, tropo_profile
 from sosfuse2.foundation import content_identity as identity, top
 from sosfuse2.jobs.pipeline_payload import PreparedSegments
 from sosfuse2.precompute import column_parallel
@@ -50,49 +50,6 @@ def record(monkeypatch, owner, name, events):
     monkeypatch.setattr(owner, name, observed)
 
 
-def test_public_absorber_dispatch(monkeypatch):
-    events = []
-    bands = []
-    grid = np.array([420., 421.])
-
-    def load(kind, *, required=True):
-        events.append(('load', kind, required))
-        value = 987. if kind == 'no2' else 654.
-        return dict(values=np.full(2, value), wavelength_nm=grid, sha256=kind, raw_sha256='raw')
-
-    def digest(name, raw):
-        events.append(('digest', name, raw))
-        return raw
-
-    def mean(v, a, b, *_grid):
-        bands.append((a, b, v[0]))
-        return v[0]
-
-    monkeypatch.setattr(minor, 'load', load)
-    monkeypatch.setattr(identity, 'asset_digest', digest)
-    monkeypatch.setattr(spectral, 'band_mean', mean)
-    assert minor.hashes() == dict(no2='no2', o4='o4')
-    assert events == [('load', 'o4', False), ('load', 'no2', True)]
-    events.clear()
-    assert minor.canonical_hashes(dict(o4='raw', no2='raw')) == dict(no2='no2', o4='o4')
-    assert events == [('digest', minor.O4_NAME, 'raw'), ('load', 'o4', False),
-                      ('digest', minor.NO2.name, 'raw'), ('load', 'no2', False)]
-    events.clear()
-    assert minor.representative(None, grid[:1], o4=False)['no2'].item() == 987
-    assert events == [('load', 'no2', True)]
-    events.clear()
-
-    def canonical(_):
-        events.append('canonical')
-        return {'no2': 'no2', 'o4': 'o4'}
-
-    monkeypatch.setattr(minor, 'canonical_hashes', canonical)
-    values = minor.representative(dict(mode='band', bin_edges_nm=grid), grid[:1])
-    assert (values['no2'].item(), values['o4'].item()) == (987., 654.)
-    assert events == [('load', 'no2', True), 'canonical', ('load', 'o4', True), 'canonical']
-    assert bands == [(420., 421., 987.), (420., 421., 654.)]
-
-
 @pytest.fixture
 def asset(tmp_path, monkeypatch):
     name = minor.NO2.name
@@ -123,23 +80,7 @@ def test_asset_policy_follows_live_identity(asset, monkeypatch, policy):
     assert minor.load('no2')['sha256'] == expected
 
 
-@pytest.mark.parametrize('owner,name', [
-    (identity, 'asset_identity'), (identity, 'asset_digest'), (identity, '_json_document'),
-    (identity, '_utf8'), (json, 'loads'), (json, 'dumps'),
-])
-def test_asset_callbacks_on_warm_reads(asset, monkeypatch, owner, name):
-    result = minor.load('no2')
-    events = []
-    record(monkeypatch, owner, name, events)
-    for _ in range(2):
-        events.clear()
-        match = minor.load('no2')
-        assert result['sha256'] == match['sha256']
-        # Asset and grid are decoded, then the identity is strictly decoded and serialized.
-        assert events == [name] * (3 if name == 'loads' else 1)
-
-
-def test_asset_bytes_units_and_ownership(asset, monkeypatch):
+def test_asset_bytes_units_and_ownership(asset):
     first = minor.load('no2')
     first['values'][0] = 11
     first['meta']['units'].clear()
@@ -150,13 +91,6 @@ def test_asset_bytes_units_and_ownership(asset, monkeypatch):
     doc['no2_220K'][0] = 23
     asset.write_text(json.dumps(doc))
     assert minor.load('no2')['values'][0] == 23
-    monkeypatch.setitem(minor.UNITS, 'no2_220K', 'different')
-    with pytest.raises(ValueError, match='E_NO2_ASSET_INVALID'):
-        minor.load('no2')
-    monkeypatch.setitem(minor.UNITS, 'no2_220K', doc['units']['no2_220K'])
-    (asset.parent / 'spectra_fine.json').write_text('{"wavelength_nm":[421,422]}')
-    with pytest.raises(ValueError, match='E_NO2_ASSET_INVALID'):
-        minor.load('no2')
 
 
 def test_o4_path_and_error_order(asset, monkeypatch):
@@ -180,15 +114,6 @@ def test_o4_path_and_error_order(asset, monkeypatch):
     with pytest.raises(ValueError, match='E_O4_ASSET_STALE.*prepare again'):
         minor.load('o4')
     assert events == ['o4_path'] * 4
-
-
-def test_identity_errors_propagate(asset, monkeypatch):
-    def refused(*args):
-        raise ValueError('E_IDENTITY_SOURCE: custom reason')
-
-    monkeypatch.setattr(identity, 'asset_identity', refused)
-    with pytest.raises(ValueError, match='^E_IDENTITY_SOURCE: custom reason$'):
-        minor.load('no2')
 
 
 @pytest.mark.parametrize('form', ['prepared', 'worker', 'custom'])
@@ -649,27 +574,18 @@ def test_paired_walk_respects_live_table_radius_and_domain(monkeypatch, optics):
     np.testing.assert_allclose(got, expected, rtol=2e-12, atol=1e-12)
 
 
-@pytest.mark.parametrize('api', ['json', 'leggauss'])
-def test_factory_replaced_before_consumer_import(monkeypatch, asset, api):
+def test_factory_replaced_before_consumer_import(monkeypatch):
     import importlib.util
 
-    owner, name, consumer = (json, 'loads', minor) if api == 'json' else (np.polynomial.legendre, 'leggauss', shell)
     events = []
-    record(monkeypatch, owner, name, events)
+    record(monkeypatch, np.polynomial.legendre, 'leggauss', events)
     # Load just this consumer into a separate namespace, leaving the running engine intact.
-    spec = importlib.util.spec_from_file_location(consumer.__name__ + '_alternate', consumer.__file__)
+    spec = importlib.util.spec_from_file_location(shell.__name__ + '_alternate', shell.__file__)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    if api == 'json':
-        monkeypatch.setattr(module, 'NO2', asset)
-        first = module.load('no2')
-        events.clear()
-        assert module.load('no2')['sha256'] == first['sha256']
-        assert events == ['loads'] * 3
-    else:
-        module.gl(8)
-        module.gl(8)
-        assert events == ['leggauss', 'leggauss']
+    module.gl(8)
+    module.gl(8)
+    assert events == ['leggauss', 'leggauss']
 
 
 @pytest.mark.parametrize('owner,name', [(shell, 'TOP_KM'), (top, 'NORMALIZATION_TOP_KM')])

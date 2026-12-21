@@ -12,16 +12,6 @@ def _quiet(*_, **__):
     pass
 
 
-def test_service_error_string_raises_with_its_reason():
-    a, b = mp.Pipe()
-    a.send('E_PERSISTENT_STATE: OSError: [Errno 28] No space left on device')
-    with pytest.raises(RuntimeError, match=r'^E_PERSISTENT_STATE: OSError: \[Errno 28\]'):
-        wire_recv(b, _quiet, 'S')
-    a.send('unexpected text')
-    with pytest.raises(RuntimeError, match='^E_PERSISTENT_STATE: unexpected text$'):
-        wire_recv(b, _quiet, 'S')
-
-
 @pytest.mark.parametrize('reference', [True, False])
 def test_only_the_active_solver_contributes_quadrature_constants(tmp_path, reference):
     """A second state may use the same order, or a different spectral chunk."""

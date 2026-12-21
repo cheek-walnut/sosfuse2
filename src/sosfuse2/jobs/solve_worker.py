@@ -17,8 +17,6 @@ def solve_chunk(solver, max_eval, tol, *, identifier=None, emit=phase):
     engine_file = str(paths.PKG / '__init__.py')
     try:
         field, stats = solver.solve(max_eval, tol)
-        if stats['tolerance'] != tol:
-            raise RuntimeError('E_SOLVE_TOL: solver returned a different tolerance')
     except Exception as exc:
         if identifier is None:
             identifier = os.environ.get('SOSFUSE2_STATE_ID', 'GPU_SERVICE')

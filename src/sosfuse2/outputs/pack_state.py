@@ -85,10 +85,8 @@ def previews(out):
         hs = f['solar_elevation_deg']
     if len(wl) == 1:
         rgb = np.repeat(table, 3, axis=-1)  # validation preview is explicitly monochrome
-    elif len(wl) > 0:
-        rgb = table @ table_weights(meta, wl, weights)
     else:
-        raise RuntimeError('E_PREVIEW_SPECTRUM: unsupported bin count')
+        rgb = table @ table_weights(meta, wl, weights)
     for h in (-3, -6):
         hit = np.flatnonzero(hs == h)
         if len(hit) != 1:

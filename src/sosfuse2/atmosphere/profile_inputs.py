@@ -361,8 +361,6 @@ def with_profile(state, *, z_km, table, mask, normalize_ozone=False, scale=1.0, 
     if air_surface_number_density_m3 is not None:
         raw['external_profile']['air_surface_number_density_m3'] = air_surface_number_density_m3
     state['density'] = raw
-    options(state)
-    external(state)
     json.dumps(state, allow_nan=False)
     return state
 
@@ -387,8 +385,6 @@ def with_layers(state, *, edges_km, air, scale=1.0, absorption_km_inv=None, abso
             version=2, kind='layers', edges_km=edges.tolist(), air=values.tolist(), scale=scale, **absorption
         ),
     )
-    options(state)
     profile_step_km(state)
-    layers(state)
     json.dumps(state, allow_nan=False)
     return state

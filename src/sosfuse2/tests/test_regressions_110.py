@@ -358,7 +358,7 @@ t.ROOT = Path(sys.argv[2])
 with patch.object(t.shutil, 'which', return_value='tool'), patch.object(t, 'base_ref', return_value='base'), \\
      patch.object(t.subprocess, 'check_output', return_value=''), patch.object(t, 'preprocess', return_value=(0, '', '')), \\
      patch.object(t.itertools, 'product', return_value=[]):
-    assert 'expected_errors' in t.static(t.ROOT)
+    assert 'mie_preprocess' in t.static(t.ROOT)
 '''
     result = subprocess.run(
         [sys.executable, '-B', '-I', '-c', script, str(Path(test_tropo_mie.__file__).parents[2]), str(tmp_path)],

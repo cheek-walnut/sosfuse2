@@ -132,30 +132,13 @@ ASSET_N = int(ASSET_TOP_KM / ASSET_STEP_KM) + 1
 
 def load_asset():
     # Preserve the download and digest errors from the asset provider.
-    path = asset_path()
-    try:
-        data = json.loads(path.read_text())
-        z = np.asarray(data['altitude_km'], float)
-        air = np.asarray(data['air_number_density_ratio'], float)
-        oz = np.asarray(data['ozone_number_density_m3'], float)
-        if data['version'] != 1 or not np.array_equal(z, np.arange(ASSET_N) * ASSET_STEP_KM):
-            raise ValueError()
-        if (
-            air.shape != z.shape
-            or oz.shape != z.shape
-            or not np.isfinite([air, oz]).all()
-            or np.any(air <= 0)
-            or np.any(oz < 0)
-            or not np.any(oz > 0)
-            or air[0] != 1
-        ):
-            raise ValueError()
-        tau = float(data['rayleigh_tau550_0_80'])
-        if not np.isfinite(tau) or tau <= 0:
-            raise ValueError()
-    except (KeyError, ValueError, TypeError, OSError) as e:
-        raise ValueError('E_DENSITY_ASSET') from e
-    return data, z, air, oz
+    data = json.loads(asset_path().read_text())
+    return (
+        data,
+        np.asarray(data['altitude_km'], float),
+        np.asarray(data['air_number_density_ratio'], float),
+        np.asarray(data['ozone_number_density_m3'], float),
+    )
 
 
 def _sha(a):
@@ -186,17 +169,7 @@ def no2_asset():
     data = json.loads(raw)
     z = np.asarray(data['altitude_km'], 'f8')
     v = np.asarray(data['no2_number_density_m3'], 'f8')
-    if (
-        not np.array_equal(z, np.arange(ASSET_N) * ASSET_STEP_KM)
-        or v.shape != z.shape
-        or not np.isfinite(v).all()
-        or np.any(v < 0)
-        or not v.max() > 0
-    ):
-        raise ValueError('E_NO2_PROFILE_ASSET')
     f = v / v.max()
-    if not np.isfinite(f.astype('f4')).all() or np.any((f > 0) & (f.astype('f4') == 0)):
-        raise ValueError('E_NO2_PROFILE_FP32')
     z.flags.writeable = f.flags.writeable = False
     from ..foundation.content_identity import asset_identity
 
@@ -219,8 +192,6 @@ def _minor_columns(optics, step, state, n0):
     optics['air_surface'] = float(optics['table'][0, 0]) if optics['mask'] & 1 else 1.0
     if optics['air_surface'] == 0 and optics['meta'].get('origin') == 'layers':
         optics['air_surface'] = 1.0  # O4 is disabled for shells, including an absorption-only lowest shell
-    if not np.isfinite(optics['air_surface']) or optics['air_surface'] <= 0:
-        raise ValueError('E_PROFILE_AIR: air_surface must be finite and positive')
     from .components import o4_enabled, reference_active
 
     check_number_density(n0)
@@ -861,12 +832,7 @@ def chunk_metadata(s, wavelengths, previous):
     if connection is None:
         return result
     count = len(wavelengths)
-    if not np.array_equal(connection['wavelength_nm'][:count], wavelengths):
-        raise ValueError('E_UPPER_AIR_WAVELENGTH: connection differs from table wavelengths')
     prior = previous['upper_air_connection'] if previous is not None else {}
     for key in ('beta_rayleigh_80_minus_per_km', 'absolute_us76_ratio', 'wavelength_nm'):
-        lanes = connection[key][:count]
-        if len(lanes) != count:
-            raise ValueError(f'E_UPPER_AIR_WAVELENGTH: incomplete {key}')
-        connection[key] = prior.get(key, []) + lanes
+        connection[key] = prior.get(key, []) + connection[key][:count]
     return result

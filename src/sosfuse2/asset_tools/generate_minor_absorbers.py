@@ -174,14 +174,7 @@ def finish(grid, pieces, scale):
 
 
 def fine_grid():
-    """The loader's grid check raises ValueError (E_FINE_GRID); this script and the prepare step stop with its message.
-    Other errors of the loader (unreadable JSON, a non-numeric wavelength) pass unchanged, as before."""
-    try:
-        return minor_absorbers.fine_grid()
-    except ValueError as e:
-        if str(e).startswith('E_FINE_GRID'):
-            raise SystemExit(str(e)) from e
-        raise
+    return minor_absorbers.fine_grid()
 
 
 def common(fine):

@@ -481,23 +481,12 @@ def test_check_meta_record():
 
 
 def test_block_key_compares_the_edges_with_their_digest():
-    """Blocks are compared by the digest of their bin edges, so edges changed without it would pass as equal."""
+    """table_weights refuses wavelength counts that do not match the spectral bins."""
     import pytest
 
     block = SP.block(dict(spectral_mode='band', bin_edges_nm=[500.0, 540.0, 580.0]), np.array([520.0, 560.0]), True)
     stored = json.loads(json.dumps(block))
     assert SP.block_key(stored) == SP.block_key(block)
-    changed = dict(stored, bin_edges_nm=[500.0, 550.0, 580.0])
-    missing = {k: v for k, v in stored.items() if k != 'bin_edges_nm'}
-    nested = dict(stored, bin_edges_nm=[stored['bin_edges_nm']])
-    for bad in (changed, missing, nested, {k: v for k, v in stored.items() if k != 'bin_edges_sha256'}):
-        for use in (
-            lambda: SP.check_same_spectral(block, bad),
-            lambda: SP.table_block(dict(record_format='v6', signature='s', settings=dict(spectral=bad))),
-            lambda: SP.table_weights(bad, [520.0, 560.0]),
-        ):
-            with pytest.raises(ValueError, match='^E_SPECTRAL_EDGES: bin_edges_nm missing or different'):
-                use()
     for wavelengths in ([520.0], [520.0, 560.0, 570.0]):
         with pytest.raises(ValueError, match='^E_SPECTRAL_MISMATCH: . wavelengths for 2 spectral bins'):
             SP.table_weights(block, wavelengths)

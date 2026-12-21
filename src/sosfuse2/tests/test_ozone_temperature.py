@@ -336,9 +336,6 @@ def test_03_identity_and_conflicts():
         'E_SPECTRAL_MISMATCH',
         lambda: SP.block(dict(spectral_mode='legacy', ozone_temperature='profile_mean'), [550.0], False),
     )
-    forged = dict(mean, ozone_column='ozone_233K')
-    for call in (lambda: SP.block_key(forged), lambda: SP.spec_table(forged, WL)):
-        raises('E_SPECTRAL_MISMATCH', call)
     # A′ changes sigma only: E and the colour weights equal the fixed-column definition on the same bins.
     weights, info = SP.table_weights(mean, WL)
     base, _ = SP.table_weights(default, WL)

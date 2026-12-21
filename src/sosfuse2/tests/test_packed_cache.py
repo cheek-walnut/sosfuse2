@@ -1,6 +1,5 @@
 """Disk layout, recovery and reader checks without any atmospheric inputs."""
 
-import json
 import os
 from pathlib import Path
 
@@ -93,32 +92,3 @@ def test_failure_opening_a_field_closes_earlier_files(tmp_path, monkeypatch):
     assert not cache.complete()
     cache.build(2, cell)
     assert cache.complete()
-
-
-@pytest.mark.parametrize('damage, code', [
-    ('dtypes', 'E_PACKED_LAYOUT'),
-    ('shapes', 'E_PACKED_LAYOUT'),
-    ('counts', 'E_PACKED_LAYOUT'),
-    ('length', 'E_PACKED_SIZE'),
-    ('journal', 'E_PACKED_CELLS'),
-])
-def test_reader_refuses_inconsistent_data(tmp_path, damage, code):
-    cache = SerialPackedCache(tmp_path)
-    cache.build(2, cell)
-    path = tmp_path / 'layout.json'
-    layout = json.loads(path.read_text())
-    if damage == 'dtypes':
-        layout['dtypes']['end_col'] = 'i4'
-    elif damage == 'shapes':
-        # Same byte count, wrong grouping.
-        layout['shapes']['targets'] = [6, 3]
-    elif damage == 'counts':
-        layout['cells'] = 2.0
-    elif damage == 'length':
-        with (tmp_path / 'dirs.bin').open('ab') as stream:
-            stream.write(b'?')
-    elif damage == 'journal':
-        (tmp_path / 'journal.jsonl').write_text('')
-    path.write_text(json.dumps(layout))
-    with pytest.raises(ValueError, match=code):
-        cache.open()

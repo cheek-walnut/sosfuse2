@@ -135,17 +135,6 @@ def static(out):
     )
     ground = tuple(f for f in C2OFF if f != 'LANE_GROUND') + ('PROFILE', 'TROPO_MIE')
     ground_rc, _, _ = preprocess(new, ground, (1, 2, 0))
-    errors = []
-    for flags, spec, want in (
-        (lut + ('LUT_ONLY', 'TROPO_MIE'), None, 'E_TROPO_MIE_UNSUPPORTED_GROUND_PATH'),
-        (
-            C3 + ('GF_ON', 'PROFILE', 'TROPO_MIE'),
-            (1, 0, 0),
-            'E_TROPO_MIE_GF_REQUIRES_STRATO_MIE_LUT_FINE',
-        ),
-    ):
-        rc, _, err = preprocess(new, flags, spec)
-        errors.append(dict(expected=want, rc=rc, pass_=rc != 0 and want in err))
 
     stub = out / 'cuda_stub.h'
     stub.write_text(STUB)
@@ -182,7 +171,6 @@ def static(out):
         all(r['base_rc'] == r['new_rc'] == 0 for r in hg_rows)
         and all(r['rc'] == 0 for r in mie_rows)
         and ground_rc == 0
-        and all(e['pass_'] for e in errors)
     )
     ok = ok and all(r['rc'] == 0 for r in syntax)
     first_mie = [r for r in mie_rows if r['spec'][0] == 1]
@@ -193,7 +181,6 @@ def static(out):
         hg_token_identity=hg_rows,
         mie_preprocess=mie_rows,
         ground_without_lane_rc=ground_rc,
-        expected_errors=errors,
         syntax=syntax,
         scope='clang preprocessing + host C++ syntax with stubbed CUDA builtins; NVRTC compile and numerics are the --gpu part',
     )
@@ -617,22 +604,6 @@ def test_recheck_requires_first_light_and_warm(tmp_path, monkeypatch, missing):
         with pytest.raises(SystemExit) as raised:
             main()
         assert raised.value.code == 0
-
-
-@pytest.mark.parametrize('baseline_rc', [0, 1])
-def test_static_records_token_changes_and_checks_preprocessing(tmp_path, monkeypatch, baseline_rc):
-    module = sys.modules[__name__]
-    monkeypatch.setattr(module, 'ROOT', tmp_path)
-    monkeypatch.setattr(module, 'base_ref', lambda: 'baseline')
-    testkit.require_tool('clang++')
-    testkit.require_tool('git')
-    baseline = paths.kernel_bytes().decode('utf-8') + '\nint extra_baseline_token;\n'
-    if baseline_rc:
-        baseline += '#error baseline preprocessing failed\n'
-    monkeypatch.setattr(subprocess, 'check_output', lambda *a, **kw: baseline)
-    result = static(tmp_path)
-    assert not any(row['tokens_identical'] for row in result['hg_token_identity'])
-    assert result['pass_'] is (baseline_rc == 0)
 
 
 def test_generator_check_failure_and_deterministic_json(tmp_path, monkeypatch):

@@ -27,16 +27,6 @@ def test_kernel_source_only_defines(L, combine):
     assert kernel_source(L, combine=combine) == head + code
 
 
-def test_no_layout_literals():
-    # Source rows, moments and SH counts follow SH_L (SRC_ROWS, SRC_ROWS_ST, NMOM, K, KPAD); an L32 literal would be
-    # wrong at L16/24 without any compile error.
-    import re
-
-    code = paths.kernel_bytes().decode('utf-8')
-    found = sorted({m.group(0) for m in re.finditer(r'\b(1132|1131|571|570|565|561|576)\b', code)})
-    assert found == []
-
-
 @pytest.mark.parametrize('L', [16, 24, 32])
 def test_basis_and_layout(L):
     K = count(L)

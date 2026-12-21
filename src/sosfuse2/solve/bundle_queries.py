@@ -33,8 +33,6 @@ def replay(query, *args, raws, values, first, paired=False):
 
     def token(position, directions, nodes):
         nonlocal index
-        if index >= len(raws):
-            raise RuntimeError('E_REPLAY_COUNT: more packs requested than captured')
         if not np.array_equal(directions, raws[index]['d']):
             raise RuntimeError('E_REPLAY_DRIFT: ray order changed')
         index += 1

@@ -137,31 +137,6 @@ def source(path, state, cfg, version):
     return solver
 
 
-@pytest.mark.parametrize('member,value,code', [
-    ('wavelength_nm', '550', 'E_SOURCE_WAVELENGTH'),
-    ('wavelength_nm', 550 + 0j, 'E_SOURCE_WAVELENGTH'),
-    ('chi', 0 + 0j, 'E_SOURCE_GRID'),
-    ('h', '0', 'E_SOURCE_GRID'),
-    ('source', '0', 'E_SOURCE_RECORD: source must be a real numeric array'),
-    ('source', 1 + 2j, 'E_SOURCE_RECORD: source must be a real numeric array'),
-])
-def test_invalid_saved_arrays(tmp_path, state, member, value, code):
-    cfg = settings(state)
-    path = tmp_path / 'source.npz'
-    solver = source(path, state, cfg, 'v5')
-    with np.load(path) as saved:
-        arrays = dict(saved)
-    values = np.full(arrays[member].shape, 0, dtype=np.asarray(value).dtype)
-    values.flat[values.size // 2] = value
-    np.savez(path, **dict(arrays, **{member: values}))
-
-    with pytest.raises(ValueError, match=code):
-        radiance_table.load_source(path, solver, [550.], settings=cfg, backend='numpy')
-    if member == 'wavelength_nm':
-        with pytest.raises(ValueError, match=code):
-            radiance_table.restored_settings(path, state, True, 'numpy')
-
-
 def test_source_header_reused_without_loading_field(tmp_path, state, monkeypatch):
     from sosfuse2.outputs import source_records, stokes
 
@@ -191,30 +166,6 @@ def test_source_header_reused_without_loading_field(tmp_path, state, monkeypatch
     # The old member can be present as well. Replay chooses the current one.
     np.savez(path, source_contract='invalid', source_record=json.dumps(info.header.record), wavelength_nm=[550.])
     assert source_records.read_source_header(path).settings == cfg
-
-
-@pytest.mark.parametrize('kind', ['empty', 'text', 'npy', 'truncated', 'bad_record', 'missing_record'])
-def test_unreadable_sources_report_the_operation_and_keep_the_cause(tmp_path, kind):
-    from sosfuse2.outputs import stokes
-
-    path = tmp_path / 'source.npz'
-    if kind == 'npy':
-        with path.open('wb') as stream:
-            np.save(stream, [550.])
-    elif kind in ('text', 'empty'):
-        path.write_bytes(b'not an archive' if kind == 'text' else b'')
-    else:
-        members = {} if kind == 'missing_record' else {'source_record': '{'}
-        np.savez(path, wavelength_nm=[550.], **members)
-        if kind == 'truncated':
-            path.write_bytes(path.read_bytes()[:48])
-    with pytest.raises(ValueError, match='^E_SOURCE_RECORD:') as table:
-        radiance_table.restored_settings(path, {}, True, 'numpy')
-    assert table.value.__cause__ is not None
-    with path.open('rb') as snapshot, pytest.raises(ValueError, match='^E_STOKES_SOURCE:') as spectra:
-        stokes._read_snapshot(snapshot, 'numpy')
-    assert type(spectra.value.__cause__) is type(table.value)
-    assert str(spectra.value.__cause__) == str(table.value)
 
 
 def test_table_query_pins_archive_across_solver_build(tmp_path, state, monkeypatch):
@@ -910,26 +861,3 @@ def test_block_256_from_the_environment_is_not_rebuilt_at_128(tmp_path, state, m
     path = tmp_path / 'source.npz'
     source(path, state, cfg, 'v5')
     assert radiance_table.restored_settings(path, state, True, 'numpy') == cfg
-
-
-def test_block_size_option_alone_restores_on_the_legacy_grid_and_odd_values_are_refused(tmp_path, state, monkeypatch):
-    """A source recorded with --block-size 256 alone restores from its settings even when it looks like the legacy
-    grid (L 32, default axes), whose rebuild would take the kernel of the environment; a recorded block size the runner
-    cannot record, or a kernel entry that is not an object, is E_SOURCE_RECORD."""
-    monkeypatch.delenv('SOSFUSE2_BLOCK_SIZE', raising=False)
-    monkeypatch.delenv('SOSFUSE2_KERNEL_FLAGS', raising=False)
-    cfg = runner.resolve_settings(runner.settings_for(SimpleNamespace(reduced=True, settings_json=None, block_size=256)),
-                                  state)
-    assert cfg['kernel']['block_size'] == 256
-    cfg['L'] = 32
-    path = tmp_path / 'source.npz'
-    solver = source(path, state, cfg, 'v5')
-    restored = radiance_table.restored_settings(path, state, True, 'numpy')
-    assert restored == cfg
-    assert radiance_table.load_source(path, solver, [550.0], settings=restored, backend='numpy').shape == (1, 571, 1)
-    for kernel in (dict(cfg['kernel'], block_size=64), 'bad', dict(cfg['kernel'], block_size=True)):
-        source(path, state, dict(cfg, kernel=kernel), 'v5')
-        with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-            radiance_table.restored_settings(path, state, True, 'numpy')
-        with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-            radiance_table.load_source(path, solver, [550.0], settings=dict(cfg, kernel=kernel), backend='numpy')

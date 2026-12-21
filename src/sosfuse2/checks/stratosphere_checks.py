@@ -65,10 +65,7 @@ def zero_identity():
 
 
 def _file_sha(path):
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError as exc:
-        raise RuntimeError(f'E_ZERO_IO: cannot read {path}: {exc}') from exc
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _aliased(current, baseline):
@@ -90,44 +87,18 @@ def _aliased(current, baseline):
     return None
 
 
-def _resolved(current):
-    """The folder that `current` resolves to, with its device and inode (None while that folder is missing)."""
-    if os.path.lexists(current) and not current.is_dir():
-        raise RuntimeError(f'E_ZERO_IO: {current} is not a folder or a symlink to one')
-    try:
-        folder = current.resolve()
-        info = os.stat(folder) if folder.is_dir() else None
-    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop before Python 3.13
-        raise RuntimeError(f'E_ZERO_LOCK: cannot resolve {current}: {exc}') from exc
-    return folder, info and (info.st_dev, info.st_ino)
-
-
 @contextlib.contextmanager
 def zero_lock(current):
     """Exclusive lock for the measurements in `current`, held from the reuse check to the comparison so that runs on
     one folder take turns. It belongs to the folder that `current` resolves to: the lock file `<folder>.lock` sits
     next to that folder, so paths through symlinks share it. Yields the resolved folder, which the run then uses.
 
-    An existing `current` must be a folder or a symlink to one; anything else, such as a broken symlink, fails with
-    E_ZERO_IO before the lock file is made. Missing folders are made only along the path as given, so a broken
-    symlink above `current` fails with E_ZERO_LOCK and nothing is made where it points. A run that waits more than
-    ZERO_LOCK_WAIT seconds fails with E_ZERO_LOCK, as does a lock that cannot be opened or taken. Once the lock is
-    held, `current` is checked again: if it now resolves to another folder, or the folder it named was replaced, the
-    run fails with E_ZERO_LOCK (E_ZERO_IO if it is no longer a folder or a symlink to one). A change after that check
-    is not detected. Two hosts share the lock only where the file system supports `flock` across hosts."""
-    try:
-        current.parent.mkdir(parents=True, exist_ok=True)  # along the path as given, not where a symlink points
-    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop before Python 3.13
-        raise RuntimeError(f'E_ZERO_LOCK: cannot resolve {current}: {exc}') from exc
-    folder, identity = _resolved(current)
-    if not folder.name:
-        raise RuntimeError(f'E_ZERO_LOCK: {current} resolves to the file system root, which has no lock name')
+    A run that waits more than ZERO_LOCK_WAIT seconds fails with E_ZERO_LOCK. Two hosts share the lock only where the
+    file system supports `flock` across hosts."""
+    current.parent.mkdir(parents=True, exist_ok=True)
+    folder = current.resolve()
     path = folder.with_name(folder.name + '.lock')
-    try:
-        lock = path.open('a')
-    except OSError as exc:
-        raise RuntimeError(f'E_ZERO_LOCK: cannot open {path}: {exc}') from exc
-    with lock:
+    with path.open('a') as lock:
         deadline = time.monotonic() + ZERO_LOCK_WAIT
         while True:
             try:
@@ -138,11 +109,6 @@ def zero_lock(current):
                     reason = f'E_ZERO_LOCK: waited {ZERO_LOCK_WAIT:g} s for {path}, held by another run'
                     raise RuntimeError(reason) from None
                 time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
-            except OSError as exc:
-                raise RuntimeError(f'E_ZERO_LOCK: cannot lock {path}: {exc}') from exc
-        now, found = _resolved(current)
-        if now != folder or (identity is not None and found != identity):  # a folder made meanwhile is the same one
-            raise RuntimeError(f'E_ZERO_LOCK: {current} changed while the run took {path}')
         yield folder
 
 
@@ -188,28 +154,25 @@ def prepare_zero(current, baseline, full_source, regenerate=False, *, locked=Fal
     missing = [name for name in names if name not in keep]
     if not missing:
         return
-    try:
-        current.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=current) as tmp:
-            stage = Path(tmp)
-            if FULL_VALUES in missing:
-                result = validate.full_queries(stage, 'numpy', 128, full_source)
-                if isinstance(result, dict) and result.get('source_sha256'):
-                    source_sha = result['source_sha256']  # the source it read, also from SOSFUSE2_FULL_SOURCE
-            if SELFTEST_VALUES in missing:
-                validate.reduced(stage, 'numpy', 128)
-            for name in missing:
-                (stage / name).replace(current / name)
-        record = dict(code_identity=code, full_source_sha256=source_sha,
-                      files={name: _file_sha(current / name) for name in names})
-        # Written beside the record and moved over it like the measurements: a link at the record path is replaced,
-        # never written through (it could name a baseline file).
-        part = current / f'.{ZERO_RECORD}.part'
-        part.unlink(missing_ok=True)
-        part.write_text(json.dumps(record, indent=2) + '\n')
-        part.replace(current / ZERO_RECORD)
-    except OSError as exc:
-        raise RuntimeError(f'E_ZERO_IO: cannot compute or store the measurements in {current}: {exc}') from exc
+    current.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=current) as tmp:
+        stage = Path(tmp)
+        if FULL_VALUES in missing:
+            result = validate.full_queries(stage, 'numpy', 128, full_source)
+            if isinstance(result, dict) and result.get('source_sha256'):
+                source_sha = result['source_sha256']  # the source it read, also from SOSFUSE2_FULL_SOURCE
+        if SELFTEST_VALUES in missing:
+            validate.reduced(stage, 'numpy', 128)
+        for name in missing:
+            (stage / name).replace(current / name)
+    record = dict(code_identity=code, full_source_sha256=source_sha,
+                  files={name: _file_sha(current / name) for name in names})
+    # Written beside the record and moved over it like the measurements: a link at the record path is replaced,
+    # never written through (it could name a baseline file).
+    part = current / f'.{ZERO_RECORD}.part'
+    part.unlink(missing_ok=True)
+    part.write_text(json.dumps(record, indent=2) + '\n')
+    part.replace(current / ZERO_RECORD)
 
 
 def _npz(path, data):

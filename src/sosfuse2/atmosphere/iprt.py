@@ -46,8 +46,6 @@ def fetch(name, offline=None):
     """Return the local path of an IPRT input, downloading and verifying it once.
     offline=True (or SOSFUSE2_OFFLINE=1) refuses to download: E_IPRT_OFFLINE with the URL to fetch by hand for a
     missing file, E_IPRT_SHA256 for a local file with another digest."""
-    if name not in FETCH_FILES:
-        raise KeyError(f'E_IPRT_UNKNOWN: {name}')
     want = FETCH_FILES[name]
     dst = cache_dir() / name
     try:  # hash once, so the decision and the message below see the same bytes

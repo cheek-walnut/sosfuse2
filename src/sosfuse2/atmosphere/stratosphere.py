@@ -32,12 +32,7 @@ ATTACH_OPTICS_PARAMS = ('aod550', 'stratosphere_tau550', 'albedo', 'ssa', 'g', '
 def profile_config(state):
     center, sigma = profile_parameters(state)
     # Fixed trapezoid plus resolution derived from sigma; numerical normalization.
-    resolution = NORMALIZATION_TOP_KM / sigma * 40
-    if not np.isfinite(resolution) or resolution > 1_000_000:
-        raise ValueError('E_STRATO_PROFILE_RESOLUTION')
-    count = max(int(NORMALIZATION_TOP_KM * 100) + 1, int(math.ceil(resolution)) + 1)
-    if count > 1_000_001:
-        raise ValueError('E_STRATO_PROFILE_RESOLUTION')
+    count = max(int(NORMALIZATION_TOP_KM * 100) + 1, int(math.ceil(NORMALIZATION_TOP_KM / sigma * 40)) + 1)
     z = np.linspace(0, NORMALIZATION_TOP_KM, count)
     raw = np.exp(-0.5 * ((z - center) / sigma) ** 2)
     norm = float(np.trapezoid(raw, z))

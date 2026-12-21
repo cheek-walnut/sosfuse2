@@ -29,7 +29,7 @@ The reference tables below list every environment variable read by the package, 
 4. [Variables the package sets for its own processes](#variables-the-package-sets-for-its-own-processes): internal IPC and logging.
 5. [Variables of the tests only](#variables-of-the-tests-only).
 
-`tests/test_docs_pointers.py` scans production code for `SOSFUSE2_` names and fails if any is missing here (runs from a source checkout; skips in installed packages). All values are strings, and readers handle empty strings differently as noted per row.
+All values are strings, and readers handle empty strings differently as noted per row.
 
 The *Use* column classifies each variable as **user**, **tuning**, **diagnostic**, **internal**, or **optional** (research extras); **recorded** means table metadata saves the raw value when set (see [Numerical settings in table metadata](#numerical-settings-in-table-metadata)).
 

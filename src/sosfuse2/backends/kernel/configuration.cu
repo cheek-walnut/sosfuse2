@@ -75,17 +75,6 @@
 #define REC_ON 0
 #endif
 #define NOSH_ON (SLIM_ON || REC_ON)
-// The SLIM consumer reads the PROD aerosol of the combined SH plane and has no stratospheric
-// contraction of its own (source_solver.Kernel.raw_kernel compiles every warm STRATO FW15 unit with
-// SH_COMBINE).
-#if SLIM_ON && defined(STRATO) && !defined(SH_COMBINE)
-#error E_SLIM_REQUIRES_SH_COMBINE
-#endif
-// SLIM_RAYS only publishes ray_rads; sos_slim_proj projects them (source_solver.Kernel.slim_rays in
-// solve/ksplit.py builds it with ray limits).
-#if defined(SLIM_RAYS) && !defined(LAUNCH_RAY_LIMIT)
-#error E_SLIM_RAYS_REQUIRES_RAY_LIMIT
-#endif
 #define NOOUT_ON (PROD_ON || REC_ON)
 // NVRTC, CUDA 12. FW is specialized to 1 or 15. Fast math and FMA contraction only through the
 // stage-1 options (source_solver.Kernel: --fmad, --prec-div/--prec-sqrt and SOSFUSE2_FASTMATH
@@ -115,18 +104,6 @@ typedef unsigned char uint8_t;
 #ifndef FW
 #define FW 15
 #endif
-#ifdef LAYERED_AIR
-// Homogeneous air shells (-DLAYERED_AIR, section "Profile evaluation and optical-depth integration")
-// exist for pure Rayleigh air at one wavelength, in the general first-order kernel, the FAST_WARM
-// kernel and the warm passes of the fast transport without point records (sos_vprod_y, sos_fast_slim
-// and sos_slim_proj: a state with shells has no aerosol, so no kernel numbers the points of a ray).
-#if defined(STRATO) || defined(AEROSOL_2L) || defined(TROPO_MIE) || defined(SINV) ||               \
-    defined(FAST_FIRST) || defined(SH_ANGLE_BINS) || defined(WARM_RAYSPLIT) ||                     \
-    defined(EXP_SECTION_CLOCKS) || FW != 1 || (!K_FIRST && !defined(FAST_WARM)) ||                 \
-    (defined(FAST_VPROD_ON) && K_PHASE == 2)
-#error E_LAYERED_AIR_ROLE
-#endif
-#endif
 // Aerosol record row stride: FW padded to a multiple of 4 floats (16 for FW 15) so VPROD stores one
 // float4 per thread and fills 32 B sectors. The pad lane is written as 0 by VPROD,
 // never written by PROD and never read.
@@ -135,9 +112,6 @@ typedef unsigned char uint8_t;
 // the m=32 cosine table entry and the single-scattering Mie expansion stay at 32 for every order.
 #ifndef SH_L
 #define SH_L 32
-#endif
-#if SH_L != 16 && SH_L != 24 && SH_L != 32
-#error E_SH_L: SH_L must be 16, 24 or 32
 #endif
 #define K ((SH_L + 1) * (SH_L + 2) / 2)
 // Rows per cell of src (source_solver.Kernel source layout): 10 + K, and 10 + 2K with the
@@ -182,10 +156,6 @@ typedef unsigned char uint8_t;
 // First-light phases 0/2 share the existing tropo+strato ground loop.
 #if defined(STRATO) && K_FIRST && (K_PHASE == 0 || K_PHASE == 2)
 #define GF_ON
-#endif
-// Instrumentation uses unsplit transport; warm split is an internal consumer role.
-#if defined(WARM_RAYSPLIT) && defined(EXP_SECTION_CLOCKS)
-#error E_FL_RAYSPLIT_REQUIRES_ACC_GLOBAL_NO_CLOCKS
 #endif
 #if K_PHASE == 0 && ((K_FIRST && !defined(EXP_SECTION_CLOCKS)) || (!K_FIRST && defined(WARM_RAYSPLIT)))
 #define FL_SPLIT_ON

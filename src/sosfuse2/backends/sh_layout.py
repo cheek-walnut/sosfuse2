@@ -200,10 +200,6 @@ def pack_planes(planes, L, xp, *, paired=False):
                 target[:, : waves // 2, :modes, 1] = xp.transpose(values[:, :, 1::2], (0, 2, 1))
         else:
             target[:, :, :modes] = xp.transpose(values, (0, 2, 1))
-    if not out.flags.c_contiguous:
-        if len(planes) == 2:
-            raise RuntimeError('E_STRATO_SH_LAYOUT')
-        raise RuntimeError('E_SH_AUX_PAIR_LAYOUT' if paired else 'E_SH_AUX_LAYOUT')
     return out
 
 
@@ -214,8 +210,6 @@ def pack_waves(values, layout, xp):
         raise ValueError('E_SH_AUX_SOURCE: coefficients do not fit the fast transport layout')
     out = xp.zeros((cells, modes, layout.stride), 'f4')
     out[:, :, :waves] = values
-    if not out.flags.c_contiguous:
-        raise RuntimeError('E_SH_AUX_WAVE_LAYOUT')
     return out
 
 

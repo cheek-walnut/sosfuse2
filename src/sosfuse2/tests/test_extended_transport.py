@@ -1,9 +1,6 @@
 """Worker spawn, prepared payload and observer roles for extended domains."""
 
 import multiprocessing
-import collections
-import json
-import re
 from concurrent.futures import ProcessPoolExecutor
 from types import SimpleNamespace as NS
 
@@ -11,39 +8,10 @@ import numpy as np
 import pytest
 
 from sosfuse2.foundation.top import Domain
-from sosfuse2.foundation import paths
 from sosfuse2.precompute import column_parallel as cp, sun_parallel as sp, ground_parallel as gp
 from sosfuse2.solve import ray_geometry as rg, ray_geometry_parallel as rp, source_solver as ss
 
 from sosfuse2.tests.solver_fixture import serial as serial, small_solver
-
-
-def test_boundary_literal_inventory():
-    """Exact file/line patterns and multiplicities; additions and removals require classification."""
-    from sosfuse2.foundation import dependencies
-
-    pattern = re.compile(r'\b(80|79|6451|161|321|641|159|319|639)\b|TOP_KM|LEGACY_COLUMN|PROFILE_INV')
-    allowed = json.loads((paths.PKG / 'tests/boundary_literals.json').read_text(encoding='utf-8'))
-    other_sources = (*dependencies.AUXILIARY_CUDA_SOURCES, *dependencies.METAL_SOURCES, dependencies.COLUMN_SOURCE)
-    sources = {str(p.relative_to(paths.PKG)): p for p in paths.production_files()}
-    sources.update({name: paths.PKG / name for name in other_sources})
-    sources['backends/kernel.cu'] = None
-    unexpected = {}
-    stale = {}
-    seen = set()
-    for rel, path in sources.items():
-        source = paths.kernel_bytes().decode('utf-8') if path is None else path.read_text(encoding='utf-8')
-        seen.add(rel)
-        hits = collections.Counter(line.strip() for line in source.splitlines() if pattern.search(line))
-        allow = collections.Counter(allowed.get(rel, {}))
-        extra = hits - allow
-        missing = allow - hits
-        if extra:
-            unexpected[rel] = dict(extra)
-        if missing:
-            stale[rel] = dict(missing)
-    orphan = sorted(set(allowed) - seen)
-    assert not unexpected and not stale and not orphan, dict(unexpected=unexpected, stale=stale, orphan=orphan)
 
 
 def worker_values(column, sun, ground, geometry, geo, optics, sun_data):

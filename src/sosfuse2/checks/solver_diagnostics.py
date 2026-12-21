@@ -295,8 +295,6 @@ def main():
                 raise ValueError('E_STATES_GRID: 40 states require full grid and 15 wavelengths')
             states = json.loads((paths.ASSETS / 'states_v1.json').read_text())['states']
             reports = []
-            if len(states) != 40:
-                raise RuntimeError('E_STATE_COUNT: expected exactly 40 accepted states')
             for state in states:
                 target = output / state['id']
                 target.mkdir(exist_ok=True)

@@ -275,7 +275,7 @@ docs/             ARCHITECTURE.md, CHANGELOG.md, CHECKS.md, CUDA_REPRODUCTION.md
                   ENVIRONMENT.md, KERNEL.md, KNOWN_FAILURES.md, MODEL.md, NIGHT_SKY.md, PERFORMANCE.md, PROVENANCE_V3.md,
                   REFERENCES.md, TESTED.md, VALIDATION.md (+ validation/ data and figure scripts), VALIDATION_BUNDLE.md,
                   WALKTHROUGH.md
-tools/            check_cuda.py, refresh_kernel_guide.py, cuda_compare.py, gf/, iprt_e1/, mlx/, nightsky/ (sdist only)
+tools/            check_cuda.py, cuda_compare.py, gf/, iprt_e1/, mlx/, nightsky/ (sdist only)
 ```
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) documents layer roles, import rules and cross-cutting topics.

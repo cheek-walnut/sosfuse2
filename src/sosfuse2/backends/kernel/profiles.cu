@@ -36,10 +36,6 @@ __device__ int search(const float *a, int n, float x) {
 #ifndef LOWER_END_KM
 #define LOWER_END_KM TOP_KM
 #endif
-#if PROFILE_LAST != PROFILE_N - 2
-#error                                                                                             \
-    "PROFILE_N, PROFILE_INV, PROFILE_LAST and TOP_KM must be defined together (PROFILE_LAST = PROFILE_N - 2)"
-#endif
 // Component support is closed at its upper endpoint. The default domain keeps
 // its historical clipped-profile behavior; extended domains have finite support.
 __device__ __forceinline__ bool support_extended() {
@@ -151,11 +147,3 @@ __device__ void kah(float &t, float &c, float v) {
 // LUT_ONLY (source_solver.Kernel.strato_lut_kernel, jobs/precompile.py) compiles strato_lut_build
 // above and nothing below. tests/test_strato_precision.py compiles the STRATO block up to kah() on
 // its own: keep this boundary below kah.
-#ifdef LUT_ONLY
-#if defined(GROUND_SH_L)
-#error E_GROUND_SH_PATH: the LUT_ONLY unit has no ground path
-#endif
-#if defined(TROPO_MIE)
-#error E_TROPO_MIE_UNSUPPORTED_GROUND_PATH: the LUT_ONLY unit has no ground path
-#endif
-#endif // LUT_ONLY

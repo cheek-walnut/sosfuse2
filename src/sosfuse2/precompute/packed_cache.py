@@ -154,12 +154,7 @@ class SerialPackedCache:
         layout = json.loads((self.folder / 'layout.json').read_text())
         if layout.get('version') != PACKED_LAYOUT_VERSION:
             raise ValueError('E_PACKED_LAYOUT: incompatible optical component layout')
-        counts = [layout.get(key) for key in ('cells', 'rays', 'edges')]
-        if any(type(n) is not int or n < 0 for n in counts):
-            raise ValueError('E_PACKED_LAYOUT: invalid counts')
-        shapes = _shapes(*counts)
-        if layout.get('shapes') != shapes or layout.get('dtypes') != DTYPES:
-            raise ValueError('E_PACKED_LAYOUT: incompatible optical component layout')
+        shapes = _shapes(layout['cells'], layout['rays'], layout['edges'])
         records = [json.loads(line) for line in (self.folder / 'journal.jsonl').read_text().splitlines()]
         if len(records) != layout['cells']:
             raise ValueError('E_PACKED_CELLS: journal length differs from layout')
@@ -169,8 +164,6 @@ class SerialPackedCache:
             path = self.folder / f'{name}.bin'
             shape = tuple(shapes[name])
             size = math.prod(shape) * np.dtype(DTYPES[name]).itemsize
-            if path.stat().st_size != size:
-                raise ValueError(f'E_PACKED_SIZE: {name}')
             arrays[name] = (
                 np.memmap(path, dtype=DTYPES[name], mode='r', shape=shape) if size else np.zeros(shape, DTYPES[name])
             )

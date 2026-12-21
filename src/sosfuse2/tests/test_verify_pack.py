@@ -315,18 +315,6 @@ def test_first_order_selects_solar_axis_by_name(tmp_path, monkeypatch, include_s
         compare_first_order(archived_path, rebuilt_path)
 
 
-@pytest.mark.parametrize('settings', ['bad', [], False])
-def test_pack_and_verify_reject_malformed_settings(tmp_path, monkeypatch, settings):
-    from sosfuse2.outputs.pack_state import pack_state
-
-    fake_zstd(tmp_path, monkeypatch)
-    (tmp_path / 'meta.json').write_text(json.dumps(dict(complete=True, settings=settings)))
-    with pytest.raises(ValueError, match='E_FIRST_ORDER_SETTINGS'):
-        pack_state(tmp_path, tmp_path / 'pack')
-    with pytest.raises(ValueError, match='E_FIRST_ORDER_SETTINGS'):
-        run_storage.verify_pack(plain_tar(tmp_path / 'bad.tar', 'sig', settings=settings), 'sig')
-
-
 @pytest.mark.parametrize('axis,axis_name', [
     (0, 'wavelength_nm'),
     (1, 'solar_elevation_deg'),

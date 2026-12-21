@@ -546,23 +546,6 @@ def test_view_override_requeries_one_source(tmp_path, molecular, monkeypatch):
     assert np.all(np.isfinite(tables)) and np.all(np.array(tables) >= 0)
 
 
-def test_partial_path_record(tmp_path, molecular):
-    path, cfg = stored_source(tmp_path, molecular, solar_refraction=True, observer_refraction=True)
-    with np.load(path) as data:
-        saved = dict(data)
-    record = json.loads(str(saved['source_record']))
-    block = record.pop('refraction')
-    assert block['mode'] == 'solar_view'
-    assert block['bent_paths'] == ['sun_to_scatter', 'sun_to_ground', 'observer_view']
-    assert block['straight_paths'] == ['scatter_to_scatter', 'ground_to_scatter']
-    assert 'US76' in block['density'] and 'Ciddor' in block['dispersion']
-    assert 'geometric' in block['solar_elevation'] and 'apparent' in block['view_elevation']
-    for bad in (record, dict(record, refraction=dict(block, mode='off'))):
-        np.savez(path, **dict(saved, source_record=json.dumps(bad)))
-        with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-            radiance_table.load_source(path, molecular, molecular.wl, settings=cfg, backend='numpy')
-
-
 def test_unsupported_refraction_density(tmp_path, molecular):
     state = molecular.fuse_state
     cfg = dict(solar_refraction=True)

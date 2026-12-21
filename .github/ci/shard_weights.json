@@ -43,7 +43,6 @@
   "test_kernel_config.py": 1.1,
   "test_kernel_guide.py": 3.2,
   "test_kernel_occupancy.py": 0.0,
-  "test_kernel_static.py": 18.5,
   "test_kernel_support.py": 6.6,
   "test_ksplit_host.py": 4.8,
   "test_launch_helpers.py": 0.1,

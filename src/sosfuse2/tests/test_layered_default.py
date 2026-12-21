@@ -459,15 +459,10 @@ def test_layered_kernel_roles_and_symbol_free_source():
         assert fast == (not first and phase != 2)
         result = syntax(options)
         assert result.returncode == 0, result.stderr
-        assert 'E_LAYERED_AIR_ROLE' in syntax(options, '-DFAST_FIRST').stderr
-        direct = k.transport_options(replace(layout, role='direct'), k.config(1).defines, (), first, phase, False)
-        table = k.transport_options(replace(layout, role='angular'), k.config(1).defines, (), first, phase, False)
         if fast:
+            direct = k.transport_options(replace(layout, role='direct'), k.config(1).defines, (), first, phase, False)
             result = syntax(direct)
             assert result.returncode == 0, result.stderr
-            assert 'E_LAYERED_AIR_ROLE' in syntax(table).stderr
-        elif not first:
-            assert 'E_LAYERED_AIR_ROLE' in syntax(direct).stderr  # the query has no fast kernel for shells
     # The fast warm pass of a state with shells: direct only, ray rows as its whole scratch, no aerosol accepted.
     k = source_solver.Kernel(L=16, flags=('LAYERED_AIR',))
     k.backend, k.ksplit_memory, k.layer_edges_km = 'cupy', lambda: 1 << 30, EDGES

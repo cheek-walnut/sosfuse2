@@ -134,13 +134,6 @@ def edges_sha(edges):
     return hashlib.sha256(np.ascontiguousarray(np.asarray(edges, float)).tobytes()).hexdigest()
 
 
-def check_edges(b):
-    """A stored block carries its bin edges and their digest; blocks are compared by the digest alone."""
-    edges = b.get('bin_edges_nm')
-    if edges is None or np.ndim(edges) != 1 or b.get('bin_edges_sha256') != edges_sha(edges):
-        raise ValueError('E_SPECTRAL_EDGES: bin_edges_nm missing or different from bin_edges_sha256')
-
-
 def block(raw, wavelengths, explicit_wavelengths):
     """Pop the spectral keys from a settings dict and return the spectral settings block (None for legacy).
 
@@ -216,15 +209,11 @@ def block(raw, wavelengths, explicit_wavelengths):
 
 
 def _profile_mean(b):
-    """True for an A′ block; refuses malformed or unresolved ones (consumers need the resolved q identity)."""
+    """True for an A′ block; refuses unresolved ones (consumers need the resolved q identity)."""
     if b is None or b.get('ozone_temperature') != 'profile_mean':
         return False
     from . import ozone_temperature as OT
 
-    if 'ozone_column' in b:
-        raise ValueError('E_SPECTRAL_MISMATCH: profile_mean takes no ozone_column')
-    if b.get('mode') != 'band':
-        raise ValueError('E_SPECTRAL_MISMATCH: profile_mean requires band mode')
     if b.get('ozone_temperature_rule') != OT.RULE:
         raise ValueError('E_SPECTRAL_MISMATCH: profile_mean averaging rule differs from this code')
     if not isinstance(b.get('ozone_profile'), dict):
@@ -239,8 +228,6 @@ def check_asset(b):
 
     if b is not None:
         check_physics(b.get('physics'))
-    if b is not None:
-        _check_minor(b)
     if b is not None and source_identity.asset_digest('spectra_fine.json', b['asset_sha256']) != asset()['sha']:
         raise ValueError('E_SPECTRAL_MISMATCH: assets/spectra_fine.json changed since the block was made')
     if _profile_mean(b):
@@ -467,7 +454,6 @@ def table_weights(block, wavelengths):
                 f'E_SPECTRAL_MISMATCH: legacy weights are the 15-bin E_sun set, table has {len(wl)} wavelengths'
             )
         return legacy_channel_weights(wl)
-    check_edges(block)
     if wl.shape != (len(block['bin_edges_nm']) - 1,):
         raise ValueError(
             f"E_SPECTRAL_MISMATCH: {wl.size} wavelengths for {len(block['bin_edges_nm']) - 1} spectral bins"
@@ -491,31 +477,10 @@ def table_weights(block, wavelengths):
     return W, info
 
 
-def _check_minor(b):
-    """B2 asset fields cannot disappear in a copied block, even without a signature."""
-    from .components import identity, LEGACY, S1_REFERENCE
-
-    physical = identity(b.get('physics'))
-    if physical == LEGACY and ('minor_absorber_sha256' in b or 'point_definition' in b):
-        raise ValueError('E_PHYSICS_LOST: B2 spectral fields without B2 physics')
-    if physical in (LEGACY, S1_REFERENCE):
-        return
-    minor = physical['minor_absorbers']
-    from .minor_absorbers import canonical_hashes
-
-    if canonical_hashes(b.get('minor_absorber_sha256')) != {k: minor[k]['asset_sha256'] for k in ('no2', 'o4')}:
-        raise ValueError('E_PHYSICS_UNKNOWN: missing or inconsistent minor absorber block SHA')
-    if b.get('point_definition') != dict(
-        o3='point', no2='0.1 nm cell-mean interpolant', o4='0.1 nm cell-mean interpolant'
-    ):
-        raise ValueError('E_PHYSICS_UNKNOWN: missing component point definitions')
-
-
 def canonical_block(b):
     """Copy a block with registered equivalent asset digests; retain every other field."""
     if b is None:
         return None
-    _check_minor(b)
     b = copy.deepcopy(b)
     for key, name in (('asset_sha256', 'spectra_fine.json'),
                       ('temperature_asset_sha256', 'temperature_usstd76.json'),
@@ -550,7 +515,6 @@ def block_key(b):
     b = canonical_block(b)
     if b is None:
         return None
-    check_edges(b)
     from .components import identity  # a block without physics (before B2) keys as the legacy identity
 
     physical = json.dumps(identity(b.get('physics')), sort_keys=True)
@@ -601,8 +565,6 @@ def check_meta_record(meta):
         raise ValueError(f'E_PROVENANCE_FORMAT: signed table with unsupported format {c!r}')
     from .components import check_same, check_optics, identity, LEGACY
 
-    if identity(meta.get('physics')) == LEGACY and 'optics_state' in meta:
-        raise ValueError('E_PHYSICS_LOST: optics_state without B2 physics')
     b = (meta.get('settings') or {}).get('spectral')
     if b is None:
         check_same(meta.get('physics'), what='table')

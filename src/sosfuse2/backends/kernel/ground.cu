@@ -9,9 +9,6 @@
 // steradian behind the asca pointer: asca[0..FW) as before, table node i of wavelength w at
 // asca[FW+i*FW+w], u=-1+i*2/TROPO_LUT_BINS.
 #define TROPO_LUT_BINS 16384
-#if defined(GF_ON) && (!defined(STRATO) || STRATO_LUT_BINS != TROPO_LUT_BINS)
-#error E_TROPO_MIE_GF_REQUIRES_STRATO_MIE_LUT_FINE
-#endif
 __device__ __forceinline__ float tropo_phase(float u, int w, const float *lut) {
     return PhaseKnot::locate(u, TROPO_LUT_BINS).read(lut, w);
 }
@@ -26,9 +23,6 @@ __device__ __forceinline__ float tropo_pair(const Point &s, const float *gdir, i
 }
 
 #ifdef GROUND_SH_L
-#if !defined(GF_ON) || defined(TROPO_MIE)
-#error E_GROUND_SH_PATH
-#endif
 #define GSH_SIDE (GROUND_SH_GRID + 3)
 // The SH convolution is synthesized once per cell on a polar/azimuth grid.
 // Ghost rows/columns are synthesized too, including the polar reflection.

@@ -4,7 +4,7 @@
   --host      block validation codes; profile integral = aod550 (closed form and engine integration);
               legacy entry points refuse a state that carries the block.
 The former --static and --paths modes are retired. Nothing replaces the host-built point() check of the -DAEROSOL_2L
-branch: test_kernel_static and test_tropo_mie build
+branch: test_tropo_mie builds
 the kernel without that flag. test_tropo_patches covers how an enabled block reaches the CPU engine.
 usage: python -B -m sosfuse2.tests.test_tropo_profile --host --out <dir>
 """

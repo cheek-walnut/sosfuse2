@@ -370,8 +370,6 @@ def worker(kind, fx, out, backend):
                     for h in F['observer_solar_deg']
                 ]
             )
-            if r.shape[-2] != s.W:
-                raise CheckError('E_CHECK_CONFIG', f'radiance wavelength axis -2 expected {s.W}, shape {r.shape}')
             radiance[i].append(r[..., :count, :])  # (solar, direction, wavelength, 1)
         nq = sorted({g['nq'] for g in geometry.groups.values()})
         host_inputs.append(

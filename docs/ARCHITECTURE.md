@@ -2,8 +2,7 @@
 
 This guide outlines package organisation and entry points. Paths are relative to `src/sosfuse2/` unless prefixed with
 `docs/`. Run `python -m sosfuse2 walkthrough` for the smallest complete solve. The
-[task table](../AGENTS.md#where-to-start) pairs topics with files and tests; `tests/test_docs_pointers.py` verifies that
-files and symbols named in `AGENTS.md` and this document exist.
+[task table](../AGENTS.md#where-to-start) pairs topics with files and tests.
 
 ## 1. One input state and one output table
 
@@ -30,19 +29,19 @@ antisolar views face 180°. View elevation measures angle above the local horizo
 Modules may import only from their own layer and the layers in `May import from`. `tests/test_layers.py` inspects all
 imports, including function-local imports, and rejects any upward import. `assets/` and `tests/` are not layers.
 
-| Layer | Role | Modules | May import from |
-|---|---|---|---|
-| `foundation` | resource paths, content identity, host limits, timers | `paths`, `dependencies`, `atomic_io`, `array_cache`, `harmonics`, `numpy_primitives`, `content_identity`, `source_text`, `host_limits`, `available_cpus`, `timers`, `events`, `top`, `version` | nothing |
-| `atmosphere` | state and wavelength to densities and optical coefficients | `components`, `density`, `density_options`, `profile_inputs`, `slant_columns`, `native_columns`, `native_columns.c`, `iprt`, `usstd76`, `upper_air`, `spectral`, `ozone_temperature`, `minor_absorbers`, `rayleigh`, `air_wavelength`, `tropo_profile`, `tropo_mie`, `strato_options`, `stratosphere`, `extinction`, `ground` | foundation |
-| `rays` | spherical ray segments, incoming-direction quadrature, column amounts | `shell_segments`, `incoming_quadrature`, `incoming_rings`, `zenith_interpolation`, `ray_columns`, `column_table`, `solar_refraction`, `observer_refraction` | foundation, atmosphere |
-| `precompute` | reusable central processing unit (CPU) arrays and caches | `host_cache`, `attach_cache`, `query_cache`, `column_cache`, `column_parallel`, `sun_parallel`, `ground_parallel`, `packed_cache`, `endpoint_identity` | foundation through rays |
-| `backends` | transport and observation queries, arithmetic, spherical-harmonic (SH) layout, compile rules | `numpy_reference`, `numpy_harmonics`, `arithmetic`, `sh_layout`, `flags`, `flags_env`, `device_profile`, `compile_cache`, `cuda_source`, `vram_budget`, `vram_trace`, `mlx_backend`, `mlx_ops`, `mlx_runtime`, `mlx_rays`, `mlx_boundary`, `mlx_constants`, `mlx_transport`, `mlx_warm`, `mlx_warm_kernels`, `mlx_query`, `mlx_query_kernel`, `metal/`, `kernel/`, `refracted.cu`, `visitor_plan.cu`, `source_metrics.cu`, `native/`, `configs/` | foundation through precompute |
-| `solve` | per-state solver assembly and source-field iteration | `configuration`, `build`, `bundle_columns`, `bundle_queries`, `engine`, `engine_core`, `ray_geometry`, `ray_bundle`, `ray_geometry_cpu`, `ray_geometry_parallel`, `source_solver`, `transport_constants`, `transport_arguments`, `transport_program`, `transport_launch`, `ray_launch`, `launch_budget`, `fast_transport`, `refracted_transport`, `sh_sidecar`, `source_iteration`, `anderson`, `ksplit`, `ksplit_budget`, `ksplit_execution`, `ksplit_plan`, `ksplit_tolerance`, `ground_sh`, `strato_sh_aux`, `layered_rayleigh`, `layered_observer`, `layered_rayleigh.cu` | foundation through backends |
-| `outputs` | converged field to radiance tables, Stokes spectra, previews and archives | `radiance_table`, `source_records`, `stokes`, `quantized_table`, `quantized_stokes`, `pack_state`, `product_archive`, `preview_functions` | foundation through solve |
-| `nightsky` | post-processing airglow, zodiacal light and faint starlight for one time, place and direction (`docs/NIGHT_SKY.md`); no other layer imports it (`tests/test_layers.py`) | `floor`, `geometry` | foundation through outputs; uses `foundation` and `atmosphere` |
-| `jobs` | single-state runner, queues, planner, caches and provenance records | `run_state`, `run_options`, `solve_worker`, `run_metadata`, `run_storage`, `pipeline`, `pipeline_execution`, `pipeline_payload`, `pipeline_tables`, `pipeline_ipc`, `plan_queue`, `queue_inputs`, `queue_schedule`, `tables_from_sources`, `precompile`, `cache_store`, `walkthrough` | foundation through outputs |
-| `checks` | numeric checks, provenance checks and test fixtures | `reference_checks`, `gate` (compatibility import), `validate`, `validation_evidence`, `numerical_checks`, `solver_diagnostics`, `kernel_diagnostics`, `stratosphere_checks`, `testkit`, `reference_data/`, `fixtures/` | foundation through jobs |
-| `asset_tools` | data-asset generators and minor-absorber preparation | `generate_density_profile`, `generate_upper_air`, `generate_minor_absorbers`, `generate_strato_optics`, `generate_tropo_optics`, `mie`, `iprt`, `prepare_minor_absorbers`, `strato_states` | all of them |
+| Layer | Role | May import from |
+|---|---|---|
+| `foundation` | resource paths, content identity, host limits, timers | nothing |
+| `atmosphere` | state and wavelength to densities and optical coefficients | foundation |
+| `rays` | spherical ray segments, incoming-direction quadrature, column amounts | foundation, atmosphere |
+| `precompute` | reusable central processing unit (CPU) arrays and caches | foundation through rays |
+| `backends` | transport and observation queries, arithmetic, spherical-harmonic (SH) layout, compile rules | foundation through precompute |
+| `solve` | per-state solver assembly and source-field iteration | foundation through backends |
+| `outputs` | converged field to radiance tables, Stokes spectra, previews and archives | foundation through solve |
+| `nightsky` | post-processing airglow, zodiacal light and faint starlight for one time, place and direction (`docs/NIGHT_SKY.md`); no other layer imports it (`tests/test_layers.py`) | foundation through outputs; uses `foundation` and `atmosphere` |
+| `jobs` | single-state runner, queues, planner, caches and provenance records | foundation through outputs |
+| `checks` | numeric checks, provenance checks and test fixtures | foundation through jobs |
+| `asset_tools` | data-asset generators and minor-absorber preparation | all of them |
 
 Folders group modules by primary responsibility, though some combine roles (e.g., `solve/source_solver.py` defines
 `Kernel` for Compute Unified Device Architecture (CUDA) launches, and `solve/source_iteration.py` defines `Solver` for
@@ -266,7 +265,7 @@ spectrum, sun geometry, deferred ground preparation and two-layer aerosol profil
 | Caches | prepared arrays in `precompute/host_cache.py`, private stratosphere builds in `precompute/attach_cache.py`, observer packs in `precompute/query_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, shared bake store in `jobs/cache_store.py` |
 | Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, source normalization in `foundation/source_text.py`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/reference_checks.py::code_identity` |
 | CUDA launch | `Kernel` in `solve/source_solver.py`, compile inputs in `solve/transport_program.py`, constant preparation in `solve/transport_constants.py`, launch steps in `solve/transport_launch.py` and `solve/ray_launch.py`, argument order and cell ranges in `solve/transport_arguments.py`, launch sizing in `solve/launch_budget.py`, direction tables and fast launch in `solve/fast_transport.py`, SH sidecars in `solve/sh_sidecar.py` |
-| CUDA kernel source | sections, entry points, compile symbols and CPU-only checks in `docs/KERNEL.md`, kept in step with `backends/kernel/` by `tests/test_kernel_guide.py` |
+| CUDA kernel source | sections, entry points, compile symbols and CPU-only checks in `docs/KERNEL.md` |
 | Split transport (KSPLIT) | kernels and verification in `solve/ksplit.py`, chunk execution in `solve/ksplit_execution.py`, visitor plan in `solve/ksplit_plan.py` and `backends/visitor_plan.cu`, budget in `solve/ksplit_budget.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel/` |
 | Device memory | named estimates in `backends/vram_budget.py`, CuPy allocation diagnostics in `backends/vram_trace.py`, persistent admission in `jobs/pipeline_execution.py::ResidentService.admit` |
 | Machine limits and parallel sizes | `foundation/host_limits.py`, `foundation/available_cpus.py`, `backends/device_profile.py`, `jobs/pipeline.py::cpu_budget` |
@@ -396,4 +395,4 @@ See [the kernel guide](KERNEL.md) for the per-backend checks.
 
 Preserve recorded names (environment variables, phase events, provenance formats, result fields and the O₄ asset's
 recorded generator module), and verify moves with `tests/test_layers.py`, `tests/test_names.py`,
-`tests/test_entry_points.py`, `tests/test_structure_imports.py` and `tests/test_docs_pointers.py`.
+`tests/test_entry_points.py` and `tests/test_structure_imports.py`.

@@ -290,8 +290,6 @@ def tables(spec):
     else:
         result = build()
     for a in result.values():
-        if a.shape != (NA, NX) or a.dtype != np.dtype('f8') or not np.isfinite(a).all():
-            raise ValueError('E_COLUMN_TABLE_ARRAY')
         a.flags.writeable = False
     _MEMO[memo_key] = result
     while len(_MEMO) > _MEMO_MAX_PROFILES:

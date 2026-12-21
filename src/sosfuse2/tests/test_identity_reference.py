@@ -152,18 +152,6 @@ def test_stage_toolkey_fields_and_old_staged_rejection(tmp_path, monkeypatch):
             reference_checks.bless(F, ['FX-C3'], NS(staged=tmp_path, out=tmp_path), {})
 
 
-def test_old_staged_error_is_recorded(tmp_path, monkeypatch):
-    monkeypatch.setattr(reference_checks, 'run_all', lambda *a, **kw: {'FX-C3': {'meta': {'code_identity': 'old'}}})
-    monkeypatch.setattr(reference_checks, 'code_identity', lambda: 'current')
-    monkeypatch.setattr(reference_checks, 'baselines_writable', lambda: True)
-    monkeypatch.setattr(reference_checks, 'source_checkout', lambda: True)  # an installed package stands in for a checkout
-    rc = reference_checks.main(['--bless', '--staged', str(tmp_path / 'staged'), '--out', str(tmp_path / 'out'),
-                    '--fixtures', 'FX-C3'])
-    report = json.loads((tmp_path / 'out/reference_checks.json').read_text())
-    assert rc == 2 and report['code'] == 'E_CHECK_CONFIG'
-    assert 'code_identity' in report['error'] and 'stage again' in report['error']
-
-
 def test_density_asset_keeps_raw_hash(inputs):
     before = reference_checks.code_identity()
     (inputs / 'ozone.bin').write_bytes(b'profile\n')

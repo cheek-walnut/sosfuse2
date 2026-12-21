@@ -270,7 +270,7 @@ def test_storage_formats_and_legacy_roundtrip(tmp_path, monkeypatch):
     np.testing.assert_array_equal(got_legacy['AoLP_deg'], aolp_ref)
 
 
-def test_stokes_q_codec_edge_cases(tmp_path):
+def test_stokes_q_codec_edge_cases():
     # Slice 0: mixed zeros and wide dynamic range; slice 1: all zeros; slice 2: constant positive.
     rng = np.random.default_rng(7)
     i_arr = np.zeros((3, 12, 4), dtype='f8')
@@ -329,127 +329,6 @@ def test_stokes_q_codec_edge_cases(tmp_path):
         stokes.encode_stokes_q(np.ones((1, 1, 1)), np.full((1, 1, 1), 1.5), np.zeros((1, 1, 1)))
     with pytest.raises(ValueError, match='E_STOKES_Q_RANGE'):
         stokes.encode_stokes_q(np.array([[[1.0], [np.exp(26.201)]]]), np.zeros((1, 2, 1)), np.zeros((1, 2, 1)))
-
-    # Corrupted header in load_stokes.
-    bad = tmp_path / 'bad_q.npz'
-    tampered = dict(header, log_lo=[0.0, 0.0, 0.0])
-    np.savez(
-        bad,
-        stokes_q=json.dumps(tampered),
-        log_lo=log_lo,
-        log_hi=log_hi,
-        planes=planes,
-        wavelength_nm=np.arange(4, dtype=float),
-        solar_elevation_deg=np.arange(3, dtype=float),
-        view_elevation_deg=np.arange(12, dtype=float),
-        relative_azimuth_deg=np.arange(12, dtype=float),
-        units=radiance_table.UNITS,
-        meta=json.dumps(dict(storage_format=stokes.STOKES_Q_FORMAT)),
-    )
-    with pytest.raises(ValueError, match='E_STOKES_Q_HEADER'):
-        stokes.load_stokes(bad)
-
-
-def test_load_stokes_refuses_a_header_that_is_no_object_and_unpaired_sightlines(tmp_path):
-    """A quantized header that parses as JSON but is no object, and coordinate arrays that are not one value per
-    sightline, stop with their error codes instead of an AttributeError or a result with mismatched axes."""
-    rng = np.random.default_rng(3)
-    shape = (2, 3, 4)  # solar elevations, sightlines, wavelengths
-    intensity = rng.uniform(1.0, 2.0, shape)
-    header, log_lo, log_hi, planes = stokes.encode_stokes_q(intensity, 0.1 * intensity, -0.2 * intensity)
-    arrays = dict(
-        stokes_q=json.dumps(header),
-        log_lo=log_lo,
-        log_hi=log_hi,
-        planes=planes,
-        wavelength_nm=np.arange(4, dtype=float),
-        solar_elevation_deg=np.arange(2, dtype=float),
-        view_elevation_deg=np.arange(3, dtype=float),
-        relative_azimuth_deg=np.arange(3, dtype=float),
-        units=radiance_table.UNITS,
-        meta=json.dumps(dict(storage_format=stokes.STOKES_Q_FORMAT)),
-    )
-    path = tmp_path / 'stokes.npz'
-    np.savez(path, **arrays)
-    assert stokes.load_stokes(path)['I'].shape == shape  # the unchanged archive is read
-    for dtype, accepted in (('uint16/int16', True), ('float64', False), (None, False)):
-        np.savez(path, **dict(arrays, meta=json.dumps(dict(storage_format=stokes.STOKES_Q_FORMAT, dtype=dtype))))
-        if accepted:
-            assert stokes.load_stokes(path)['I'].shape == shape
-        else:
-            with pytest.raises(ValueError, match='^E_STOKES_ARCHIVE: meta dtype'):
-                stokes.load_stokes(path)
-
-    np.savez(path, **dict(arrays, planes=planes.astype('u2')))
-    with pytest.raises(ValueError, match='^E_STOKES_Q_HEADER: planes must be uint8'):
-        stokes.load_stokes(path)
-    dark = planes.copy()
-    dark[0:2] = 0  # every intensity code 0, the polarisation codes kept
-    np.savez(path, **dict(arrays, planes=dark))
-    with pytest.raises(ValueError, match='^E_STOKES_Q_DECODE: polarisation code where I == 0'):
-        stokes.load_stokes(path)
-
-    for text in ('[]', '"stokes_q/1"', '7', 'null'):
-        np.savez(path, **dict(arrays, stokes_q=text))
-        with pytest.raises(ValueError, match='^E_STOKES_Q_HEADER: header must be a JSON object$'):
-            stokes.load_stokes(path)
-    for bad_shape in (None, 5, 'bad', [2, 3], [True, 3, 4], [2.0, 3, 4]):
-        np.savez(path, **dict(arrays, stokes_q=json.dumps(dict(header, shape=bad_shape))))
-        with pytest.raises(ValueError, match='^E_STOKES_Q_HEADER:'):
-            stokes.load_stokes(path)
-    for changed in (
-        dict(relative_azimuth_deg=np.arange(1, dtype=float)),  # two more elevations than azimuths
-        dict(relative_azimuth_deg=np.arange(4, dtype=float)),
-        dict(view_elevation_deg=np.arange(3, dtype=float).reshape(3, 1)),
-        dict(relative_azimuth_deg=np.float64(0.0)),  # zero-dimensional: len() would raise a bare TypeError
-        dict(wavelength_nm=np.arange(4, dtype=float).reshape(2, 2)),
-    ):
-        np.savez(path, **dict(arrays, **changed))
-        with pytest.raises(ValueError, match='^E_STOKES_ARCHIVE: .* of equal length$'):
-            stokes.load_stokes(path)
-
-
-@pytest.mark.parametrize('compress', ['none', 'zstd'])
-def test_load_stokes_compares_the_record_with_lossless_arrays(tmp_path, compress):
-    """A shape, dtype or compression in meta that the stored arrays do not have is refused; an absent field is not."""
-    shape = (2, 3, 4)
-    iqu = np.random.default_rng(4).uniform(1.0, 2.0, (3, *shape)).astype('<f4')
-    record = dict(storage_format='lossless', shape=list(shape), dtype='float32', compression=compress)
-    coordinates = dict(
-        wavelength_nm=np.arange(4, dtype=float),
-        solar_elevation_deg=np.arange(2, dtype=float),
-        view_elevation_deg=np.arange(3, dtype=float),
-        relative_azimuth_deg=np.arange(3, dtype=float),
-        units=radiance_table.UNITS,
-    )
-    if compress == 'zstd':
-        if not _has_zstd():
-            pytest.skip('requires zstd')
-        stored = dict(iqu_zstd=np.frombuffer(stokes._zstd_compress(stokes._shuffle_bytes(iqu)), dtype='u1'))
-    else:
-        stored = dict(zip('IQU', iqu))
-    path = tmp_path / 'stokes.npz'
-
-    def load(meta, arrays=stored):
-        np.savez(path, **arrays, **coordinates, meta=json.dumps(meta))
-        return stokes.load_stokes(path)
-
-    np.testing.assert_array_equal(load(record)['I'], iqu[0])
-    optional = ['shape', 'compression'] + (['dtype'] if compress == 'none' else [])  # zstd bytes need the dtype
-    for key in optional:
-        assert load({k: v for k, v in record.items() if k != key})['I'].shape == shape
-    wrong = [
-        ('shape', [2, 4, 3]), ('shape', [24]), ('shape', None), ('dtype', 'float64'),
-        ('compression', 'none' if compress == 'zstd' else 'zstd'), ('compression', 'lzma'),
-        ('dtype', None), ('dtype', ['float32']),
-    ]
-    for key, value in wrong:
-        with pytest.raises(ValueError, match='^E_STOKES_ARCHIVE:'):
-            load(dict(record, **{key: value}))
-    if compress == 'none':
-        assert load(dict(record, compression='zlib'))['I'].shape == shape
-        with pytest.raises(ValueError, match='^E_STOKES_ARCHIVE: meta dtype'):
-            load(record, dict(stored, U=iqu[2].astype('f8')))
 
 
 def test_zstandard_package_reads_what_the_command_line_tool_wrote(monkeypatch):

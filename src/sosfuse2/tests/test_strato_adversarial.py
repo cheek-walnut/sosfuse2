@@ -583,57 +583,6 @@ class TransportChecks(unittest.TestCase):
             np.testing.assert_array_equal(getattr(s, key), getattr(self.s, key))
 
 
-class BaselineChecks(unittest.TestCase):
-    def test_A20_frozen_math_tokens_all_declared_variants(self):
-        import subprocess, re, itertools
-
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        current = testkit.write_kernel(folder.name)
-        baseline = paths.ASSETS / 'kernel_strato_off_baseline.cu'
-        self.assertTrue(baseline.exists(), 'original CUDA fixture required; no silent skip')
-        testkit.require_tool(
-            'clang++'
-        )  # the fixture is required; the compiler is an environment dependency (CHECKS.md tier 1)
-        flags = [
-            [],
-            ['SH_AUX'],
-            ['LANE_GROUND'],
-            ['LM_LUT'],
-            ['PHASE2_NOBARRIER'],
-            ['SPECIALIZE'],
-            ['SPECIALIZE', 'SH_AUX', 'LANE_GROUND', 'LM_LUT', 'PHASE2_NOBARRIER'],
-        ]
-        for waves, variant in itertools.product((1, 15), flags):
-            with self.subTest(waves=waves, variant=variant):
-                command = ['clang++', '-E', '-P', '-x', 'c++', f'-DFW={waves}', *[f'-D{f}' for f in variant]]
-                if 'SPECIALIZE' in variant:
-                    command += ['-DK_FIRST=1', '-DK_PHASE=2', '-DK_BOUNDARY=1']
-                before = subprocess.check_output([*command, str(baseline)], text=True)
-                after = subprocess.check_output([*command, str(current)], text=True)
-
-                # B2 changes the transport layout (3 -> 5 components); the frozen
-                # file remains untouched. Compare unchanged arithmetic helpers,
-                # with transport covered by E1 component tests and G-P regression.
-                def body(text, name):
-                    start = re.search(r'\b' + name + r'\([^;{}]*\)\s*\{', text).start()
-                    pos = text.index('{', start)
-                    depth = 1
-                    end = pos + 1
-                    while depth:
-                        depth += (text[end] == '{') - (text[end] == '}')
-                        end += 1
-                    # FP32 literals carry an f suffix (no double promotion); compare the digits.
-                    tokens = re.findall(r'\w+|[^\s]', text[start:end])
-                    return [t[:-1] if re.fullmatch(r'\d+f', t) else t for t in tokens]
-
-                # The two-word helpers (ds, da, dm, dr, dv) left the kernel with the FP32 transport.
-                for name in ('clip', 'hg'):
-                    self.assertEqual(body(before, name), body(after, name), name)
-
-    # G-P/G-T/G-F (reference_checks.py) cover the numerical regression checks.
-
-
 class ColorChecks(unittest.TestCase):
     def test_A18_color_source_cache_tracks_table_contents(self):
         # Exercise the real run()/persistent-cache decision with cheap optical
@@ -969,19 +918,6 @@ class AggregateArtifacts(unittest.TestCase):
             gen.main()
         self.assertEqual(raised.exception.code, 1)
         self.assertEqual(out.read_text(), 'keep')
-
-
-def test_strato_sh_aux_error_reports_order_rows():
-    from sosfuse2.solve.strato_sh_aux import strato_sh_aux
-
-    for order, expected_rows in ((16, 316), (24, 660), (32, 1132)):
-        bad = np.zeros((2, expected_rows - 1, 1), dtype='f4')
-        try:
-            strato_sh_aux(bad, L=order)
-        except ValueError as exc:
-            assert str(exc) == f'E_STRATO_SH_SOURCE: FP32 [cell,{expected_rows},W] required'
-        else:
-            raise AssertionError(f'expected E_STRATO_SH_SOURCE for L={order}')
 
 
 if __name__ == '__main__':

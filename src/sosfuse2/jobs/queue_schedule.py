@@ -77,8 +77,6 @@ PARALLEL_KINDS = ('column', 'host_endpoint02')  # items the column workers divid
 
 def speedup(workers):
     """Interpolate measured column speed-ups, clamping above the largest worker count."""
-    if workers < 1:
-        raise ValueError('E_PLAN_ARGUMENTS: positive --column-workers required')
     lower_workers, lower_speed = SPEEDUP[0]
     for upper_workers, upper_speed in SPEEDUP[1:]:
         if workers < upper_workers:

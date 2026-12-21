@@ -104,7 +104,7 @@ def wire_recv(conn, emit, name):
     # The service reports a failure as one 'E_PERSISTENT_STATE: <type>: <detail>' string in place of the descriptor;
     # unpacking it as (directory, offsets, size) would hide the reason (e.g. ENOSPC would become a ValueError).
     if isinstance(message, str):
-        raise _service_error(message)
+        raise RuntimeError(message)
     directory, offsets, size = message
     path = Path(directory)
     # ndarray bases retain the mmap until every loaded array is dropped.
@@ -155,11 +155,4 @@ def receive_result(conn, name, emit, observe):
             conn.send('ack')
             return result
         else:
-            raise _service_error(message)
-
-
-def _service_error(message):
-    # A service failure can replace either a control message or a descriptor.
-    if isinstance(message, str) and message.startswith('E_'):
-        return RuntimeError(message)
-    return RuntimeError(f'E_PERSISTENT_STATE: {message}')
+            raise RuntimeError(message)

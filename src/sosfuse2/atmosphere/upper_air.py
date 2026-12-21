@@ -12,19 +12,11 @@ ASSET_NAME = 'upper_air_us76_neff.json'
 
 
 def load():
-    try:
-        raw = (paths.ASSETS / ASSET_NAME).read_bytes()
-    except OSError as exc:
-        raise ValueError(f'E_UPPER_AIR_ASSET_READ: cannot read {ASSET_NAME}') from exc
+    raw = (paths.ASSETS / ASSET_NAME).read_bytes()
     if hashlib.sha256(raw).hexdigest() != ASSET_SHA256:
         raise ValueError('E_UPPER_AIR_ASSET_SHA256: upper air asset differs from the pin')
     data = json.loads(raw)
     z, ratio = np.asarray(data['z_km'], 'f8'), np.asarray(data['neff_ratio'], 'f8')
-    if (data['version'] != 1 or z.shape != (961,) or ratio.shape != z.shape
-            or not np.array_equal(z, 80. + np.arange(961) * .125)
-            or not np.isfinite(ratio).all() or np.any(ratio <= 0) or ratio[0] != 1.
-            or np.any(np.diff(ratio) >= 0)):
-        raise ValueError('E_UPPER_AIR_ASSET: invalid effective number-density grid')
     return data, z, ratio
 
 

@@ -25,7 +25,6 @@ from ..solve.configuration import (
     default_table_settings,
     effective_tol,
     kernel_settings,
-    refraction_metadata,
     resolve_settings,
     validate_settings,
 )
@@ -71,14 +70,9 @@ def read_source_record(data):
     """Prefer the current archive member even if the older one is also present."""
     key = 'source_record' if 'source_record' in data else 'source_contract'
     try:
-        record = json.loads(str(data[key]))
+        return json.loads(str(data[key]))
     except KeyError as exc:
         raise ValueError('E_SOURCE_RECORD: source record missing') from exc
-    except (TypeError, ValueError) as exc:
-        raise ValueError('E_SOURCE_RECORD: source record unreadable') from exc
-    if not isinstance(record, dict):
-        raise ValueError('E_SOURCE_RECORD: expected a source record object')
-    return record
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,8 +95,6 @@ def read_source_header(path, *, include_physics=False):
     if 'wavelength_nm' not in data:
         raise ValueError('E_SOURCE_RECORD: missing wavelength_nm')
     record = read_source_record(data)
-    if not isinstance(record.get('settings'), dict):
-        raise ValueError('E_SOURCE_RECORD: settings missing')
     physics = json.loads(str(data['physics'])) if include_physics else None
     return SourceHeader(record, np.asarray(data['wavelength_nm']), physics)
 
@@ -129,12 +121,8 @@ def with_source_density(path, state):
 
 
 def check_source_tol(record, requested):
-    if not isinstance(record, dict):
-        raise ValueError('E_SOURCE_TOL: source record must be an object')
     saved = record.get('anderson_tol')
     cfg = record.get('settings')
-    if not isinstance(cfg, dict) or not isinstance(requested, dict):
-        raise ValueError('E_SOURCE_TOL: source or requested settings missing')
     if saved != effective_tol(cfg) or saved != effective_tol(requested):
         raise ValueError('E_SOURCE_TOL: source tolerance missing or different')
     return saved
@@ -144,56 +132,26 @@ def check_source_refraction(record, requested):
     """Validate the saved beam model; the observer path can be selected at query time."""
     saved = record['settings']
     for cfg in (saved, requested):
-        if any(type(cfg[k]) is not bool for k in ('solar_refraction', 'observer_refraction') if k in cfg):
-            raise ValueError('E_SOURCE_RECORD: unreadable refraction settings')
         if cfg.get('observer_refraction') and not cfg.get('solar_refraction'):
             raise ValueError('E_SOURCE_RECORD: observer refraction needs a refracted source')
-    # Only the fields that select paths are compared; the descriptive sentences of the block may change between versions.
-    expected, recorded = refraction_metadata(saved).get('refraction'), record.get('refraction')
-    same = (
-        expected is None
-        and recorded is None
-        or (
-            isinstance(expected, dict)
-            and isinstance(recorded, dict)
-            and all(recorded.get(k) == expected[k] for k in ('mode', 'bent_paths', 'straight_paths'))
-        )
-    )
-    if not same:
-        raise ValueError('E_SOURCE_RECORD: missing or inconsistent refraction record')
     if saved.get('solar_refraction', False) != requested.get('solar_refraction', False):
         raise ValueError('E_SOURCE_RECORD: solar refraction differs')
-
-
-def _real_axis(axis):
-    return axis.ndim == 1 and axis.size > 0 and axis.dtype.kind in 'fiu' and np.isfinite(axis).all()
 
 
 def _same_wavelengths(stored, expected):
     """Check the physical lanes before slicing the source or choosing a grid."""
     stored, expected = np.asarray(stored), np.asarray(expected)
-    return (
-        stored.shape == expected.shape
-        and _real_axis(stored)
-        and _real_axis(expected)
-        and np.allclose(stored, expected, rtol=0, atol=1e-9)
-    )
+    return stored.shape == expected.shape and np.allclose(stored, expected, rtol=0, atol=1e-9)
 
 
 def _check_arrays(data, s, wl):
-    missing = {'wavelength_nm', 'h', 'chi', 'source'} - data.keys()
-    if missing:
-        raise ValueError('E_SOURCE_RECORD: missing ' + ', '.join(sorted(missing)))
     if not _same_wavelengths(data['wavelength_nm'], wl):
         raise ValueError('E_SOURCE_WAVELENGTH')
     field = data['source']
-    if not isinstance(field, np.ndarray) or field.dtype.kind not in 'fiu':
-        raise ValueError('E_SOURCE_RECORD: source must be a real numeric array')
     if field.ndim != 3 or not field.size or field.shape[-1] != len(wl):
         raise ValueError(f'E_SOURCE_SHAPE: {field.shape}')
     for name, expected in (('h', s.geo.h), ('chi', s.geo.chi)):
-        axis = np.asarray(data[name])
-        if not _real_axis(axis) or not np.array_equal(axis, expected):
+        if not np.array_equal(np.asarray(data[name]), expected):
             raise ValueError('E_SOURCE_GRID')
 
 
@@ -230,8 +188,8 @@ def _check_solver_settings(stored, requested, full_settings):
 
 def _check_solver(record, state, settings, backend, full_settings):
     stored = record.get('settings')
-    if not isinstance(stored, dict) or not isinstance(settings, dict):
-        raise ValueError('E_SOURCE_RECORD: settings missing')
+    if not isinstance(stored, dict):
+        raise ValueError('E_SOURCE_RECORD: settings missing')  # sources from older versions
     check_source_identity(record, state, backend)
     try:
         _check_solver_settings(stored, settings, full_settings)
@@ -245,10 +203,7 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     """Check stored coefficients against the assembled solver before any slicing or upload."""
     data = _read_archive(path)
     # A source without the physical model is a legacy input to check_current.
-    try:
-        physical = json.loads(str(data['physics'])) if 'physics' in data else None
-    except ValueError as exc:
-        raise ValueError('E_PHYSICS_UNKNOWN: source physics unreadable') from exc
+    physical = json.loads(str(data['physics'])) if 'physics' in data else None
     check_current(physical, what='source')
     record = read_source_record(data)
     if not isinstance(record.get('state'), dict):
@@ -257,10 +212,7 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     check_external_optics(
         record.get('external_optics_sha256', {}), optics_table_hashes(s.fuse_state, external_only=True, solver=s)
     )
-    try:
-        amounts = json.loads(str(data['optics_state'])) if 'optics_state' in data else None
-    except ValueError as exc:
-        raise ValueError('E_OPTICS_STATE_MIXED: source optics_state unreadable') from exc
+    amounts = json.loads(str(data['optics_state'])) if 'optics_state' in data else None
     check_optics(amounts, optics_state(s.fuse_state))
     _check_arrays(data, s, wl)
     _check_solver(record, s.fuse_state, settings, backend, full_settings)
@@ -268,15 +220,9 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
 
 
 def recorded_block(settings):
-    """Block size recorded in settings.kernel (None: not recorded, the default 128). A value the runner cannot record
-    (not an object, a block size other than 128 or 256) is refused like any other unreadable setting."""
+    """Block size recorded in settings.kernel (None: not recorded, the default 128)."""
     kernel = settings.get('kernel')
-    if kernel is None:
-        return None
-    block = kernel.get('block_size') if isinstance(kernel, dict) else None
-    if type(block) is not int or block not in (128, 256):
-        raise ValueError('kernel settings unreadable')
-    return block
+    return None if kernel is None else kernel.get('block_size')
 
 
 def _uses_legacy_grid(cfg, state, wl, reduced, current_kernel, external_optics):

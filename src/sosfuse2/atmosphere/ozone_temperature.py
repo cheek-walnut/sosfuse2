@@ -130,16 +130,7 @@ class ProfileMean:
         grid = fine['wl']
         if source_identity.asset_digest('spectra_fine.json', a['frozen_source_sha256']) != fine['sha']:
             raise ValueError('E_OZONE_T_ASSET_SHA: frozen spectral source')
-        if (
-            not np.array_equal(a['wavelength_nm'], grid)
-            or not np.array_equal(a['temperatures_K'], TEMPS)
-            or t['units'] != dict(altitude='geometric km', temperature='K')
-            or not np.array_equal(t['altitude_km'], Z)
-        ):
-            raise ValueError('E_OZONE_T_ASSET_GRID')
         self.t = np.asarray(t['temperature_K'], float)
-        if self.t.shape != Z.shape:
-            raise ValueError('E_OZONE_T_ASSET_GRID')
         self.check_temperature(self.t)
         edges = np.asarray(bin_edges_nm, float)
         if (
@@ -152,10 +143,6 @@ class ProfileMean:
         ):
             raise ValueError('E_SPECTRAL_EDGES')
         columns = np.asarray([a[f'ozone_{int(k)}K'] for k in TEMPS], float)
-        # Preserve the measured columns, including small negative source samples;
-        # the research definition neither rejects nor clamps them.
-        if columns.shape != (len(TEMPS), len(a['wavelength_nm'])) or not np.isfinite(columns).all():
-            raise ValueError('E_OZONE_T_ASSET_GRID: sigma columns')
         if band_mean_of == 'band':
             self.sigmas = np.array(
                 [[SP.band_mean(column, lo, hi, grid) for lo, hi in zip(edges[:-1], edges[1:])] for column in columns]

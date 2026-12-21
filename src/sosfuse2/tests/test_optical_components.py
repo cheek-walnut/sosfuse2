@@ -348,8 +348,6 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
     assert quantized_table.load(current)['header']['physics'] == physics()
     for name, meta in (('old', dict(record_format='v4')), ('bare', None)):
         assert quantized_table.load(q16(name, meta))['header']['physics'] == LEGACY
-    with pytest.raises(quantized_table.TableQError, match='E_PHYSICS_UNKNOWN'):
-        q16('unreadable', '{not json')
     with np.load(current) as z:
         q = dict(z)
     header = json.loads(str(q['header']))

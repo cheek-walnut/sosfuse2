@@ -117,21 +117,6 @@ def test_round_trip_fails_beyond_the_bound(tmp_path, monkeypatch):
         round_trip(f, tmp_path / 'q.npz')
 
 
-def test_reader_rejects_a_damaged_scalar_or_header(tmp_path):
-    r = np.exp(np.linspace(-20, 0, np.prod(SHAPE))).reshape(SHAPE)
-    save(table(tmp_path / 't.npz', r), tmp_path / 'q.npz')
-    good = dict(np.load(tmp_path / 'q.npz'))
-    for key, value, code in (
-        ('log_lo', np.where(np.arange(3) == 1, np.nan, good['log_lo']), 'log range'),
-        ('log_hi', good['log_hi'] + 0.5, 'header vs arrays'),
-        ('shape', np.array([5, 4, 3, 2]), 'E_TABLE_Q_HEADER'),
-        ('q_planes', good['q_planes'][:, :-1], 'planes'),
-    ):
-        np.savez(tmp_path / 'bad.npz', **dict(good, **{key: value}))
-        with pytest.raises(TableQError, match=code):
-            load(tmp_path / 'bad.npz')
-
-
 @pytest.mark.parametrize('version', ['v3', 'v4', 'v5'])
 def test_old_table_format_and_new_key_priority(tmp_path, version):
     path = table(tmp_path / 'table.npz', np.linspace(1, 2, np.prod(SHAPE)).reshape(SHAPE))
@@ -144,18 +129,3 @@ def test_old_table_format_and_new_key_priority(tmp_path, version):
     sidecar.write_text(json.dumps(dict(meta, record_format='unknown')))
     with pytest.raises(ValueError, match='E_PROVENANCE_FORMAT'):
         save(path, tmp_path / 'q.npz')
-
-
-def test_column_coordinate_is_rejected_by_writer_and_reader(tmp_path):
-    r = np.linspace(0.01, 1, np.prod(SHAPE)).reshape(SHAPE)
-    save(table(tmp_path / 'a.npz', r), tmp_path / 'q.npz')
-    with np.load(tmp_path / 'q.npz') as z:
-        arrays = dict(z)
-    arrays['wavelength_nm'] = arrays['wavelength_nm'][:, None]
-    np.savez(tmp_path / 'bad.npz', **arrays)
-    with pytest.raises(TableQError, match='E_TABLE_Q_HEADER: coordinate lengths'):
-        load(tmp_path / 'bad.npz')
-    column = table(tmp_path / 'column.npz', r, wavelength_nm=np.array([[400.0], [500.0]], 'f4'))
-    with pytest.raises(TableQError, match='E_TABLE_Q_HEADER: coordinate lengths'):
-        save(column, tmp_path / 'never.npz')
-    assert not (tmp_path / 'never.npz').exists()

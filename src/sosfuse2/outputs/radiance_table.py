@@ -193,15 +193,7 @@ def first_order_buffer(s, shape):
 
 def save_first_order(out, parts, wl, hs, el, az, *, filename='first_order.npz'):
     """Save the observed first-order term, including direct-ground reflection, with the table axes."""
-    if not parts:
-        raise RuntimeError('E_FIRST_ORDER_MISSING: no first-order arrays collected')
     table = np.concatenate(parts, axis=-1)
-    if (
-        table.shape != (len(hs), len(el), len(az), len(wl))
-        or table.dtype != np.dtype('f4')
-        or not np.isfinite(table).all()
-    ):
-        raise RuntimeError('E_FIRST_ORDER_ARRAY: invalid shape, dtype or values')
     save_table(Path(out) / filename, table, wl, hs, el, az)
     return dict(
         first_order=dict(file=filename, shape=list(table.shape), dtype='float32', includes_ground_reflection=True)
@@ -210,11 +202,7 @@ def save_first_order(out, parts, wl, hs, el, az, *, filename='first_order.npz'):
 
 def exports_first_order(meta):
     settings = meta.get('settings')
-    if settings is None:
-        return False
-    if not isinstance(settings, dict):
-        raise ValueError('E_FIRST_ORDER_SETTINGS: expected a settings object or null')
-    return bool(settings.get('export_first_order'))
+    return bool(settings.get('export_first_order')) if settings is not None else False
 
 
 def first_order_complete(out, meta=None, *, first_path=None):
@@ -231,7 +219,7 @@ def first_order_complete(out, meta=None, *, first_path=None):
         return False
     try:
         exported = exports_first_order(meta)
-    except ValueError:
+    except AttributeError:
         return False
     if not exported:
         return True

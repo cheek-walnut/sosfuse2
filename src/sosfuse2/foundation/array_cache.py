@@ -93,8 +93,6 @@ def _read(path, key):
         stream.seek(start)
         with np.load(stream, allow_pickle=False) as archive:
             arrays = {name: archive[name] for name in archive.files}
-    if _descriptors(arrays) != header['arrays']:
-        raise ValueError('cache array descriptors')
     return arrays
 
 
