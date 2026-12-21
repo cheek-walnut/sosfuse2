@@ -3,12 +3,9 @@
 #include <cmath>
 #include <vector>
 
-#include "cuda_stub.h"
+#include "cuda_warp.h"
 Dim blockIdx{}, threadIdx{}, blockDim{};
 extern "C" { float4 shared_vectors[25000]; }
-template <> inline float __shfl_sync(unsigned, float value, int source_lane) {
-    return warp_read(value, source_lane);
-}
 #include "kernel.cu"
 
 template <class Point>
@@ -69,7 +66,7 @@ void run_segment(int mode, int ray, int seg, int lower, double a, double b,
     std::vector<float> aerosol(nq * 4 * AERO_W);
     std::vector<float> density(k.nh, 1.f);
     k.src = source.data();
-    k.live_a = k.live_s = 0;
+    k.live_a = k.live_s = {0, 0};
     k.slim_aero = aerosol.data();
     k.slim_base = (seg - ray) * nq;
     k.hr = k.st_density = density.data();
@@ -111,7 +108,7 @@ void run_segment(int mode, int ray, int seg, int lower, double a, double b,
                                k.profile, nullptr, 0, nullptr, 0, false);
             __syncwarp();
             for (int step = first; step < end; step += TransportPolicy::sample_stride) {
-                const SampleLane owner(lane, step, end);
+                const auto owner = SampleLane::for_step(lane, step, end);
                 auto view = transport.sample_view(batch, &sample, first, owner.sample);
                 std::fill_n(r.lane_rad, 4, 0.f);
                 std::fill_n(r.lane_rc, 4, 0.f);

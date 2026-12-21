@@ -22,7 +22,7 @@ LAYERS = (
     'asset_tools'
 )
 BARE = ('__main__.py', 'AGENTS.md', 'README.md')
-POINTER = re.compile(r'`([A-Za-z0-9_./-]+\.(?:py|cu|cpp|json|md))(?:::([A-Za-z_][A-Za-z0-9_.]*))?`')
+POINTER = re.compile(r'`([A-Za-z0-9_./-]+\.(?:py|c|cu|cpp|metal|json|md))(?:::([A-Za-z_][A-Za-z0-9_.]*))?`')
 
 
 @pytest.fixture(scope='module')
@@ -87,7 +87,10 @@ def test_layer_table_modules_exist(texts):
     missing = []
     for row in rows:
         layer = row.split('`')[1]
-        for token in re.findall(r'`([^`]+)`', row.split('|')[3]):
+        listed = set(re.findall(r'`([^`]+)`', row.split('|')[3]))
+        modules = {p.stem for p in (paths.PKG / layer).glob('*.py') if p.name != '__init__.py'}
+        assert not modules - listed, f'{layer} modules missing from the layer table: {sorted(modules - listed)}'
+        for token in sorted(listed):
             target = paths.PKG / layer / (token if '.' in token or token.endswith('/') else token + '.py')
             if not target.exists():
                 missing.append(f'{layer}/{token}')

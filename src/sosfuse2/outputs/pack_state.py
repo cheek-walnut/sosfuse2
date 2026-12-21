@@ -2,7 +2,6 @@
 
 import io
 import json
-import os
 import shutil
 import subprocess
 import tarfile
@@ -13,8 +12,10 @@ from pathlib import PurePosixPath, PureWindowsPath
 import numpy as np
 
 from sosfuse2.foundation import paths
+from sosfuse2.foundation.atomic_io import atomic_output, write_json
 from sosfuse2.foundation.available_cpus import omp_threads
 from sosfuse2.outputs import preview_functions
+from sosfuse2.outputs.product_archive import FIRST_ORDER, first_order_recorded, member_names
 
 ROOT = paths.PKG
 PREVIEW_PNG_LEVEL = 6
@@ -132,6 +133,19 @@ def _write_products(tar, out, names, meta):
             tar.add(out / name, arcname=name, recursive=False, filter=_anonymous)
 
 
+def _compress_zstd(stream, zstd, out, names, meta):
+    """Close the input and reap zstd even when packing a member raises."""
+    command = [zstd, '-q', f'-T{omp_threads()}', '-c']
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stream)
+    try:
+        with process, tarfile.open(fileobj=process.stdin, mode='w|') as tar:
+            _write_products(tar, out, names, meta)
+    except BrokenPipeError as exc:
+        raise RuntimeError(f'E_PACK_ZSTD_FAILED: closed input, exit {process.returncode}') from exc
+    if process.returncode:
+        raise RuntimeError(f'E_PACK_ZSTD_FAILED: exit {process.returncode}')
+
+
 def pack_state(out, pack, compression='auto', started=None, *, reuse_previews=False):
     """Reuse previews only after a successful pack in the same attempt."""
     meta = json.loads((out / 'meta.json').read_text())
@@ -152,42 +166,21 @@ def pack_state(out, pack, compression='auto', started=None, *, reuse_previews=Fa
     if started is not None:
         meta['elapsed_seconds'] = time.monotonic() - started
         meta['elapsed_scope'] = 'current successful attempt through previews; archive compression excluded'
-    meta_tmp = (out / 'meta.json').with_suffix('.json.tmp')
-    meta_tmp.write_text(json.dumps(meta, indent=2, allow_nan=False) + '\n')
-    os.replace(meta_tmp, out / 'meta.json')
+    write_json(out / 'meta.json', meta)
     zstd = shutil.which('zstd')
     if compression == 'zstd' and not zstd:
         raise RuntimeError('E_ZSTD_MISSING: install zstd (required by pack and verify)')
     use_zstd = bool(zstd) and compression != 'gzip'
     suffix = '.tar.zst' if use_zstd else '.tar.gz'
     target = pack / (out.name + suffix)
-    tmp = target.with_suffix(target.suffix + '.tmp')
-    names = ('table.npz', 'meta.json', 'preview_m03.png', 'preview_m06.png')
-    if exported:
-        first = meta.get('first_order')
-        if not (out / 'first_order.npz').is_file() or not isinstance(first, dict) or first.get('file') != 'first_order.npz':
-            raise RuntimeError('E_FIRST_ORDER_MISSING: first-order file or metadata missing')
-        names += ('first_order.npz',)
-    try:
+    names = member_names(exported)
+    if exported and (not (out / FIRST_ORDER).is_file() or not first_order_recorded(meta)):
+        raise RuntimeError('E_FIRST_ORDER_MISSING: first-order file or metadata missing')
+    with atomic_output(target) as stream:
         if use_zstd:
-            with tmp.open('wb') as f:
-                process = subprocess.Popen(
-                    [zstd, '-q', f'-T{omp_threads()}', '-c'],
-                    stdin=subprocess.PIPE,
-                    stdout=f,
-                )
-                try:
-                    with tarfile.open(fileobj=process.stdin, mode='w|') as tar:
-                        _write_products(tar, out, names, meta)
-                finally:
-                    process.stdin.close()
-                if process.wait() != 0:
-                    raise RuntimeError('E_PACK_ZSTD_FAILED')
+            _compress_zstd(stream, zstd, out, names, meta)
         else:
-            with tarfile.open(tmp, 'w:gz') as tar:
+            with tarfile.open(name='', mode='w:gz', fileobj=stream) as tar:
                 _write_products(tar, out, names, meta)
-        os.replace(tmp, target)
-    finally:
-        tmp.unlink(missing_ok=True)
     print(f'PACK {target.name} {target.stat().st_size} bytes', flush=True)
     return target

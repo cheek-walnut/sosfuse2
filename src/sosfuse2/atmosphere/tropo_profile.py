@@ -45,7 +45,10 @@ EXPINT interpolation :4057.
                          vs a dense integral, these defaults, aod .15: +1.40 % at 0.2 km, -0.12 % at 1.0 km).
 """
 
-import hashlib, json, math, types
+import hashlib
+import json
+import math
+import types
 from dataclasses import dataclass
 import numpy as np
 from ..foundation.top import NORMALIZATION_TOP_KM

@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 
 from sosfuse2.foundation.top import Domain
-from sosfuse2.solve.source_iteration import RING, Solver, _Ring
+from sosfuse2.solve.anderson import RING, _Ring
+from sosfuse2.solve.source_iteration import Solver
 from sosfuse2.tests.device_double import Array, Device
 
 NS, SIZE = 2, 335  # source_size for L=24 without a stratosphere

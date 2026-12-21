@@ -309,6 +309,11 @@ def run_case(args, szas):
             (args.out / 'day').mkdir(parents=True, exist_ok=True)
             (args.out / 'day' / 'solve.json').write_text(mark)
         raise
+    if twilight and (args.out / 'day' / 'solve.json').is_file() and day:
+        # The day run comes second; until it starts, an earlier day record must not be scored as part of this run.
+        (args.out / 'day' / 'solve.json').write_text(
+            json.dumps(dict(case=args.case, status='incomplete', reason='the twilight run has not finished')) + '\n'
+        )
     if twilight:
         run(args.out, args.settings, work, twilight_source, case=args.case, szas=twilight)
     if day:

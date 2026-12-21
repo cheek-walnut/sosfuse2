@@ -116,6 +116,27 @@ def test_modes_use_configuration_before_output(entry, monkeypatch):
         getattr(run_state, entry)(a)
 
 
+def test_prefetch_lock_is_released_while_exception_is_retained(tmp_path, monkeypatch):
+    import fcntl
+
+    args = run_state.build_parser().parse_args(['--geometry-only', '--work-root', str(tmp_path)])
+    monkeypatch.setattr(run_state, '_set_run_threads', lambda _: None)
+    monkeypatch.setattr(run_state.configuration, 'state_settings', lambda *a, **kw: ({}, {}))
+
+    def interrupted(*args):
+        raise RuntimeError('interrupted')
+
+    monkeypatch.setattr(run_state, '_prefetch_geometry', interrupted)
+    with pytest.raises(RuntimeError, match='interrupted') as retained:
+        run_state.geometry_only(args)
+    path = tmp_path / 'prefetch' / args.id / '.geometry-only.lock'
+    with path.open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match='E_PREFETCH_BUSY'):
+            run_state.geometry_only(args)
+    assert retained.traceback
+
+
 def test_array_storage_and_source_reuse(tmp_path, monkeypatch):
     from sosfuse2.jobs import run_storage as storage
 
@@ -206,3 +227,65 @@ def test_each_assembly_looks_up_the_engine_loader(tmp_path, monkeypatch):
         with pytest.raises(EngineRequested) as seen:
             run_state.create_configured(tmp_path, cfg, [550.], 'numpy', state)
         assert seen.value.args == (attempt,)
+
+
+@pytest.mark.parametrize('fail_at', ['write', 'replace', 'collision'])
+def test_interrupted_moments_leave_existing_files_intact(tmp_path, monkeypatch, fail_at):
+    from sosfuse2.foundation import atomic_io
+    from sosfuse2.jobs import run_storage
+
+    original = {'moment.npz': b'previous solve', 'moment.npz.tmp': b'another writer', '.taken.tmp': b'busy'}
+    for name, data in original.items():
+        (tmp_path / name).write_bytes(data)
+
+    def write(stream, **_):
+        stream.write(b'incomplete')
+        raise OSError('simulated disk error')
+
+    def replace(*_):
+        raise OSError('simulated rename error')
+
+    if fail_at == 'write':
+        monkeypatch.setattr(np, 'savez', write)
+    elif fail_at == 'replace':
+        monkeypatch.setattr(atomic_io.os, 'replace', replace)
+    else:
+        monkeypatch.setattr(atomic_io.secrets, 'token_hex', lambda _: 'taken')
+    with pytest.raises(FileExistsError if fail_at == 'collision' else OSError):
+        run_storage.write_moments(tmp_path, [np.zeros((1, 2, 1), 'f4')], [1.0], [2.0], [550.0], 16)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == original
+
+
+def test_table_commands_refuse_an_ambiguous_state_before_replay(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from sosfuse2.jobs import tables_from_sources
+    from sosfuse2.outputs import radiance_table
+
+    states = tmp_path / 'states.json'
+    left = dict(id='a', runnable=True, parameters=dict(ozone_du=280))
+    right = dict(left, parameters=dict(ozone_du=320))
+    states.write_text(json.dumps(dict(states=[left, right, dict(left, id='b')])))
+    for ident in ('a', 'b'):
+        folder = tmp_path / 'tmp' / ident
+        folder.mkdir(parents=True)
+        (folder / 'source.npz').write_bytes(b'untouched')
+
+    source = tmp_path / 'tmp/a/source.npz'
+    monkeypatch.setattr(sys, 'argv', [
+        'radiance_table', '--id', 'a', '--states', str(states), '--source', str(source),
+        '--prepare', str(tmp_path / 'prepare'), '--out', str(tmp_path / 'table.npz'),
+    ])
+    with pytest.raises(SystemExit) as stop:
+        radiance_table.main()
+    assert stop.value.code == 2
+    assert "E_STATE_ID: multiple states 'a'" in capsys.readouterr().err
+    monkeypatch.setattr(sys, 'argv', [
+        'tables_from_sources', '--states', str(states), '--work-roots', str(tmp_path), '--dry-run',
+    ])
+    assert tables_from_sources.main() == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(f'FAIL {tmp_path.name}/a: E_STATE_ID')
+    assert lines[1:] == [f'WOULD {tmp_path.name}/b']
+    assert source.read_bytes() == b'untouched'
+    assert not (tmp_path / 'table.npz').exists() and not (tmp_path / 'out').exists()

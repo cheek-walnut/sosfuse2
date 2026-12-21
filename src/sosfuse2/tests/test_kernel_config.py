@@ -9,7 +9,18 @@ import numpy as np
 import pytest
 from sosfuse2.checks import testkit
 from sosfuse2.solve.source_solver import Kernel
-from sosfuse2.backends.flags import resolve_config
+from sosfuse2.backends.flags import resolve_config, stage1_flags
+
+
+def test_stage1_overrides_are_independent_and_in_compiler_order(monkeypatch):
+    profile = {'stage1_defaults': ['FASTMATH']}
+    monkeypatch.setenv('SOSFUSE2_FMAD', '1')
+    monkeypatch.delenv('SOSFUSE2_FASTMATH', raising=False)
+    assert stage1_flags(profile) == ('FMAD', 'FASTMATH')
+    monkeypatch.setenv('SOSFUSE2_FASTMATH', '0')
+    assert stage1_flags(profile) == ('FMAD',)
+    with pytest.raises(ValueError, match='E_DEVICE_PROFILE: unknown stage1_defaults .*UNKNOWN'):
+        stage1_flags({'stage1_defaults': ['FASTMATH', 'UNKNOWN']})
 
 
 def test_section_clocks_force_unsplit_and_preserve_production(monkeypatch):
@@ -48,34 +59,54 @@ def test_paired_sidecar_occupies_exactly_one_argument(tmp_path, monkeypatch, ins
         assert not args[47][:, :, -1].any()
 
 
-def test_instrumented_precompile_does_not_schedule_split_kernels(tmp_path, monkeypatch):
+@pytest.fixture
+def scheduled_jobs(monkeypatch):
+    """Run the parent process and record all jobs sent to a spawned pool."""
+    from sosfuse2.jobs import precompile
+    from unittest.mock import MagicMock
+
+    jobs = []
+    pool = MagicMock()
+    def record(worker, items):
+        assert worker is precompile.one
+        jobs.extend(items)
+        return []
+
+    pool.return_value.__enter__.return_value.map.side_effect = record
+    monkeypatch.setattr(precompile, 'ProcessPoolExecutor', pool)
+    return jobs
+
+
+def test_precompile_resolves_one_settings_snapshot():
+    from sosfuse2.jobs import precompile
+    from sosfuse2.solve.configuration import validate_settings
+
+    raw = {'spectral_mode': 'legacy', 'solar_refraction': False, 'L': 24}
+    snapshot = raw.copy()
+    cfg = validate_settings(raw, reduced=False)
+    assert raw == snapshot and 'solar_refraction' not in cfg and 'spectral' not in cfg
+
+    settings = Mock()
+    settings.read_text.return_value = json.dumps(raw)
+    args = SimpleNamespace(settings_json=settings, L=None, W=1, profile_step_km=None)
+    # spectral_mode makes the full width explicit even without a wavelength list.
+    with pytest.raises(ValueError, match='E_PRECOMPILE_CONFLICT: W'):
+        precompile.resolve_inputs(args)
+    settings.read_text.assert_called_once_with()
+
+
+def test_instrumented_precompile_does_not_schedule_split_kernels(tmp_path, monkeypatch, scheduled_jobs):
     from sosfuse2.jobs import precompile
 
     flags = json.loads(paths.CONFIGS.joinpath('C3.json').read_text())['kernel_flags']
     monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', ','.join(flags + ['EXP_SECTION_CLOCKS']))
     monkeypatch.setenv('SOSFUSE2_KSPLIT', '3')
     monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path), '--ray-limit', 'on'])
-    jobs = []
-
-    class Pool:
-        def __init__(self, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def map(self, function, scheduled):
-            jobs.extend(scheduled)
-            return []
-
-    monkeypatch.setattr(precompile, 'ProcessPoolExecutor', Pool)
+    jobs = scheduled_jobs
     precompile.main()
     assert len(jobs) == len(precompile.SPECS) + 1  # unsplit specializations and LUT only
-    assert jobs[-1][0] == 'strato_lut_build'
-    assert all(not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(job[1]) for job in jobs)
+    assert jobs[-1].name == 'strato_lut_build'
+    assert all(not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(job.flags) for job in jobs)
 
 
 def test_retired_sigma_invocation_and_fw1_preprocess():
@@ -104,6 +135,44 @@ def test_retired_sigma_invocation_and_fw1_preprocess():
         resolve_config(('REG_LEAN_TYPO',))
 
 
+def test_transport_programs_reuse_only_matching_source_text():
+    from sosfuse2.solve.transport_program import TransportProgram
+
+    kernel = Kernel(L=16, flags=('STRATO',))
+
+    def inputs(waves, **switches):
+        return TransportProgram.select(kernel.compile_target(), waves, **switches).inputs()
+
+    first, first_options = inputs(15, first=True)
+    single, single_options = inputs(1)
+    combined, warm_options = inputs(15)
+    split, split_options = inputs(15, variant='slim')
+    assert first is single and first_options != single_options
+    assert combined is split and warm_options != split_options
+    assert '#define SH_COMBINE\n' not in first
+    assert combined == first.replace('#define SH_L 16\n', '#define SH_L 16\n#define SH_COMBINE\n', 1)
+
+
+def test_compile_settings_are_fixed_for_a_pass(monkeypatch):
+    """Late changes to a solver must not mix different options, keys and diagnostics."""
+    monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '0')
+    kernel = Kernel(L=16, flags=('STRATO',))
+    kernel.stage1_flags = lambda: ()
+    initial = kernel.transport_spec(15)
+    key, label = initial.key(), initial.attribute_name()
+    kernel.flags = ()
+    kernel.deterministic = True
+    changed = kernel.transport_spec(15)
+
+    assert initial.key() == key != changed.key()
+    assert initial.attribute_name() == label != changed.attribute_name()
+    old_code, old_options = initial.inputs()
+    new_code, new_options = changed.inputs()
+    assert '#define SH_COMBINE\n' in old_code and '#define SH_COMBINE\n' not in new_code
+    assert '-DSOSFUSE2_DETERMINISTIC=0' in old_options
+    assert '-DSOSFUSE2_DETERMINISTIC=1' in new_options
+
+
 def test_sinv_reserved_argument_removed():
     k = object.__new__(Kernel)
     assert len(k.ksplit_pointer_args({})) == 3
@@ -127,7 +196,7 @@ def test_physical_scope_and_default_ksplit(monkeypatch):
 def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts, mode):
     from sosfuse2.asset_tools.strato_states import build
     from sosfuse2.atmosphere.density import LEGACY
-    from sosfuse2.jobs import pipeline_execution as pe, run_state
+    from sosfuse2.jobs import pipeline_payload as transfer, run_state
     from sosfuse2.solve.ray_geometry import Bundle, TransientGeometry
     from sosfuse2.tests.test_solver_promotion import prepare
 
@@ -141,16 +210,17 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
     s, scope = prepare(tmp_path, monkeypatch, state, cfg)
     geometry = TransientGeometry(s, scope)
     bundle = Bundle([geometry.cell(i) for i in range(3)])
-    pe.prepare_bundle(s.kernel, s, bundle)
-    payload = pe.device_payload(s, SimpleNamespace(bundle=bundle, ground_bundle=bundle))
+    transfer.prepare_bundle(s.kernel, s, bundle)
+    payload = transfer.device_payload(s, SimpleNamespace(bundle=bundle, ground_bundle=bundle))
 
     # Select the service's CuPy defaults while allocating and inspecting its launch arguments on the CPU.
     monkeypatch.setitem(sys.modules, 'cupy', np)
     monkeypatch.setattr(np, 'cuda', SimpleNamespace(runtime=SimpleNamespace(getDeviceCount=lambda: 1)), raising=False)
-    promote = pe.promote_bundle
+    promote = transfer.promote_bundle
     device = SimpleNamespace(asarray=np.asarray)
-    monkeypatch.setattr(pe, 'promote_bundle', lambda bundle, xp: promote(bundle, device))
-    restored, geometry = pe.restore_device_payload(payload, ({}, {}))
+    monkeypatch.setattr(transfer, 'promote_bundle', lambda bundle, xp: promote(bundle, device))
+    restored = payload['solver']
+    geometry = transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2))
     k = restored.kernel
     raw = Mock()
     k.raw_kernel = Mock(return_value=raw)
@@ -216,7 +286,7 @@ def test_invalid_ksplit_rejected_by_planning_and_transport(monkeypatch, flags):
 
 
 def test_ksplit_zero_records_reason_without_fallback(monkeypatch, capsys, recwarn):
-    from sosfuse2.jobs.pipeline_execution import install_constants
+    from sosfuse2.jobs.pipeline_payload import install_constants
     from sosfuse2.solve.source_solver import Solver
 
     monkeypatch.delenv('SOSFUSE2_KSPLIT', raising=False)
@@ -254,3 +324,73 @@ def test_retired_names_do_not_change_cache_or_toolkey(monkeypatch):
     meta['config']['flags'] += ['REG_LEAN', 'SH_COMBINE', 'PROFILE']
     with pytest.warns(UserWarning, match='W_KERNEL_FLAG_RETIRED'):
         assert toolkey(meta) == plain
+
+
+def test_precompile_covers_fixed_splits_and_the_ground_order(tmp_path, monkeypatch, scheduled_jobs):
+    from sosfuse2.backends import device_profile
+    from sosfuse2.jobs import precompile
+    from sosfuse2.solve import source_solver
+
+    for name in ('SOSFUSE2_KERNEL_FLAGS', 'SOSFUSE2_GROUND_SH_L', 'SOSFUSE2_FL_PROJECT', 'SOSFUSE2_LAUNCH_CELLS'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'cuda')
+    monkeypatch.setattr(device_profile, 'smi_device_name', lambda: None)
+    monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path)])
+
+    precompile.main()
+    names = [job.name for job in scheduled_jobs]
+    assert 'fl_project' not in names and not any(n[0] == 'ground_sh' for n in names)
+    monkeypatch.setenv('SOSFUSE2_LAUNCH_CELLS', '16')
+    monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '24')
+    scheduled_jobs.clear()
+    precompile.main()
+    names = [job.name for job in scheduled_jobs]
+    assert 'fl_project' in names and ('ground_sh', True) in names
+
+    calls = []
+
+    class Kernel:
+        ground_sh_l = 24
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def raw_kernel(self, *args, **kwargs):
+            calls.append(('raw', args, kwargs))
+
+        def fl_project_kernel(self, *args, **kwargs):
+            calls.append(('project', args, kwargs))
+
+    monkeypatch.setattr(source_solver, 'Kernel', Kernel)
+    monkeypatch.setattr('sosfuse2.backends.compile_cache.configure', lambda *args, **kwargs: None)
+    precompile.one((('ground_sh', True), (), 128, str(tmp_path), 16, 15, 0.5))
+    assert calls == [
+        ('raw', (15, 1, 0, 0), dict(ground_sh_l=24)),
+        ('raw', (15, 1, 2, 0), dict(ground_sh_l=24)),
+        ('raw', (15, 1, 0, 0), dict(ray_limit=True, ground_sh_l=24)),
+        ('project', (15, 0), dict(ground_sh_l=24)),
+    ]
+
+
+@pytest.mark.parametrize('flags, options, mode', [
+    ('', ['--no-strato'], '3'), ('WARM_RAYSPLIT', [], '1'), ('', ['--L', '24'], '3'), ('', ['--W', '1', '--L', '24'], '2'),
+])
+def test_precompile_refuses_an_unsupported_split_mode_before_compiling(tmp_path, monkeypatch, flags, options, mode):
+    from sosfuse2.jobs import precompile
+
+    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', flags)
+    monkeypatch.setenv('SOSFUSE2_KSPLIT', mode)
+    monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path), '--ray-limit', 'off', *options])
+    monkeypatch.setattr(precompile, 'ProcessPoolExecutor', lambda **kwargs: pytest.fail('started the compilers'))
+    with pytest.raises(ValueError, match='^E_KSPLIT_FLAGS'):
+        precompile.main()
+
+
+def test_precompile_covers_warm_ray_ranges(tmp_path, monkeypatch, scheduled_jobs):
+    from sosfuse2.jobs import precompile
+
+    monkeypatch.delenv('SOSFUSE2_KSPLIT', raising=False)
+    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', 'WARM_RAYSPLIT')
+    monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path), '--ray-limit', 'on'])
+    precompile.main()
+    assert {('warm_rays', 0), ('warm_rays', 1)} <= {job.name for job in scheduled_jobs}

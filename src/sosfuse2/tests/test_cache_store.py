@@ -640,6 +640,8 @@ def test_legacy_loose_store_is_read_only_and_migrates(tmp_path, store):
     e = tree(src)
     for f in unit_files(e):
         put(store.remote, f, (src / f).read_bytes())  # loose-file layout of the first fill
+    for name in ('build.lock', 'dirs.bin.tmp', 'dirs.bin.tmp.42'):  # left over in the folder; not part of the unit
+        put(store.remote, f'{e}/packed/{name}', b'')
     listing = cs.list_store()
     assert {r['key']: r['kind'] for r in listing['units']}[e] == 'endpoints(legacy)'
     plain = cs.pull(tmp_path / 'm1')

@@ -48,10 +48,10 @@ __device__ __forceinline__ void vp_fill(float *vy, const float *yb, const int *v
             vp_copy4(dst + k, src + k);
     }
 }
-// Entry point sos_vprod_y, section 20.
+// Entry point sos_vprod_y, section 22.
 //   Compiled when: LUT_ONLY undefined; [SINV defined and PROD_ON and STRATO defined and FW == 15
 //     and not K_FIRST and SH_L <= 16] or FAST_VPROD_ON defined
-//   Its section uses names of sections: 1 2 3 7
+//   Its section uses names of sections: 1 2 3 8
 extern "C" __global__ void __launch_bounds__(128)
     sos_vprod_y(int nray, const float *dirs, const float *aa, const float *bb,
                 const float *dd, float *yout) {
@@ -167,10 +167,10 @@ __device__ __forceinline__ void vp_publish_records(int begin, int end, bool live
     }
 }
 
-// Entry point sos_vprod, section 20.
+// Entry point sos_vprod, section 22.
 //   Compiled when: LUT_ONLY undefined; SINV defined and PROD_ON and STRATO defined and FW == 15 and
 //     not K_FIRST; SH_L <= 16
-//   Its section uses names of sections: 1 2 3 7
+//   Its section uses names of sections: 1 2 3 8
 extern "C" __global__ void __launch_bounds__(128)
     sos_vprod(const int *blk, const int *vis_rbeg, const int *vis_ray, const int *rec_slot,
               const int2 *c0cp, const float *yb, const float *src_sh, const float *hr,

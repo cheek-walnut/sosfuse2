@@ -17,7 +17,10 @@ device and numpy on a machine without CUDA (cuda_device_present), and numpy sele
 
 import contextlib
 import importlib.util
-import json, os, shutil, sys
+import json
+import os
+import shutil
+import sys
 from pathlib import Path
 
 from sosfuse2.foundation import paths

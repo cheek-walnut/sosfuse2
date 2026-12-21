@@ -2,7 +2,7 @@
 
   input                       identity
   Python source (.py)         text without comments and docstrings (python_text)
-  C/CUDA source (.cu .cpp .h) text after line splicing, without comments (c_text)
+  C, CUDA and Metal source (.c .cu .cpp .h .metal) text after line splicing, without comments (c_text)
   state dict                  the dict without note and label keys at its top level (state_identity)
   state/config JSON file      the document without note keys, states as above, key order kept (json_text)
   registered numeric asset   content without its documented provenance fields (asset_identity)
@@ -32,21 +32,17 @@ Normalized hashes are prefixed with RULES; a change of these rules must change R
 changes with it. Compiler build keys (the NVRTC cache, the native library) use raw bytes and do not come from here.
 """
 
-import ast
-import bisect
-import codecs
 import copy
 import hashlib
-import io
 import json
 import math
 import os
 import subprocess
-import tokenize
 import warnings
 from pathlib import Path
 
 from . import dependencies, paths
+from .source_text import c_text, identity_error, python_text, utf8 as _utf8
 
 RULES = 'sosfuse2-identity-2'
 
@@ -54,291 +50,7 @@ NOTE_KEYS = ('description', 'note', 'notes')
 STATE_LABELS = ('group', 'role', 'holdout', 'out_of_axis_range', 'q2d_override')
 VERBATIM_KEYS = ('settings', 'parameters', 'stratosphere', 'density')
 
-SUFFIX_KINDS = {'.py': 'python', '.cu': 'c', '.cpp': 'c', '.h': 'c'}
-
-_BOM = b'\xef\xbb\xbf'
-_TRIGRAPH_TAILS = '=/\'()!<>-'
-_RAW_STRING_PREFIXES = ('R', 'LR', 'uR', 'UR', 'u8R')
-_HEADER_DIRECTIVES = ('include', 'include_next', 'import', 'embed')
-_HEADER_OPERATORS = ('__has_include', '__has_include_next', '__has_embed')
-_C_BLANK = ' \t\f\v'
-_PY_BLANK = ' \t\f'
-
-
-def _refused(name, reason):
-    return ValueError(f'E_IDENTITY_SOURCE: {name}: {reason}')
-
-
-def _utf8(raw, name):
-    if not isinstance(raw, (bytes, bytearray)):
-        raise TypeError(f'identity input must be bytes, got {type(raw).__name__}')
-    raw = bytes(raw)
-    if raw.startswith(_BOM):
-        raise _refused(name, 'byte order mark')
-    try:
-        return raw.decode('utf-8')
-    except UnicodeDecodeError as exc:
-        raise _refused(name, f'not UTF-8 ({exc.reason} at byte {exc.start})') from None
-
-
-def _source_text(raw, name):
-    """UTF-8 text with '\\n' line ends. A carriage return that is not part of '\\r\\n' is refused."""
-    text = _utf8(raw, name).replace('\r\n', '\n')
-    if '\r' in text:
-        raise _refused(name, 'carriage return without line feed')
-    return text
-
-
-def _docstring(node):
-    if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) or not node.body:
-        return None
-    first = node.body[0]
-    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
-        return first
-    return None
-
-
-def python_text(raw, name='<python>'):
-    """Identity text of Python source bytes (rules in the module docstring). The result is not meant to be compiled:
-    a body that was only a docstring is left empty."""
-    text = _source_text(raw, name)
-    try:
-        encoding = tokenize.detect_encoding(io.BytesIO(bytes(raw)).readline)[0]
-        codec = codecs.lookup(encoding).name
-    except (SyntaxError, LookupError) as exc:
-        raise _refused(name, f'encoding declaration: {exc}') from None
-    if codec != 'utf-8':
-        raise _refused(name, f'encoding declaration {encoding!r} is not utf-8')
-    try:
-        tree = ast.parse(text)
-        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
-    except (SyntaxError, ValueError, tokenize.TokenError, RecursionError) as exc:
-        raise _refused(name, f'{type(exc).__name__}: {exc}') from None
-
-    lines = text.split('\n')
-    starts = [0]
-    for line in lines[:-1]:
-        starts.append(starts[-1] + len(line) + 1)
-
-    def at(position):
-        row, column = position
-        if not 1 <= row <= len(lines) or not 0 <= column <= len(lines[row - 1]):
-            raise _refused(name, f'token position {position} outside the source')
-        return starts[row - 1] + column
-
-    def at_bytes(row, column):
-        line = lines[row - 1]
-        if not line.isascii():
-            try:
-                column = len(line.encode('utf-8')[:column].decode('utf-8'))
-            except UnicodeDecodeError:
-                raise _refused(name, f'node offset inside a character at line {row}') from None
-        return at((row, column))
-
-    # String literals: one span per literal, an f-string or t-string from its start token to its matching end token.
-    strings = []
-    comments = []
-    open_starts = []
-    for token in tokens:
-        kind = tokenize.tok_name[token.type]
-        if token.type == tokenize.COMMENT:
-            a, b = at(token.start), at(token.end)
-            if text[a:b] != token.string or not token.string.startswith('#') or text[b : b + 1] not in ('', '\n'):
-                raise _refused(name, f'comment token at {token.start} does not match the source')
-            comments.append((a, b))
-        elif token.type == tokenize.STRING:
-            if not open_starts:
-                strings.append((at(token.start), at(token.end)))
-        elif kind.endswith('STRING_START'):
-            open_starts.append(at(token.start))
-        elif kind.endswith('STRING_END'):
-            if not open_starts:
-                raise _refused(name, f'string end without start at {token.start}')
-            a = open_starts.pop()
-            if not open_starts:
-                strings.append((a, at(token.end)))
-    if open_starts:
-        raise _refused(name, 'string start without end')
-    for a, b in strings:
-        if b - a < 2 or text[b - 1] not in '"\'' or not (text[a] in '"\'' or text[a].isalpha()):
-            raise _refused(name, f'string token at offset {a} does not match the source')
-
-    removed = []
-    for node in ast.walk(tree):
-        first = _docstring(node)
-        if first is None:
-            continue
-        a, b = at_bytes(first.lineno, first.col_offset), at_bytes(first.end_lineno, first.end_col_offset)
-        try:
-            again = ast.parse(text[a:b], mode='eval').body
-        except (SyntaxError, ValueError):
-            again = None
-        if not isinstance(again, ast.Constant) or again.value != first.value.value:
-            raise _refused(name, f'docstring span at line {first.lineno} does not match the source')
-        removed.append((a, b))
-    removed.sort()
-    doc_starts = [a for a, _ in removed]
-
-    def in_docstring(a):
-        i = bisect.bisect_right(doc_starts, a) - 1
-        return i >= 0 and a < removed[i][1]
-
-    kept_strings = [span for span in strings if not in_docstring(span[0])]
-    string_starts = [a for a, _ in kept_strings]
-
-    def in_string(a):
-        i = bisect.bisect_right(string_starts, a) - 1
-        return i >= 0 and a < kept_strings[i][1]
-
-    # A comment inside a kept string span (an f-string replacement field) stays; one inside a docstring goes with it.
-    removed += [span for span in comments if not in_string(span[0]) and not in_docstring(span[0])]
-    spans = sorted([(a, b, False) for a, b in removed] + [(a, b, True) for a, b in kept_strings])
-
-    out = []
-    current = []
-
-    def end_line():
-        line = ''.join(current).rstrip(_PY_BLANK)
-        current.clear()
-        if line:
-            out.append(line)
-        elif out and out[-1].endswith('\\'):
-            out.append('')  # the empty line ends the logical line that the backslash continued
-
-    def code(piece):
-        parts = piece.split('\n')
-        current.append(parts[0])
-        for part in parts[1:]:
-            end_line()
-            current.append(part)
-
-    position = 0
-    for a, b, keep in spans:
-        if a < position:
-            raise _refused(name, f'overlapping spans at offset {a}')
-        code(text[position:a])
-        if keep:
-            current.append(text[a:b])  # a string literal: its own newlines do not end a line here
-        position = b
-    code(text[position:])
-    end_line()
-    return '\n'.join(out) + '\n'
-
-
-def _c_literal_end(text, i):
-    """Index after the literal that opens at text[i]; the end of the line when the closing quote is missing."""
-    quote = text[i]
-    n = len(text)
-    j = i + 1
-    while j < n:
-        c = text[j]
-        if c == '\n':
-            return j
-        if c == '\\' and j + 1 < n and text[j + 1] != '\n':
-            j += 2
-            continue
-        j += 1
-        if c == quote:
-            return j
-    return n
-
-
-def _c_word(c):
-    return c == '_' or c.isalnum() or ord(c) > 127
-
-
-def c_text(raw, name='<c>'):
-    """Identity text of C, C++ or CUDA source bytes (rules in the module docstring). Refused: raw string literals,
-    trigraphs, a backslash separated from its newline by blanks, an unterminated block comment or header name, a
-    directive spelled with the %: digraph, and __has_include."""
-    text = _source_text(raw, name)
-    k = text.find('??')
-    while k >= 0:
-        if text[k + 2 : k + 3] and text[k + 2] in _TRIGRAPH_TAILS:
-            raise _refused(name, f'trigraph {text[k : k + 3]!r}')
-        k = text.find('??', k + 1)
-    k = text.find('\\')
-    while k >= 0:
-        j = k + 1
-        while text[j : j + 1] and text[j] in _C_BLANK:
-            j += 1
-        if j > k + 1 and text[j : j + 1] in ('\n', ''):
-            raise _refused(name, 'backslash separated from the line end by blanks')
-        k = text.find('\\', k + 1)
-    text = text.replace('\\\n', '')
-
-    out = []
-    n = len(text)
-    i = 0
-    START, HASH, HEADER, BODY = range(4)  # where the scan is inside the current line
-    state = START
-    while i < n:
-        c = text[i]
-        if c == '\n':
-            out.append(c)
-            i += 1
-            state = START
-        elif c in _C_BLANK:
-            out.append(c)
-            i += 1
-        elif c == '/' and text.startswith('//', i):
-            j = text.find('\n', i)
-            i = n if j < 0 else j
-            out.append(' ')
-        elif c == '/' and text.startswith('/*', i):
-            j = text.find('*/', i + 2)
-            if j < 0:
-                raise _refused(name, 'unterminated block comment')
-            i = j + 2
-            out.append(' ')
-        elif c == '<' and state == HEADER:
-            j = text.find('>', i)
-            line_end = text.find('\n', i)
-            if j < 0 or 0 <= line_end < j:
-                raise _refused(name, 'unterminated header name')
-            out.append(text[i : j + 1])
-            i = j + 1
-            state = BODY
-        elif c in '"\'':
-            j = _c_literal_end(text, i)
-            out.append(text[i:j])
-            i = j
-            state = BODY
-        elif c.isdigit() or (c == '.' and text[i + 1 : i + 2].isdigit()):
-            j = i + 1
-            while j < n:
-                d = text[j]
-                if d in 'eEpP' and text[j + 1 : j + 2] in ('+', '-'):
-                    j += 2
-                elif d == "'" and j + 1 < n and _c_word(text[j + 1]):
-                    j += 2  # digit separator
-                elif d == '.' or _c_word(d):
-                    j += 1
-                else:
-                    break
-            out.append(text[i:j])
-            i = j
-            state = BODY
-        elif _c_word(c):
-            j = i + 1
-            while j < n and _c_word(text[j]):
-                j += 1
-            word = text[i:j]
-            if word in _RAW_STRING_PREFIXES and text[j : j + 1] == '"':
-                raise _refused(name, 'raw string literal')
-            if word in _HEADER_OPERATORS:
-                raise _refused(name, f'{word} is not supported')
-            out.append(word)
-            i = j
-            state = HEADER if state == HASH and word in _HEADER_DIRECTIVES else BODY
-        else:
-            if state == START and text.startswith('%:', i):
-                raise _refused(name, 'directive spelled with a digraph')
-            out.append(c)
-            i += 1
-            state = HASH if state == START and c == '#' else BODY
-    lines = (line.rstrip(_C_BLANK) for line in ''.join(out).split('\n'))
-    return '\n'.join(line for line in lines if line) + '\n'
+SUFFIX_KINDS = {'.py': 'python', '.c': 'c', '.cu': 'c', '.cpp': 'c', '.h': 'c', '.metal': 'c'}
 
 
 def is_note(key):
@@ -399,7 +111,7 @@ def _json_document(raw, name):
     try:
         return json.loads(text, object_pairs_hook=pairs, parse_constant=constant, parse_float=finite_float)
     except (ValueError, RecursionError) as exc:
-        raise _refused(name, f'JSON: {exc}') from None
+        raise identity_error(name, f'JSON: {exc}') from None
 
 
 def json_text(raw, name='<json>'):
@@ -412,13 +124,21 @@ _MEMO = {}  # (kind, sha256 of the raw bytes) -> identity sha256; never keyed by
 
 
 def raw_sha(path):
-    """sha256 of the file's bytes."""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    """Hash the bytes in a file, including tables too large to read into memory twice."""
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 # Only these asset fields are documentary. Unknown fields remain identity.
 ASSET_NOTES = {
-    'spectra_fine.json': ('definition', 'wavelength_reference', 'sources', 'generator', 'previous_sha256', 'self_check'),
+    'spectra_fine.json': (
+        'definition',
+        'wavelength_reference',
+        'sources',
+        'generator',
+        'previous_sha256',
+        'self_check',
+    ),
     'spectra_fine_temperature.json': ('wavelength_reference', 'sources', 'generator', 'previous_sha256'),
     'temperature_usstd76.json': ('generator_sha256', 'formula_source'),
     'no2_afglus_profile.json': ('source', 'generator', 'semantics'),
@@ -427,12 +147,26 @@ ASSET_NOTES = {
 }
 MINOR_ASSETS = ('no2_vandaele1998_fine.json', 'o4_hitran2024_fine.json')
 # Raw digest -> content identity, measured from each published asset. Never infer equivalence from a filename.
-ASSET_SUPERSEDED = {'spectra_fine.json': {'be7f9798ca8597b980273c12813834d159f720cd0211a3ca73d7f6715d5ac405': '452376079c9d9112b26ce653220045fd87efe37cef1cc5c61cac3261dc0e7622'},
- 'spectra_fine_temperature.json': {'a809a5423c3752b5c19f4dd30b55bc1b4bb11a9ce146180579e0f1344dbd618b': '335b9ef0d38e880412c07a53bd1a7c6cf8afb0b40403799e1f9ce076a971c066'},
- 'temperature_usstd76.json': {'98e83695b49ee3d183d4623281b0bad7669227f561de24f330d14afd655a49b8': 'c0e352ab1629f7d60db588dff7704d960083cce628e01f599252329096042927'},
- 'no2_afglus_profile.json': {'52a09edf32a06f40149af67dde884313b4e780a38b0899a1c2fcee98005df029': 'f1a254c5f5710eff273c1d3989c277d656e7c03d07cdac020fa7fb2e8d29b928'},
- 'no2_vandaele1998_fine.json': {'23bdb5fb1f8a2e99f968ad2d3ce8395c9e3190c0aa8fb2e30289beea37f0fb9e': '1a145d78ed28ac3f8dee88606ef29273355dc1ae06018255ee21f1fb0cdc4c5d'},
- 'o4_hitran2024_fine.json': {'dea296e1303fb10704354224c1d9c879730e7b8f2ebda3ce8bafe0481c9454a5': '608097ca6536387dbe4b16dc8cf06c270c7f7e07cb83487298e01f8e63f7ea60'}}
+ASSET_SUPERSEDED = {
+    'spectra_fine.json': {
+        'be7f9798ca8597b980273c12813834d159f720cd0211a3ca73d7f6715d5ac405': '452376079c9d9112b26ce653220045fd87efe37cef1cc5c61cac3261dc0e7622'
+    },
+    'spectra_fine_temperature.json': {
+        'a809a5423c3752b5c19f4dd30b55bc1b4bb11a9ce146180579e0f1344dbd618b': '335b9ef0d38e880412c07a53bd1a7c6cf8afb0b40403799e1f9ce076a971c066'
+    },
+    'temperature_usstd76.json': {
+        '98e83695b49ee3d183d4623281b0bad7669227f561de24f330d14afd655a49b8': 'c0e352ab1629f7d60db588dff7704d960083cce628e01f599252329096042927'
+    },
+    'no2_afglus_profile.json': {
+        '52a09edf32a06f40149af67dde884313b4e780a38b0899a1c2fcee98005df029': 'f1a254c5f5710eff273c1d3989c277d656e7c03d07cdac020fa7fb2e8d29b928'
+    },
+    'no2_vandaele1998_fine.json': {
+        '23bdb5fb1f8a2e99f968ad2d3ce8395c9e3190c0aa8fb2e30289beea37f0fb9e': '1a145d78ed28ac3f8dee88606ef29273355dc1ae06018255ee21f1fb0cdc4c5d'
+    },
+    'o4_hitran2024_fine.json': {
+        'dea296e1303fb10704354224c1d9c879730e7b8f2ebda3ce8bafe0481c9454a5': '608097ca6536387dbe4b16dc8cf06c270c7f7e07cb83487298e01f8e63f7ea60'
+    },
+}
 
 
 def asset_digest(name, digest):
@@ -454,9 +188,22 @@ def asset_identity(raw, name):
         gen = doc.get('generator', {})
         doc['generator'] = {k: v for k, v in gen.items() if k not in ('sha256', 'identity_sha256')}
         source = doc.get('source', {})
-        doc['source'] = {k: v for k, v in source.items() if k not in (
-            'name', 'dataset', 'page', 'licence', 'reference', 'references', 'url', 'wavelength', 'unit_conversion',
-        )}
+        doc['source'] = {
+            k: v
+            for k, v in source.items()
+            if k
+            not in (
+                'name',
+                'dataset',
+                'page',
+                'licence',
+                'reference',
+                'references',
+                'url',
+                'wavelength',
+                'unit_conversion',
+            )
+        }
     if 'frozen_source_sha256' in doc:
         doc['frozen_source_sha256'] = asset_digest('spectra_fine.json', doc['frozen_source_sha256'])
     text = json.dumps(doc, separators=(',', ':'), allow_nan=False)
@@ -512,27 +259,30 @@ STATE_ASSETS = tuple(name.removeprefix('assets/') for name in dependencies.files
 
 def package_hashes():
     """Code and data hashes of the provenance format (docs/PROVENANCE_V3.md): package-relative keys ('sosfuse2/...')
-    over the production modules (paths.PRODUCTION_MODULES, derived from foundation.dependencies.FILES), the CUDA kernels,
-    the engine module, the host helpers, the native CPU kernel source and the data assets the engine reads. Values are
+    over the production modules (paths.PRODUCTION_MODULES, derived from foundation.dependencies.FILES), the CUDA and Metal kernels,
+    the engine module, the host helpers, the native CPU sources and the data assets the engine reads. Values are
     file_sha(): sources and state files by their identity text, registered numeric assets by asset_sha. Every entry is
     a fixed name and a missing file is E_PACKAGE_FILE_MISSING, not a gap."""
     P = paths.PKG
     sources = paths.production_files()
     sources += [
-        *(P / part for part in dependencies.CUDA_PARTS),
-        P / dependencies.LAYERED_CUDA_SOURCE,
-        P / dependencies.REFRACTED_CUDA_SOURCE,
+        *(P / part for part in dependencies.COMPILED_SOURCES),
         *[P / n for n in ACCEPTED_SOURCES],
         *[P / n for n in HOST_MODULES],
-        P / dependencies.NATIVE_SOURCE,
     ]
     assets = [P / 'assets' / n for n in DATA_ASSETS]
     missing = [paths.rel(p) for p in sources + assets if not p.is_file()]
     if missing:
         raise RuntimeError(f'E_PACKAGE_FILE_MISSING: provenance inputs absent from the package: {missing}')
     hashes = {paths.rel(p): file_sha(p) for p in sources}
-    hashes.update({paths.rel(p): asset_sha(p) if p.name in ASSET_NOTES
-                   else file_sha(p, 'json' if p.name in STATE_ASSETS else 'raw') for p in assets})
+    hashes.update(
+        {
+            paths.rel(p): asset_sha(p)
+            if p.name in ASSET_NOTES
+            else file_sha(p, 'json' if p.name in STATE_ASSETS else 'raw')
+            for p in assets
+        }
+    )
     return hashes
 
 

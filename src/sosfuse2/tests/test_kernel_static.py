@@ -7,6 +7,7 @@ requirement. Historical token identity is not a requirement.
 """
 
 from sosfuse2.checks import testkit
+from sosfuse2.tests.cuda_host import STUB, defines
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import itertools
@@ -18,42 +19,6 @@ import subprocess
 # Keep the documented direct-script entry point and pytest collection working.
 from sosfuse2.tests.test_support_strato import C, C2, BYTE
 
-STUB = r'''// Deliberately header-free syntax stubs; no host math implementation is used.
-template<class T> inline T min(T a,T b){return a<b?a:b;}
-template<class T> inline T max(T a,T b){return a>b?a:b;}
-extern "C" {
-float fmaf(float,float,float); float sqrtf(float);float expf(float);float logf(float);float nextafterf(float,float);
-float fabsf(float);float cosf(float);float sinf(float);float atan2f(float,float);
-float fminf(float,float);float fmaxf(float,float);
-double sqrt(double);double fmin(double,double);double fmax(double,double);
-float hypotf(float,float);
-}
-#define __device__
-#define __global__
-#define __constant__
-#define __shared__
-#define __forceinline__ inline
-#define __noinline__
-struct Dim { int x,y,z; };extern Dim blockIdx,threadIdx,blockDim;
-struct float2 { float x,y; };
-#define __align__(n) alignas(n)
-struct alignas(16) float4 { float x,y,z,w; };
-struct alignas(16) int4 { int x,y,z,w; };
-inline float4 make_float4(float x,float y,float z,float w){return {x,y,z,w};}
-inline void __syncwarp(){} inline void __syncthreads(){}
-inline void __trap(){}   // kernel.cu: sos_fused traps at entry without LANE_ATTEN (task B Simpson prefix)
-inline unsigned __ballot_sync(unsigned,bool){return 0;}
-inline unsigned long long clock64(){return 0;}
-template<class T>T __shfl_sync(unsigned,T v,int){return v;}
-template<class T>T __shfl_down_sync(unsigned,T v,int){return v;}
-'''
-
-
-def defines(W, flags, spec=(1, 2, 1)):
-    opts = [f'-DFW={W}'] + [f'-D{flag}' for flag in sorted(set(flags))]
-    opts += [f'-DK_FIRST={spec[0]}', f'-DK_PHASE={spec[1]}', f'-DK_BOUNDARY={spec[2]}']
-    return opts
-
 
 def run(out, jobs=8):
     out = Path(out)
@@ -61,10 +26,9 @@ def run(out, jobs=8):
     compiler = shutil.which('clang++')
     if compiler is None:
         raise RuntimeError('E_CLANG: clang++ required')
-    from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
 
     stub = out / 'cuda_builtins_stub.h'
-    stub.write_text(STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n')
+    stub.write_text(STUB)
     code = testkit.write_kernel(out)
     syntax = []
     legacy = [

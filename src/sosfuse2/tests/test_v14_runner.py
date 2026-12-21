@@ -13,7 +13,7 @@ import pytest
 
 from sosfuse2.solve import source_solver, ray_geometry
 from sosfuse2.precompute import host_cache
-from sosfuse2.jobs import run_state as v3
+from sosfuse2.jobs import run_metadata, run_state as v3
 from sosfuse2.checks import testkit
 
 if testkit.sky_sos_root() is None:
@@ -142,10 +142,10 @@ def test_height_hash_in_metadata_and_signature(tmp_path):
                 records.append(value)
             return dumps(value, **kwargs)
 
-        with patch.object(v3.json, 'dumps', side_effect=record):
+        with patch.object(run_metadata.json, 'dumps', side_effect=record):
             first, _ = v3.signed_record(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
         assert records[0]['grid'] == meta
-        with patch.object(v3, 'grid_metadata', return_value=dict(meta, h_sha256='changed')):
+        with patch.object(run_metadata, 'grid_metadata', return_value=dict(meta, h_sha256='changed')):
             second, _ = v3.signed_record(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
         assert first != second
 

@@ -14,8 +14,17 @@ import warnings
 from pathlib import Path
 import numpy as np
 
+from ..atmosphere.components import MOLECULAR_COLUMNS
+from ..atmosphere.ground import reflected_sun, unpolarized_tensor
+from ..rays.shell_segments import incoming_rays
+from ..foundation.events import worker_phase
 from ..foundation.array_cache import (
-    CacheUnavailable as CacheUnavailable, cached, digest as digest, housekeeping as housekeeping, unavailable as unavailable,
+    CacheUnavailable as CacheUnavailable,
+    array_hash as array_hash,
+    cached,
+    digest as digest,
+    housekeeping as housekeeping,
+    unavailable as unavailable,
 )
 from ..foundation import content_identity as source_identity, dependencies, paths
 
@@ -35,9 +44,9 @@ def enabled():
     return os.environ.get('SOSFUSE2_HOST_CACHE', '1') != '0'
 
 
-def array_hash(a):
-    a = np.ascontiguousarray(a)
-    return dict(shape=list(a.shape), dtype=a.dtype.str, sha256=hashlib.sha256(a.tobytes()).hexdigest())
+def cache_event(kind, result, started):
+    """Report a timed host-cache lookup under the current state ID."""
+    worker_phase('host_cache', kind=kind, result=result, seconds=time.monotonic() - started)
 
 
 def context(s, optics):
@@ -56,7 +65,7 @@ def context(s, optics):
         asset_sha256=optics['meta'].get('asset_sha256'),
         mask=optics['mask'],
         profile=column_identity(optics),
-        selected_columns=[0, 2, 3, 4],
+        selected_columns=list(MOLECULAR_COLUMNS),
         sources={
             'sosfuse2/' + name: source_identity.file_sha(PKG / name)
             for name in dependencies.files('host_context')
@@ -137,7 +146,7 @@ def corrected_sun(s, optics, method=None):
         h=array_hash(sun.h),
         x=array_hash(sun.x),
         lengths=[len(sun.h), len(sun.x)],
-        base02=array_hash(sun.col[..., [0, 2, 3, 4]]),
+        base02=array_hash(sun.col[..., MOLECULAR_COLUMNS]),
         sun_method=method,
     )
 
@@ -145,16 +154,14 @@ def corrected_sun(s, optics, method=None):
         from .sun_parallel import rows
 
         grid = rows(optics['old'], sun.h, sun.x, 6371.0, 32, sun.col, optics, method)
-        return dict(columns=grid[..., [0, 2, 3, 4]])
+        return dict(columns=grid[..., MOLECULAR_COLUMNS])
 
     result = sun.col.copy()
-    result[..., [0, 2, 3, 4]] = cached(folder, key, build)['columns']
+    result[..., MOLECULAR_COLUMNS] = cached(folder, key, build)['columns']
     return result
 
 
 def endpoint_columns(s, host, optics, folder=None, signature=None, prepared=None):
-    from ..atmosphere.density import correct_columns
-
     default, key = context(s, optics)
     folder = default if folder is None else Path(folder) / 'host_cache'
     key.update(
@@ -162,30 +169,25 @@ def endpoint_columns(s, host, optics, folder=None, signature=None, prepared=None
         endpoint_signature=signature,
         lengths=[len(host['starts']), len(host['dirs'])],
         inputs={k: array_hash(host[k]) for k in ('starts', 'cell_off', 'dirs')},
-        base02=array_hash(host['end_col'][:, [0, 2, 3, 4]]),
+        base02=array_hash(host['end_col'][:, MOLECULAR_COLUMNS]),
     )
 
     def build():
         if prepared is not None:
             return dict(columns=prepared)
-        starts = host['starts']
-        co = host['cell_off']
-        dirs = host['dirs']
-        out = np.empty((len(dirs), 4), 'f4')
         from . import column_parallel as cp
         from ..atmosphere.slant_columns import method
 
+        starts, offsets, dirs = (host[name] for name in ('starts', 'cell_off', 'dirs'))
         if method() != 'gl24' or (cp.workers() > 1 and len(dirs) >= cp.MIN_RAYS):
-            # Opt-in (SOSFUSE2_COLUMN_WORKERS): the same 2048-ray correct_columns calls on the same end_col rows,
-            # so columns 0/2 match the loop below within rtol 1e-3; False = run that loop.
             full = np.array(host['end_col'], 'f4')
-            if cp.parallel_columns(full, 'density', starts, co, dirs, optics['old'], optics):
-                return dict(columns=np.ascontiguousarray(full[:, [0, 2, 3, 4]]))
-        for lo in range(0, len(dirs), 2048):
-            hi = min(lo + 2048, len(dirs))
-            index = np.searchsorted(co, np.arange(lo, hi), side='right') - 1
-            value = correct_columns(starts[index], dirs[lo:hi], host['end_col'][lo:hi], optics['old'], optics, 24)
-            out[lo:hi] = value[:, [0, 2, 3, 4]]
+            if cp.parallel_columns(full, 'density', starts, offsets, dirs, optics['old'], optics):
+                return dict(columns=np.ascontiguousarray(full[:, MOLECULAR_COLUMNS]))
+            del full
+        # The serial path only needs the four molecular columns and one temporary chunk.
+        out = np.empty((len(dirs), len(MOLECULAR_COLUMNS)), 'f4')
+        for rows, value in cp.column_chunks('density', starts, offsets, dirs, host['end_col'], optics['old'], optics):
+            out[rows] = value[:, MOLECULAR_COLUMNS]
         return dict(columns=out)
 
     try:
@@ -259,31 +261,15 @@ def prepare_ground(s, scope, optics, method=None):
             lo, hi = z['off'][cell : cell + 2]
             loc = z['loc'][lo:hi][z['candidate'][lo:hi]]
             ih, ic = divmod(cell, len(g.chi))
-            p, up, ex = old.probe.frame(np.array(b.R + g.h[ih]), g.chi[ic])
-            ey = np.cross(up, ex)
-            d = loc[:, 0, None] * ex + loc[:, 1, None] * ey + loc[:, 2, None] * up
-            ps.append(np.broadcast_to(p, d.shape))
+            p, d = incoming_rays(old.probe.frame, b.R + g.h[ih], g.chi[ic], loc)
+            ps.append(p)
             ds.append(d)
         from .ground_parallel import aerosol
 
         return dict(columns=aerosol(scope, g.sun, np.concatenate(ps), np.concatenate(ds)))
 
     aerosol = cached(folder, aerosol_key, build_aerosol)['columns']
-    from .column_parallel import event_fields
-
-    print(
-        json.dumps(
-            dict(
-                event='PHASE',
-                phase='host_cache',
-                **event_fields(),
-                kind='ground_aerosol',
-                result='miss' if built else 'hit',
-                seconds=time.monotonic() - started,
-            )
-        ),
-        flush=True,
-    )
+    cache_event('ground_aerosol', 'miss' if built else 'hit', started)
     _ground_values(s, scope, z, aerosol)
 
 
@@ -309,27 +295,18 @@ def _ground_values(s, scope, z, aerosol):
         q = z['q'][rows]
         r = z['r'][rows]
         col = np.empty((len(rows), 5))
-        col[:, [0, 2, 3, 4]] = z['columns'][rows]
+        col[:, MOLECULAR_COLUMNS] = z['columns'][rows]
         col[:, 1] = aerosol[begin:end]
 
         sc, lit = g.sun.lookup(q, np.maximum(b.R, r))
         ch = np.arccos(np.clip(q[:, 2] / r, -1, 1))
-        value = (
-            b.sh.NORMAL['albedo']
-            / np.pi
-            * np.maximum(0, np.cos(ch))[:, None]
-            * np.exp(-(sc + col) @ s.ext)
-            * lit[:, None]
-            * (r < b.R + 1e-5)[:, None]
-            * w[:, None]
+        value = reflected_sun(
+            b.sh.NORMAL['albedo'], ch, np.exp(-(sc + col) @ s.ext), lit, r < b.R + 1e-5, w
         )
         take = np.any(value > 0, axis=1)
         directions.append(loc[take].astype('f4'))
         spectra.append(value[take].astype('f4'))
-        factor = np.stack(
-            [(1 - loc[:, 0] ** 2) / 2, (1 - loc[:, 1] ** 2) / 2, (1 - loc[:, 2] ** 2) / 2, -loc[:, 0] * loc[:, 2] / 2],
-            -1,
-        )
+        factor = unpolarized_tensor(loc)
         for cell in range(first, last):
             lo, hi = cell_off[cell : cell + 2] - begin
             counts[cell] = np.count_nonzero(take[lo:hi])

@@ -369,8 +369,8 @@ class Delta(unittest.TestCase):
         self.assertEqual(rejected['conflicts'], report['conflicts'])
 
         reuse = kernel.read_text().split('void reuse_corner(', 1)[1].split('tags[Dst]', 1)[0]
-        for copy in ('scache[Dst][w] = scache[Src][w];', 's.st_c32[Dst][w] = s.st_c32[Src][w];'):
-            self.assertRegex(reuse, rf'#pragma unroll\s+for [^\n]+\n\s+{re.escape(copy)}')
+        for assignment in ('scache[Dst][w] = scache[Src][w];', 's.st_c32[Dst][w] = s.st_c32[Src][w];'):
+            self.assertRegex(reuse, rf'#pragma unroll\s+for [^\n]+\n\s+{re.escape(assignment)}')
         MEASUREMENTS['static_cases'] = len(report['cases'])
         MEASUREMENTS['CUDA_runtime'] = 'OUT-OF-MODEL: not executed without CUDA'
 

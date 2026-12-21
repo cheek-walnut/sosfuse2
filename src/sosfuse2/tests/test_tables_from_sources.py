@@ -3,6 +3,8 @@
 from functools import partial
 from pathlib import Path
 
+import pytest
+
 from sosfuse2.jobs import tables_from_sources
 from sosfuse2.solve import build
 
@@ -455,8 +457,8 @@ def test_radiance_table_protects_source_from_sidecar_and_temp_outputs(tmp_path, 
         folder = tmp_path / f'first_{export_flag}'
         folder.mkdir()
         source = folder / 'first_order.npz'
-        source.write_bytes(b'protected first order source')
-        monkeypatch.setattr(radiance_table, 'with_source_density', lambda p, st: st)
+        np.savez(source, source_record=json.dumps(dict(state=state, settings={})), wavelength_nm=[550.])
+        protected = source.read_bytes()
         monkeypatch.setattr(radiance_table, 'restored_settings', lambda *a, **kw: {
             'export_first_order': export_flag, 'wavelengths_nm': [550.0], 'solar_elevation_deg': [-3.0, -6.0], 'view_shape': [4, 6],
         })
@@ -480,7 +482,7 @@ def test_radiance_table_protects_source_from_sidecar_and_temp_outputs(tmp_path, 
             with pytest.raises(RuntimeError, match='STOP_BEFORE_WRITE'):
                 radiance_table.main()
             assert called == [True]
-        assert source.read_bytes() == b'protected first order source'
+        assert source.read_bytes() == protected
 
     # Writing a table or metadata uses per-call temporary names so existing *.tmp files are preserved and failures clean up.
     tmp_dir = tmp_path / 'tmp_safe'
@@ -570,3 +572,42 @@ def test_tables_from_sources_checks_zstd_unless_dry_run(tmp_path, monkeypatch):
         'tables_from_sources', '--work-roots', str(tmp_path), '--reduced', '--backend', 'numpy', '--threads', '1', '--dry-run',
     ])
     assert tables_from_sources.main() == 0
+
+
+@pytest.mark.parametrize('option, message', [
+    (['--ids'], 'expected at least one argument'),  # an empty list would select every stored source
+    (['--batch', '0'], 'E_TABLE_BATCH'),
+    (['--batch', '-1'], 'E_TABLE_BATCH'),
+])
+def test_batch_command_refuses_unusable_options(tmp_path, monkeypatch, capsys, option, message):
+    import sys
+
+    monkeypatch.setattr(sys, 'argv', ['tables_from_sources', '--work-roots', str(tmp_path), '--dry-run', *option])
+    with pytest.raises(SystemExit) as stop:
+        tables_from_sources.main()
+    assert stop.value.code == 2 and message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_batch_command_gives_the_environment_back(tmp_path, monkeypatch, fails):
+    import os
+    import sys
+
+    monkeypatch.setenv('OMP_NUM_THREADS', '7')
+    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+    before, seen = dict(os.environ), []
+
+    def candidates(roots, ids):
+        seen.append((os.environ['OMP_NUM_THREADS'], os.environ['CUDA_VISIBLE_DEVICES']))
+        if fails:
+            raise RuntimeError('stop')
+        return []
+
+    monkeypatch.setattr(tables_from_sources, 'candidates', candidates)
+    monkeypatch.setattr(sys, 'argv', ['tables_from_sources', '--work-roots', str(tmp_path), '--dry-run', '--gpu', '2'])
+    if fails:
+        with pytest.raises(RuntimeError, match='stop'):
+            tables_from_sources.main()
+    else:
+        assert tables_from_sources.main() == 0
+    assert seen == [('4', '2')] and dict(os.environ) == before

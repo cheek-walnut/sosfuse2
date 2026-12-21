@@ -120,12 +120,28 @@ extern "C" __global__ void strato_lut_build(float *chi) {
     }
 }
 #endif
+// The two Mie tables use the same linear interpolation. Keep the natural
+// alignment of a float so a knot can also live in a warp's ground scratch.
+struct PhaseKnot {
+    int index;
+    float fraction;
+
+    static __device__ PhaseKnot locate(float cosine, int bins) {
+        const float x = (clip(cosine, -1.f, 1.f) + 1.f) * (float)(bins / 2);
+        const int i = min((int)x, bins - 1);
+        return {i, x - (float)i};
+    }
+
+    __device__ float read(const float *table, int w) const {
+        const float a = table[index * FW + w], b = table[(index + 1) * FW + w];
+        return a + fraction * (b - a);
+    }
+};
+static_assert(sizeof(PhaseKnot) == 2 * sizeof(float) && alignof(PhaseKnot) == alignof(float),
+              "E_PHASE_KNOT_LAYOUT");
+
 __device__ float mie_phase(float u, int w, const float *chi) {
-    float x = (clip(u, -1.f, 1.f) + 1.f) * (float)(STRATO_LUT_BINS / 2);
-    int i = min((int)x, STRATO_LUT_BINS - 1);
-    float f = x - (float)i;
-    float a = chi[(33 + i) * FW + w], b = chi[(34 + i) * FW + w];
-    return a + f * (b - a);
+    return PhaseKnot::locate(u, STRATO_LUT_BINS).read(chi + 33 * FW, w);
 }
 __device__ void kah(float &t, float &c, float v) {
     float y = v - c, z = t + y;

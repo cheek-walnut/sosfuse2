@@ -4,16 +4,22 @@ import gc
 
 import numpy as np
 
-from ..backends.sh_layout import FastTransport, combined_coefficients, kernel_source
+from ..backends.flags import MOMENTS, QUERY
+from ..backends.cuda_source import kernel_source
+from ..backends.sh_layout import FastTransport, combined_coefficients
 from ..foundation import dependencies, paths
 from ..rays.observer_refraction import knot_heights
 from ..rays.shell_segments import R
+from .transport_arguments import projection_arguments
+from .transport_program import compile_entry
 
 # Rays of one launch. The first window of a kind of launch is small; it grows while launches stay
 # short, and later calls of the same kind start from the size reached.
 FIRST_WINDOW, LARGEST_WINDOW = 1 << 11, 1 << 20
 # Bytes of view-path knots in one launch, on the host and on the device.
 KNOT_BYTES = 192 << 20
+# Bytes of double-precision work arrays while knot_table() fills the directions of one start height.
+KNOT_WORK_BYTES = 64 << 20
 
 
 # Small device tables of the latest wavelengths; a launch with other wavelengths replaces them and the
@@ -48,10 +54,15 @@ def device_tables(kernel, s, c, fields):
         # The upper part of the height axis is uniform; the kernel starts its row search there.
         step = float(np.median(np.diff(height)))
         held = dict(
-            key=key, xp=xp, nh=np.int32(len(height)), nx=np.int32(beams[0].fields.shape[1]),
-            height=xp.asarray(height, dtype='f4'), root=xp.asarray(np.sqrt(height), dtype='f4'),
+            key=key,
+            xp=xp,
+            nh=np.int32(len(height)),
+            nx=np.int32(beams[0].fields.shape[1]),
+            height=xp.asarray(height, dtype='f4'),
+            root=xp.asarray(np.sqrt(height), dtype='f4'),
             shift=xp.asarray(np.stack([b.limb_shift for b in beams]), dtype='f4'),
-            bias=np.int32(len(height) - 1 - round(float(height[-1]) / step)), inverse_step=np.float32(1 / step),
+            bias=np.int32(len(height) - 1 - round(float(height[-1]) / step)),
+            inverse_step=np.float32(1 / step),
             lanes={},
         )
         _TABLES['held'] = held
@@ -176,10 +187,18 @@ def view_tables(kernel, bundle, tables, beams):
     radius_m = radius[members]
     cosine_m = cosine[members]
     # Another bundle with the same view classes in a different ray order or count reuses the knots.
-    knots = next((v for v in cached if v.get('xp') is xp and len(v['radius']) == len(radius_m)
-                  and float(np.abs(v['radius'] - radius_m).max()) <= RADIUS_TOLERANCE
-                  and float(np.abs(v['cosine'] - cosine_m).max()) <= COSINE_TOLERANCE
-                  and np.array_equal(v['cosine'] > TANGENT_COSINE, cosine_m > TANGENT_COSINE)), None)
+    knots = next(
+        (
+            v
+            for v in cached
+            if v.get('xp') is xp
+            and len(v['radius']) == len(radius_m)
+            and float(np.abs(v['radius'] - radius_m).max()) <= RADIUS_TOLERANCE
+            and float(np.abs(v['cosine'] - cosine_m).max()) <= COSINE_TOLERANCE
+            and np.array_equal(v['cosine'] > TANGENT_COSINE, cosine_m > TANGENT_COSINE)
+        ),
+        None,
+    )
     label_device = xp.asarray(label)
     if knots is None:
         starts = np.repeat(cell_starts, counts, axis=0)
@@ -189,10 +208,17 @@ def view_tables(kernel, bundle, tables, beams):
         count = np.array([len(knot_heights(h0, height)) for h0 in unique_start])[inverse.reshape(-1)]
         first_row = len(height) - count
         knots = dict(
-            xp=xp, classes=len(members), width=int(count.max()), radius=radius_m, cosine=cosine_m,
-            start=starts[members], direction=d[members],
-            count=xp.asarray(count.astype('i4')), first_row=xp.asarray(first_row.astype('i4')),
-            ray_label_host=label, ray_label=label_device,
+            xp=xp,
+            classes=len(members),
+            width=int(count.max()),
+            radius=radius_m,
+            cosine=cosine_m,
+            start=starts[members],
+            direction=d[members],
+            count=xp.asarray(count.astype('i4')),
+            first_row=xp.asarray(first_row.astype('i4')),
+            ray_label_host=label,
+            ray_label=label_device,
         )
         _VIEWS[tables['key']] = [*cached[-1:], knots]  # the latest two sets of classes
     held = dict(key=tables['key'], label=label_device, axis=xp.asarray(axis), knots=knots)
@@ -236,27 +262,30 @@ def knot_table(knots, beams, lo, count):
             jac = n / (1.0 + derivative)
             mid_jac = 0.5 * (jac[1:] + jac[:-1]) - 1.0
             root_jac = np.sqrt(jac)
-            c_el = cosine_el[members, None]
-            m0 = mu0[members, None]
-            b = g[0] * c_el
-            gap = (h - h0) * n + r[0] * (n - n[0]) + g[0] * (m0 * m0) / (1.0 + c_el)
-            mu = np.sqrt(np.maximum(0.0, gap * (g + b))) / g
-            theta = np.arctan2(mu, b / g)
-            gap0 = (h - h0) + r[0] * (m0 * m0) / (1.0 + c_el)
-            mu_straight = np.sqrt(gap0 * (r + r[0] * c_el)) / r
-            theta0 = np.arctan2(mu_straight, (r[0] * c_el) / r)
-            turn = np.zeros((len(members), m), 'f8')
-            if m > 1:
-                turn[:, 1:] = np.cumsum((theta[:, 1:] - theta[:, :-1]) * mid_jac, axis=1)
-            arc_shift = turn + theta - theta0
-            stretch = np.divide(mu_straight, mu, out=np.broadcast_to(root_jac, mu.shape).copy(), where=mu > 1e-12)
-            t = r * mu_straight - r[0] * m0
-            t[:, 0] = 0.0
-            row[members, :m, 0] = t
-            row[members, :m, 1] = arc_shift
-            row[members, :m, 2] = turn
-            row[members, :m, 3] = stretch
-            row[members, :m, 4] = n
+            step = max(1, KNOT_WORK_BYTES // (16 * 8 * m))  # at most 16 arrays [direction, knot] at once
+            for first in range(0, len(members), step):
+                part = members[first : first + step]
+                c_el = cosine_el[part, None]
+                m0 = mu0[part, None]
+                b = g[0] * c_el
+                gap = (h - h0) * n + r[0] * (n - n[0]) + g[0] * (m0 * m0) / (1.0 + c_el)
+                mu = np.sqrt(np.maximum(0.0, gap * (g + b))) / g
+                theta = np.arctan2(mu, b / g)
+                gap0 = (h - h0) + r[0] * (m0 * m0) / (1.0 + c_el)
+                mu_straight = np.sqrt(gap0 * (r + r[0] * c_el)) / r
+                theta0 = np.arctan2(mu_straight, (r[0] * c_el) / r)
+                turn = np.zeros((len(part), m), 'f8')
+                if m > 1:
+                    turn[:, 1:] = np.cumsum((theta[:, 1:] - theta[:, :-1]) * mid_jac, axis=1)
+                arc_shift = turn + theta - theta0
+                stretch = np.divide(mu_straight, mu, out=np.broadcast_to(root_jac, mu.shape).copy(), where=mu > 1e-12)
+                t = r * mu_straight - r[0] * m0
+                t[:, 0] = 0.0
+                row[part, :m, 0] = t
+                row[part, :m, 1] = arc_shift
+                row[part, :m, 2] = turn
+                row[part, :m, 3] = stretch
+                row[part, :m, 4] = n
     return out
 
 
@@ -283,16 +312,101 @@ def _combined_table(kernel, s, c, source, table_query):
 def compile_options(kernel, W, first):
     physical = tuple(f for f in kernel.flags if f in ('STRATO', 'TROPO_MIE', 'AEROSOL_2L'))
     layout = FastTransport(kernel.L, W, 'none')
-    return (*kernel.transport_options(layout, (*physical, 'LAUNCH_RAY_LIMIT'), (), first, 0, False), '--ftz=true')
+    return (*kernel.transport_options(layout, (*physical, 'LAUNCH_RAY_LIMIT'), (), first, MOMENTS, False), '--ftz=true')
+
+
+def ray_source(order):
+    """Append the refracted ray entry point to the common CUDA translation unit."""
+    return kernel_source(order) + '\n' + (paths.PKG / dependencies.REFRACTED_CUDA_SOURCE).read_text(encoding='utf-8')
 
 
 def ray_program(kernel, W, first):
     options = compile_options(kernel, W, first)
     key = ('refracted_rays', kernel.L, options)
     if key not in kernel.raw:
-        code = kernel_source(kernel.L) + '\n' + (paths.PKG / dependencies.REFRACTED_CUDA_SOURCE).read_text()
-        kernel.raw[key] = kernel.xp.RawKernel(code, 'refracted_rays', options=options, backend='nvrtc')
+        code = ray_source(kernel.L)
+        kernel.raw[key] = compile_entry(kernel.xp, 'refracted_rays', (code, options))
     return kernel.raw[key]
+
+
+def _medium_arguments(c, dc, nq, tables, fields, lanes, source, combined):
+    """Fixed tail of refracted_rays. Keep the names in the order used by backends/refracted.cu."""
+    null = np.uint64(0)
+    profile = c.get('density_optics', {})
+    layer = c.get('strato_profile', {})
+    nsh = len(c['sun_h'])
+    return dict(
+        nq=np.int32(nq),
+        u=dc['u'],
+        wu=dc['wu'],
+        nh=np.int32(len(c['h'])),
+        nc=np.int32(len(c['chi'])),
+        h=dc['h'],
+        chi=dc['chi'],
+        hr=dc['hr'],
+        ha=dc['ha'],
+        aa=dc['aa'],
+        bb=dc['bb'],
+        dd=dc['dd'],
+        ext=dc['ext'],
+        asca=dc['asca'],
+        gm=dc['gm'],
+        goff=dc['goff'],
+        gdir=dc['gdir'],
+        gval=dc['gval'],
+        aerosol_g=c['g'],
+        mix=c['mix'],
+        height=c['height'],
+        profile_table=dc.get('profile_table', null),
+        mask=np.int32(profile.get('mask', 0)),
+        air_surface=np.float32(profile.get('air_surface', 1)),
+        aer2=dc['sun_h'][nsh:] if 'aer2' in c else null,
+        st_ext=dc.get('strato_ext', null),
+        st_sca=dc.get('strato_sca', null),
+        st_chi=dc.get('strato_chi', null),
+        st_density=dc.get('strato_density', null),
+        st_center=np.float32(layer.get('center', 0)),
+        st_sigma=np.float32(layer.get('sigma', 1)),
+        st_norm=np.float32(layer.get('norm', 1)),
+        lane_table=lanes,
+        beam_h=tables['height'],
+        beam_root=tables['root'],
+        shift=tables['shift'],
+        fields=null if fields is None else fields,
+        nbh=tables['nh'],
+        nbx=tables['nx'],
+        beam_bias=tables['bias'],
+        beam_inverse_step=tables['inverse_step'],
+        sun_h=dc['sun_h'],
+        sun_col=dc['sun_col'],
+        sun_st=dc.get('strato_sun_col', null),
+        nsh=np.int32(nsh),
+        nsx=np.int32(c['sun_col'].shape[1]),
+        src=source,
+        combined=combined,
+    )
+
+
+def _view_arguments(view, group):
+    """Straight rays need no knots. Curved launches cover a contiguous range of view classes."""
+    if group is None:
+        label = axis = table = counts = rows = np.uint64(0)
+        lo, count, width = 0, 1, 1
+    else:
+        lo, count, table = group
+        label, axis = view['label'], view['axis']
+        knots = view['knots']
+        counts, rows, width = knots['count'], knots['first_row'], knots['width']
+    return dict(
+        ray_class=label,
+        ray_axis=axis,
+        knots=table,
+        knot_count=counts,
+        knot_row=rows,
+        class_lo=np.int32(lo),
+        nclass=np.int32(count),
+        knot_stride=np.int32(width),
+    )
 
 
 class _Rays:
@@ -305,34 +419,28 @@ class _Rays:
         self.kernel, self.bundle, self.W, self.c, self.dc = kernel, bundle, s.W, c, dc
         tables, fields, lanes = device_tables(kernel, s, c, first)
         self.beams = c['solar_beams']
-        I, F = np.int32, np.float32
-        null = np.uint64(0)
         source = xp.ascontiguousarray(field, dtype='f4')
-        combined = null
+        combined = np.uint64(0)
         skip_thin = False
         if c.get('sh_combine') and not first:
             combined = _combined_table(kernel, s, c, source, table_query)
             skip_thin = bool(c.get('sh_combine_skip') and len(c['h']) <= 128)
-        profile = c.get('density_optics', {})
-        layer = c.get('strato_profile', {})
-        aer2 = dc['sun_h'][len(c['sun_h']):] if 'aer2' in c else null
+
         a = bundle.arrays
-        self.geometry = (a['cell_off'], I(bundle.cells), a['starts'], a['targets'], a['dirs'], a['ray_geometry'],
-                         a['edge_off'], a['edges'], a['lower'])
-        self.view = view_tables(kernel, bundle, tables, c['solar_beams']) if curved else None
-        self.mode = I(int(curved) + 2 * int(direct_only) + 4 * int(skip_thin))
-        self.medium = (
-            I(bundle.nq), dc['u'], dc['wu'], I(len(c['h'])), I(len(c['chi'])),
-            *(dc[k] for k in ('h', 'chi', 'hr', 'ha', 'aa', 'bb', 'dd', 'ext', 'asca', 'gm', 'goff', 'gdir', 'gval')),
-            c['g'], c['mix'], c['height'], dc.get('profile_table', null), I(profile.get('mask', 0)),
-            F(profile.get('air_surface', 1)), aer2,
-            *(dc.get(k, null) for k in ('strato_ext', 'strato_sca', 'strato_chi', 'strato_density')),
-            F(layer.get('center', 0)), F(layer.get('sigma', 1)), F(layer.get('norm', 1)),
-            lanes, tables['height'], tables['root'], tables['shift'], null if fields is None else fields,
-            tables['nh'], tables['nx'],
-            tables['bias'], tables['inverse_step'], dc['sun_h'], dc['sun_col'], dc.get('strato_sun_col', null),
-            I(len(c['sun_h'])), I(c['sun_col'].shape[1]), source, combined,
+        self.geometry = dict(
+            cell_off=a['cell_off'],
+            ncell=np.int32(bundle.cells),
+            starts=a['starts'],
+            targets=a['targets'],
+            dirs=a['dirs'],
+            ray_geometry=a['ray_geometry'],
+            edge_off=a['edge_off'],
+            edges=a['edges'],
+            lower=a['lower'],
         )
+        self.view = view_tables(kernel, bundle, tables, self.beams) if curved else None
+        self.mode = np.int32(int(curved) | (int(direct_only) << 1) | (int(skip_thin) << 2))
+        self.medium = _medium_arguments(c, dc, bundle.nq, tables, fields, lanes, source, combined)
         self.raw = ray_program(kernel, s.W, first)
         self.lanes = 16 if s.W == 15 else s.W
         self.kind = (bool(first), bool(curved), int(bundle.nq), int(s.W))
@@ -355,24 +463,54 @@ class _Rays:
             return [(0, classes, knots['device'])]
         return [(lo, min(step, classes - lo), None) for lo in range(0, classes, step)]
 
+    def windows(self):
+        """Apply the updated limit after each timed launch."""
+        begin = 0
+        while begin < self.bundle.rays:
+            end = min(self.bundle.rays, begin + self.limit)
+            yield begin, end
+            begin = end
+
+    def arguments(self, begin, end, out, group):
+        return dict(
+            ray_lo=np.int64(begin),
+            nr=np.int32(end - begin),
+            mode=self.mode,
+            **self.geometry,
+            **_view_arguments(self.view, group),
+            **self.medium,
+            out=out,
+            crossings=np.uint64(0) if self.crossings is None else self.crossings[begin:end],
+        )
+
     def launch(self, begin, end, out, group=None):
-        """Rays [begin, end) into out[ray - begin, wavelength, 4]; returns the launch seconds."""
-        I, null = np.int32, np.uint64(0)
-        if group is None:
-            view = (null,) * 5 + (I(0), I(1), I(1))
-        else:
-            lo, count, table = group
-            knots = self.view['knots']
-            view = (self.view['label'], self.view['axis'], table, knots['count'], knots['first_row'], I(lo), I(count),
-                    I(knots['width']))
+        """Write rays [begin, end) to out[ray - begin, wavelength, 4]."""
         block = 128
-        threads = (end - begin) * self.lanes
-        args = (np.int64(begin), I(end - begin), self.mode, *self.geometry, *view, *self.medium, out,
-                null if self.crossings is None else self.crossings[begin:end])
+        count = end - begin
+        blocks = (count * self.lanes + block - 1) // block
+        args = self.arguments(begin, end, out, group)
         metrics = self.kernel.metrics
-        metrics['refracted_largest_window'] = max(metrics.get('refracted_largest_window', 0), end - begin)
-        return self.kernel.timed_launch('refracted_rays', self.raw, (-(-threads // block),), (block,), args, 0,
-                                        end - begin, cum=(0, end - begin))
+        metrics['refracted_largest_window'] = max(metrics.get('refracted_largest_window', 0), count)
+        return self.kernel.timed_launch(
+            'refracted_rays', self.raw, (blocks,), (block,), tuple(args.values()), 0, count, cum=(0, count)
+        )
+
+    def radiance(self):
+        """A ray belongs to exactly one class group. Other groups leave that output row alone."""
+        xp = self.kernel.xp
+        values = xp.empty((self.bundle.rays, self.W, 4), 'f4')
+        groups = self.groups()
+        if len(groups) > 1:
+            values.fill(0)
+        for group in groups:
+            if group is not None and group[2] is None:
+                lo, count, _ = group
+                table = knot_table(self.view['knots'], self.beams, lo, count)
+                group = (lo, count, xp.asarray(table))
+                del table
+            for begin, end in self.windows():
+                self.grow(self.launch(begin, end, values[begin:end], group))
+        return values
 
     def grow(self, seconds):
         if seconds < self.target / 4:
@@ -385,45 +523,53 @@ class _Rays:
 
 
 def _view_rays(kernel, bundle, s, field, first, *, table_query=False):
-    """First-order or source radiance along curved observer paths."""
-    xp = kernel.xp
+    """Trace the curved viewing paths with both direct and ground-reflected light."""
     rays = _Rays(kernel, bundle, s, field, first, True, False, table_query=table_query)
-    values = xp.empty((bundle.rays, s.W, 4), 'f4')
-    groups = rays.groups()
-    if len(groups) > 1:
-        values.fill(0)
-    for lo, count, knots in groups:
-        if knots is None:  # more classes than one table holds: rays of other classes return at once
-            knots = xp.asarray(knot_table(rays.view['knots'], rays.beams, lo, count))
-        begin = 0
-        while begin < bundle.rays:
-            end = min(bundle.rays, begin + rays.limit)
-            rays.grow(rays.launch(begin, end, values[begin:end], (lo, count, knots)))
-            begin = end
-        del knots
-    return values
+    return rays.radiance()
+
+
+def _project_direct(rays, project, cell, stop, ray_base, radiance):
+    """Project one buffer of whole cells, with local output rows and absolute ray offsets."""
+    kernel = rays.kernel
+    arrays, dc = rays.bundle.arrays, rays.dc
+    cells = stop - cell
+    moments = kernel.xp.empty((cells, 4 + kernel.K, rays.W), 'f4')
+    flux = kernel.xp.empty((cells, rays.W), 'f4')
+    args = dict(
+        cell_off=arrays['cell_off'][cell:],
+        targets=arrays['targets'][cell:],
+        dirs=arrays['dirs'],
+        weights=arrays['weights'],
+        aa=dc['aa'],
+        bb=dc['bb'],
+        dd=dc['dd'],
+        albedo=np.float32(rays.c['albedo']),
+        moments=moments,
+        flux=flux,
+    )
+    for start in range(0, cells, 32):
+        end = min(start + 32, cells)
+        params = projection_arguments(args, start, end, ray_base, radiance)
+        kernel.timed_launch('refracted_project', project, (end - start,), (256,), params, 0, end - start)
+    return moments, flux
 
 
 def _direct_rays(kernel, bundle, s, field, phase, values):
     """Direct beam on straight rays, added to the ground-reflected terms of the straight transport."""
     xp = kernel.xp
     rays = _Rays(kernel, bundle, s, field, True, False, True)
-    if phase == 2:
+    if phase == QUERY:
         _, _, ground = values
-        begin = 0
-        while begin < bundle.rays:
-            end = min(bundle.rays, begin + rays.limit)
+        for begin, end in rays.windows():
             direct = xp.empty((end - begin, s.W, 4), 'f4')
             rays.grow(rays.launch(begin, end, direct))
             ground[begin:end] += direct
-            begin = end
+            del direct
         return None, None, ground
     # phase 0 returns moments and the ground flux; phase 1 (ground cells) the flux only.
     moments, flux, _ = values
-    c, dc, arrays = rays.c, rays.dc, bundle.arrays
     project = kernel.fl_project_kernel(s.W, options=compile_options(kernel, s.W, True))
-    offsets = np.asarray(kernel.host(arrays['cell_off']), 'i8')
-    I, F = np.int32, np.float32
+    offsets = np.asarray(kernel.host(bundle.arrays['cell_off']), 'i8')
     cell = 0
     buffer = None
     while cell < bundle.cells:
@@ -435,24 +581,18 @@ def _direct_rays(kernel, bundle, s, field, phase, values):
             buffer = None
             buffer = xp.empty((end - begin, s.W, 4), 'f4')
         rays.grow(rays.launch(begin, end, buffer))
-        part_m = xp.empty((stop - cell, 4 + kernel.K, s.W), 'f4')
-        part_f = xp.empty((stop - cell, s.W), 'f4')
-        for start in range(cell, stop, 32):
-            n = min(32, stop - start)
-            args = (I(n), np.int64(begin), arrays['cell_off'][start:], arrays['targets'][start:], arrays['dirs'],
-                    arrays['weights'], dc['aa'], dc['bb'], dc['dd'], buffer, F(c['albedo']),
-                    part_m[start - cell:], part_f[start - cell:])
-            kernel.timed_launch('refracted_project', project, (n,), (256,), args, 0, n)
-        if phase == 0:
+        part_m, part_f = _project_direct(rays, project, cell, stop, begin, buffer)
+        if phase == MOMENTS:
             moments[cell:stop] += part_m
         flux[cell:stop] += part_f
+        del part_m, part_f
         cell = stop
     return moments, flux, None
 
 
 def launch(kernel, bundle, s, field, first, phase, boundary, *, timed=False, table_query=False):
     curved = getattr(bundle, 'curved_view', False)
-    if curved and (phase != 2 or boundary is not None):
+    if curved and (phase != QUERY or boundary is not None):
         raise ValueError('E_REFRACTION_VIEW: curved paths require an observer query')
     if not curved and not first:
         raise ValueError('E_REFRACTION_BACKEND: straight rays reach this path for first-order light only')
@@ -463,26 +603,18 @@ def launch(kernel, bundle, s, field, first, phase, boundary, *, timed=False, tab
     if timed:
         begin_event, end_event = kernel.xp.cuda.Event(), kernel.xp.cuda.Event()
         begin_event.record()
-    if curved:
-        try:
-            values = _view_rays(kernel, bundle, s, field, first, table_query=table_query)
-        except BaseException:
-            release_fields(kernel, s)
-            raise
-        kernel.metrics['launches'] += 1
-        kernel.metrics['query_launches'] += 1
-        kernel.memory()
-        if timed:
-            end_event.record()
-            end_event.synchronize()
-            kernel.cuda_events.append(float(kernel.xp.cuda.get_elapsed_time(begin_event, end_event) / 1000))
-        return None, None, values
-    # Straight rays: the ordinary transport with the direct beam switched off supplies the
-    # ground-reflected first-order terms and any boundary light; the direct beam is added here.
     try:
-        ground = kernel.launch(bundle, s, field, first, phase, boundary, False, table_query=table_query,
-                               _direct_sun=False)
-        result = _direct_rays(kernel, bundle, s, field, phase, ground)
+        if curved:
+            values = _view_rays(kernel, bundle, s, field, first, table_query=table_query)
+            result = None, None, values
+            kernel.metrics['launches'] += 1
+            kernel.metrics['query_launches'] += 1
+        else:
+            # The straight transport supplies ground and boundary light. Add the bent direct beam once.
+            ground = kernel.launch(
+                bundle, s, field, first, phase, boundary, False, table_query=table_query, _direct_sun=False
+            )
+            result = _direct_rays(kernel, bundle, s, field, phase, ground)
     except BaseException:
         release_fields(kernel, s)
         raise
@@ -491,7 +623,7 @@ def launch(kernel, bundle, s, field, first, phase, boundary, *, timed=False, tab
         end_event.record()
         end_event.synchronize()
         kernel.cuda_events.append(float(kernel.xp.cuda.get_elapsed_time(begin_event, end_event) / 1000))
-    if phase != 2:
+    if phase != QUERY:
         release_fields(kernel, s)  # the source iteration follows; view queries keep the table between bundles
     return result
 
@@ -504,9 +636,5 @@ def limb_crossings(kernel, bundle, s):
     field = xp.zeros((s.geo.ns, 1, s.W), 'f4')
     rays = _Rays(kernel, bundle, s, field, True, curved, not curved)
     rays.crossings = xp.zeros((bundle.rays, s.W), 'i4')
-    out = xp.empty((bundle.rays, s.W, 4), 'f4')
-    for group in rays.groups():
-        if group is not None and group[2] is None:
-            group = (*group[:2], xp.asarray(knot_table(rays.view['knots'], rays.beams, *group[:2])))
-        rays.launch(0, bundle.rays, out, group)
+    rays.radiance()
     return kernel.host(rays.crossings)

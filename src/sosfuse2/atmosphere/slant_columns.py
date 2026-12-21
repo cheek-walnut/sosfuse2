@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 from ..foundation import array_cache, content_identity as source_identity, dependencies, numpy_primitives, paths
 from ..foundation.top import TOP_KM, COLUMN_TOP_MARGIN_KM, Domain
+from . import native_columns
 from .components import MOLECULAR_COLUMNS
 
 R, Z = 6371.0, TOP_KM
@@ -43,9 +44,7 @@ def source_hash():
 
 
 def identity():
-    from .density import host_native_source_hash
-
-    sources = bytes.fromhex(source_hash()) + bytes.fromhex(host_native_source_hash())
+    sources = bytes.fromhex(source_hash()) + bytes.fromhex(native_columns.source_hash())
     return dict(method=method(), mapping=MAPPING, boundary=BOUNDARY, na=NA, nx=NX,
                 source=hashlib.sha256(sources).hexdigest())
 
@@ -226,7 +225,7 @@ def _fill_table(out, spec, ground, a, x, u, w, rho, hlo, ztop):
             or not np.isfinite(ztop) or ztop <= 0 or not np.isfinite(R) or R <= 0
             or np.isnan(end) or end <= 0):
         return False
-    loops = density._host_native()
+    loops = native_columns.load()
     if loops is None:
         return False
     kinds = ('exp', 'triangle', 'usstd76', 'air_squared', 'gaussian', 'two_layer')
@@ -251,17 +250,17 @@ def _fill_table(out, spec, ground, a, x, u, w, rho, hlo, ztop):
         z = density.grid(len(vals), step=grid.get('step_km'), top_km=grid.get('top_km'))
         step = z[1]
     kind = kinds.index(name)
-    density._host_buffer(vals, (len(vals),))
-    density._host_buffer(params, ((1, 0, 0, 0, 3, 7)[kind],))
+    native_columns.buffer(vals, (len(vals),))
+    native_columns.buffer(params, ((1, 0, 0, 0, 3, 7)[kind],))
     impact2 = np.array([R * R * angle**4 for angle in a])
-    density._host_buffer(x, (len(x),))
+    native_columns.buffer(x, (len(x),))
     for array in (u, w):
-        density._host_buffer(array, (8,))
+        native_columns.buffer(array, (8,))
     for array in (impact2, rho, hlo):
-        density._host_buffer(array, (len(a),))
-    density._host_buffer(out, (len(a), len(x)), writable=True)
+        native_columns.buffer(array, (len(a),))
+    native_columns.buffer(out, (len(a), len(x)), writable=True)
     workspace_shape = (2, len(x) - 1, 8) if ground else (0,)
-    workspace = density._host_buffer(np.empty(workspace_shape), workspace_shape, writable=True)
+    workspace = native_columns.buffer(np.empty(workspace_shape), workspace_shape, writable=True)
     loops.build_table_c(len(a), len(x), ground, R, ztop, end, kind, params, vals, len(vals), step,
                         x, u, w, impact2, rho, hlo, workspace, out)
     return True
@@ -374,20 +373,18 @@ _DEFAULT_PROFILE_VALUES = _values
 def linear_columns(spec, rho, sa, sb):
     """Closed shell integrals, including both sides of the tangent."""
 
-    from .density import _host_buffer, _host_native
-
     if (pieces is _DEFAULT_PIECES and _plain_profile(spec) and numpy_primitives._standard_numpy(np)
             and _ray_vectors(rho, sa, sb)):
-        lib = _host_native()
+        lib = native_columns.load()
         if lib is not None:
             coeff = np.asarray(list(pieces(spec)), 'f8').reshape(-1, 4)
             if not np.isfinite(coeff).all():
                 lib = None
         if lib is not None:
             out = np.zeros(len(rho))
-            arrays = [_host_buffer(v, rho.shape) for v in _buffers(rho, sa, sb)]
-            lib.linear_columns_c(len(rho), len(coeff), _host_buffer(coeff, (len(coeff), 4)), *arrays,
-                                 _host_buffer(out, rho.shape, writable=True))
+            arrays = [native_columns.buffer(v, rho.shape) for v in _buffers(rho, sa, sb)]
+            lib.linear_columns_c(len(rho), len(coeff), native_columns.buffer(coeff, (len(coeff), 4)), *arrays,
+                                 native_columns.buffer(out, rho.shape, writable=True))
             return out
 
     def primitive(s, r):
@@ -429,8 +426,6 @@ def _shell_rule():
 
 
 def _squared_walk(loops, spec, z, u, w, rho, sa, sb, linear=None):
-    from .density import _host_buffer
-
     col = np.asarray(spec['values'])
     if (z.ndim != 1 or rho.ndim != 1 or col.ndim != 1 or col.dtype != np.float64 or len(z) > len(col) or not np.isfinite(col).all()
             or u.shape != (8,) or w.shape != (8,)
@@ -452,12 +447,12 @@ def _squared_walk(loops, spec, z, u, w, rho, sa, sb, linear=None):
         alpha = vals[:-1] - beta * (R + z[:-1])
     arrays = _buffers(z, col, u, w, rho, sa, sb)
     for array, shape in zip(arrays, ((len(z),), (len(col),), (8,), (8,), (len(rho),), (len(rho),), (len(rho),))):
-        _host_buffer(array, shape)
+        native_columns.buffer(array, shape)
     coefficients = (len(z) - 1,) if linear is not None else (0,)
-    _host_buffer(alpha, coefficients)
-    _host_buffer(beta, coefficients)
-    _host_buffer(out, rho.shape, writable=True)
-    _host_buffer(aux, rho.shape if linear is not None else (0,), writable=True)
+    native_columns.buffer(alpha, coefficients)
+    native_columns.buffer(beta, coefficients)
+    native_columns.buffer(out, rho.shape, writable=True)
+    native_columns.buffer(aux, rho.shape if linear is not None else (0,), writable=True)
     loops.squared_columns(len(rho), len(z), len(col), *arrays, R, spec.get('end_km', np.inf),
                           out, linear is not None, alpha, beta, aux)
     return out, aux
@@ -485,7 +480,7 @@ def direct_columns(spec, p, d, end, n=24):
                 and density.np is np and numpy_primitives._standard_numpy(np)
                 and np.polynomial.legendre.leggauss is numpy_primitives._LEGGAUSS
                 and _plain_profile(spec) and _ray_vectors(c['rho'], c['sa'], c['sb'])):
-            loops = density._host_native()
+            loops = native_columns.load()
             if loops is not None:
                 result = _squared_walk(loops, spec, z, u, w, c['rho'], c['sa'], c['sb'])
                 if result is not None:
@@ -573,7 +568,7 @@ def _minor_pair(optics, rho, sa, sb, describe, integrate):
     if (describe is not molecular or integrate is not exact_columns
             or not _standard_minor_optics(optics) or not _ray_vectors(rho, sa, sb)):
         return None
-    loops = density._host_native()
+    loops = native_columns.load()
     if loops is None:
         return None
     linear = describe(optics, 2)

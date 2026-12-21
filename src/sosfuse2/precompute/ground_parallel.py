@@ -7,7 +7,10 @@ import time
 import types
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
-from .column_parallel import default_workers, event_fields, freeze, thaw
+from ..atmosphere.components import MOLECULAR_COLUMNS
+from ..rays.shell_segments import incoming_rays
+from .column_parallel import default_workers, freeze, thaw
+from ..foundation.events import worker_phase
 from . import column_parallel as cp
 
 ENV = 'SOSFUSE2_GROUND_WORKERS'
@@ -71,10 +74,7 @@ def _cell(f, data, kind, task):
     r = radius + h[ih]
     ch = chi[ic]
     loc, w = f.incoming(r, ch, 1)
-    p, up, ex = f.frame(np.array(r), ch)
-    ey = np.cross(up, ex)
-    d = loc[:, 0, None] * ex + loc[:, 1, None] * ey + loc[:, 2, None] * up
-    p = np.broadcast_to(p, d.shape)
+    p, d = incoming_rays(f.frame, r, ch, loc)
     end = f.boundaries(p, d)[:, -1]
     q = p + end[:, None] * d
     re = np.linalg.norm(q, axis=-1)
@@ -98,7 +98,7 @@ def _cell(f, data, kind, task):
     ec = np.arccos(np.clip(q[:, 2] / re, -1, 1))
     if kind == 'host':
         candidate = (np.cos(ec) > 0) & lit & (re < radius + 1e-5) & (w > 0)
-        return loc, w, q, re, col[:, [0, 2, 3, 4]], candidate
+        return loc, w, q, re, col[:, MOLECULAR_COLUMNS], candidate
     from ..atmosphere.stratosphere import sun_lookup
 
     ssc, _ = sun_lookup(q, np.maximum(radius, re), sun, suncol)
@@ -122,20 +122,9 @@ def _map(f, data, kind, tasks):
         except Exception as exc:  # noqa: BLE001 - Fall back to serial ground preparation if any worker fails.
             result = 'fallback'
             reason = str(exc).split(':')[0] if str(exc).startswith('E_') else type(exc).__name__
-        print(
-            json.dumps(
-                dict(
-                    event='PHASE',
-                    phase='ground_parallel',
-                    **event_fields(),
-                    kind=kind,
-                    workers=count,
-                    result=result,
-                    reason=reason,
-                    seconds=time.monotonic() - started,
-                )
-            ),
-            flush=True,
+        worker_phase(
+            'ground_parallel', kind=kind, workers=count, result=result, reason=reason,
+            seconds=time.monotonic() - started,
         )
         if result == 'parallel':
             return out

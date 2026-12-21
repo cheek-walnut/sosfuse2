@@ -9,6 +9,7 @@ for HG and 2*pi*integral(phase(u)*P_l(u),du) for a per-steradian LUT.
 import os
 import numpy as np
 from ..backends.arithmetic import basis
+from ..foundation.harmonics import mode_indices
 
 GRID_INTERVALS = 32
 
@@ -26,7 +27,7 @@ def real_basis(directions, order):
     # atan2 keeps polar directions finite and avoids an inconsistent sqrt(1-z*z)
     # when input unit vectors were rounded to FP32 independently.
     phi = np.arctan2(d[:, 1], d[:, 0])
-    m = np.array([m for l in range(order + 1) for m in range(l + 1)])
+    _, m = mode_indices(order)
     return y * np.cos(phi[:, None] * m)
 
 
@@ -62,7 +63,7 @@ def project(goff, gdir, gval, g, strato_eigen, order, rows_per_block=1 << 18):
     Rows are visited in blocks of whole cells so that the basis of a state with
     few repeated directions stays below about rows_per_block*modes*8 bytes.
     """
-    levels = np.array([l for l in range(order + 1) for m in range(l + 1)])
+    levels, _ = mode_indices(order)
     k = len(levels)
     cells, waves = len(goff) - 1, gval.shape[1]
     out = np.zeros((cells, waves, k, 2), 'f4')

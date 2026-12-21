@@ -1,5 +1,6 @@
 """Host checks for CUDA variant selection, launch envelopes, layout and angular interpolation."""
 
+from copy import copy
 from dataclasses import replace
 from types import SimpleNamespace
 import subprocess
@@ -9,28 +10,29 @@ import pytest
 
 from sosfuse2.backends import vram_budget as budget
 from sosfuse2.backends.arithmetic import basis
-from sosfuse2.backends.flags import resolve_config
+from sosfuse2.backends.flags import KSPLIT_VARIANTS, resolve_config
 from sosfuse2.backends.sh_layout import FastTransport, count, kernel_source
 from sosfuse2.checks import testkit
-from sosfuse2.solve import source_solver as solver, transport_launch
-from sosfuse2.solve.source_iteration import _use_gpu_history
-from sosfuse2.tests.test_kernel_static import STUB
-from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+from sosfuse2.solve import fast_transport, launch_budget, sh_sidecar, transport_launch
+from sosfuse2.solve.source_solver import Kernel
+from sosfuse2.solve.anderson import _use_gpu_history
+from sosfuse2.tests.cuda_host import run_host_kernel
+from sosfuse2.tests.cuda_host import STUB
 
 
 @pytest.mark.parametrize('order', [16, 24, 32])
 @pytest.mark.parametrize('width', [1, 15])
 def test_compiled_layout(order, width):
     compiler = testkit.require_tool('clang++')
-    k = solver.Kernel(L=order, block_size=256)
+    k = Kernel(L=order, block_size=256)
     cfg = k.config(width)
     warm = FastTransport.select(order, cfg, False, 0)
     first = FastTransport.select(order, cfg, True, 0, False, True)
     field = np.arange(3 * (10 + k.K) * width, dtype='f4').reshape(3, 10 + k.K, width)
-    packed = solver.sh_aux_waves(field, warm)
+    packed = sh_sidecar.sh_aux_waves(field, warm)
     np.testing.assert_array_equal(packed[:, :, :width], field[:, 10:])
     assert not packed[:, :, width:].any()
-    common = STUB + SYNTAX_STUB_EXTRA + '\nvoid sincosf(float, float*, float*);\n' + kernel_source(order)
+    common = STUB + kernel_source(order)
     for spec in (first, warm, replace(warm, role='angular'), replace(warm, role='direct'),
                  replace(warm, role='direct', stage_plane=False)):
         first_light = spec == first
@@ -65,7 +67,7 @@ def test_compiled_layout(order, width):
 def test_strato_compiled_layout():
     compiler = testkit.require_tool('clang++')
     for order in (16, 24, 32):
-        k = solver.Kernel(L=order, block_size=256, flags=('STRATO',))
+        k = Kernel(L=order, block_size=256, flags=('STRATO',))
         cfg = k.config(15)
         warm = FastTransport.select(order, cfg, False, 0)
         first = FastTransport.select(order, cfg, True, 0, False, True)
@@ -87,8 +89,7 @@ def test_strato_compiled_layout():
                            f'{size} == 8*FW+12*4+8*((YPAD+4*FW+66+(SH_L==32 ? 4*FW : 0)+RAY_CONST_F)*4'
                            '+FAST_BATCH*sizeof(WarmPoint))+16+512']
             check = '\n'.join(f'static_assert({c});' for c in checks)
-            src = (STUB + SYNTAX_STUB_EXTRA + '\nvoid sincosf(float, float*, float*);\n'
-                   + kernel_source(order, combine=not first_light))
+            src = STUB + kernel_source(order, combine=not first_light)
             result = subprocess.run([compiler, *options[:1], '-fsyntax-only', '-x', 'c++',
                                      *(o for o in options if o.startswith('-D')), '-'],
                                     input=src + '\n' + check, text=True, capture_output=True)
@@ -98,22 +99,73 @@ def test_strato_compiled_layout():
 @pytest.mark.parametrize('strato', [False, True])
 def test_query_kernel_variants(strato):
     compiler = testkit.require_tool('clang++')
-    k = solver.Kernel(L=24, flags=('STRATO',) if strato else ())
+    k = Kernel(L=24, flags=('STRATO',) if strato else ())
     cfg = k.config(15)
     first = FastTransport.select(k.L, cfg, True, 2)
     for spec in (first, replace(first, role='angular'), replace(first, role='direct'),
                  replace(first, role='direct', stage_plane=False)):
         is_first = spec.role == 'first'
         options = k.transport_options(spec, cfg.defines, (), is_first, 2, False)
-        source = (STUB + SYNTAX_STUB_EXTRA + '\nvoid sincosf(float, float*, float*);'
-                  ' unsigned atomicOr(unsigned*, unsigned);\n' + kernel_source(k.L, combine=strato and not is_first))
+        source = STUB + kernel_source(k.L, combine=strato and not is_first)
         subprocess.run([compiler, options[0], '-fsyntax-only', '-x', 'c++',
                         *(o for o in options if o.startswith('-D')), '-'], input=source, text=True, check=True)
 
 
+@pytest.mark.parametrize('width,strato', [(1, False), (15, True)])
+def test_first_ray_matches_constant_air_solution(tmp_path, width, strato):
+    """Direct and tabulated ground light, odd tails, two segments and more nodes than lanes."""
+    kernel = Kernel(L=16, flags=('STRATO',) if strato else ())
+    cfg = kernel.config(width)
+    layout = FastTransport.select(kernel.L, cfg, True, 0, ray_limit=True)
+    options = kernel.transport_options(layout, cfg.defines, (), True, 0, False)
+    run_host_kernel(tmp_path, 'first_ray', kernel, options, '-DLAUNCH_RAY_LIMIT', shared_block=True)
+
+
+@pytest.mark.parametrize('role,width,phase,taps', [
+    ('direct', 1, 0, 4),
+    ('direct', 15, 2, 4),  # untransposed source, one inactive aerosol row
+    ('angular', 15, 0, 3),
+    ('angular', 15, 2, 4),
+])
+def test_warm_ray_matches_radial_solution(tmp_path, role, width, phase, taps):
+    kernel = Kernel(L=16, flags=('STRATO',) if width == 15 else ())
+    cfg = kernel.config(width)
+    layout = FastTransport(kernel.L, width, role, strato=cfg.strato, sh_taps=taps)
+    options = kernel.transport_options(layout, cfg.defines, (), False, phase, True)
+    if cfg.c3_fw15:
+        options += ('-DSH_COMBINE',)
+    run_host_kernel(tmp_path, 'warm_ray', kernel, options, shared_block=True)
+
+
+@pytest.mark.parametrize('width,flags,first,phase,variant', [
+    (15, ('STRATO',), True, 0, None),  # paired first light
+    (1, (), True, 2, None),  # general query
+    (1, ('STRATO', 'EXP_SECTION_CLOCKS'), True, 0, None),  # separate fused ground scratch
+    (15, ('STRATO',), False, 0, None),  # fast warm, order 32
+    (1, ('STRATO',), False, 0, None),  # shared moment sums
+    (15, ('STRATO', 'WARM_RAYSPLIT'), False, 0, None),
+    (15, ('STRATO',), False, 0, 'record'),
+    (15, ('STRATO',), False, 0, 'slimray'),
+])
+def test_dynamic_shared_layout(tmp_path, width, flags, first, phase, variant):
+    kernel = Kernel(L=32, block_size=256, flags=flags)
+    cfg = kernel.config(width)
+    limit = (first and phase == 0 and cfg.split_first) or variant == 'slimray'
+    layout = FastTransport.select(kernel.L, cfg, first, phase, ray_limit=limit, split=bool(variant))
+    flags = (*cfg.defines, *KSPLIT_VARIANTS.get(variant, ()))
+    options = kernel.transport_options(layout, flags, (), first, phase, False)
+    if cfg.c3_fw15 and not first:
+        options += ('-DSH_COMBINE',)
+    if limit:
+        options += ('-DLAUNCH_RAY_LIMIT',)
+    budget = kernel.shared_bytes(width, phase, first, variant, ray_limit=limit)
+    warps = kernel.bs(first, variant) // 32
+    run_host_kernel(tmp_path, 'shared_layout', kernel, options, f'-DHOST_BYTES={budget}', f'-DHOST_WARPS={warps}')
+
+
 def test_slim_device_approximations_require_fastmath():
     compiler = testkit.require_tool('clang++')
-    k = solver.Kernel(L=24, block_size=256, flags=('STRATO',))
+    k = Kernel(L=24, block_size=256, flags=('STRATO',))
     cfg = k.config(15)
     layout = replace(FastTransport.select(24, cfg, False, 0), role='angular')
     for stage1 in ((), ('FASTMATH',)):
@@ -153,10 +205,10 @@ def test_role_and_ground_exclusions():
     assert FastTransport.select(32, cfg, True, 2) == first
     assert FastTransport.select(32, cfg, True, 2, boundary=True).role == 'none'
     assert FastTransport.select(24, cfg_st, True, 2).hg
-    assert first.hg and solver._hg_fits(first, np.array([0, 512]), 1 << 30, 2.5)
+    assert first.hg and fast_transport._hg_fits(first, np.array([0, 512]), 1 << 30, 2.5)
     for counts, free, seconds in (([0], 1 << 30, 2.5), ([513], 1 << 30, 2.5),
                                   ([512], 128, 2.5), ([512], 1 << 30, 1e-8)):
-        assert not solver._hg_fits(first, np.array(counts), free, seconds)
+        assert not fast_transport._hg_fits(first, np.array(counts), free, seconds)
     with pytest.raises(ValueError, match='E_WAVELENGTHS'):
         resolve_config((), W=7)
 
@@ -192,7 +244,7 @@ def test_independent_buffer_maxima_and_probe_limits():
 @pytest.mark.parametrize('taps', [3, 4])
 def test_spline_poles_seams_and_modes(order, taps):
     layout = FastTransport(order, 15, 'angular', sh_taps=taps)
-    polar, azimuth = solver.Kernel(L=order).sh_table_basis(layout)
+    polar, azimuth = Kernel(L=order).sh_table_basis(layout)
     n = layout.bins
     # Include both adjacent FP32 values at every quadratic stencil switch.
     half = np.arange(n, dtype='f4') + np.float32(.5)
@@ -228,6 +280,16 @@ def test_spline_poles_seams_and_modes(order, taps):
     np.testing.assert_allclose(azimuth[[0, -1]], azimuth[[2, -3]], atol=1e-6)
 
 
+def _test_launch(*, first=False, phase=0, has_boundary=False, table_query=False, **fields):
+    """Populate only the stages needed by the layout under test."""
+    launch = transport_launch._TransportLaunch(
+        first=first, phase=phase, has_boundary=has_boundary, table_query=table_query
+    )
+    for name, value in fields.items():
+        setattr(launch, name, value)
+    return launch
+
+
 def test_angular_launch_order_and_basis_cache(monkeypatch):
     from sosfuse2.tests.test_review_fixes import FakeRaw
 
@@ -239,7 +301,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
             regs = 33 if '-DSH_SPLINE_TAPS=3' in self.options else 44
             return dict(shared_size_bytes=0, max_threads_per_block=256, num_regs=regs, local_size_bytes=0)
 
-    k = solver.Kernel(L=24, flags=())
+    k = Kernel(L=24, flags=())
     props = dict(sharedMemPerBlock=1 << 16, regsPerBlock=65536, maxThreadsPerMultiProcessor=1536,
                  multiProcessorCount=1)
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda _: props),
@@ -250,19 +312,21 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
     k.source_is_zero = lambda src: False
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     bundle = SimpleNamespace(nq=24, _fast_vprod_meta=(np.array([0, 10000]), np.array([0, 1000000])))
-    launch = SimpleNamespace(ks=False, mode='fixed', W=15, fast_vprod=True, table_query=True, nr=10000, flux_only=False,
+    launch = _test_launch(ks=False, mode='fixed', W=15, table_query=True, nr=10000, flux_only=False,
                              src=np.ones((1, 4, 15), 'f4'), c=dict(h=[0], chi=[0]))
     bases = {}
     programs = []
     for phase, taps in ((1, 4), (0, 3), (2, 4)):
-        assert solver._prepare_fast_transport(k, launch, bundle, phase, True) and launch.angular
-        solver._select_transport_kernels(k, launch, bundle, False, phase, None, None)
-        layout = launch.fast_layout
-        raw = launch.fv_kernels['sos_fast_slim']
+        launch.phase = phase
+        launch.fast = transport_launch._prepare_fast_transport(k, launch, bundle, phase, True)
+        assert launch.fast.angular
+        transport_launch._select_transport_kernels(k, launch, bundle)
+        layout = launch.fast.layout
+        raw = launch.fast.kernels['sos_fast_slim']
         assert f'-DSH_SPLINE_TAPS={taps}' in raw.options
         programs.append(raw)
         actual = k.sh_table_basis(layout)
-        expected = (solver.sh_quad_spline_basis if taps == 3 else solver.sh_spline_basis)(layout)
+        expected = (sh_sidecar.sh_quad_spline_basis if taps == 3 else sh_sidecar.sh_spline_basis)(layout)
         for device, host in zip(actual, expected):
             np.testing.assert_array_equal(device, host)
         assert bases.setdefault(taps, actual) is actual
@@ -272,74 +336,77 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
 
 
 def test_runtime_choices():
-    k = solver.Kernel(L=32)
+    k = Kernel(L=32)
     k.backend = 'cupy'
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     k.ksplit_memory = lambda: 1 << 30
     bins = FastTransport(32, 15, 'angular', sh_taps=3).bins
     co, pc = np.arange(5, dtype='i8') * bins, np.arange(5, dtype='i8') * 5000
     bundle = SimpleNamespace(_fast_vprod_meta=(co, pc), nq=24)
-    launch = SimpleNamespace(c=dict(h=np.arange(2), chi=np.arange(2)), W=15, nr=int(co[-1]), mode='fixed',
+    launch = _test_launch(c=dict(h=np.arange(2), chi=np.arange(2)), W=15, nr=int(co[-1]), mode='fixed',
                              table_query=False, step=1, flux_only=False, xp=np, src=np.ones((4, 4, 15), 'f4'))
     for w in (1, 15):
-        assert solver._use_fast_vprod(k, False, 0, w, False)
-        assert solver._use_fast_vprod(k, False, 2, w, False) == (w == 15)
-        assert not solver._use_fast_vprod(k, True, 0, w, False)
-        assert not solver._use_fast_vprod(k, False, 0, w, True)
-    assert solver._prepare_fast_transport(k, launch, bundle, 2, True) and not launch.angular
-    assert not solver._prepare_fast_transport(k, launch, bundle, 2, False)
+        assert transport_launch._use_fast_vprod(k, False, 0, w, False)
+        assert transport_launch._use_fast_vprod(k, False, 2, w, False) == (w == 15)
+        assert not transport_launch._use_fast_vprod(k, True, 0, w, False)
+        assert not transport_launch._use_fast_vprod(k, False, 0, w, True)
+    assert not transport_launch._prepare_fast_transport(k, launch, bundle, 2, True).angular
+    assert not transport_launch._prepare_fast_transport(k, launch, bundle, 2, False)
     single = SimpleNamespace(_fast_vprod_meta=(np.array([0, 1]), np.array([0, 48])), nq=bundle.nq)
-    one_ray = SimpleNamespace(**{**vars(launch), 'nr': 1})
-    assert solver._prepare_fast_transport(k, one_ray, single, 2, True) and not one_ray.angular
+    one_ray = copy(launch)
+    one_ray.nr = 1
+    assert not transport_launch._prepare_fast_transport(k, one_ray, single, 2, True).angular
     single.nq = bundle.nq = 6
-    assert not solver._prepare_fast_transport(k, one_ray, single, 2, True)
-    assert not solver._prepare_fast_transport(k, launch, bundle, 2, True)
-    assert solver._prepare_fast_transport(k, launch, bundle, 0, True) and launch.angular and not launch.zero_volume
+    assert not transport_launch._prepare_fast_transport(k, one_ray, single, 2, True)
+    assert not transport_launch._prepare_fast_transport(k, launch, bundle, 2, True)
+    plan = transport_launch._prepare_fast_transport(k, launch, bundle, 0, True)
+    assert plan.angular and not plan.zero_volume
     nodes = bins + 3
-    assert launch.fast_resident_bytes == 4 * nodes * (4 * nodes * 16 + k.K + k.L + 1) + 4 * (8 + 4 + 4 * 16 * 4)
+    assert plan.resident_bytes == 4 * nodes * (4 * nodes * 16 + k.K + k.L + 1) + 4 * (8 + 4 + 4 * 16 * 4)
     # The loaded functions' actual local allocation is charged against the same live memory.
-    launch.ks, launch.fast_vprod, launch.mode = False, True, 'fixed'
+    launch.ks, launch.fast = False, plan
     k.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1}
-    solver._select_transport_kernels(k, launch, bundle, False, 0, None, None)
-    assert launch.fast_chunks == [(i, i + 1) for i in range(4)]
+    transport_launch._select_transport_kernels(k, launch, bundle)
+    assert launch.fast.chunks == [(i, i + 1) for i in range(4)]
     k.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1 << 31}
-    with pytest.raises(solver._FastResourceError, match='workspace'):
-        solver._select_transport_kernels(k, launch, bundle, False, 0, None, None)
+    with pytest.raises(fast_transport._FastResourceError, match='workspace'):
+        transport_launch._select_transport_kernels(k, launch, bundle)
     launch.nr = 1
-    assert solver._prepare_fast_transport(k, launch, bundle, 0, True) and not launch.angular
+    assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, True).angular
     # Same number of quadrature points, one fewer angular ray than the table threshold.
     sparse_co = co.copy()
     sparse_co[-1] -= 1
     sparse = SimpleNamespace(_fast_vprod_meta=(sparse_co, pc))
     launch.nr = int(sparse_co[-1])
-    assert solver._prepare_fast_transport(k, launch, sparse, 0, True) and not launch.angular
+    assert not transport_launch._prepare_fast_transport(k, launch, sparse, 0, True).angular
     launch.src[:] = 0
-    assert solver._prepare_fast_transport(k, launch, sparse, 0, True) and launch.zero_volume
-    assert launch.fast_resident_bytes == 0
+    plan = transport_launch._prepare_fast_transport(k, launch, sparse, 0, True)
+    assert plan.zero_volume
+    assert plan.resident_bytes == 0
     launch.src[:] = 1
     launch.nr = int(co[-1])
     cheap = SimpleNamespace(_fast_vprod_meta=(co, np.arange(5, dtype='i8')))
-    assert solver._prepare_fast_transport(k, launch, cheap, 0, True) and not launch.angular
+    assert not transport_launch._prepare_fast_transport(k, launch, cheap, 0, True).angular
     launch.src[:] = 0
-    assert solver._prepare_fast_transport(k, launch, bundle, 0, True) and launch.zero_volume
+    assert transport_launch._prepare_fast_transport(k, launch, bundle, 0, True).zero_volume
     launch.src[:] = 1
     k.deterministic = True
-    assert solver._prepare_fast_transport(k, launch, bundle, 0, True) and not launch.angular
+    assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, True).angular
     k.deterministic = False
-    assert solver._prepare_fast_transport(k, launch, bundle, 0, False) and not launch.angular
+    assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, False).angular
     need = budget.transport_scratch(5000, bins, 4, count(32), 15, True, False)
     k.ksplit_memory = lambda: (64 << 20) + need + 4 * 4 * 16 * 4
-    assert solver._prepare_fast_transport(k, launch, bundle, 0, True) and not launch.angular
+    assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, True).angular
     k.ksplit_memory = lambda: 0
-    assert not solver._prepare_fast_transport(k, launch, bundle, 0, True)
+    assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, True)
     k.backend = 'numpy'
-    assert not solver._use_fast_vprod(k, False, 0, 1, False)
+    assert not transport_launch._use_fast_vprod(k, False, 0, 1, False)
 
 
 @pytest.mark.parametrize('table_query', [False, True], ids=['monitor', 'table'])
 @pytest.mark.parametrize('nq', [FastTransport.BATCH - 1, FastTransport.BATCH])
 def test_query_policy_across_bundle_sizes(table_query, nq):
-    k = solver.Kernel(L=16, flags=())
+    k = Kernel(L=16, flags=())
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     k.ksplit_memory = lambda: 1 << 30
     k.raw_kernel = lambda *args, **kwargs: None
@@ -351,42 +418,45 @@ def test_query_policy_across_bundle_sizes(table_query, nq):
     for nr in (1, len(c['goff']) - 1, len(c['goff']), threshold - 1, threshold):
         offsets = np.arange(nr + 1, dtype='i8')
         bundle = SimpleNamespace(nq=nq, _fast_vprod_meta=(offsets, offsets * nq))
-        launch = SimpleNamespace(c=c, W=15, nr=nr, ncell=nr, table_query=table_query,
+        launch = _test_launch(first=True, phase=2, c=c, W=15, nr=nr, ncell=nr, table_query=table_query,
                                  src=np.ones((4, 4, 15), 'f4'), mode='single', flux_only=False,
-                                 ks=False, fast_vprod=False, ground_sh_l=0)
-        fast = solver._prepare_fast_transport(k, launch, bundle, 2, True)
-        assert fast == (nq >= FastTransport.BATCH)
-        if fast:
-            assert launch.angular == table_query
+                                 ks=False, fast=None, ground_sh_l=0)
+        fast = transport_launch._prepare_fast_transport(k, launch, bundle, 2, True)
+        assert (fast is not None) == (nq >= FastTransport.BATCH)
+        if fast is not None:
+            assert fast.angular == table_query
         hg_bundles.clear()
-        solver._select_transport_kernels(k, launch, bundle, True, 2, None, None)
+        transport_launch._select_transport_kernels(k, launch, bundle)
         assert hg_bundles == ([bundle] if table_query and nq >= FastTransport.BATCH else [])
 
 
 def test_direct_packed_source_budget():
     nh, nc, width = 71, 109, 15
     cells = nh * nc
-    k = solver.Kernel(L=24, flags=('STRATO',))
+    k = Kernel(L=24, flags=('STRATO',))
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     offsets = np.array([0, 1], 'i8')  # One destination still needs the full source grid.
     bundle = SimpleNamespace(_fast_vprod_meta=(offsets, offsets))
-    launch = SimpleNamespace(c=dict(h=np.arange(nh), chi=np.arange(nc)), W=width,
+    launch = _test_launch(c=dict(h=np.arange(nh), chi=np.arange(nc)), W=width,
                              src=np.ones((cells, 4, width), 'f4'), nr=1, mode='fixed',
-                             step=1, flux_only=False, ks=False, fast_vprod=True)
+                             step=1, flux_only=False, ks=False)
     packed = cells * 4 * 16 * 4
     assert packed == 1_981_184
     need = (64 << 20) + budget.transport_scratch(1, 1, cells, k.K, width, True, False) + packed
     k.ksplit_memory = lambda: need - 1
-    assert not solver._prepare_fast_transport(k, launch, bundle, 0, False)
+    assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, False)
     k.ksplit_memory = lambda: need
-    assert solver._prepare_fast_transport(k, launch, bundle, 0, False)
-    assert not launch.angular and launch.fast_resident_bytes == packed
+    launch.fast = transport_launch._prepare_fast_transport(k, launch, bundle, 0, False)
+    assert not launch.fast.angular and launch.fast.resident_bytes == packed
+    original = launch.fast
     k.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1}
-    with pytest.raises(solver._FastResourceError, match='workspace'):
-        solver._select_transport_kernels(k, launch, bundle, False, 0, None, None)
+    with pytest.raises(fast_transport._FastResourceError, match='workspace'):
+        transport_launch._select_transport_kernels(k, launch, bundle)
+    assert launch.fast is original and original.kernels is None
     k.ksplit_memory = lambda: need + 1
-    solver._select_transport_kernels(k, launch, bundle, False, 0, None, None)
-    assert launch.fast_chunks == [(0, 1)]
+    transport_launch._select_transport_kernels(k, launch, bundle)
+    assert launch.fast.chunks == [(0, 1)]
+    assert launch.fast.kernels == {'local_reserve_bytes': 1}
 
 
 def test_history_staging():
@@ -400,7 +470,10 @@ def test_history_staging():
             assert _use_gpu_history(*args) == ((order, w) == (24, 15))
 
 
-def test_compiled_resource_fallbacks_and_cached_capacity():
+def test_compiled_resource_fallbacks_and_cached_capacity(monkeypatch):
+    from unittest.mock import create_autospec
+    from sosfuse2.solve.transport_program import CompileTarget
+
     props = dict(sharedMemPerBlock=48 << 10, sharedMemPerBlockOptin=96 << 10,
                  regsPerBlock=65536, maxThreadsPerMultiProcessor=1536, multiProcessorCount=1)
     raw_calls = []
@@ -418,31 +491,36 @@ def test_compiled_resource_fallbacks_and_cached_capacity():
         def compile(self):
             pass
 
-    k = solver.Kernel(L=32, flags=())
+    k = Kernel(L=32, flags=())
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda _: props),
                            driver=SimpleNamespace(occupancyMaxActiveBlocksPerMultiprocessor=lambda *_: occupancy[0]))
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=cuda)
     k.ksplit_memory = lambda: 1 << 30
+    assembly = create_autospec(CompileTarget.transport_program, side_effect=CompileTarget.transport_program)
+    monkeypatch.setattr(CompileTarget, 'transport_program', assembly)
     spec = FastTransport(32, 15, 'direct')
     selected = k.fast_vprod_kernels(spec, False)
+    assert assembly.call_count == 1  # five entry points, one translation unit
     assert selected['shared_bytes'] == selected['sos_vprod_direct'].max_dynamic_shared_size_bytes == spec.direct_shared
     k.ksplit_memory = lambda: 10
-    with pytest.raises(solver._FastResourceError, match='sos_fast_slim'):
+    with pytest.raises(fast_transport._FastResourceError, match='sos_fast_slim'):
         k.fast_vprod_kernels(spec, False)
+    assert assembly.call_count == 1  # cache hit still checks the current memory budget
     k.ksplit_memory = lambda: 1 << 30
     k.raw.clear()
     props['sharedMemPerBlockOptin'] = props['sharedMemPerBlock']
     assert k.fast_vprod_kernels(spec, False)['shared_bytes'] == 0
+    assert assembly.call_count == 3  # recompile the first layout and try the smaller variant
     assert raw_calls.count('sos_vprod_direct') == 3
     for prop, value in (('regsPerBlock', 100), ('sharedMemPerBlockOptin', 8192)):
         with pytest.MonkeyPatch.context() as mp:
             mp.setitem(props, prop, value)
             k.raw.clear()
-            with pytest.raises(solver._FastResourceError):
+            with pytest.raises(fast_transport._FastResourceError):
                 k.fast_vprod_kernels(spec, False)
     k.raw.clear()
     occupancy[0] = 0
-    with pytest.raises(solver._FastResourceError):
+    with pytest.raises(fast_transport._FastResourceError):
         k.fast_vprod_kernels(spec, False)
 
 
@@ -451,7 +529,7 @@ def test_shared_program_can_compile_missing_sibling():
 
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0,
                                                    getDeviceProperties=lambda _: dict(sharedMemPerBlock=1 << 20)))
-    a, b = (solver.Kernel(L=16, flags=()) for _ in range(2))
+    a, b = (Kernel(L=16, flags=()) for _ in range(2))
     a.xp = b.xp = SimpleNamespace(RawKernel=FakeRaw, cuda=cuda)
     b.raw, b.attributes = a.raw, a.attributes
     raw = a.raw_kernel(15, first=True, ray_limit=True)
@@ -460,7 +538,7 @@ def test_shared_program_can_compile_missing_sibling():
 
 
 def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
-    k = solver.Kernel()
+    k = Kernel()
     rows = np.arange(4)
     # Inject a failure after writing a partial pass. Check the public return of launch().
     def prepare(kernel, launch, *args):
@@ -468,32 +546,32 @@ def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
         launch.moments = launch.query = None
         launch.section_buffer = None
 
-    for name in ('_allocate_transport_outputs', '_assemble_transport_arguments', '_record_transport_clocks',
+    for name in ('_allocate_transport_outputs', 'assemble_transport_arguments', '_record_transport_clocks',
                  '_select_transport_kernels'):
-        monkeypatch.setattr(solver, name, lambda *args: None)
-    monkeypatch.setattr(solver, '_prepare_transport_constants', prepare)
+        monkeypatch.setattr(transport_launch, name, lambda *args: None)
+    monkeypatch.setattr(transport_launch, '_prepare_transport_constants', prepare)
     passes = []
-    def order(kernel, launch, bundle, first, phase, fast, table):
+    def order(kernel, launch, bundle, fast, table):
         passes.append((fast, table))
         assert len(passes) <= 4, f'unexpected retry loop: {passes}'
-        launch.fast_vprod, launch.angular = fast, table
+        launch.fast = SimpleNamespace(angular=table) if fast else None
 
     def run(kernel, launch, *args):
-        if launch.fast_vprod:
+        if launch.fast is not None:
             launch.flux[:2] = -99
             raise MemoryError('allocator capacity')
         launch.flux[:] = rows
 
-    monkeypatch.setattr(solver, '_prepare_launch_order', order)
-    monkeypatch.setattr(solver, '_dispatch_transport', run)
+    monkeypatch.setattr(transport_launch, '_prepare_launch_order', order)
+    monkeypatch.setattr(transport_launch, '_dispatch_transport', run)
     with pytest.warns(RuntimeWarning, match='allocator capacity'):
         _, result, _ = k.launch(None, None, None)
     np.testing.assert_array_equal(result, rows)
     assert passes == [(True, True), (True, False), (False, False)]
     for status in (2, 701, 700):
         exc = type('CUDADriverError', (RuntimeError,), {'status': status})()
-        assert solver._transport_resource_error(exc) == (status != 700)
-    assert not solver._transport_resource_error(ValueError())
+        assert fast_transport._transport_resource_error(exc) == (status != 700)
+    assert not fast_transport._transport_resource_error(ValueError())
 
 
 @pytest.mark.parametrize(('g', 'deterministic', 'boundary', 'expect'), [
@@ -501,37 +579,38 @@ def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
     (.7, True, None, False), (.7, False, np.zeros(1), False),
 ])
 def test_hg_dispatch_on_each_call(g, deterministic, boundary, expect):
-    k = solver.Kernel(flags=(), L=16)
+    k = Kernel(flags=(), L=16)
     k.deterministic = deterministic
     k.raw_kernel = lambda *args, **kw: None
     calls = []
     k.prepare_hg_table = lambda launch, layout: calls.append(layout.W)
-    launch = SimpleNamespace(ks=False, mode='fixed', xp=np, ncell=3, nr=3, W=1, args=[],
-                             fast_vprod=False, ground_sh_l=0, c={'g': g})
-    solver._select_transport_kernels(k, launch, None, True, 0, boundary, None)
+    launch = _test_launch(first=True, has_boundary=boundary is not None,
+                          ks=False, mode='fixed', xp=np, ncell=3, nr=3, W=1, args={},
+                             fast=None, ground_sh_l=0, c={'g': g})
+    transport_launch._select_transport_kernels(k, launch, None)
     assert bool(calls) == expect
 
 
 def test_fixed_table_ranges_and_indivisible_work():
-    k = solver.Kernel()
+    k = Kernel()
     profile = dict(launch_budget_seconds=10, launch_target_seconds=1, launch_cells_fixed=2, launch_cells_initial=32)
     k.device = lambda: ('test', profile, '')
     assert list(k.table_ranges('table', 1, 6, np.arange(7))) == [(1, 3), (3, 5), (5, 6)]
     rate = 100
-    assert solver._bounded_end(np.array([0, 40, 70, 150, 200]), 0, 4, 1, rate, profile) == 2
-    assert solver._bounded_end(np.array([0, 600, 900]), 0, 2, 1, rate, profile) == 1
+    assert launch_budget._bounded_end(np.array([0, 40, 70, 150, 200]), 0, 4, 1, rate, profile) == 2
+    assert launch_budget._bounded_end(np.array([0, 600, 900]), 0, 2, 1, rate, profile) == 1
     with pytest.raises(RuntimeError, match='E_LAUNCH_BUDGET'):
-        solver._bounded_end(np.array([0, 801]), 0, 1, 1, rate, profile)
+        launch_budget._bounded_end(np.array([0, 801]), 0, 1, 1, rate, profile)
 
     k.predict_seconds = lambda *args: .5
     work = np.array([0, 80, 160, 600, 900])
-    assert solver._bounded_end(work, 0, 4, 1, rate, profile, kernel=k, kind='warm') == 3
+    assert launch_budget._bounded_end(work, 0, 4, 1, rate, profile, kernel=k, kind='warm') == 3
     k.predict_seconds = lambda *args: 1.01
-    assert solver._bounded_end(work, 0, 4, 1, rate, profile, kernel=k, kind='warm') == 1
+    assert launch_budget._bounded_end(work, 0, 4, 1, rate, profile, kernel=k, kind='warm') == 1
 
 
 def test_zero_source_reduction_is_split_and_stops_early():
-    k = solver.Kernel()
+    k = Kernel()
     profile = dict(launch_budget_seconds=30, launch_target_seconds=2.5, launch_cells_fixed=2, launch_cells_initial=32)
     k.device = lambda: ('test', profile, '')
     k.xp = SimpleNamespace(zeros=np.zeros)
@@ -558,7 +637,6 @@ def test_zero_source_reduction_is_split_and_stops_early():
 
 @pytest.mark.parametrize(('physical', 'groups', 'width'), [(1, 1, 1), (1, 2, 15), (7, 1, 15), (14, 3, 15), (15, 1, 15)])
 def test_partial_spectral_chunk_keeps_last_lane_and_uses_same_layout(physical, groups, width, monkeypatch, tmp_path):
-    from contextlib import nullcontext
     from sosfuse2.jobs import run_state
     from sosfuse2.atmosphere import density
 
@@ -572,10 +650,14 @@ def test_partial_spectral_chunk_keeps_last_lane_and_uses_same_layout(physical, g
         return SimpleNamespace(kernel=SimpleNamespace(xp=np, profile_n=161)), None
 
     monkeypatch.setattr(run_state, 'create_configured', create)
-    monkeypatch.setattr(run_state, 'attach_cache_event', lambda *args: nullcontext([]))
-    monkeypatch.setattr(run_state, 'phase', lambda *args, **kw: None)
+    monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)
+    events = []
+    monkeypatch.setattr(run_state, 'phase', lambda *args, **kw: events.append((args, kw)))
     monkeypatch.setattr(density, 'evidence', lambda *args: {})
-    assert run_state._prepare_wavelength_chunk(job, args, np, lambda *args: None) == physical
+    monkeypatch.setattr(density, 'chunk_metadata', lambda *args: None)
+    assert run_state._prepare_wavelength_chunk(job, args) == physical
+    record, = [kw for args, kw in events if args == ('chunk', 'attach_cache')]
+    assert (record['chunk'], record['result']) == (groups - 1, 'disabled')
     rows, = created
     assert len(rows) == width
     np.testing.assert_array_equal(rows[:physical], waves)
@@ -585,6 +667,6 @@ def test_partial_spectral_chunk_keeps_last_lane_and_uses_same_layout(physical, g
         layout = FastTransport.select(order, cfg, False, 0)
         assert layout == FastTransport.select(order, resolve_config((), W=width), False, 0)
         field = np.broadcast_to(rows, (2, 10 + count(order), width))
-        sidecar = solver.sh_aux_waves(field, layout)
+        sidecar = sh_sidecar.sh_aux_waves(field, layout)
         np.testing.assert_array_equal(sidecar[..., :width], field[:, 10:])
         assert not sidecar[..., width:].any()

@@ -66,8 +66,7 @@ class GeometryParallelTests(unittest.TestCase):
 
     @classmethod
     def resident(cls, name):
-        with mock.patch.object(gm.TwoLayerGeometry, '_host_test', True):
-            return gm.TwoLayerGeometry(cls.s, cls.scope, cls.root / name)
+        return gm.TwoLayerGeometry(cls.s, cls.scope, cls.root / name, prepare_on_host=True)
 
     @classmethod
     def build(cls, name, count, g=None):
@@ -84,6 +83,25 @@ class GeometryParallelTests(unittest.TestCase):
         self.assertEqual(set(a), set(b))
         for key in a:
             assert_equivalent(b[key], a[key], rtol=1e-3)
+
+    def test_host_preparation_is_explicit_and_private(self):
+        from sosfuse2.precompute import endpoint_identity
+        from sosfuse2.solve.ray_geometry_cpu import host_geometry
+
+        tree = self.root / 'host-only'
+        with self.assertRaisesRegex(ValueError, 'E_RESIDENT_BACKEND'):
+            gm.ResidentGeometry(self.s, self.scope, tree)
+        self.assertFalse(tree.exists())
+        original = self.s.kernel
+        for layers, signature in ((1, gm.identity(self.s, 2)[1]), (2, endpoint_identity.identity(self.s)[1])):
+            geo = host_geometry(self.s, self.scope, tree, layers)
+            self.assertIsNot(geo.s, self.s)
+            self.assertIsNot(geo.s.kernel, original)
+            self.assertIs(geo.s.kernel.xp, np)
+            self.assertIs(self.s.kernel, original)
+            self.assertIs(original.xp, np)
+            self.assertEqual(geo.stats['signature'], signature)
+            self.assertEqual(geo.cache.name, 'endpoints_' + signature)
 
     def test_parallel_and_resume_bytes(self):
         self.assertEqual(self.serial_events, [])
@@ -152,11 +170,7 @@ class GeometryParallelTests(unittest.TestCase):
         self.assertEqual([e['result'] for e in events], ['parallel'])
         self.assertEqual(g.stats['legacy_cells_read'], 2)
         self.assertEqual(json.loads((g.cache / 'source_height.json').read_text()), dict(height=None))
-        a, _ = gm.PackedCache(self.serial.cache / 'packed').open()
-        b, _ = gm.PackedCache(g.cache / 'packed').open()
-        self.assertEqual(set(a), set(b))
-        for key in a:
-            assert_equivalent(b[key], a[key], rtol=1e-3)
+        self.assert_same(g)
 
 
 def init_small_column_tables(*args):

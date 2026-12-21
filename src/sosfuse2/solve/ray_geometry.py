@@ -9,17 +9,38 @@ import json
 import os
 import shutil
 import time
-import weakref
 from functools import partial
 from pathlib import Path
+
 import numpy as np
-from ..foundation.top import Domain
-from . import source_solver
-from .source_solver import Kernel as Kernel, load_engine
-from ..foundation import content_identity as source_identity, paths
-from ..backends import numpy_reference, vram_trace
+
+from ..backends.flags import GROUND_FLUX, MOMENTS
 from ..atmosphere import tropo_profile
+from ..atmosphere.components import MOLECULAR_COLUMNS
+from ..backends import numpy_reference
+from ..foundation import content_identity as source_identity, dependencies, paths
+from ..foundation.atomic_io import write_json
 from ..foundation.timers import stage
+from ..foundation.top import Domain
+from ..precompute import endpoint_identity
+from ..precompute.packed_cache import DTYPES as DTYPES, FIELDS as FIELDS, TRAIL as TRAIL, SerialPackedCache
+from ..rays.shell_segments import incoming_rays
+from . import source_solver
+from .bundle_columns import density_key
+from .source_solver import Kernel as Kernel, load_engine
+
+# Existing imports of the bundle and its device helpers continue to work here.
+from .ray_bundle import (
+    Bundle,
+    _csr_loop as _csr_loop,
+    _csr_vector as _csr_vector,
+    device_geometry as device_geometry,
+    device_paths as device_paths,
+    layer_paths as layer_paths,
+    packed_bundles,
+    shadow_interval as shadow_interval,
+    upload_geometry as upload_geometry,
+)
 
 
 def normal_state():
@@ -61,7 +82,7 @@ def pack(p, d, n, s, scope, weights=None, ground=True):
         )
         # Numerically equivalent to old.total_columns(p,d,24) at rtol 1e-3, plus independent sidecars.
         if optics is not None:
-            joint['density'] = replace(col, corrected, optics)[:, [0, 2, 3, 4]].astype('f4')
+            joint['density'] = replace(col, corrected, optics)[:, MOLECULAR_COLUMNS].astype('f4')
         if strato is not None:
             joint['strato'] = strato.astype('f4')
     else:
@@ -94,358 +115,28 @@ def _create(output, grid, wavelengths, backend, block_size, state):
     output.mkdir(parents=True, exist_ok=True)
     engine = load_engine()
     if state is None:
-        import copy
-
-        state = copy.deepcopy(normal_state())
-    # Historical unsupported states preserve requested tau but compute no layer.
+        state = normal_state()
 
     from ..atmosphere.density import profile_step_km, kernel_kwargs
 
     kw = kernel_kwargs(profile_step_km(state))  # Kernel compiles the state's PROFILE node count (none at 0.5).
-    initial, scope, settings = engine.create(
+    s, scope, settings = engine.create(
         state,
         output,
         grid,
         4,
-        float(wavelengths[0]),
+        wavelengths,
+        prepare_ground=False,
         kernel_factory=partial(source_solver.Kernel, backend=backend, block_size=block_size, **kw),
         aerosol=tropo_profile.engine_hooks(state),
     )
-    s = initial
-    if len(wavelengths) > 1:
-        s = scope.Solver(initial.geo, initial.kernel, wavelengths, 1, 0.03)
-    s.active[1::2] = 0
-    s.fuse_state = state
-    tropo_profile.attach(s)
-    from ..atmosphere.density import attach as attach_density
-    from ..atmosphere.stratosphere import tau_of
-
-    # attach() immediately replaces all first-ground arrays when the layer is on.
-    attach_density(s, scope, defer_ground=tau_of(state) > 0)
-    from ..atmosphere.stratosphere import attach
-
-    attach(s, scope)
+    scope.attach_profiles(s, state)
     s.geo.pack = lambda p, d, n: pack(p, d, n, s, scope, ground=False)
     return s, scope, settings
 
 
 def subset(g, index):
     return {k: v[index] if isinstance(v, np.ndarray) else v for k, v in g.items()}
-
-
-def _csr_loop(edges, lower):
-    """Per-ray reference implementation of endpoint packing."""
-    edge_counts = []
-    edge_values = []
-    flags_out = []
-    for ray in range(len(edges)):
-        keep = np.flatnonzero(np.diff(edges[ray]) > 0)
-        values = np.r_[edges[ray, keep], edges[ray, keep[-1] + 1]] if len(keep) else np.array([0.0])
-        edge_counts.append(len(values))
-        edge_values.append(values)
-        flags_out.append(sum(int(lower[ray, k]) << i for i, k in enumerate(keep)))
-    return edge_counts, edge_values, flags_out
-
-
-def _csr_vector(edges, lower):
-    """Array form of _csr_loop. Returns (counts i8[n], values f8[sum], flags u2[n]).
-
-    A ray keeps every strictly positive interval (diff>0, even 1e-12: the kernel
-    skips <=1e-8 itself).  Values are the left endpoints of kept intervals plus
-    the right endpoint of the last kept one; a ray with none stores one 0.0.
-    Flag bit i is the lower flag of the i-th kept interval.
-    """
-    edges = np.asarray(edges)
-    n, m1 = edges.shape
-    m = m1 - 1
-    if m > 64:
-        raise OverflowError('E_LOWER_BITS: more than 64 intervals per ray')
-    mask = np.diff(edges, axis=1) > 0
-    has = mask.any(1)
-    last = m - 1 - np.argmax(mask[:, ::-1], axis=1) if m > 0 else np.zeros(n, 'i8')
-    select = np.zeros((n, m1), bool)
-    select[:, :m] = mask
-    rows = np.flatnonzero(has)
-    select[rows, last[rows] + 1] = True
-    empty = np.flatnonzero(~has)
-    select[empty, 0] = True
-    source = edges.astype('f8', copy=True)
-    source[empty, 0] = 0.0
-    counts = select.sum(1).astype('i8')
-    rank = np.cumsum(mask, axis=1) - 1
-    bits = np.where(mask, np.asarray(lower[:, :m], 'u8') << np.maximum(rank, 0).astype('u8'), np.uint64(0))
-    flags = bits.sum(1, dtype='u8')
-    if (flags > 0xFFFF).any():
-        # The loop builds Python ints and np.array(...,'u2') raises OverflowError.
-        raise OverflowError('E_LOWER_BITS: kept-interval flags exceed uint16')
-    flags = flags.astype('u2')
-    return counts, source[select], flags
-
-
-def shadow_interval(p, d, cylinder_offset):
-    """Open interval behind the Earth inside the solar cylinder, along each ray (km)."""
-    c = cylinder_offset
-    a = d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1]
-    b = p[:, 0] * d[:, 0] + p[:, 1] * d[:, 1]
-    disc = b * b - a * c
-    # The product of the roots is c/a. This also resolves roots very close to the origin.
-    q = -b - np.copysign(np.sqrt(np.maximum(disc, 0)), b)
-    first = np.divide(q, a, out=np.zeros_like(a), where=a != 0)
-    second = np.divide(c, q, out=np.zeros_like(q), where=q != 0)
-    lo, hi = np.minimum(first, second), np.maximum(first, second)
-    axial = a == 0
-    lo[axial], hi[axial] = -np.inf, np.inf
-    plane = np.divide(-p[:, 2], d[:, 2], out=np.zeros_like(a), where=d[:, 2] != 0)
-    lo = np.where(d[:, 2] < 0, np.maximum(lo, plane), lo)
-    hi = np.where(d[:, 2] > 0, np.minimum(hi, plane), hi)
-    active = np.where(axial, c < 0, disc > 0) & ((d[:, 2] != 0) | (p[:, 2] < 0)) & (lo < hi)
-    # Finite bounds encompass every point in the supported atmosphere.
-    bound = np.finfo(np.float32).max
-    return np.where(active, np.clip(lo, -bound, bound), 0), np.where(active, np.clip(hi, -bound, bound), 0)
-
-
-def device_paths(host):
-    """Derive FP32 ray and interval constants from original CSR in disjoint ray batches."""
-    from concurrent.futures import ThreadPoolExecutor
-    from ..foundation.top import NORMALIZATION_TOP_KM
-    from ..rays.shell_segments import R
-    from .ray_geometry_parallel import workers
-
-    starts = np.asarray(host['starts'], dtype='f8')
-    dirs = host['dirs']
-    off = host['edge_off']
-    t = host['edges']
-    radius = np.linalg.norm(starts, axis=1)
-    h0 = radius - R
-    rho = np.hypot(starts[:, 0], starts[:, 1])
-    cylinder_offset = (rho - R) * (rho + R)
-    shell_offset = (h0 - NORMALIZATION_TOP_KM) * (radius + R + NORMALIZATION_TOP_KM)
-    edges = np.empty((len(t), 2), 'f4')
-    rays = np.empty((len(dirs), 3), 'f4')
-    chunk = 32768
-
-    def fill(lo):
-        hi = min(lo + chunk, len(dirs))
-        cell = np.searchsorted(host['cell_off'], np.arange(lo, hi), side='right') - 1
-        p, d = starts[cell], np.asarray(dirs[lo:hi], dtype='f8')
-        pd = (p[:, 0] * d[:, 0] + p[:, 1] * d[:, 1]) + p[:, 2] * d[:, 2]
-        rays[lo:hi, 0] = pd
-        rays[lo:hi, 1], rays[lo:hi, 2] = shadow_interval(p, d, cylinder_offset[cell])
-        offsets = np.asarray(off[lo:hi + 1], dtype='i8')
-        counts = np.diff(offsets)
-        e0, e1 = offsets[0], offsets[-1]
-        start = t[e0:e1]
-        length = np.diff(start, append=start[-1])
-        length[offsets[1:] - e0 - 1] = 0
-        mid = start + 0.5 * length
-        # Every support crossing is an edge. Encode which side owns the whole
-        # segment in its length sign, including both one-sided Simpson endpoints.
-        above = np.repeat(shell_offset[cell], counts) + mid * (2 * np.repeat(pd, counts) + mid) > 0
-        edges[e0:e1, 0] = start
-        edges[e0:e1, 1] = np.where(above, -length, length)
-
-    chunks = range(0, len(dirs), chunk)
-    threads = min(len(chunks), workers()) if len(chunks) > 1 else 1
-    if threads == 1:
-        for lo in chunks:
-            fill(lo)
-    else:
-        with ThreadPoolExecutor(threads) as pool:
-            list(pool.map(fill, chunks))
-    return dict(edges=edges, ray_geometry=rays)
-
-
-def layer_paths(p, d, edges_km):
-    """Per-ray FP64 constants of the device shell walk (kernel.cu LayerWalk) as FP32 [gap, code, first]: `code` is
-    256 * start shell + index of the first boundary above the tangent height of the line, `gap` that boundary minus
-    the tangent height in km, `first` the length from the start to the first boundary the ray meets (to the tangent
-    point when the start lies in the shell of the tangent). A small difference survives FP32, a tangent height does
-    not: FP32 cannot tell which side of a boundary a tangent a millimetre away lies on, nor where a start lies inside
-    a shell thinner than the spacing of FP32 heights. A start within 1e-9 km of a boundary counts as on it and
-    belongs to the shell the ray enters; a ray that starts horizontally has its tangent at the start. A ray that
-    shell_segments.boundaries ends on the ground (the same test term by term, also for a ray that only touches the
-    ground) has the ground as the boundary above its tangent, index 0, so the walk ends there and never passes the
-    tangent point. Every other descending ray passes its tangent point, as the host continues it to the top: when
-    it starts on the ground horizontally or a rounding below it, the first boundary above the ground is the one
-    above its tangent."""
-    from ..rays.shell_segments import R
-
-    p = np.broadcast_to(np.asarray(p, 'f8'), np.shape(d))
-    d = np.asarray(d, 'f8')
-    edges = np.asarray(edges_km, 'f8')
-    count = len(edges) - 1
-
-    def snapped(h):
-        j = np.clip(np.searchsorted(edges, h), 0, count)
-        j = np.where((j > 0) & (np.abs(h - edges[np.maximum(j - 1, 0)]) < np.abs(h - edges[j])), j - 1, j)
-        on = np.abs(h - edges[j]) < 1e-9
-        return np.where(on, edges[j], h), on, j
-
-    b = np.sum(p * d, -1)
-    pp = np.sum(p * p, -1)
-    radius = np.sqrt(pp)
-    disc = b * b - pp + R * R
-    ground = (disc >= 0) & (b < 0) & (-b - np.sqrt(np.maximum(disc, 0)) >= -1e-7)
-    start, on_start, j_start = snapped(radius - R)
-    shell = np.where(on_start, np.where(b >= 0, j_start, j_start - 1), np.searchsorted(edges, start, side='right') - 1)
-    tangent = np.sqrt(np.maximum(radius * radius - b * b, 0)) - R
-    tangent = np.where(np.abs(b) <= 1e-9 * radius, start, np.minimum(tangent, start))
-    above = np.minimum(np.searchsorted(edges, tangent, side='right'), count)
-    above = np.where(ground, 0, np.where(b < 0, np.maximum(above, 1), above))
-    gap = np.maximum(edges[above] - tangent, np.finfo('f4').tiny)
-    shell = np.clip(np.maximum(shell, above - 1), 0, count - 1)
-    # Length to the first boundary: the difference of the squared radii over the sum of the two roots' terms, so a
-    # start close to the boundary keeps its relative accuracy.
-    inward = (b < 0) & (shell >= above)
-    target = edges[np.where(inward, shell, shell + 1)]
-    offset = np.abs(target - start) * (2 * R + target + start)
-    with np.errstate(divide='ignore', invalid='ignore'):
-        reach = offset / (np.abs(b) + np.sqrt(np.maximum(b * b + np.where(inward, -offset, offset), 0)))
-    first = np.where((b < 0) & ~inward, -b, np.where(offset > 0, reach, 0.))
-    return np.column_stack([gap, 256 * shell + above, first]).astype('f4')
-
-
-def device_geometry(host):
-    """Assemble kernel inputs from raw host CSR or the prepared service payload."""
-    from ..rays.shell_segments import R
-
-    starts = np.asarray(host['starts'], dtype='f8')
-    radius = np.linalg.norm(starts, axis=1)
-    origins = np.column_stack((starts, radius - R, radius)).astype('f4')
-    paths = {} if 'ray_geometry' in host else device_paths(host)
-    return dict(host, starts=origins, targets=np.asarray(host['targets'], 'f4'),
-                dirs=np.asarray(host['dirs'], 'f4'), **paths)
-
-
-def upload_geometry(bundle, host, xp, label):
-    arrays = host
-    if xp is not np:
-        arrays = device_geometry(host)
-        bundle.host_coordinates = {k: host[k] for k in ('starts', 'targets', 'dirs', 'cell_off')}
-    bundle.arrays = {}
-    for name, value in arrays.items():
-        with vram_trace.item(f'{label}.{name}'):
-            value = np.ascontiguousarray(value)
-            if xp is not np and value.nbytes >= 8 << 20:
-                # Upload from the contiguous host mapping. asarray otherwise
-                # stages the entire array in the process's pinned memory pool.
-                device = xp.empty(value.shape, value.dtype)
-                stream = xp.cuda.get_current_stream()
-                device.set(value, stream=stream)
-                stream.synchronize()
-                bundle.arrays[name] = device
-            else:
-                bundle.arrays[name] = xp.asarray(value)
-    bundle.bytes = sum(v.nbytes for v in bundle.arrays.values())
-
-
-class Bundle:
-    """CSR endpoints; sorted destination cells are the block partition.
-
-    Compression removes duplicate zero-width intervals, preserving the retained
-    interval's endpoint orientation flag. No path samples are ever generated.
-    _csr_vector packs consecutive groups with equal edge width in one array call.
-    """
-
-    # Sidecars are method-scoped even when an existing host Bundle is reused.
-    # Properties also cover __new__ bundles and device promotion's setters.
-    def _columns(self, kind):
-        from ..atmosphere.slant_columns import method
-
-        return self.__dict__.setdefault('_' + kind + '_methods', {}).setdefault(method(), {})
-
-    @property
-    def density_columns(self):
-        return self._columns('density')
-
-    @density_columns.setter
-    def density_columns(self, value):
-        from ..atmosphere.slant_columns import method
-
-        self._density_methods = dict(self.__dict__.get('_density_methods', {}), **{method(): value})
-
-    @property
-    def strato_columns(self):
-        return self._columns('strato')
-
-    @strato_columns.setter
-    def strato_columns(self, value):
-        from ..atmosphere.slant_columns import method
-
-        self._strato_methods = dict(self.__dict__.get('_strato_methods', {}), **{method(): value})
-
-    def __init__(self, groups, xp=np, loop=False, *, refraction=False):
-        with stage('bundle_pack'):
-            if groups[0].get('curved_view'):
-                self.curved_view = True
-            self.cells = len(groups)
-            self.nq = groups[0]['nq']
-            self.rays = sum(len(g['d']) for g in groups)
-            if any(g['nq'] != self.nq for g in groups):
-                raise ValueError('E_QUADRATURE: mixed path orders')
-            starts = []
-            targets = []
-            counts = []
-            edge_counts = []
-            edge_values = []
-            lower = []
-            for g in groups:
-                if not np.all(g['p'] == g['p'][0]):
-                    raise ValueError('E_START: one destination start per group')
-                starts.append(g['p'][0])
-                targets.append(g['target'][0])
-                counts.append(len(g['d']))
-            if loop:
-                for g in groups:
-                    ec, ev, fl = _csr_loop(g['edges'], g['lower'])
-                    edge_counts += ec
-                    edge_values += ev
-                    lower += fl
-            else:
-                run = []
-
-                def flush():
-                    if not run:
-                        return
-                    e = np.concatenate([g['edges'] for g in run]) if len(run) > 1 else run[0]['edges']
-                    lo = np.concatenate([g['lower'] for g in run]) if len(run) > 1 else run[0]['lower']
-                    ec, ev, fl = _csr_vector(e, lo)
-                    edge_counts.append(ec)
-                    edge_values.append(ev)
-                    lower.append(fl)
-                    run.clear()
-
-                for g in groups:
-                    if run and run[0]['edges'].shape[1] != g['edges'].shape[1]:
-                        flush()
-                    run.append(g)
-                flush()
-                edge_counts = np.concatenate(edge_counts) if edge_counts else np.zeros(0, 'i8')
-                lower = np.concatenate(lower) if lower else np.zeros(0, 'u2')
-            edge_total = int(np.sum(edge_counts, dtype='i8'))
-        self._finish(groups, xp, starts, targets, counts, edge_counts, edge_values, lower, edge_total, refraction)
-
-    def _finish(self, groups, xp, starts, targets, counts, edge_counts, edge_values, lower, edge_total, refraction):
-        if edge_total >= 2**32:
-            raise RuntimeError('E_EDGE_OFFSET: compact edge count exceeds uint32')
-        a = dict(
-            cell_off=np.r_[0, np.cumsum(counts)].astype('i8'),
-            starts=np.array(starts, 'f8'),
-            targets=np.array(targets, 'f8'),
-            dirs=np.concatenate([g['d'] for g in groups]),
-            weights=np.concatenate([g['weight'] for g in groups]).astype('f4'),
-            edge_off=np.r_[0, np.cumsum(edge_counts)].astype('u4'),
-            edges=np.concatenate(edge_values).astype('f8'),
-            lower=np.array(lower, 'u2'),
-            end_j=np.concatenate([g['end_index'] for g in groups]).astype('i4'),
-            end_f=np.concatenate([g['end_fraction'] for g in groups]).astype('f4'),
-            end_col=np.concatenate([g['end_columns'] for g in groups]).astype('f4'),
-            hits=np.concatenate([g['hits_ground'] for g in groups]).astype('u1'),
-        )
-        if refraction:
-            self.refraction_edges = a['edge_off'], a['edges']
-        with stage('bundle_upload', device=xp is not np):
-            upload_geometry(self, a, xp, 'geometry.bundle')
 
 
 class TransientGeometry:
@@ -468,9 +159,7 @@ class TransientGeometry:
                 r = 6371.0 + s.geo.h[ih]
                 ch = s.geo.chi[ic]
                 loc, w = b.legacy.incoming(r, ch, s.geo.cfg['nmu'], s.geo.cfg['nphi'], 4.0, True)
-                p, up, ex = b.sh.old.probe.frame(np.array(r), ch)
-                ey = np.cross(up, ex)
-                d = loc[:, 0, None] * ex + loc[:, 1, None] * ey + loc[:, 2, None] * up
+                p, d = incoming_rays(b.sh.old.probe.frame, r, ch, loc)
                 g = pack(p, d, s.geo.cfg['path_n'], s, self.scope, w)
                 self.groups[cell] = g
                 self.stats['cells'] += 1
@@ -478,7 +167,7 @@ class TransientGeometry:
                 self.stats['samples'] += int((np.diff(g['edges'], axis=1) > 1e-8).sum()) * g['nq']
         return self.groups[cell]
 
-    def evaluate(self, s, field, first=False, phase=0, ground_only=False, boundary=None, timed=False):
+    def evaluate(self, s, field, first=False, phase=MOMENTS, ground_only=False, boundary=None, timed=False):
         xp = s.kernel.xp
         count = len(s.geo.chi) if ground_only else s.geo.ns
         if xp is not np:
@@ -501,156 +190,23 @@ class TransientGeometry:
         for i in range(count):
             g = self.cell(i)
             c = s.kernel.setup(s, g['nq'])
-            with stage('launch_first' if first else 'launch_ground' if phase == 1 else 'launch_warm'):
+            with stage('launch_first' if first else 'launch_ground' if phase == GROUND_FLUX else 'launch_warm'):
                 value, Y = numpy_reference.transport(g, c, field, first, boundary, s.kernel.metrics, return_basis=True)
-                moments[i], flux[i] = numpy_reference.project(g, value, c, Y, ground_only=phase == 1)
+                moments[i], flux[i] = numpy_reference.project(g, value, c, Y, ground_only=phase == GROUND_FLUX)
         return moments, flux
 
 
-FIELDS = ('starts', 'targets', 'dirs', 'weights', 'edge_off', 'edges', 'lower', 'end_j', 'end_f', 'end_col', 'hits')
-DTYPES = dict(
-    cell_off='i8',
-    starts='f8',
-    targets='f8',
-    dirs='f8',
-    weights='f4',
-    edge_off='u4',
-    edges='f8',
-    lower='u2',
-    end_j='i4',
-    end_f='f4',
-    end_col='f4',
-    hits='u1',
-)
-TRAIL = dict(starts=(3,), targets=(3, 3), dirs=(3,), end_col=(5,))
+def filled_transient(s, scope):
+    """Prepare every reduced-grid cell before timing source iteration."""
+    geometry = TransientGeometry(s, scope)
+    for i in range(s.geo.ns):
+        geometry.cell(i)
+    return geometry
 
 
 def publish_json(path, record):
-    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
-    tmp.write_text(json.dumps(record) + '\n')
-    os.replace(tmp, path)
-
-
-class SerialPackedCache:
-    """Whole-grid endpoint cache with one contiguous raw file per field.
-
-    Replaces 1500 x (13 .npy + complete.json).  Cells are appended in order;
-    journal.jsonl commits each cell after its bytes are flushed, so an
-    interrupted build resumes by truncating every field to the last committed
-    size.  edge_off is stored already global (+base), exactly the device
-    layout of the original prepare(); cell_off is written at completion.
-    Loading is one memmap per field (no per-cell file access).
-    """
-
-    def __init__(self, folder):
-        self.folder = Path(folder)
-
-    def complete(self):
-        return (self.folder / 'complete.json').exists()
-
-    def build(self, ncell, cell_arrays, progress=None):
-        f = self.folder
-        f.mkdir(parents=True, exist_ok=True)
-        journal = f / 'journal.jsonl'
-        done = []
-        if journal.exists():
-            for line in journal.read_text().splitlines():
-                try:
-                    done.append(json.loads(line))
-                except json.JSONDecodeError:
-                    break
-        sizes = done[-1]['sizes'] if done else {k: 0 for k in FIELDS}
-        for k in FIELDS:
-            (f / (k + '.bin')).touch()
-        if any((f / (k + '.bin')).stat().st_size < sizes[k] for k in FIELDS):
-            # A field shorter than its committed size: restart the build from zero.
-            done = []
-            sizes = {k: 0 for k in FIELDS}
-        if not done:
-            journal.write_text('')
-        else:
-            journal.write_text(''.join(json.dumps(r) + '\n' for r in done))
-        handles = {}
-        for k in FIELDS:
-            os.truncate(f / (k + '.bin'), sizes[k])
-            handles[k] = open(f / (k + '.bin'), 'ab')
-        base = done[-1]['edges_total'] if done else 0
-        try:
-            with journal.open('a') as jl:
-                for i in range(len(done), ncell):
-                    host, meta = cell_arrays(i)
-                    if base + meta['edges'] >= 2**32:
-                        raise RuntimeError('E_EDGE_OFFSET: exceeds uint32')
-                    rows = dict(
-                        starts=host['starts'][:1],
-                        targets=host['targets'][:1],
-                        edge_off=(np.asarray(host['edge_off'][:-1]).astype('u8') + base).astype('u4'),
-                    )
-                    for k in FIELDS:
-                        handles[k].write(np.ascontiguousarray(rows.get(k, host[k]), DTYPES[k]).tobytes())
-                    for h in handles.values():
-                        h.flush()
-                    base += meta['edges']
-                    sizes = {k: handles[k].tell() for k in FIELDS}
-                    jl.write(
-                        json.dumps(
-                            dict(
-                                cell=i,
-                                rays=meta['rays'],
-                                edges=meta['edges'],
-                                samples=meta['samples'],
-                                nq=meta['nq'],
-                                edges_total=base,
-                                sizes=sizes,
-                            )
-                        )
-                        + '\n'
-                    )
-                    jl.flush()
-                    if progress:
-                        progress(i)
-            handles['edge_off'].write(np.array([base], 'u4').tobytes())
-        finally:
-            for h in handles.values():
-                h.close()
-        records = [json.loads(line) for line in journal.read_text().splitlines()]
-        counts = [r['rays'] for r in records]
-        cell_off = np.r_[0, np.cumsum(counts)].astype('i8')
-        (f / 'cell_off.bin').write_bytes(cell_off.tobytes())
-        rays = int(cell_off[-1])
-        shapes = dict(
-            cell_off=[len(records) + 1],
-            starts=[len(records), 3],
-            targets=[len(records), 3, 3],
-            edge_off=[rays + 1],
-            edges=[base],
-        )
-        for k in ('dirs', 'weights', 'lower', 'end_j', 'end_f', 'end_col', 'hits'):
-            shapes[k] = [rays, *TRAIL.get(k, ())]
-        layout = dict(version=3, cells=len(records), rays=rays, edges=base, dtypes=DTYPES, shapes=shapes)
-        for k, shape in shapes.items():
-            if (f / (k + '.bin')).stat().st_size != int(np.prod(shape)) * np.dtype(DTYPES[k]).itemsize:
-                raise RuntimeError(f'E_PACKED_SIZE: {k}')
-        (f / 'layout.json').write_text(json.dumps(layout, indent=1) + '\n')
-        publish_json(f / 'complete.json', dict(cells=len(records), rays=rays, edges=base))
-
-    def open(self):
-        """Host memmaps in the original Bundle key order, plus per-cell records."""
-        layout = json.loads((self.folder / 'layout.json').read_text())
-        from ..precompute.endpoint_identity import PACKED_LAYOUT_VERSION
-
-        if layout.get('version') != PACKED_LAYOUT_VERSION or layout['shapes'].get('end_col') != [layout['rays'], 5]:
-            raise ValueError('E_PACKED_LAYOUT: incompatible optical component layout')
-        records = [json.loads(line) for line in (self.folder / 'journal.jsonl').read_text().splitlines()]
-        arrays = {}
-        for k in ('cell_off',) + FIELDS:
-            shape = tuple(layout['shapes'][k])
-            arrays[k] = (
-                np.memmap(self.folder / (k + '.bin'), dtype=DTYPES[k], mode='r', shape=shape)
-                if int(np.prod(shape))
-                else np.zeros(shape, DTYPES[k])
-            )
-        return arrays, records
+    """Compact completion and source-height records retain their original formatting."""
+    write_json(path, record, indent=None)
 
 
 class PackedCache(SerialPackedCache):
@@ -669,13 +225,11 @@ class PackedCache(SerialPackedCache):
 
 
 def identity(s, version):
-    """Cache identity.  version 1 is used for read-only legacy lookup;
-    version 2 is the sosfuse2 packed cache (hashes sosfuse2/solve/ray_geometry.py);
-    version 3 = sosfuse2 two-layer COMMON layer: identical but without the aerosol
-    scale height (only end_columns[:,1] depends on it)."""
-    from ..precompute.endpoint_identity import UPSTREAM
+    """Identify legacy cells (v1), packed arrays (v2) or a shared layer (v3 and the current pipeline)."""
+    if version == endpoint_identity.SIGNATURE_VERSION:
+        return endpoint_identity.identity(s)
 
-    upstream = [paths.PKG / n for n in UPSTREAM]
+    upstream = [paths.PKG / name for name in endpoint_identity.UPSTREAM]
     files = {paths.rel(p): source_identity.file_sha(p) for p in upstream}
     if version == 1:
         # The legacy geometry source is optional. If unavailable, use a sentinel
@@ -683,16 +237,21 @@ def identity(s, version):
         root = paths.sky_sos_root()
         code_file = (root / 'scripts/sosfuse/geometry.py') if root is not None else None
         files['sosfuse/geometry.py'] = (
-            source_identity.file_sha(code_file)
-            if code_file is not None and code_file.is_file()
-            else 'unavailable'
+            source_identity.file_sha(code_file) if code_file is not None and code_file.is_file() else 'unavailable'
         )
     else:
-        files[paths.rel(Path(__file__))] = source_identity.file_sha(Path(__file__))
+        for name in dependencies.files('packed_geometry'):
+            path = paths.PKG / name
+            files[paths.rel(path)] = source_identity.file_sha(path)
 
     content = dict(
         domain=getattr(s.kernel, 'domain', Domain()).identity(),
-        h=s.geo.h.tolist(), chi=s.geo.chi.tolist(), cfg=s.geo.cfg, height=s.kernel.height, version=version, files=files
+        h=s.geo.h.tolist(),
+        chi=s.geo.chi.tolist(),
+        cfg=s.geo.cfg,
+        height=s.kernel.height,
+        version=version,
+        files=files,
     )
     from ..atmosphere.slant_columns import identity as column_identity
 
@@ -727,11 +286,7 @@ def aerosol_column(arrays, height, chunk=50_000, workers=None, profile=None, dom
     from ..atmosphere import slant_columns as ct
 
     if ct.method() != 'gl24':
-        spec = (
-            ct.descriptor('exp', height=float(height))
-            if profile is None
-            else profile.descriptor()
-        )
+        spec = ct.descriptor('exp', height=float(height)) if profile is None else profile.descriptor()
         spec = ct.lower_descriptor(spec, domain)
         dirs = arrays['dirs']
         co = arrays['cell_off']
@@ -813,42 +368,14 @@ def aerosol_column_pack_route(arrays, old):
     return out
 
 
-class ResidentGeometry(TransientGeometry):
-    """Endpoint-resident option (~0.87 GB), explicitly selected.
+class EndpointCells(TransientGeometry):
+    """Read v1 cells or compute their arrays. No output directory or device is needed by workers."""
 
-    The device arrays come from one PackedCache (few contiguous files). If
-    a compatible v1 per-cell cache (endpoints_<v1 signature>/cell_*)
-    exists it is read (never written) and converted; otherwise cells are
-    generated.  Device input remains resident for every wavelength/iteration.
-    """
-
-    _host_test = False  # Numerical-equivalence tests only; production requires CUDA.
-    _version = 2
-
-    def __init__(self, s, scope, cache):
+    def __init__(self, s, scope, legacy):
         super().__init__(s, scope)
-        if s.kernel.xp is np and not self._host_test:
-            raise ValueError('E_RESIDENT_BACKEND: production residency requires CUDA')
-        content, signature = identity(s, self._version)
-        _, legacy = identity(s, 1)
-        self.root = Path(cache)
-        self.cache = self.root / ('endpoints_' + signature)
-        self.cache.mkdir(parents=True, exist_ok=True)
-        self.legacy = self.find_legacy(legacy)
-        (self.cache / 'identity.json').write_text(json.dumps(content, indent=2) + '\n')
-        self.stats.update(
-            scope='endpoint-resident option, no samples',
-            signature=signature,
-            legacy_signature=legacy,
-            build_seconds=0.0,
-            upload_seconds=0.0,
-            load_seconds=0.0,
-            legacy_cells_read=0,
-        )
-        self._host_offsets = None
-
-    def find_legacy(self, legacy):
-        return self.root / ('endpoints_' + legacy)
+        self.legacy = legacy
+        self._joint_cells = {}
+        self.stats['legacy_cells_read'] = 0
 
     def cached_cell(self, i):
         """Original v1 cell: read from the legacy folder if complete, else generate (not stored)."""
@@ -864,7 +391,7 @@ class ResidentGeometry(TransientGeometry):
             return arrays, meta
         g = self.cell(i)
         bundle = Bundle([g], np)
-        self.__dict__.setdefault('_joint_cells', {})[i] = g.get('_joint', {})
+        self._joint_cells[i] = g.get('_joint', {})
         meta = dict(
             keys=list(bundle.arrays),
             rays=bundle.rays,
@@ -875,6 +402,46 @@ class ResidentGeometry(TransientGeometry):
         )
         self.groups.clear()
         return bundle.arrays, meta
+
+
+class ResidentGeometry(EndpointCells):
+    """Endpoint-resident option (~0.87 GB), explicitly selected.
+
+    The device arrays come from one PackedCache (few contiguous files). If
+    a compatible v1 per-cell cache (endpoints_<v1 signature>/cell_*)
+    exists it is read (never written) and converted; otherwise cells are
+    generated.  Device input remains resident for every wavelength/iteration.
+    """
+
+    _version = 2
+
+    @classmethod
+    def cache_identity(cls, s):
+        return identity(s, cls._version)
+
+    def __init__(self, s, scope, cache, *, prepare_on_host=False):
+        if s.kernel.xp is np and not prepare_on_host:
+            raise ValueError('E_RESIDENT_BACKEND: production residency requires CUDA')
+        content, signature = self.cache_identity(s)
+        legacy_content, legacy = identity(s, 1)
+        self.root = Path(cache)
+        self.cache = self.root / ('endpoints_' + signature)
+        self.cache.mkdir(parents=True, exist_ok=True)
+        folder = self.find_legacy(legacy, legacy_content, s.geo.ns)
+        super().__init__(s, scope, folder)
+        write_json(self.cache / 'identity.json', content)
+        self.stats.update(
+            scope='endpoint-resident option, no samples',
+            signature=signature,
+            legacy_signature=legacy,
+            build_seconds=0.0,
+            upload_seconds=0.0,
+            load_seconds=0.0,
+        )
+        self._host_offsets = None
+
+    def find_legacy(self, legacy, content, cells):
+        return self.root / ('endpoints_' + legacy)
 
     def packed(self):
         return PackedCache(self.cache / 'packed')
@@ -904,7 +471,7 @@ class ResidentGeometry(TransientGeometry):
     def host_arrays(self):
         self.build_packed()
         started = time.perf_counter()
-        cells = self.__dict__.pop('_joint_cells', {})
+        cells, self._joint_cells = self._joint_cells, {}
         if len(cells) == self.s.geo.ns:
             self._joint = {
                 k: np.concatenate([cells[i][k] for i in range(self.s.geo.ns)])
@@ -920,27 +487,18 @@ class ResidentGeometry(TransientGeometry):
 
     def install(self, host, records, replace=None):
         """Upload host arrays (replace: dict of host arrays overriding fields)."""
-        xp = self.s.kernel.xp
-        before = time.perf_counter()
-        replace = replace or {}
-        with stage('geometry_upload', device=xp is not np):
-            bundle = Bundle.__new__(Bundle)
-            upload_geometry(bundle, dict(host, **replace), xp, 'geometry.main')
-            if hasattr(self.s, 'solar_beams'):
-                bundle.refraction_edges = host['edge_off'], host['edges']
-            self.s.kernel.sync()
-        self.stats['upload_seconds'] = time.perf_counter() - before
-        offsets = np.array(host['cell_off'], 'i8')
-        self._host_offsets = offsets
-        rays = int(offsets[-1])
-        bundle.cells = len(records)
-        bundle.rays = rays
-        bundle.nq = self.s.geo.cfg['path_n']
-        self.bundle = bundle
-        self.stats.update(
-            cells=bundle.cells, rays=rays, samples=sum(m['samples'] for m in records), compact_bytes=bundle.bytes
+        self.bundle, self.ground_bundle, self._host_offsets = packed_bundles(
+            self.s,
+            host,
+            replace=replace,
+            stats=self.stats,
         )
-        self.ground_bundle = self.prefix(int(offsets[len(self.s.geo.chi)]))
+        self.stats.update(
+            cells=self.bundle.cells,
+            rays=self.bundle.rays,
+            samples=sum(m['samples'] for m in records),
+            compact_bytes=self.bundle.bytes,
+        )
 
     def prepare(self):
         if self.bundle is not None:
@@ -951,48 +509,10 @@ class ResidentGeometry(TransientGeometry):
     def prefix(self, rays):
         if self.bundle is None:
             self.prepare()
-        rays = min(int(rays), self.bundle.rays)
-        if rays <= 0:
-            raise ValueError('E_RAY_COUNT: positive count required')
-        offsets = self._host_offsets
-        cells = int(np.searchsorted(offsets, rays, side='left'))
-        cells = max(1, min(cells, len(offsets) - 1))
-        off = offsets[: cells + 1].copy()
-        off[-1] = rays
-        source = self.bundle.arrays
-        xp = self.s.kernel.xp
-        edges = int(self.s.kernel.host(source['edge_off'][rays : rays + 1])[0])
-        a = dict(
-            cell_off=xp.asarray(off),
-            starts=source['starts'][:cells],
-            targets=source['targets'][:cells],
-            edge_off=source['edge_off'][: rays + 1],
-            edges=source['edges'][:edges],
-        )
-        for name in ('dirs', 'weights', 'lower', 'end_j', 'end_f', 'end_col', 'hits'):
-            a[name] = source[name][:rays]
-        bundle = Bundle.__new__(Bundle)
-        if hasattr(self.bundle, 'refraction_edges'):
-            offsets64, values64 = self.bundle.refraction_edges
-            bundle.refraction_edges = offsets64[:rays+1], values64[:edges]
-        if 'ray_geometry' in source:
-            a['ray_geometry'] = source['ray_geometry'][:rays]
-            original = self.bundle.host_coordinates
-            bundle.host_coordinates = dict(starts=original['starts'][:cells], targets=original['targets'][:cells],
-                                           dirs=original['dirs'][:rays], cell_off=off)
-            if 'layers' in (getattr(self.s, 'density_optics', None) or {}):
-                # The per-ray constants are a view of the whole bundle's: launch_budget.layer_rays replaces both
-                # together, so that this view does not keep the narrow array on the device.
-                bundle.ray_source = self.bundle
-                self.bundle.__dict__.setdefault('ray_prefixes', []).append(weakref.ref(bundle))
-        bundle.arrays = a
-        bundle.cells = cells
-        bundle.rays = rays
-        bundle.nq = self.bundle.nq
-        bundle.bytes = sum(v.nbytes for v in a.values())
-        return bundle
+        layered = 'layers' in (getattr(self.s, 'density_optics', None) or {})
+        return self.bundle.prefix(self.s.kernel, self._host_offsets, rays, layered=layered)
 
-    def evaluate(self, s, field, first=False, phase=0, ground_only=False, boundary=None, timed=False):
+    def evaluate(self, s, field, first=False, phase=MOMENTS, ground_only=False, boundary=None, timed=False):
         self.prepare()
         bundle = self.ground_bundle if ground_only else self.bundle
         moment, flux, _ = s.kernel.launch(bundle, s, field, first, phase, boundary, timed)
@@ -1012,21 +532,20 @@ class TwoLayerGeometry(ResidentGeometry):
 
     _version = 3
 
-    def find_legacy(self, legacy):
-        mine = identity(self.s, 1)[0]
+    def find_legacy(self, legacy, mine, cells):
+        """A v1 folder for another scale height can supply the common layer."""
+        shared = {k: v for k, v in mine.items() if k not in ('height', 'aerosol_profile')}
         found = []
         for path in sorted(self.root.glob('endpoints_*/identity.json')):
             try:
                 other = json.loads(path.read_text())
             except (OSError, json.JSONDecodeError):
                 continue
-            if other.get('version') != 1:
+            if not isinstance(other, dict) or other.get('version') != 1 or 'height' not in other:
                 continue
-            if {k: v for k, v in other.items() if k != 'height'} != {
-                k: v for k, v in mine.items() if k not in ('height', 'aerosol_profile')
-            }:
+            if {k: v for k, v in other.items() if k != 'height'} != shared:
                 continue
-            if (path.parent / f'cell_{self.s.geo.ns - 1:05d}' / 'complete.json').exists():
+            if (path.parent / f'cell_{cells - 1:05d}' / 'complete.json').exists():
                 found.append((other['height'] != mine['height'], path.parent, other['height']))
         if not found:
             return self.root / ('endpoints_' + legacy)
@@ -1039,8 +558,7 @@ class TwoLayerGeometry(ResidentGeometry):
         return self.cache / 'aerosol' / f'{name}.f4'
 
     def recompute_column(self, host, height):
-        return aerosol_column(host, height, profile=tropo_profile.column_function(self.s),
-                             domain=self.s.kernel.domain)
+        return aerosol_column(host, height, profile=tropo_profile.column_function(self.s), domain=self.s.kernel.domain)
 
     def build_packed(self):
         journal = self.cache / 'packed' / 'journal.jsonl'
@@ -1086,7 +604,7 @@ class TwoLayerGeometry(ResidentGeometry):
 
         optics = getattr(self.s, 'density_optics', None)
         if host_cache.enabled() and optics is not None:
-            end_col[:, [0, 2, 3, 4]] = host_cache.endpoint_columns(
+            end_col[:, MOLECULAR_COLUMNS] = host_cache.endpoint_columns(
                 self.s,
                 host,
                 optics,
@@ -1102,8 +620,12 @@ class TwoLayerGeometry(ResidentGeometry):
         if host_cache.enabled() and optics is not None:
             # Installed bytes already include the density correction. Prefixes
             # share those exact bytes, including the current state's col1.
-            from ..atmosphere.density import profile_identity
-
-            key = profile_identity(optics)['sha256']  # same key as source_solver.density_end_columns and the IPC check
+            key = density_key(optics)
             self.bundle.density_columns = {key: self.bundle.arrays['end_col']}
             self.ground_bundle.density_columns = {key: self.ground_bundle.arrays['end_col']}
+
+
+class EndpointTwoLayerGeometry(TwoLayerGeometry):
+    """Use the shared endpoint identity for the pipeline and its planner."""
+
+    _version = endpoint_identity.SIGNATURE_VERSION

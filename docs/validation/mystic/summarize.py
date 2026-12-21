@@ -33,6 +33,17 @@ def main():
     }
     table = defaultdict(dict)
     res = {}
+    states = read(DEFAULT_CONFIG)['state_ids']
+    seen = {(r['engine_config_id'], r['metric'], r['case_id']) for r in rows if r['ci_low'] != ''}
+    missing = [
+        f'{arm} {metric} {sid}_{pix}_sza{sza}'
+        for arm in sorted({r['engine_config_id'] for r in rows})
+        for metric in ('Y_ratio', 'delta_u_prime', 'delta_v_prime')
+        for sid in states for pix in PIX for sza in (93, 96)
+        if (arm, metric, f'{sid}_{pix}_sza{sza}') not in seen
+    ]
+    if missing:
+        raise ValueError(f'E_SUMMARY_INCOMPLETE: {len(missing)} comparisons missing or without an interval, first {missing[0]}')
     for r in rows:
         sid, pix, sza = parts(r['case_id'])
         table[(r['engine_config_id'], r['metric'], sza, pix)][sid] = (
@@ -51,7 +62,7 @@ def main():
     )
     for arm in (x for x in ('A0', 'A1', 'A2') if x in {r['engine_config_id'] for r in rows}):
         print(
-            f'\n== {arm}: MYSTIC/engine Y - 1 (%) over 8 states: mean [min..max], '
+            f'\n== {arm}: MYSTIC/engine Y - 1 (%) over the states: mean [min..max], '
             'rows whose 95% CI excludes 1, median SE'
         )
         for sza in (93, 96):
@@ -70,7 +81,7 @@ def main():
                 )
                 print(
                     f'  SZA {sza} {label:12s} {st.mean(v):+.3f} [{min(v):+.3f}..{max(v):+.3f}]'
-                    f'  CI!=1: {out_ci}/8  SE {se:.3f}'
+                    f'  CI!=1: {out_ci}/{len(d)}  SE {se:.3f}'
                 )
         for m, key in (('delta_u_prime', 'du'), ('delta_v_prime', 'dv')):
             for sza in (93, 96):
@@ -93,7 +104,7 @@ def main():
             n=len(allv),
         )
         print(
-            f'  all 96 rows: mean {st.mean(allv):+.3f} rms {res[f"{arm}|Y|all"]["rms"]:.3f}'
+            f'  all {len(allv)} rows: mean {st.mean(allv):+.3f} rms {res[f"{arm}|Y|all"]["rms"]:.3f}'
             f' max|.| {max(abs(x) for x in allv):.3f}'
         )
     er = [

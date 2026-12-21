@@ -1,21 +1,17 @@
-"""Opt-in process parallelism for the cold column builds (source_solver.Kernel.strato_end_columns / density_end_columns
-and the host-cache endpoint02 build, host_cache.endpoint_columns).
+"""Integrate endpoint columns in bounded batches.
 
-Numerical equivalence with the serial loop is checked at rtol 1e-3: the same 2048-ray chunks (solve/source_solver.py build loops), the same
-per-chunk call (stratosphere.columns / density.correct_columns) on equal input bytes, and each chunk's result is
-placed at its own index; no sum crosses a chunk.  Workers are spawned processes (no GIL; never a fork of a parent
-that may hold CUDA or threads).  Module functions and minimal state bindings travel by pickle.
-Workers check the source hashes recorded when the parent imports this module before running any task.
-Only gl24 uses processes. The default table-v1 method uses slant_columns.fill and can split large stratospheric
-bundles across threads that share the same read-only table.
+The solver, host cache and spawned workers use the same ray ranges and the same
+24-node quadrature in column_chunks. Each task writes a disjoint set of rows.
+Worker processes verify the parent's source hashes before their first task.
+Only gl24 uses processes. The default table-v1 method can instead split large
+stratospheric bundles across threads sharing one read-only table.
 
-The process count is SOSFUSE2_COLUMN_WORKERS; unset = all usable CPUs (default_workers), 1 = the serial loop.
-pipeline.py exports max(--threads, column_budget // concurrent states) unless the variable is set (pipeline.prep_workers; column_budget = cpu_budget()).  The worker count enters no cache key: column_cache.cache_key hashes stratosphere.py, density.py, the
-accepted sources and the engine.  test_column_parallel.py checks shape, dtype and numerical tolerance.
+SOSFUSE2_COLUMN_WORKERS selects the worker count (default all available CPUs).
+The pipeline derives a per-state budget when the variable is unset. The count
+does not enter the cache key. See test_column_parallel.py for the checks.
 """
 
 import hashlib
-import json
 import os
 import pickle
 import time
@@ -25,10 +21,12 @@ from pathlib import Path
 import numpy as np
 
 # Moved to host_limits (stdlib only, so pipeline.py can use it); re-exported for sun/ground/ray_geometry_parallel.
+from ..foundation.events import worker_phase
 from ..foundation.host_limits import _quota_limits, default_workers  # noqa: F401
 from ..foundation import dependencies, paths
 
-CHUNK = 2048  # solve/source_solver.py strato_end_columns / density_end_columns
+GL_ORDER = 24
+CHUNK = 2048
 TASK_CHUNKS = 32  # chunks per task (65,536 rays)
 MIN_RAYS = 4 * TASK_CHUNKS * CHUNK  # smaller bundles (tables: tens of rays) stay serial; spawning costs ~0.5 s
 ENV = 'SOSFUSE2_COLUMN_WORKERS'
@@ -87,8 +85,36 @@ def check_source(drift):
         raise RuntimeError('E_COLUMN_WORKER_SOURCE_DRIFT: ' + drift)
 
 
-# ---- worker side ---------------------------------------------------------------------------------------------
+def column_chunks(kind, starts, cell_off, dirs, base, old, parameter, *, start=0):
+    """Yield local slices and integrated values for one contiguous range of rays.
 
+    starts and cell_off describe all cells. Only dirs and the optional density
+    base are local to the task, so offset the cell lookup by its global start.
+    """
+    from ..atmosphere.density import correct_columns
+    from ..atmosphere.stratosphere import columns
+
+    for lo in range(0, len(dirs), CHUNK):
+        hi = min(lo + CHUNK, len(dirs))
+        rows = slice(lo, hi)
+        cells = np.searchsorted(cell_off, np.arange(start + lo, start + hi), side='right') - 1
+        if kind == 'strato':
+            value = columns(starts[cells], dirs[rows], old, parameter, GL_ORDER)
+        else:
+            value = correct_columns(starts[cells], dirs[rows], base[rows], old, parameter, GL_ORDER)
+        yield rows, value
+
+
+def fill_columns(out, kind, coordinates, old, parameter):
+    """Try the configured table or process pool, falling back to the serial quadrature."""
+    starts, offsets, dirs = (coordinates[key] for key in ('starts', 'cell_off', 'dirs'))
+    if not parallel_columns(out, kind, starts, offsets, dirs, old, parameter):
+        for rows, value in column_chunks(kind, starts, offsets, dirs, out, old, parameter):
+            out[rows] = value
+    return out
+
+
+# Worker state contains only the bindings and cell data common to every task.
 _WORKER = {}
 
 
@@ -100,59 +126,19 @@ def _init(frozen, kind, starts, cell_off, parameter, sources):
 
 
 def _run(task):
-    """The serial loop body for every 2048-ray chunk of [start, end)."""
-    from ..atmosphere.density import correct_columns
-    from ..atmosphere.stratosphere import columns
-
     check_source(_WORKER["source_drift"])
-    start, end, dirs, base = task
-    w = _WORKER
-    old, starts, co, parameter = w['old'], w['starts'], w['cell_off'], w['parameter']
-    out = []
-    for lo in range(start, end, CHUNK):
-        hi = min(lo + CHUNK, end)
-        index = np.searchsorted(co, np.arange(lo, hi), side='right') - 1
-        if w['kind'] == 'strato':
-            out.append(columns(starts[index], dirs[lo - start : hi - start], old, parameter, 24))
-        else:
-            out.append(
-                correct_columns(
-                    starts[index], dirs[lo - start : hi - start], base[lo - start : hi - start], old, parameter, 24
-                )
-            )
-    return start, out
-
-
-# ---- parent side ---------------------------------------------------------------------------------------------
-
-
-def event_fields():
-    """Identity and clock fields carried by every PHASE line."""
-    return dict(
-        id=os.environ.get('SOSFUSE2_STATE_ID', 'COLUMN_CACHE'),
-        pid=os.getpid(),
-        timestamp_ns=time.time_ns(),
-        monotonic_ns=time.monotonic_ns(),
+    start, dirs, base = task
+    chunks = column_chunks(
+        _WORKER['kind'], _WORKER['starts'], _WORKER['cell_off'], dirs, base,
+        _WORKER['old'], _WORKER['parameter'], start=start,
     )
+    return start, [values for _, values in chunks]
 
 
 def _event(kind, count, rays, tasks, result, reason, started):
-    print(
-        json.dumps(
-            dict(
-                event='PHASE',
-                phase='column_parallel',
-                **event_fields(),
-                kind=kind,
-                workers=count,
-                rays=rays,
-                tasks=tasks,
-                result=result,
-                reason=reason,
-                seconds=time.monotonic() - started,
-            )
-        ),
-        flush=True,
+    worker_phase(
+        'column_parallel', kind=kind, workers=count, rays=rays, tasks=tasks, result=result, reason=reason,
+        seconds=time.monotonic() - started,
     )
 
 
@@ -229,7 +215,7 @@ def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count=No
                 for lo in queue:
                     hi = min(lo + span, rays)
                     base = None if bases is None else np.array(bases[lo:hi])
-                    pending.add(pool.submit(_run, (lo, hi, np.ascontiguousarray(dirs[lo:hi]), base)))
+                    pending.add(pool.submit(_run, (lo, np.ascontiguousarray(dirs[lo:hi]), base)))
                     return True
                 return False
 
@@ -240,9 +226,9 @@ def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count=No
                 for future in done:
                     pending.discard(future)
                     lo, parts = future.result()
-                    for k, value in enumerate(parts):
-                        a = lo + k * CHUNK
-                        out[a : a + len(value)] = value
+                    for value in parts:
+                        out[lo : lo + len(value)] = value
+                        lo += len(value)
                     submit()
     except Exception as exc:  # noqa: BLE001 - Retry the rows serially after any pool or worker failure.
         # The serial loop follows and rewrites every row.  Density rows written by completed tasks keep the

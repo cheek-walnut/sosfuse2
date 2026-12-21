@@ -5,15 +5,11 @@ simulated; their numerical validation belongs to the CUDA fixed-fixture check.
 """
 
 import ctypes
-import platform
-import subprocess
 
 import numpy as np
 import pytest
 
-from sosfuse2.checks import testkit
-from sosfuse2.tests.test_kernel_static import STUB
-from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+from sosfuse2.tests.cuda_host import compile_scalar_library
 
 CASES = (
     (1, False, False, 16),
@@ -28,77 +24,12 @@ CASES = (
 
 @pytest.mark.parametrize('waves,strato,combined,order', CASES)
 def test_native_fourier_and_views(tmp_path, waves, strato, combined, order):
-    testkit.require_tool('clang++')
-    source = tmp_path / 'stages.cpp'
-    library = tmp_path / 'stages.so'
-    source.write_text(
-        '#include <math.h>\n'
-        + STUB
-        + SYNTAX_STUB_EXTRA
-        + '\nDim blockIdx{},threadIdx{},blockDim{};extern "C" { float4 shared_vectors[25000]; }\n'
-        + f'#include "{testkit.write_kernel(tmp_path)}"\n'
-        + r'''
-extern "C" void contract(const float *y, const float *coeff, int live_a, int live_s,
-                         float *out, float *strato_out, float *last, float *strato_last, int *tags_out) {
-    Sample s{};
-    for (int c=0;c<4;c++) {
-        s.cell[c]=10+c;
-        for (int w=0;w<TW;w++) {
-            s.c32[c][w]=-17.f;
-#ifdef STRATO
-            s.st_c32[c][w]=-19.f;
-#endif
-        }
-    }
-    for (int lane=0;lane<32;lane++) {
-        float a[4][TW], b[4][TW];
-        int tags[4]={-1,-1,-1,-1};
-        for (int c=0;c<4;c++)for(int w=0;w<TW;w++){a[c][w]=-11.f;b[c][w]=-13.f;}
-        contract_corner(s,a,b,tags,y,coeff,lane,0,1,3,live_a,live_s);
-        reuse_corner<1,0>(s,a,b,tags,lane);
-        for (int c=0;c<4;c++)for(int w=0;w<TW;w++){
-            out[(lane*4+c)*TW+w]=a[c][w];
-            strato_out[(lane*4+c)*TW+w]=b[c][w];
-        }
-        for(int c=0;c<4;c++)tags_out[lane*4+c]=tags[c];
-    }
-    for(int c=0;c<4;c++)for(int w=0;w<TW;w++){
-        last[c*TW+w]=s.c32[c][w];
-#ifdef STRATO
-        strato_last[c*TW+w]=s.st_c32[c][w];
-#else
-        strato_last[c*TW+w]=-19.f;
-#endif
-    }
-}
-extern "C" void views(const float *tensor, const float *weights, const int *cells,
-                      const float *moment, float *out) {
-    Sample s{}; PointM2 compact{};
-    for(int k=0;k<16;k++)s.T[k]=compact.T[k]=tensor[k];
-    for(int c=0;c<4;c++){s.sw[c]=compact.sw[c]=weights[c];s.cell[c]=compact.cell[c]=cells[c];}
-    s.ir=compact.ir=7;s.h=compact.h=83.25f;
-    FullSampleView<Sample> full(s); CompactSampleView small(compact);
-    for(int c=0;c<4;c++){
-        out[c]=full.rotate(c,moment);out[4+c]=small.rotate(c,moment);
-        out[8+c]=full.weight(c);out[12+c]=small.weight(c);
-        out[16+c]=full.cell(c);out[20+c]=small.cell(c);
-    }
-    out[24]=full.ir();out[25]=small.ir();out[26]=full.height();out[27]=small.height();
-}
-'''
-    )
     flags = [f'-DFW={waves}', f'-DSH_L={order}', '-DK_FIRST=0', '-DK_PHASE=0', '-DK_BOUNDARY=1']
     if strato:
         flags.append('-DSTRATO')
     if combined:
         flags.append('-DSH_COMBINE')
-    link = ['-dynamiclib'] if platform.system() == 'Darwin' else ['-shared', '-fPIC', '-nostdinc++']
-    result = subprocess.run(
-        ['clang++', '-std=c++17', '-O2', '-ffp-contract=off', *flags, *link, str(source), '-o', str(library)],
-        capture_output=True, text=True, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    native = ctypes.CDLL(str(library))
+    native = compile_scalar_library(tmp_path, 'transport_stages', *flags)
     pointer = ctypes.c_void_p
     native.contract.argtypes = [pointer, pointer, ctypes.c_int, ctypes.c_int, pointer, pointer, pointer, pointer, pointer]
     native.contract.restype = None

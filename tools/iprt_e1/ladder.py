@@ -36,7 +36,7 @@ def measure(base, fine, intensity):
         raise ValueError('E_LADDER_VALUE: nonfinite residual')
     p95, maximum = np.percentile(r, 95, axis=0), np.max(r, axis=0)
     return {k: dict(p95=p, maximum=m, passed=bool(p <= .05 and m <= .10))
-            for k, p, m in zip('IQU', p95, maximum)}
+            for k, p, m in zip('IQU', p95, maximum, strict=True)}
 
 
 def compare_angles(root, case, a, b, sza):

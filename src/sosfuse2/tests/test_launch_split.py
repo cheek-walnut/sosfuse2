@@ -253,7 +253,7 @@ def test_launch_cells_non_ascii_digit_is_coded(monkeypatch):
 
 def test_layered_ray_split_caps_each_launch():
     from sosfuse2.solve.launch_budget import layer_block_cap, LAYER_FIRST_BLOCK_RATE
-    from sosfuse2.solve.transport_launch import _layer_ray_end
+    from sosfuse2.solve.ray_launch import _layer_ray_end
 
     profile = dict(launch_budget_seconds=1, launch_target_seconds=1)
     rays = np.array([0, 700_000, 1_400_000], dtype='f8')
@@ -286,9 +286,11 @@ def test_layered_caps_of_observer_queries(monkeypatch):
     for first, kind in ((True, 'first order'), (False, 'a warm pass')):
         source = 'fewer incoming directions or path nodes'
         for phase, remedy in ((0, source), (1, source), (2, 'fewer path nodes per sightline or fewer sightlines per cell')):
-            launch = SimpleNamespace(ks=False, mode='fixed', step=1, W=1, ncell=1, fast_vprod=False, ground_sh_l=0)
+            launch = SimpleNamespace(first=first, phase=phase, has_boundary=False, record=None,
+                                     ks=False, mode='fixed', step=1, W=1, ncell=1, fast=None, ground_sh_l=0,
+                                     args={}, xp=np, moments=np.zeros(1, 'f4'))
             with pytest.raises(RuntimeError, match=f'^E_LAUNCH_BUDGET: .* of {kind} exceed .*; use {remedy}$'):
-                transport_launch._select_transport_kernels(kernel, launch, None, first, phase, None, None)
+                transport_launch._select_transport_kernels(kernel, launch, None)
 
 
 if __name__ == '__main__':

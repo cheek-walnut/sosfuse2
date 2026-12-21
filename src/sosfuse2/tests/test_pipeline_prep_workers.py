@@ -184,6 +184,55 @@ def test_record_events_reads_a_log_with_bytes_that_are_not_utf8(tmp_path):
     assert attach == dict(hit=0, miss=0, unused=0, disabled=0)
 
 
+def test_only_usable_events_reach_the_summary(tmp_path):
+    """A state log can contain arbitrary JSON between the runner's events."""
+    from types import SimpleNamespace
+
+    log = tmp_path / 'S0.log'
+    events = [
+        '{"phase":"profile","id":[]}',
+        '{"phase":"column_cache","id":"S0","result":{}}',
+        '{"phase":"attach_cache","id":"S0","result":[]}',
+        '{"phase":"ksplit","id":"S0","decision":{"bytes":1e999}}',
+        '{"phase":"profile","id":"S0","duration":NaN}',
+        '{"phase":"profile","id":"S0","duration":2}',
+        '{"phase":"column_cache","id":"S0","result":"miss"}',
+    ]
+    log.write_text('\n'.join(events))
+    rows = [dict(id='S0', log=str(log))]
+    _, column = pl.record_events(SimpleNamespace(persistent=False), rows, tmp_path)
+    assert column == dict(hit=0, miss=1, invalid=0, disabled=0)
+    assert rows[0]['profile'] == [dict(duration=2)] and rows[0]['ksplit'] is None
+    json.dumps(rows, allow_nan=False)
+
+
+def test_controller_failure_keeps_the_summary_and_restores_signal_handlers(tmp_path):
+    import signal
+
+    states = tmp_path / 'states.json'
+    states.write_text(json.dumps(dict(states=[dict(id='S0', runnable=True)])))
+    args = ['--states', str(states), '--ids', 'S0', '--work-root', str(tmp_path), '--backend', 'numpy', '--workers', '1']
+    queue = pl.validate(pl.parser().parse_args(args))
+    original = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    with mock.patch.object(pl.Children, 'launch', side_effect=OSError('failed launching child')):
+        assert pl.run_queue(queue) == 1
+    assert all(signal.getsignal(sig) == handler for sig, handler in original.items())
+    summary = json.loads((tmp_path / 'pipeline_summary.json').read_text())
+    assert summary['reason'] == 'E_PIPELINE_CONTROLLER'
+    assert summary['states'][0]['status'] == 'not_started'
+    assert 'failed launching child' in summary['controller_detail']
+
+
+def test_failed_service_cleanup_still_releases_the_session(tmp_path):
+    service = pl.ServiceProcess()
+    service.session = tempfile.TemporaryDirectory(dir=tmp_path)
+    service.log = mock.Mock()
+    service.log.close.side_effect = OSError('service close failed')
+    with pytest.raises(OSError, match='service close failed'):
+        service.stop()
+    assert not Path(service.session.name).exists()
+
+
 def test_two_queues_that_end_together_each_move_a_whole_summary(tmp_path):
     """Two queues can end in one work root at the same time. Each writes under a name of its own: the queue that moves
     second still finds its file. A move that fails leaves the summary before it and no other file."""

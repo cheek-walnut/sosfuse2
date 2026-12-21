@@ -1,11 +1,12 @@
-"""SH transport layout; L32 renders the unchanged historical translation unit."""
+"""SH layouts and dynamic shared storage for the assembled CUDA translation unit."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
+from .flags import GROUND_FLUX, MOMENTS, QUERY
 from sosfuse2.backends import vram_trace
-from sosfuse2.foundation import dependencies, paths
+from .cuda_source import kernel_location as kernel_location, kernel_source as kernel_source
 from sosfuse2.foundation.harmonics import count, source_size as source_size
 
 
@@ -16,6 +17,39 @@ def padded(L=32):
 def workspace(L=32):
     # GROUND_FUSED borrows the per-warp Y row for 162 floats.
     return max(count(L), 162)
+
+
+# Corresponding device types have static size assertions. SharedStorage aligns a
+# point array once per block. A sort window holds 256 keys and 256 permutation bytes.
+_RAY_FRAME = 15 * 4
+_ALIGN_POINT = 16
+_SORT_WINDOW = 2 * 256
+
+
+def general_shared_bytes(L, cfg, warps, phase, first, *, slim_rays=False):
+    """Reserve the arrays in Transport::bind_shared for general and KSPLIT kernels."""
+    W = cfg.W
+    # Moment sums and their corrections are global in first light and wide or split warm launches.
+    split = cfg.split_warm or slim_rays
+    shared_moments = phase == MOMENTS and not (first or split or W == 15)
+    moments = 4 + count(L) if shared_moments else 0
+    block = (moments + 1) * W * 8  # include the ground projection
+
+    projection = (workspace(L) + 8 * W + 33) * 4  # Y, radiance with correction, cosines
+    point = 300 + (8 if cfg.strato else 0)
+    sample = point + (9 + (4 if cfg.strato else 0)) * W * 4
+    # In split first light the fused ground sum borrows the Y row.
+    fused = cfg.strato and first and phase == MOMENTS and not cfg.split_first
+    ground = (162 if fused else 32) * 4
+    per_warp = projection + sample + _RAY_FRAME + ground
+
+    if cfg.strato and not first:
+        per_warp += 16 * (112 if slim_rays else point)  # PointM2 or PointData
+        if slim_rays:
+            block += _ALIGN_POINT
+        if not (split and phase == MOMENTS):
+            block += _SORT_WINDOW
+    return block + warps * per_warp
 
 
 @dataclass(frozen=True)
@@ -36,6 +70,7 @@ class FastTransport:
     HG_PAGE_CELLS = 64
     THREADS = 128
     PROJ_MOMENTS = THREADS // 2  # two wavelength groups per projected moment
+    ANGULAR_THREADS = 256
     PAIR_LANES = 8  # one lane per pair in the wide producer
 
     @property
@@ -46,10 +81,10 @@ class FastTransport:
     def select(cls, L, cfg, first, phase, boundary=False, ray_limit=False, split=False, ground_sh_l=0):
         role = 'none'
         if cfg.role == 'transport' and not split:
-            if not first and not cfg.split_warm and (not cfg.strato or (cfg.c3_fw15 and phase in (0, 1))):
+            if not first and not cfg.split_warm and (not cfg.strato or (cfg.c3_fw15 and phase in (MOMENTS, GROUND_FLUX))):
                 role = 'warm'
             elif first and not boundary and not ground_sh_l and not cfg.layered and (
-                (phase == 0 and ray_limit) or (phase == 2 and cfg.W == 15 and not ray_limit)
+                (phase == MOMENTS and ray_limit) or (phase == QUERY and cfg.W == 15 and not ray_limit)
             ):
                 # Homogeneous shells (cfg.layered) take first order in the general kernel: the fast first-light
                 # ray has no shell walk.
@@ -60,6 +95,17 @@ class FastTransport:
     def stride(self):
         # Pairs of adjacent wavelengths, including the final zero pad.
         return 2 * ((self.W + 1) // 2)
+
+    def producer(self, *, angular, phase):
+        """Pair the producer with the spline order used by the ray consumer."""
+        taps = 3 if angular and phase == MOMENTS and self.W == 15 else 4
+        return replace(self, role='angular' if angular else 'direct', sh_taps=taps)
+
+    @property
+    def angular_groups(self):
+        """Blocks per cell in AngularProjection. Each block owns a group of whole SH orders."""
+        moments = self.ANGULAR_THREADS // 2
+        return (count(self.L) + moments - 1) // moments + 1
 
     @property
     def bins(self):
@@ -94,46 +140,25 @@ class FastTransport:
                 options += [f'-DVP_STAGE_PLANE={int(self.stage_plane)}', f'-DVP_VISITOR_TILE={self.visitor_tile}',
                             f'-DVP_PAIR_LANES={self.PAIR_LANES}']
             if self.role == 'angular':
-                options += [f'-DSH_ANGLE_BINS={self.bins}', f'-DSH_PAGE_CELLS={self.PAGE_CELLS}',
-                            f'-DSH_SPLINE_TAPS={self.sh_taps}']
+                options += [f'-DSH_ANGLE_BINS={self.bins}', f'-DSH_SPLINE_TAPS={self.sh_taps}']
         return tuple(options)
 
     def shared_bytes(self, warps):
         """Match Transport::bind_shared, including padding before the aligned point arrays."""
         if self.role == 'warm':
             c32 = 4 * self.W if self.L == 32 else 0
-            floats = workspace(self.L) + 4 * self.W + 33 + 33 + c32 + 15
+            floats = workspace(self.L) + 4 * self.W + 33 + 33 + c32
             pt_bytes = 160 if self.strato else 144
-            return self.W * 8 + 12 * 4 + warps * (floats * 4 + self.BATCH * pt_bytes) + 16 + 512
+            per_warp = floats * 4 + _RAY_FRAME + self.BATCH * pt_bytes
+            return self.W * 8 + 12 * 4 + warps * per_warp + _ALIGN_POINT + _SORT_WINDOW
         if self.role == 'first':
             # FirstPoint, midpoint profiles and panel widths, ground scratch, ray constants, frame.
             fmp_floats = 7 if self.strato else 6
             ground_floats = 168 if self.strato else 32
-            per_warp = self.BATCH * 176 + (self.BATCH + 1) * fmp_floats * 4 + (ground_floats + 15 + 12) * 4
-            return self.W * 8 + 16 + warps * per_warp
+            points = self.BATCH * 176 + (self.BATCH + 1) * fmp_floats * 4
+            per_warp = points + (ground_floats + 12) * 4 + _RAY_FRAME
+            return self.W * 8 + _ALIGN_POINT + warps * per_warp
         return 0
-
-
-def kernel_source(L=32, combine=False):
-    """kernel.cu for SH order L, optionally with the combined SH plane. Both choices are preprocessor symbols of kernel.cu
-    (SH_L, SH_COMBINE); this only prepends their definitions, so the L32 unit without the combined plane is kernel.cu."""
-    count(L)  # E_SH_L
-    code = paths.kernel_bytes().decode('utf-8')
-    head = (f'#define SH_L {L}\n' if L != 32 else '') + ('#define SH_COMBINE\n' if combine else '')
-    return head + code
-
-
-def kernel_location(line, L=32, combine=False):
-    """Map a one-based compiler line to a package path and local line, excluding generated definitions."""
-    count(L)
-    local = line - (L != 32) - bool(combine)
-    if local > 0:
-        for part in dependencies.CUDA_PARTS:
-            size = (paths.PKG / part).read_bytes().count(b'\n')
-            if local <= size:
-                return part, local
-            local -= size
-    raise ValueError(f'Line {line} is outside the CUDA source parts')
 
 
 def combined_coefficients(src, c, L=32, xp=None, skip_thin=False):
@@ -154,16 +179,51 @@ def combined_coefficients(src, c, L=32, xp=None, skip_thin=False):
     return a + b
 
 
+def pack_planes(planes, L, xp, *, paired=False):
+    """Pack [cell, mode, wave] planes consecutively with a zero-padded mode axis.
+
+    The paired layout has adjacent wavelengths in a float2. The final odd lane
+    stays zero. Write views of the original coefficients directly into one buffer.
+    """
+    cells, modes, waves = planes[0].shape
+    if modes != count(L) or any(p.shape != planes[0].shape for p in planes[1:]):
+        raise ValueError(f'E_SH_AUX_SOURCE: expected matching [cell, {count(L)}, wave] coefficient planes')
+    width = padded(L)
+    rows = len(planes) * cells
+    shape = (rows, (waves + 1) // 2, width, 2) if paired else (rows, waves, width)
+    out = xp.zeros(shape, 'f4')
+    for i, values in enumerate(planes):
+        target = out[i * cells : (i + 1) * cells]
+        if paired:
+            target[:, :, :modes, 0] = xp.transpose(values[:, :, 0::2], (0, 2, 1))
+            if waves > 1:
+                target[:, : waves // 2, :modes, 1] = xp.transpose(values[:, :, 1::2], (0, 2, 1))
+        else:
+            target[:, :, :modes] = xp.transpose(values, (0, 2, 1))
+    if not out.flags.c_contiguous:
+        if len(planes) == 2:
+            raise RuntimeError('E_STRATO_SH_LAYOUT')
+        raise RuntimeError('E_SH_AUX_PAIR_LAYOUT' if paired else 'E_SH_AUX_LAYOUT')
+    return out
+
+
+def pack_waves(values, layout, xp):
+    """Fast transport keeps wavelengths contiguous and pads only that axis."""
+    cells, modes, waves = values.shape
+    if modes != count(layout.L) or waves > layout.stride:
+        raise ValueError('E_SH_AUX_SOURCE: coefficients do not fit the fast transport layout')
+    out = xp.zeros((cells, modes, layout.stride), 'f4')
+    out[:, :, :waves] = values
+    if not out.flags.c_contiguous:
+        raise RuntimeError('E_SH_AUX_WAVE_LAYOUT')
+    return out
+
+
 def combined_aux(src, c, L=32, xp=None, skip_thin=False):
     xp = np if xp is None else xp
     with vram_trace.item('sh.combine_scratch'):
         values = combined_coefficients(src, c, L, xp, skip_thin)
-    cells, K, waves = values.shape
-    out = xp.zeros((cells, (waves + 1) // 2, padded(L), 2), 'f4')
-    out[:, :, :K, 0] = xp.transpose(values[:, :, ::2], (0, 2, 1))
-    if waves > 1:
-        out[:, : waves // 2, :K, 1] = xp.transpose(values[:, :, 1::2], (0, 2, 1))
-    return out
+    return pack_planes((values,), L, xp, paired=True)
 
 
 def combined_aux_waves(src, c, layout, xp=None, skip_thin=False):
@@ -171,12 +231,7 @@ def combined_aux_waves(src, c, layout, xp=None, skip_thin=False):
     xp = np if xp is None else xp
     with vram_trace.item('sh.combine_scratch'):
         values = combined_coefficients(src, c, layout.L, xp, skip_thin)
-    cells, K, waves = values.shape
-    out = xp.zeros((cells, K, layout.stride), 'f4')
-    out[:, :, :waves] = values
-    if not out.flags.c_contiguous:
-        raise RuntimeError('E_SH_AUX_WAVE_LAYOUT')
-    return out
+    return pack_waves(values, layout, xp)
 
 
 def live_sh_cells(c, strato, nh, nc, W):

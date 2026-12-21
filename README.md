@@ -24,8 +24,12 @@ For a first contribution, see [Your first change](CONTRIBUTING.md).
    field.
 5. Example: `python -m sosfuse2 walkthrough` runs a small offline solve through steps 2–4.
 
-For production runs, `src/sosfuse2/jobs/run_storage.py` checks existing outputs, acquires locks and writes arrays. The
-[task table](AGENTS.md) pairs each area with its test command.
+To follow one ray from Python into CUDA, start with the [kernel guide](docs/KERNEL.md#editing-a-transport-method).
+It maps the assembled `kernel.cu` to its source files, callers and CPU tests. The
+[Metal guide](docs/KERNEL.md#following-a-metal-launch) follows the corresponding MLX path.
+
+For production runs, `src/sosfuse2/jobs/run_storage.py` checks existing outputs, acquires locks and writes arrays.
+The [task table](AGENTS.md) pairs each area with its test command.
 
 ![Engine, backward Monte Carlo and MYSTIC radiance spectra at solar zenith angles 93° to 108°, and the difference of each reference from the engine at each angle](docs/validation/mystic_vs_engine.png)
 
@@ -244,6 +248,9 @@ After editing, run the area test from [AGENTS.md](AGENTS.md) and the offline CPU
 | CUDA GPU and prepared O₄ data | [Reference fixtures and repeat checks](docs/CHECKS.md#2-cuda-machine-cupy-cuda-12-no-upstream-research-checkout) |
 | CUDA GPU, research checkout and reference table | [Full-grid table comparison](docs/CHECKS.md#3-full-grid-cuda-comparison-and-optional-research-tests) |
 
+With the source distribution on Linux, you can also [compile CUDA programs without a GPU](docs/KERNEL.md#optional-offline-cuda-compilation)
+to check specializations and inspect register and memory use.
+
 Continuous integration (CI) skips and host limits are documented in [docs/KNOWN_FAILURES.md](docs/KNOWN_FAILURES.md).
 
 ## Package layout
@@ -251,12 +258,13 @@ Continuous integration (CI) skips and host limits are documented in [docs/KNOWN_
 ```
 src/sosfuse2/
   foundation/     paths and work root, content identity, host limits, timers
-  atmosphere/     a state and a wavelength to densities and optical coefficients
+  atmosphere/     densities, profile inputs, optical coefficients and native_columns.c
   rays/           spherical ray segments, incoming-direction quadrature, columns
   precompute/     reusable CPU arrays and their caches
-  backends/       one transport evaluation: numpy_reference.py, kernel/, refracted.cu, native/sh_cpu.cpp, mlx_*.py (experimental), configs/
+  backends/       NumPy reference, CUDA sources in kernel/ and standalone .cu files,
+                  native/sh_cpu.cpp, experimental MLX backend with sources in metal/, device configs
   solve/          state settings, solver assembly, transport and source iteration
-  outputs/        radiance tables, previews, packs
+  outputs/        source replay, radiance tables, Stokes spectra, previews, packs
   nightsky/       airglow, zodiacal light and faint starlight to add to a table value (docs/NIGHT_SKY.md)
   jobs/           state runner, production queue, planner, cache store, walkthrough
   checks/         numeric checks (reference_checks.py, reference_data/), diagnostics, fixtures/, testkit.py
@@ -267,7 +275,7 @@ docs/             ARCHITECTURE.md, CHANGELOG.md, CHECKS.md, CUDA_REPRODUCTION.md
                   ENVIRONMENT.md, KERNEL.md, KNOWN_FAILURES.md, MODEL.md, NIGHT_SKY.md, PERFORMANCE.md, PROVENANCE_V3.md,
                   REFERENCES.md, TESTED.md, VALIDATION.md (+ validation/ data and figure scripts), VALIDATION_BUNDLE.md,
                   WALKTHROUGH.md
-tools/            companion scripts (sdist only): cuda_compare.py, gf/, iprt_e1/, mlx/, nightsky/
+tools/            check_cuda.py, refresh_kernel_guide.py, cuda_compare.py, gf/, iprt_e1/, mlx/, nightsky/ (sdist only)
 ```
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) documents layer roles, import rules and cross-cutting topics.

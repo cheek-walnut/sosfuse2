@@ -4,7 +4,6 @@ Only ResidentGeometry.cached_cell callbacks are parallelized; generic builders
 and SOSFUSE2_GEOMETRY_WORKERS=1 use the accepted writer without adaptation.
 """
 
-import json
 import multiprocessing
 import os
 import time
@@ -12,8 +11,9 @@ from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from types import SimpleNamespace as NS
 
+from ..foundation.events import worker_phase
 from ..precompute import column_parallel as cp
-from .ray_geometry import PackedCache as PackedCache, ResidentGeometry, SerialPackedCache as SerialPackedCache
+from .ray_geometry import EndpointCells, PackedCache as PackedCache, ResidentGeometry, SerialPackedCache as SerialPackedCache
 from ..foundation.top import Domain
 
 ENV = 'SOSFUSE2_GEOMETRY_WORKERS'
@@ -69,42 +69,30 @@ def _init(frozen, geo, legacy, optics, profile, sources):
         profiles=f.profiles,
         aerosol_descriptor=f.aerosol_descriptor,
     )
-    g = ResidentGeometry.__new__(ResidentGeometry)
-    g.s = NS(geo=geo, density_optics=optics, strato=dict(profile=profile))
-    g.scope = NS(b=NS(legacy=NS(incoming=f.incoming), sh=NS(old=old)), basis_at=f.basis_at, domain=f.domain, Z=f.domain.top_km)
-    g.legacy = legacy
-    g.groups = {}
-    g.stats = dict(cells=0, rays=0, samples=0, legacy_cells_read=0)
-    _GEOMETRY = g
+    state = NS(geo=geo, density_optics=optics, strato=dict(profile=profile))
+    scope = NS(
+        b=NS(legacy=NS(incoming=f.incoming), sh=NS(old=old)),
+        basis_at=f.basis_at, domain=f.domain, Z=f.domain.top_km,
+    )
+    _GEOMETRY = EndpointCells(state, scope, legacy)
 
 
 def _run(i):
     cp.check_source(_SOURCE_DRIFT)
-    before = dict(_GEOMETRY.stats)
+    before = {name: _GEOMETRY.stats[name] for name in ('cells', 'rays', 'samples', 'legacy_cells_read')}
     host, meta = _GEOMETRY.cached_cell(i)
     return (
         host,
         meta,
-        {k: v - before[k] for k, v in _GEOMETRY.stats.items()},
-        _GEOMETRY.__dict__.pop('_joint_cells', {}).get(i),
+        {name: _GEOMETRY.stats[name] - previous for name, previous in before.items()},
+        _GEOMETRY._joint_cells.pop(i, None),
     )
 
 
 def _event(result, count, completed, reason, started):
-    print(
-        json.dumps(
-            dict(
-                event='PHASE',
-                phase='geometry_parallel',
-                **cp.event_fields(),
-                result=result,
-                workers=count,
-                completed=completed,
-                reason=reason,
-                seconds=time.perf_counter() - started,
-            )
-        ),
-        flush=True,
+    worker_phase(
+        'geometry_parallel', result=result, workers=count, completed=completed, reason=reason,
+        seconds=time.perf_counter() - started,
     )
 
 
@@ -152,7 +140,7 @@ def build_cells(write, setting, ncell, cell_arrays, progress):
                     raise RuntimeError('E_GEOMETRY_ORDER: writer requested unexpected cell')
                 host, meta, delta, joint = future.result()
                 if joint is not None:
-                    g.__dict__.setdefault('_joint_cells', {})[i] = joint
+                    g._joint_cells[i] = joint
                 for k, v in delta.items():
                     g.stats[k] += v
                 g.groups.clear()

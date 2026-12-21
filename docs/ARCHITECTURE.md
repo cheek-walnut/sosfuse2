@@ -32,25 +32,39 @@ imports, including function-local imports, and rejects any upward import. `asset
 
 | Layer | Role | Modules | May import from |
 |---|---|---|---|
-| `foundation` | resource paths, content identity, host limits, timers | `paths`, `dependencies`, `array_cache`, `harmonics`, `numpy_primitives`, `content_identity`, `host_limits`, `available_cpus`, `timers`, `top`, `version` | nothing |
-| `atmosphere` | state and wavelength to densities and optical coefficients | `components`, `density`, `slant_columns`, `iprt`, `usstd76`, `upper_air`, `spectral`, `ozone_temperature`, `minor_absorbers`, `rayleigh`, `air_wavelength`, `tropo_profile`, `tropo_mie`, `stratosphere`, `extinction` | foundation |
+| `foundation` | resource paths, content identity, host limits, timers | `paths`, `dependencies`, `atomic_io`, `array_cache`, `harmonics`, `numpy_primitives`, `content_identity`, `source_text`, `host_limits`, `available_cpus`, `timers`, `events`, `top`, `version` | nothing |
+| `atmosphere` | state and wavelength to densities and optical coefficients | `components`, `density`, `density_options`, `profile_inputs`, `slant_columns`, `native_columns`, `native_columns.c`, `iprt`, `usstd76`, `upper_air`, `spectral`, `ozone_temperature`, `minor_absorbers`, `rayleigh`, `air_wavelength`, `tropo_profile`, `tropo_mie`, `strato_options`, `stratosphere`, `extinction`, `ground` | foundation |
 | `rays` | spherical ray segments, incoming-direction quadrature, column amounts | `shell_segments`, `incoming_quadrature`, `incoming_rings`, `zenith_interpolation`, `ray_columns`, `column_table`, `solar_refraction`, `observer_refraction` | foundation, atmosphere |
-| `precompute` | reusable central processing unit (CPU) arrays and caches | `host_cache`, `column_cache`, `column_parallel`, `sun_parallel`, `ground_parallel`, `endpoint_identity` | foundation through rays |
-| `backends` | transport and observation queries, arithmetic, spherical-harmonic (SH) layout, compile rules | `numpy_reference`, `arithmetic`, `sh_layout`, `flags`, `flags_env`, `device_profile`, `compile_cache`, `vram_budget`, `vram_trace`, `mlx_backend`, `mlx_ops`, `mlx_transport`, `mlx_warm`, `mlx_warm_kernels`, `mlx_query`, `mlx_query_kernel`, `kernel/`, `refracted.cu`, `native/`, `configs/` | foundation through precompute |
-| `solve` | per-state solver assembly and source-field iteration | `configuration`, `build`, `bundle_queries`, `engine`, `engine_core`, `ray_geometry`, `ray_geometry_cpu`, `ray_geometry_parallel`, `source_solver`, `transport_launch`, `launch_budget`, `fast_transport`, `refracted_transport`, `sh_sidecar`, `source_iteration`, `ksplit`, `ksplit_plan`, `ksplit_tolerance`, `ground_sh`, `strato_sh_aux`, `layered_rayleigh`, `layered_observer`, `layered_rayleigh.cu` | foundation through backends |
-| `outputs` | converged field to radiance tables, Stokes spectra, previews and archives | `radiance_table`, `stokes`, `quantized_table`, `pack_state`, `preview_functions` | foundation through solve |
+| `precompute` | reusable central processing unit (CPU) arrays and caches | `host_cache`, `attach_cache`, `query_cache`, `column_cache`, `column_parallel`, `sun_parallel`, `ground_parallel`, `packed_cache`, `endpoint_identity` | foundation through rays |
+| `backends` | transport and observation queries, arithmetic, spherical-harmonic (SH) layout, compile rules | `numpy_reference`, `numpy_harmonics`, `arithmetic`, `sh_layout`, `flags`, `flags_env`, `device_profile`, `compile_cache`, `cuda_source`, `vram_budget`, `vram_trace`, `mlx_backend`, `mlx_ops`, `mlx_runtime`, `mlx_rays`, `mlx_boundary`, `mlx_constants`, `mlx_transport`, `mlx_warm`, `mlx_warm_kernels`, `mlx_query`, `mlx_query_kernel`, `metal/`, `kernel/`, `refracted.cu`, `visitor_plan.cu`, `source_metrics.cu`, `native/`, `configs/` | foundation through precompute |
+| `solve` | per-state solver assembly and source-field iteration | `configuration`, `build`, `bundle_columns`, `bundle_queries`, `engine`, `engine_core`, `ray_geometry`, `ray_bundle`, `ray_geometry_cpu`, `ray_geometry_parallel`, `source_solver`, `transport_constants`, `transport_arguments`, `transport_program`, `transport_launch`, `ray_launch`, `launch_budget`, `fast_transport`, `refracted_transport`, `sh_sidecar`, `source_iteration`, `anderson`, `ksplit`, `ksplit_budget`, `ksplit_execution`, `ksplit_plan`, `ksplit_tolerance`, `ground_sh`, `strato_sh_aux`, `layered_rayleigh`, `layered_observer`, `layered_rayleigh.cu` | foundation through backends |
+| `outputs` | converged field to radiance tables, Stokes spectra, previews and archives | `radiance_table`, `source_records`, `stokes`, `quantized_table`, `quantized_stokes`, `pack_state`, `product_archive`, `preview_functions` | foundation through solve |
 | `nightsky` | post-processing airglow, zodiacal light and faint starlight for one time, place and direction (`docs/NIGHT_SKY.md`); no other layer imports it (`tests/test_layers.py`) | `floor`, `geometry` | foundation through outputs; uses `foundation` and `atmosphere` |
-| `jobs` | single-state runner, queues, planner, caches and provenance records | `run_state`, `run_storage`, `pipeline`, `pipeline_execution`, `plan_queue`, `tables_from_sources`, `precompile`, `cache_store`, `walkthrough` | foundation through outputs |
-| `checks` | numeric checks, provenance checks and test fixtures | `reference_checks`, `validate`, `validation_evidence`, `numerical_checks`, `solver_diagnostics`, `kernel_diagnostics`, `stratosphere_checks`, `testkit`, `reference_data/`, `fixtures/` | foundation through jobs |
+| `jobs` | single-state runner, queues, planner, caches and provenance records | `run_state`, `run_options`, `solve_worker`, `run_metadata`, `run_storage`, `pipeline`, `pipeline_execution`, `pipeline_payload`, `pipeline_tables`, `pipeline_ipc`, `plan_queue`, `queue_inputs`, `queue_schedule`, `tables_from_sources`, `precompile`, `cache_store`, `walkthrough` | foundation through outputs |
+| `checks` | numeric checks, provenance checks and test fixtures | `reference_checks`, `gate` (compatibility import), `validate`, `validation_evidence`, `numerical_checks`, `solver_diagnostics`, `kernel_diagnostics`, `stratosphere_checks`, `testkit`, `reference_data/`, `fixtures/` | foundation through jobs |
 | `asset_tools` | data-asset generators and minor-absorber preparation | `generate_density_profile`, `generate_upper_air`, `generate_minor_absorbers`, `generate_strato_optics`, `generate_tropo_optics`, `mie`, `iprt`, `prepare_minor_absorbers`, `strato_states` | all of them |
 
 Folders group modules by primary responsibility, though some combine roles (e.g., `solve/source_solver.py` defines
 `Kernel` for Compute Unified Device Architecture (CUDA) launches, and `solve/source_iteration.py` defines `Solver` for
-iteration).
+iteration). For one evaluation, `Solver._evaluate_source` checks the evaluated field, restores
+wavelengths that have converged and measures the changes at the observation boxes.
+`solve/anderson.py::AndersonHistory` owns the per-wavelength residuals, the placement
+decision and the next mixed field. Completed wavelengths release their histories before the
+next candidate is allocated.
 
+In `jobs/run_options.py`, `thread_env_before_numpy` sets the BLAS thread limits before the first
+NumPy import. `prepare` resolves work paths, cache locations and flags shared with the walkthrough.
+`validate` selects the device and checks budgets and mode combinations for the state command.
 Every runner mode resolves state and settings from input assets via `solve/configuration.py::state_settings`.
-`jobs/run_state.py` manages device admission, signing, leases and monitoring, passing host arrays and measured records to
-`jobs/run_storage.py` for locked publication. Derived tables hold a shared lock on the source job through verification.
+The runner calls `jobs/run_metadata.py::signed_record` before acquiring the output lock. The same module
+records the solve statistics or the verified source used for extra elevations. In `jobs/run_state.py`,
+`_locked_run` checks the previous output, starts the memory monitor and releases any outstanding device
+token and geometry lease on exit. `jobs/run_storage.py` manages the lock, marks a rerun incomplete,
+publishes the arrays and calls `outputs/product_archive.py::verify_pack` before releasing the lock.
+The verifier and `outputs/pack_state.py` share the list of required archive members. New packs must
+contain the exact table bytes. A replay can have different NPZ bytes if its axes and dtypes match
+and its radiance agrees to a relative tolerance of `1e-5`. `foundation/atomic_io.py` replaces one file
+only after closing it successfully. Derived tables hold a shared lock on the source job through verification.
 
 ## 3. The walkthrough
 
@@ -63,7 +77,10 @@ python -m sosfuse2 walkthrough --write    # also write docs/WALKTHROUGH.md (in t
 calls in section 4, printing inputs, array shapes, evaluation count and finite table outputs. The generated
 `docs/WALKTHROUGH.md` pairs observed values with a fixed table mapping intermediate steps (density, sun path, optical
 coefficients, cells, segments, columns, first scattering, transport) to their files and functions, and notes production
-paths not exercised. Failed runs leave an existing document untouched.
+paths not exercised. Both the command and the walkthrough fill the reduced grid in
+`solve/ray_geometry.py::filled_transient`. The five numeric arrays of `table.npz` come from
+`outputs/radiance_table.py::table_arrays`. Production tables also include units. Failed runs
+leave an existing document untouched.
 
 ## 4. The call spine
 
@@ -80,18 +97,161 @@ each iteration, `Solver.solve` calls `Solver.apply` for ground reflection and on
 `Solver.initialize` for first scattering. Transport runs in `backends/numpy_reference.py::transport` on NumPy and in
 `backends/kernel/` (via `Kernel`) on CUDA.
 
+For external profiles, `atmosphere/profile_inputs.py` validates state options and copies
+the sampled table or shell arrays. The constructors remain available from `atmosphere.density`.
+`atmosphere/density.py::build` resolves the execution domain, adds the minor absorbers,
+and computes the identity of the final table before making its arrays read-only.
+
+For column integration, `atmosphere/slant_columns.py`, `rays/ray_columns.py` and
+`precompute/sun_parallel.py` use the C99 loops in `atmosphere/native_columns.c` for
+supported arrays and quadrature rules. `atmosphere/native_columns.py::load` binds the
+compiled library and handles fallback to NumPy. The source text and C compiler flags
+enter both the library name and the identity of the tables it builds.
+
+For host constants start at `Kernel.setup`. `solve/transport_constants.py` attaches the enabled
+components and builds the quadrature arrays. `Kernel.constants_device` uses the same packing code
+for fresh and preinstalled constants. The optional Mie table follows the scattering coefficients
+in `asca`. The optional shell data or two-layer profile follows the height grid in `sun_h`.
+`solve/source_iteration.py::_Scattering` prepares Rayleigh and aerosol coefficients
+on the first application and reuses them for the lifetime of that solver. Phase and
+scattering remain separate multipliers. The harmonic indices for the coefficients
+and the CUDA and Metal interpolation tables come from `foundation/harmonics.py`.
+
+In `solve/ray_bundle.py`, `Bundle` compresses distances and orientation bits in ray order.
+A cell shares an origin and frame. With a group size of one, `solve/bundle_queries.py::query_bundle`
+keeps each sightline's frame, including the rotated meridian frames for Stokes spectra.
+The host keeps FP64 distances and coordinates for column reconstruction. `device_paths` turns
+distances into FP32 start and signed length pairs, and `Bundle.prefix` shares those arrays with
+the ground pass. The serial writer in `precompute/packed_cache.py` flushes all fields before it
+adds a cell to the journal. On restart it removes any uncommitted tail. Only the final completion
+marker makes the layout visible to the planner. Versions 2 and 3 of the geometry signature track
+the writer, `solve/ray_geometry.py` and `solve/ray_bundle.py` in `packed_geometry`.
+The common endpoint cache follows the separate rules in `precompute/endpoint_identity.py`.
+
+`solve/bundle_columns.py` computes and attaches molecular and stratospheric columns on demand.
+The persistent service checks their profile keys while the CPU routines are still available.
+For the 24-node quadrature, the serial path, worker processes and host cache all use
+`precompute/column_parallel.py::column_chunks`. `precompute/column_cache.py::cache_key`
+uses the same chunk size and integration order.
+
+For a [CUDA launch](KERNEL.md#following-a-cuda-launch), start in `solve/transport_launch.py`.
+`prepare` sets the request fields on `_TransportLaunch` and allocates the outputs.
+`execute` selects a layout and dispatches the kernels. Both whole-grid and chunked
+cell launches go through `_launch_cell_ranges`.
+`solve/transport_arguments.py` binds named arrays and scalars in kernel parameter order.
+`cell_arguments` moves cell-indexed pointers to the start of the chunk and sorts only
+that chunk when required. The ray offsets still index the original bundle.
+`solve/ray_launch.py` limits the radiance buffer to spans of whole cells and projects each span
+after its last ray launch. In `solve/fast_transport.py`, `FastPlan` records which producer fits the
+memory budget. `_FastPass` owns its direction tables and point records for one pass.
+`solve/ksplit_budget.py::StateBudget` sizes the retained columns and visitor plans for all
+bundles of a state. `solve/ksplit.py` records the columns and allocates the shared aerosol buffer.
+`solve/ksplit_execution.py::VisitorPass` handles the separate producer, ray integration, projection
+and verification windows on the split path. See [the kernel guide](KERNEL.md) for the device side.
+
+For the NumPy reference, follow `backends/numpy_reference.py::_transport` from each quadrature
+sample to `_FirstLight` or `_warm_source`, then `_boundary_light`. The warm path caches the four
+interpolation corners in `backends/numpy_harmonics.py::CornerHarmonics`. Each corner can carry
+both tropospheric and stratospheric SH planes. `backends/arithmetic.py` supplies the shared FP32
+arithmetic, angular basis and reduction order.
+
 On the NumPy path, `solve/ray_geometry.py::TransientGeometry.evaluate` can dispatch transport to Apple silicon's
 experimental MLX backend (`backends/mlx_backend.py::evaluate`), with observer and table queries routed to
 `backends/mlx_backend.py::query` ([MLX coverage](ENVIRONMENT.md#experimental-mlx-transport-apple-silicon)).
-`jobs/run_state.py::run` coordinates a single solve; `jobs/pipeline.py::run_queue` runs multiple states in child
-processes. With `--persistent`, children send prepared states to one service process where
-`jobs/pipeline_execution.py::ResidentService` admits them by device memory and serves each on its own thread.
+The Metal host code and source files are mapped in [the kernel guide](KERNEL.md#following-a-metal-launch).
+
+**Endpoint preparation.** The prefetch command, standalone runner and walkthrough call
+`solve/ray_geometry_cpu.py::prepare_cache` under a geometry lease. They build the packed
+endpoints under the signature lock. `host_geometry` uses a private NumPy kernel and requests
+`prepare_on_host=True`. Direct construction of resident geometry still requires CUDA by default.
+The planner and runner use `geometry_class(layers)` to choose the same cache identity and
+`solve/ray_bundle.py::packed_bundles` to form the main and ground views.
+A two-layer cache then checks the column for one aerosol
+scale height, taking its writer lock only on a miss. The initial check determines the cache
+hit reported in the phase event, even if another writer supplies the column during the wait.
+
+**From wavelengths to a stored table.** `jobs/run_state.py::_solve_wavelength_chunks` uses
+`solve/configuration.py::wavelength_chunks` to partition the requested wavelengths. A monochromatic run
+uses width 1. For all other runs, `kernel_wavelengths` repeats the final wavelength up to width 15,
+including a final chunk of just one wavelength. Only physical lanes enter the output. For a saved
+source, `outputs/radiance_table.py::source_field` restores the same padding and `interleaved_source`
+places the source in the even lanes used by the solver.
+
+Both the standalone process and the resident service call `jobs/solve_worker.py::solve_chunk`.
+They use the same convergence check and record which solver produced the field.
+`foundation/events.py::emit_phase` includes the state ID, process ID and both clocks in each
+`PHASE` record. A preparation worker reads its state ID from the environment. The resident
+service supplies the ID from the current request and serializes output across its threads.
+
+**Observer queries.** `solve/bundle_queries.py::capture` records the ray packs requested by
+`solve/engine_core.py::Solver.query` or `Solver.boxes`. After transport, `replay` checks the directions
+and pack lengths while applying the same solar weights and quadrature. These hooks belong to one call.
+For straight rays, `precompute/query_cache.py::get_or_capture` stores the captured packs by elevation.
+It hashes the elevation and azimuth arrays separately because each angle is converted to radians at
+its own precision. Curved observer rays bypass this cache.
+`outputs/radiance_table.py::TableReplay` accepts either a list of ray packs per scattering order or
+one array containing both orders' intensities. It applies solar weights before adding the terms and
+stores a separate first-order table when requested.
+
+**Execution and reuse.** `jobs/pipeline.py::run_queue` runs multiple states in child processes.
+`_QueueRun` stops the children and service, closes the CPU sample file and restores signal handlers
+before writing the summary.
+A queue worker prepares geometry and optics on the CPU. `jobs/pipeline_payload.py`
+can promote those arrays in the same process or package them for a resident service.
+Both paths use the same profile grid and upload code. Each worker selects constants
+by solver identity before sending only the quadrature orders to the service. The
+service attaches them to the new solver identity.
+
+With `--persistent`, a worker prepares one chunk ahead. In `jobs/pipeline_execution.py`,
+`persistent_chunk` sends the geometry and source constants to `ResidentService.serve`.
+Each `_ResidentChunk` runs on a separate thread. The service shares the compilation cache,
+device token and memory reservations. A chunk keeps its reservation while `observe` yields
+the compute lock for CPU replay. The last resident releases the device token.
+`release_device` drops per-solve buffers before returning idle blocks to the allocator.
+Both queue paths use `jobs/pipeline_tables.py` for capture and deferred replay. They share
+`outputs/radiance_table.py::table_batches` and `transport_batch` with standalone queries.
+`DeferredTable` saves the view grid, directions and host results. Its
+`solve/engine_core.py::Observer` keeps the frame, observer radius and solar weights so the
+worker can release each solver before assembling its table in wavelength order.
+
+`jobs/pipeline_ipc.py` handles the socket messages and memory-mapped array buffers.
+The sender keeps its temporary files until the receiver replies. Read-only geometry
+can be reused across wavelength chunks while its lease is held. `tests/test_resident_service.py`
+exercises the handoff, disconnects, setup failures and cleanup with two local pipe endpoints.
+
+Stored sources are checked twice in `outputs/source_records.py`. `read_source_header` reads the record
+and wavelengths once for density restoration, solver selection and batch identity checks. Stokes also
+requests the physics member. `restored_settings` selects the recorded grid or the legacy preset.
+After solver construction, `load_source` reads the coefficient field and checks the grid and
+optics actually loaded. Coordinates and coefficients must have real numeric types.
+The table and Stokes commands keep the same file open from the first metadata read
+through the field read, so an atomic replacement cannot mix two versions.
+
+Both table commands use `outputs/radiance_table.py::evaluate_source`.
+A single-table query can read an inactive state by ID. A batch uses only runnable states, reports
+`E_STATE_ID` for each ambiguous match and continues with the other IDs. In both commands a child
+entry shadows its parent.
+
+`jobs/run_state.py::run_extra` reads a verified source for additional elevations.
+`outputs/stokes.py::export_stokes` queries a source for chosen directions.
+The optional Stokes codec lives in `outputs/quantized_stokes.py` and shares delta coding and byte
+ordering with `outputs/quantized_table.py`.
 
 CPU solver routines live in `rays/shell_segments.py`, `rays/incoming_quadrature.py`, `rays/incoming_rings.py`,
 `rays/zenith_interpolation.py`, `atmosphere/extinction.py` and `solve/engine_core.py`. `solve/engine.py` builds a
 per-state `EngineContext` binding only the inputs each routine reads, and `create()` returns `(solver, context,
 settings)`. Access attributes directly (e.g., `context.b`, `context.Solver`); read-only dict-style indexing is
 deprecated.
+
+`solve/configuration.py::source_heights` applies the same refinement and shell boundaries
+to the grid count, the signed height array and the engine grid. `engine.create` accepts
+a single wavelength or a one-dimensional block in nm. Both production and self-test paths
+build a single solver for that block. `solve/engine.py::EngineContext.attach_profiles` defers the
+ground arrays until density correction, stratospheric attenuation or the refracted solar
+beam can supply the final radiance. A later solver created via `context.Solver` still
+prepares its own ground arrays by default. `atmosphere/ground.py` supplies the reflected solar
+radiance and polarization tensor for cached and uncached geometry. Both Stokes and scalar
+queries use `solve/engine_core.py::observer_rays` for the observation frame.
 
 Separating optical coefficients from column and geometry producers prevents coefficient edits from invalidating geometry
 caches. `solve/build.py::create_configured` and `atmosphere/tropo_profile.py::engine_hooks` inject the production grid,
@@ -101,19 +261,21 @@ spectrum, sun geometry, deferred ground preparation and two-layer aerosol profil
 
 | Topic | Where it lives |
 |---|---|
-| Ray geometry | segments and grids in `rays/shell_segments.py`, columns in `rays/ray_columns.py`, endpoint arrays in `solve/ray_geometry.py`, CPU build in `solve/ray_geometry_cpu.py`, process pool in `solve/ray_geometry_parallel.py`, shared build rules in `precompute/endpoint_identity.py` |
+| Ray geometry | segments and grids in `rays/shell_segments.py`, columns in `rays/ray_columns.py`, endpoint generation and caches in `solve/ray_geometry.py`, bundle packing and upload in `solve/ray_bundle.py`, CPU build in `solve/ray_geometry_cpu.py`, process pool in `solve/ray_geometry_parallel.py`, shared build rules in `precompute/endpoint_identity.py` |
 | Stratosphere | optical layer in `atmosphere/stratosphere.py`, single-precision sidecar in `solve/strato_sh_aux.py`, checks in `checks/stratosphere_checks.py`, assets in `asset_tools/generate_strato_optics.py` and `asset_tools/strato_states.py` |
-| Caches | prepared arrays in `precompute/host_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, shared bake store in `jobs/cache_store.py` |
-| Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/reference_checks.py::code_identity` |
-| CUDA launch | `Kernel`, constants and compiled programs in `solve/source_solver.py`, launch steps in `solve/transport_launch.py`, launch sizing in `solve/launch_budget.py`, direction tables and fast launch in `solve/fast_transport.py`, SH sidecars in `solve/sh_sidecar.py` |
+| Caches | prepared arrays in `precompute/host_cache.py`, private stratosphere builds in `precompute/attach_cache.py`, observer packs in `precompute/query_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, shared bake store in `jobs/cache_store.py` |
+| Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, source normalization in `foundation/source_text.py`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/reference_checks.py::code_identity` |
+| CUDA launch | `Kernel` in `solve/source_solver.py`, compile inputs in `solve/transport_program.py`, constant preparation in `solve/transport_constants.py`, launch steps in `solve/transport_launch.py` and `solve/ray_launch.py`, argument order and cell ranges in `solve/transport_arguments.py`, launch sizing in `solve/launch_budget.py`, direction tables and fast launch in `solve/fast_transport.py`, SH sidecars in `solve/sh_sidecar.py` |
 | CUDA kernel source | sections, entry points, compile symbols and CPU-only checks in `docs/KERNEL.md`, kept in step with `backends/kernel/` by `tests/test_kernel_guide.py` |
-| Split transport (KSPLIT) | host side in `solve/ksplit.py`, visitor plan in `solve/ksplit_plan.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel/` |
+| Split transport (KSPLIT) | kernels and verification in `solve/ksplit.py`, chunk execution in `solve/ksplit_execution.py`, visitor plan in `solve/ksplit_plan.py` and `backends/visitor_plan.cu`, budget in `solve/ksplit_budget.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel/` |
 | Device memory | named estimates in `backends/vram_budget.py`, CuPy allocation diagnostics in `backends/vram_trace.py`, persistent admission in `jobs/pipeline_execution.py::ResidentService.admit` |
 | Machine limits and parallel sizes | `foundation/host_limits.py`, `foundation/available_cpus.py`, `backends/device_profile.py`, `jobs/pipeline.py::cpu_budget` |
-| Additional diagnostics | `checks/solver_diagnostics.py::probe_state`, `checks/kernel_diagnostics.py`, `checks/numerical_checks.py` |
+| Additional diagnostics | `checks/solver_diagnostics.py::probe_state`, `_exercise` and `_benchmark_prefixes`, `checks/kernel_diagnostics.py`, `checks/numerical_checks.py` |
 
-Section 8 covers cache-key file registration; `backends/compile_cache.py::cache_key` and `jobs/cache_store.py` define
-their own keys. The process-local memo in `atmosphere/slant_columns.py::tables` caches up to nine profiles (ground and
+Section 8 covers cache-key file registration. `backends/compile_cache.py::cache_key` hashes the assembled
+kernel and every file in `AUXILIARY_CUDA_SOURCES` for the deployment cache. CuPy also keys each compiled
+entry by its source, options, architecture and compiler. The shared bake store in `jobs/cache_store.py`
+has its own key. The process-local memo in `atmosphere/slant_columns.py::tables` caches up to nine profiles (ground and
 tangent tables each): four legacy, four corrected and one stratospheric.
 
 Four non-obvious connections:
@@ -127,8 +289,8 @@ Four non-obvious connections:
   compression is controlled by `outputs/pack_state.py::PREVIEW_PNG_LEVEL`.
 - `solve/ray_geometry.py::ResidentGeometry.packed` constructs `PackedCache` with the current worker setting;
   `PackedCache(folder, workers=n)` sets a count explicitly. Its `build` method delegates to
-  `solve/ray_geometry_parallel.py::build_cells`, where spawned workers compute cells while the parent writes them in
-  order. Falling back to serial writing for an unsupported callback or fewer than two cells emits a `PHASE` event with
+  `solve/ray_geometry_parallel.py::build_cells`, where each worker uses `EndpointCells` to read a legacy cell or compute its arrays.
+  The parent writes cells in order. Falling back to serial writing for an unsupported callback or fewer than two cells emits a `PHASE` event with
   `phase=geometry_parallel`, `result=fallback` and `reason` set to `callback is not ResidentGeometry.cached_cell` or
   `fewer than two cells`; one worker with a supported callback runs serially without fallback.
 - `solve/source_solver.py::load_engine` loads the CPU engine module as a private copy.
@@ -186,8 +348,28 @@ example, `python -m sosfuse2 run_state ...` executes `python -B -m sosfuse2.jobs
 
 Inputs arrive from three sources: module command-line interface (CLI) flags (`--help`), signed state and settings files,
 and environment variables for devices, caches and worker counts (`docs/ENVIRONMENT.md` documents layer, default and
-precedence). `solve/configuration.py::kernel_settings` copies kernel variables into signed settings so queue, prefetch
+precedence). `atmosphere/density_options.py` defines the three density selections for both single states and queues.
+`atmosphere/strato_options.py` checks optical depth and Gaussian parameters before the solver
+normalizes a profile. The queue's `--column-cache-plan` uses those checks without importing NumPy.
+`solve/configuration.py::kernel_settings` copies kernel variables into signed settings so queue, prefetch
 and runner agree.
+
+For a queue, `jobs/plan_queue.py::collect` records one probe per optical class and the cache items
+required by each state. `jobs/queue_schedule.py::order` chooses one state to build each missing
+item and balances the GPU lists. Equal scores retain input order. A missing item with a measured
+cost of zero still needs a builder. An unmeasured item gets a scheduling weight of one and is
+listed separately from measured seconds.
+
+`--costs` accepts a JSON object that replaces individual values from `COST_PROFILES`.
+Use finite nonnegative seconds (seconds per ray for fields ending in `_per_ray`). For example,
+`{"state_seconds": {"strato": 60}, "attach_miss_seconds": null}` sets the time for
+a stratospheric state, keeps the selected profile's `off` time, and marks attachment cost
+as unmeasured. Invalid times stop the planner with `E_PLAN_COSTS` before the first probe.
+
+The plan records the hashes of the state, parent and settings files it parsed.
+`jobs/queue_inputs.py::resolve_plan` checks the hashes, optical options and the assignment of
+every state across GPU lists before selecting one GPU. Child IDs shadow parent IDs even for
+inactive children.
 
 ## 8. Moving or adding a file
 
@@ -205,7 +387,12 @@ When moving a file, rename its path in the fixed lists of
 `tests/test_identity_caches.py::test_registered_source_order` while preserving position and column slots. Update imports
 and child-process module names passed to `foundation/paths.py::module_command` in `jobs/pipeline.py`,
 `jobs/plan_queue.py` and `checks/reference_checks.py`. Resolve package resources via `foundation/paths.py`, and list
-CUDA parts in compilation order in `foundation/dependencies.py::CUDA_PARTS` (see `docs/KERNEL.md`).
+the assembled CUDA program in compilation order in `foundation/dependencies.py::CUDA_PARTS`.
+Register separate CUDA sources in `AUXILIARY_CUDA_SOURCES` and Metal headers and bodies in
+`METAL_SOURCES`. These tuples populate `DEVICE_SOURCES` and their rows in `FILES`.
+`COMPILED_SOURCES` adds the C99 column integrator and the C++ spherical harmonics helper.
+Use that inventory for package checks and register cache scopes for each source.
+See [the kernel guide](KERNEL.md) for the per-backend checks.
 
 Preserve recorded names (environment variables, phase events, provenance formats, result fields and the O₄ asset's
 recorded generator module), and verify moves with `tests/test_layers.py`, `tests/test_names.py`,

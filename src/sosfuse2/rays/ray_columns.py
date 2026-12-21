@@ -1,93 +1,203 @@
-"""One quadrature walk for independent columns, retaining each reduction shape.
+"""Integrate endpoint columns without computing the optical prefix at each node.
 
-No optical prefixes are needed for endpoint columns. Segment order, GL nodes,
-XYZ summation order and per-component profiles follow geometry_segments.
+The public entry point is integrate(). The shared Gauss–Legendre walk keeps the
+segment order, XYZ summation and per-component reductions from geometry_segments.
 """
 
+from dataclasses import dataclass
+
 import numpy as np
-from ..atmosphere.components import NCOMP, MOLECULAR_COLUMNS  # noqa: F401  (read as ray_columns.MOLECULAR_COLUMNS by precompute/sun_parallel.py)
-from ..foundation.top import Domain
+
+from ..atmosphere import native_columns
+from ..atmosphere.components import MOLECULAR_COLUMNS, NCOMP  # noqa: F401  (sun_parallel checks the column layout)
 from ..atmosphere.density import replace
+from ..foundation.top import Domain
+
+# Altitude origin of the consuming profiles, independent of a custom probe's geometry.
+_RADIUS_KM = 6371.0
+
+# Match enum profile_kind and its input vector lengths in atmosphere/native_columns.c.
+_EXPONENTIAL, _TWO_LAYER, _MOLECULAR, _STRATOSPHERE = range(4)
+_PARAMETER_COUNTS = (1, 7, 0, 3)
 
 
-def _host_loops():
-    from ..atmosphere.density import _host_native
+def _plain_rays(p, d):
+    return (
+        type(d) is np.ndarray
+        and type(p) is np.ndarray
+        and d.ndim == 2
+        and d.shape[1] == 3
+        and d.dtype == np.float64
+        and p.dtype == np.float64
+    )
 
-    return _host_native()
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _NativeProfile:
+    """Profile-specific inputs to the C99 segment loop, in km."""
+
+    kind: int
+    parameters: np.ndarray
+    table: np.ndarray | None = None
+    step: float = 1.0
+    mask: int = 0
+    air_end: float = np.inf
+    lower_end: float = np.inf
+    cap: float = np.inf
+
+    def accumulate(self, loops, p, d, edges, nodes, weights, out):
+        """Check every buffer passed through ctypes. On failure discard partial C sums."""
+        arrays = [np.require(v, dtype='f8', requirements=['C', 'A']) for v in (p, d, edges, nodes, weights)]
+        shapes = (d.shape, d.shape, (len(d), edges.shape[1]), nodes.shape, nodes.shape)
+        for array, shape in zip(arrays, shapes, strict=True):
+            native_columns.buffer(array, shape)
+        native_columns.buffer(self.parameters, (_PARAMETER_COUNTS[self.kind],))
+        if self.kind == _STRATOSPHERE:
+            table = np.empty(0)
+            output_shape = (len(d),)
+        else:
+            molecular = self.kind == _MOLECULAR
+            table = native_columns.buffer(self.table, (len(self.table), 4 if molecular else 2))
+            output_shape = (len(d), 4 if molecular else NCOMP)
+        native_columns.buffer(out, output_shape, writable=True)
+        rc = loops.profile_columns(
+            len(d),
+            edges.shape[1],
+            len(nodes),
+            *arrays,
+            _RADIUS_KM,
+            self.kind,
+            self.mask,
+            self.parameters,
+            len(table),
+            self.step,
+            table,
+            self.air_end,
+            self.lower_end,
+            self.cap,
+            out,
+        )
+        if rc:
+            out.fill(0)
+        return rc == 0
+
+
+def _interpolation_table(values):
+    """Store each sample and its forward difference side by side."""
+    return np.ascontiguousarray(np.column_stack((values, np.diff(values, axis=0, append=values[-1:]))), 'f8')
+
+
+def _legacy_profile(binding):
+    from ..atmosphere import density, tropo_profile
+    from . import shell_segments as shell
+
+    profile = binding.args[0]
+    if type(profile) is tropo_profile.ExponentialProfile:
+        parameters = np.array([profile.height], 'f8')
+        kind = _EXPONENTIAL
+    else:
+        parameters = np.require(profile.vector, dtype='f8', requirements=['C', 'A'])
+        kind = _TWO_LAYER
+    domain = binding.keywords.get('domain') or Domain()
+    z, no2, _ = density.no2_asset()
+    if (
+        len(z) < 2
+        or z.shape != no2.shape
+        or z[0] != 0
+        or z[1] <= 0
+        or not np.all(np.diff(z) == z[1])
+        or not 0 <= domain.lower_end <= z[-1]
+    ):
+        return None
+    extended = domain.top_km > shell.TOP_KM
+    return _NativeProfile(
+        kind,
+        parameters,
+        _interpolation_table(no2[:, None]),
+        step=z[1] - z[0],
+        air_end=domain.air_end if extended else np.inf,
+        lower_end=domain.lower_end if extended else np.inf,
+        cap=domain.lower_end,
+    )
+
+
+def _molecular_profile(optics):
+    from ..atmosphere import density
+
+    rows = density.check_consumed(optics, where='profiles')
+    domain = density.domain_of(optics)
+    density.grid(rows, step=domain.step_km, top_km=domain.top_km)
+    if type(optics['table']) is not np.ndarray or optics['table'].dtype != np.float64:
+        return None
+    extended = domain.top_km > density.top.NORMALIZATION_TOP_KM
+    return _NativeProfile(
+        _MOLECULAR,
+        np.empty(0),
+        _interpolation_table(optics['table'][:, :2]),
+        step=domain.step_km,
+        mask=optics['mask'],
+        air_end=domain.air_end if extended else np.inf,
+        lower_end=domain.lower_end if extended else np.inf,
+    )
+
+
+def _standard_probe(old):
+    from . import shell_segments as shell
+
+    return (
+        Domain is shell._DOMAIN
+        and shell._standard_numpy(np)
+        and shell._standard_probe(old)
+        and shell._standard_domain(getattr(old, 'domain', Domain()))
+    )
 
 
 def _profile_columns(p, d, edges, old, n, optics):
-    """Evaluate a standalone legacy or molecular profile without materializing the ray-by-node arrays."""
-    from . import shell_segments
-    from ..atmosphere import density, tropo_profile
+    """Try a standalone native integral. Custom hooks keep the Python walk."""
+    from ..atmosphere import density
+    from . import shell_segments as shell
 
-    if (Domain is not shell_segments._DOMAIN or not shell_segments._standard_numpy(np)
-            or not shell_segments._standard_probe(old)
-            or not shell_segments._standard_domain(getattr(old, 'domain', Domain()))
-            or type(d) is not np.ndarray or type(p) is not np.ndarray or d.ndim != 2 or d.shape[1] != 3
-            or NCOMP != 5 or not len(d) or p.dtype != np.float64 or d.dtype != np.float64):
+    if not _standard_probe(old) or not _plain_rays(p, d) or NCOMP != 5 or not len(d):
         return None
     if optics is None:
         binding = getattr(old, 'profiles', None)
-        if not shell_segments._standard_binding(binding, shell_segments._PROFILES):
+        if not shell._standard_binding(binding, shell._PROFILES):
             return None
-    elif (type(optics) is not dict or not density._standard_molecular() or not shell_segments._standard_numpy(density.np)
-          or not shell_segments._standard_domain(density.domain_of(optics))):
+    elif (
+        type(optics) is not dict
+        or not density._standard_molecular()
+        or not shell._standard_numpy(density.np)
+        or not shell._standard_domain(density.domain_of(optics))
+    ):
         return None
-    loops = _host_loops()
+    loops = native_columns.load()
     if loops is None:
         return None
     edges = _edges(p, d, old, edges)
-    if (type(edges) is not np.ndarray or edges.ndim != 2 or len(edges) != len(d) or edges.dtype != np.float64
-            or not np.any(np.diff(edges, axis=1) > 1e-8)):
+    if (
+        type(edges) is not np.ndarray
+        or edges.ndim != 2
+        or len(edges) != len(d)
+        or edges.dtype != np.float64
+        or not np.any(np.diff(edges, axis=1) > 1e-8)
+    ):
         return None
-    parameter = np.empty(0)
-    if optics is None:
-        profile = binding.args[0]
-        if type(profile) is tropo_profile.ExponentialProfile:
-            parameter = np.array([profile.height], 'f8')
-            kind = 0
-        else:
-            parameter = np.require(profile.vector, dtype='f8', requirements=['C', 'A'])
-            kind = 1
-        domain = binding.keywords.get('domain') or Domain()
-        z, no2, _ = density.no2_asset()
-        if (len(z) < 2 or z.shape != no2.shape or z[0] != 0 or z[1] <= 0
-                or not np.all(np.diff(z) == z[1]) or not 0 <= domain.lower_end <= z[-1]):
-            return None
-        step = z[1] - z[0]
-        values = no2[:, None]
-        width, mask = NCOMP, 0
-        extended = domain.top_km > shell_segments.TOP_KM
-    else:
-        rows = density.check_consumed(optics, where='profiles')
-        kind = 2
-        domain = density.domain_of(optics)
-        step = domain.step_km
-        density.grid(rows, step=step, top_km=domain.top_km)
-        if type(optics['table']) is not np.ndarray or optics['table'].dtype != np.float64:
-            return None
-        values = optics['table'][:, :2]
-        width, mask = 4, optics['mask']
-        extended = domain.top_km > density.top.NORMALIZATION_TOP_KM
+
+    profile = _legacy_profile(binding) if optics is None else _molecular_profile(optics)
+    if profile is None:
+        return None
     nodes, weights = old.probe.gl(n)
-    if (type(nodes) is not np.ndarray or type(weights) is not np.ndarray or nodes.ndim != 1
-            or nodes.shape != weights.shape or nodes.dtype != np.float64 or weights.dtype != np.float64):
+    if (
+        type(nodes) is not np.ndarray
+        or type(weights) is not np.ndarray
+        or nodes.ndim != 1
+        or nodes.shape != weights.shape
+        or nodes.dtype != np.float64
+        or weights.dtype != np.float64
+    ):
         return None
-    table = np.ascontiguousarray(np.column_stack((values, np.diff(values, axis=0, append=values[-1:]))), 'f8')
-    arrays = [np.require(v, dtype='f8', requirements=['C', 'A']) for v in (p, d, edges, nodes, weights)]
-    out = np.zeros((len(d), width))
-    for array, shape in zip(arrays, (d.shape, d.shape, edges.shape, nodes.shape, nodes.shape)):
-        density._host_buffer(array, shape)
-    density._host_buffer(parameter, ((1, 7, 0)[kind],))
-    density._host_buffer(table, (len(values), 4 if kind == 2 else 2))
-    density._host_buffer(out, (len(d), width), writable=True)
-    rc = loops.profile_columns(len(d), edges.shape[1], len(nodes), *arrays, 6371.0, kind, mask, parameter,
-                               len(table), step, table, domain.air_end if extended else np.inf,
-                               domain.lower_end if extended else np.inf, domain.lower_end if optics is None else np.inf, out)
-    if rc:
-        return None
-    return out
+    out = np.zeros((len(d), NCOMP if optics is None else 4))
+    return out if profile.accumulate(loops, p, d, edges, nodes, weights, out) else None
 
 
 def _edges(p, d, old, edges=None):
@@ -97,7 +207,7 @@ def _edges(p, d, old, edges=None):
     end = edges[:, -1]
     dot = np.sum(p * d, -1)
     pp = np.sum(p * p, -1)
-    return _add_shells(edges, end, dot, pp, getattr(old, 'domain', Domain()), 6371.0)
+    return _add_shells(edges, end, dot, pp, getattr(old, 'domain', Domain()), _RADIUS_KM)
 
 
 def _add_shells(edges, end, dot, pp, domain, radius):
@@ -111,20 +221,27 @@ def _add_shells(edges, end, dot, pp, domain, radius):
 
 
 def _plain_layer(p, d, profile):
-    return (type(d) is np.ndarray and type(p) is np.ndarray and d.ndim == 2 and d.shape[1] == 3
-            and d.dtype == np.float64 and p.dtype == np.float64 and type(profile) is dict
-            and all(type(profile.get(k)) in (float, int, np.float64) for k in ('center', 'sigma', 'norm'))
-            and ('end_km' not in profile or type(profile['end_km']) in (float, int, np.float64))
-            and profile['sigma'] > 0 and profile['norm'] > 0)
+    return (
+        _plain_rays(p, d)
+        and type(profile) is dict
+        and all(type(profile.get(k)) in (float, int, np.float64) for k in ('center', 'sigma', 'norm'))
+        and ('end_km' not in profile or type(profile['end_km']) in (float, int, np.float64))
+        and profile['sigma'] > 0
+        and profile['norm'] > 0
+    )
 
 
 def _strato_columns(p, d, binding, profile, n, out, backend):
     from . import shell_segments as shell
 
-    if (backend is not np or not _plain_layer(p, d, profile)
-            or not shell._standard_numpy(np) or not shell._plain_geometry(binding)):
+    if (
+        backend is not np
+        or not _plain_layer(p, d, profile)
+        or not shell._standard_numpy(np)
+        or not shell._plain_geometry(binding)
+    ):
         return False
-    loops = _host_loops()
+    loops = native_columns.load()
     if loops is None:
         return False
     domain = binding.keywords.get('domain') or shell.Domain()
@@ -134,22 +251,11 @@ def _strato_columns(p, d, binding, profile, n, out, backend):
 
 
 def _integrate_layer(loops, p, d, edges, u, w, profile, out):
-    from ..atmosphere.density import _host_buffer
-
     if type(u) is not np.ndarray or type(w) is not np.ndarray or u.ndim != 1 or u.shape != w.shape:
         return False
-    # The optical prefix uses shell.R. The consuming stratosphere profile measures h from 6371 km.
     params = np.array([profile['center'], profile['sigma'], profile['norm']], 'f8')
-    arrays = [np.require(v, dtype='f8', requirements=['C', 'A']) for v in (p, d, edges, u, w)]
-    for array, shape in zip(arrays, (d.shape, d.shape, (len(d), edges.shape[1]), u.shape, u.shape)):
-        _host_buffer(array, shape)
-    _host_buffer(params, (3,))
-    _host_buffer(out, (len(d),), writable=True)
-    rc = loops.profile_columns(len(d), edges.shape[1], len(u), *arrays, 6371.0, 3, 0, params, 0, 1.0,
-                               np.empty(0), np.inf, profile.get('end_km', np.inf), np.inf, out)
-    if rc:
-        out.fill(0)
-    return rc == 0
+    layer = _NativeProfile(_STRATOSPHERE, params, lower_end=profile.get('end_km', np.inf))
+    return layer.accumulate(loops, p, d, edges, u, w, out)
 
 
 def segments(p, d, old, n, edges=None):
@@ -176,79 +282,118 @@ def segments(p, d, old, n, edges=None):
 _DEFAULT_SEGMENTS = segments
 
 
-def integrate(p, d, old, n=24, *, legacy=False, optics=None, profile=None, edges=None, main=False):
-    if optics is not None and 'absorption_wavelength_nm' in optics:
-        from ..atmosphere.density import exact_profile_columns
+def _check_directions(d):
+    if isinstance(d, np.ndarray) and (d.ndim != 2 or d.shape[1] != 3):
+        raise ValueError('E_COLUMN_RAYS: expected Cartesian direction vectors')
 
-        # isinstance, not type(): an ndarray subclass (np.ma) must not reuse one edge row for every ray.
-        if isinstance(edges, (list, tuple)):
-            edges = np.asarray(edges, 'f8')
-        if isinstance(d, np.ndarray) and (d.ndim != 2 or d.shape[1] != 3):
-            raise ValueError('E_COLUMN_RAYS: expected Cartesian direction vectors')
-        if isinstance(edges, np.ndarray) and (edges.ndim != 2 or edges.shape[0] != len(d) or not edges.shape[1]):
-            raise ValueError('E_COLUMN_RAYS: expected one nonempty edge vector per ray')
-        end = old.probe.boundaries(np.broadcast_to(p, d.shape), d)[:, -1] if edges is None else edges[:, -1]
-        # The end used below, whatever produced it: a probe or an array-like edge object must not share one row.
-        if np.shape(end) != (len(d),):
-            raise ValueError('E_COLUMN_RAYS: expected one nonempty edge vector per ray')
-        corrected = exact_profile_columns(p, d, end, optics)
-        if not legacy and profile is None:
-            return None, corrected, None
-        base, _, st = integrate(p, d, old, n, legacy=legacy, profile=profile, edges=edges, main=main)
-        return base, corrected, st
-    if main:
-        from ..atmosphere import slant_columns
 
-        if slant_columns.method() != 'gl24':
-            return slant_columns.integrate(p, d, old, legacy=legacy, optics=optics, profile=profile, edges=edges)
-    from ..atmosphere.density import molecular_profiles
+def _check_edges(edges, rays):
+    # Include ndarray subclasses. In particular, never broadcast one masked row to every ray.
+    if isinstance(edges, np.ndarray) and (edges.ndim != 2 or edges.shape[0] != rays or not edges.shape[1]):
+        raise ValueError('E_COLUMN_RAYS: expected one nonempty edge vector per ray')
+
+
+def _absorption_columns(p, d, old, edges, optics):
+    """Layered monochromatic absorption uses the exact path length through each shell."""
+    from ..atmosphere.density import exact_profile_columns
+
+    _check_directions(d)
+    _check_edges(edges, len(d))
+    end = old.probe.boundaries(np.broadcast_to(p, d.shape), d)[:, -1] if edges is None else edges[:, -1]
+    if np.shape(end) != (len(d),):
+        raise ValueError('E_COLUMN_RAYS: expected one nonempty edge vector per ray')
+    return exact_profile_columns(p, d, end, optics)
+
+
+def _try_strato_walk(p, d, old, n, edges, profile, out):
     from ..atmosphere import stratosphere
+
+    if (
+        stratosphere.density is not stratosphere._COLUMN_DENSITY
+        or stratosphere.np is not np
+        or not _plain_layer(p, d, profile)
+        or not _standard_probe(old)
+    ):
+        return False
+    if edges is not None and (type(edges) is not np.ndarray or edges.dtype != np.float64):
+        return False
+    loops = native_columns.load()
+    if loops is None:
+        return False
+    cut = _edges(p, d, old, edges)
+    return _integrate_layer(loops, p, d, cut, *old.probe.gl(n), profile, out)
+
+
+def _quadrature_columns(p, d, old, n, edges, legacy, optics, profile):
+    """Use a compiled loop for one standard profile or share the nodes between all requested profiles."""
+    from ..atmosphere.density import molecular_profiles
     from ..atmosphere.stratosphere import density
 
-    if segments is _DEFAULT_SEGMENTS and isinstance(d, np.ndarray) and (d.ndim != 2 or d.shape[1] != 3):
-        raise ValueError('E_COLUMN_RAYS: expected Cartesian direction vectors')
-    p = np.broadcast_to(p, np.shape(d))
+    walk = segments
+    if walk is _DEFAULT_SEGMENTS:
+        _check_edges(edges, len(d))
+        legacy_only = legacy is True and optics is None
+        molecular_only = legacy is False and optics is not None
+        if profile is None and (legacy_only or molecular_only):
+            values = _profile_columns(p, d, edges, old, n, optics)
+            if values is not None:
+                return (values, None, None) if legacy else (None, values, None)
+
     base = np.zeros((len(d), NCOMP)) if legacy else None
     corrected = np.zeros((len(d), 4)) if optics is not None else None
     strato = np.zeros(len(d)) if profile is not None else None
-    walk = segments
-    if walk is _DEFAULT_SEGMENTS and isinstance(edges, np.ndarray) and (
-            edges.ndim != 2 or edges.shape[0] != len(d) or not edges.shape[1]):
-        raise ValueError('E_COLUMN_RAYS: expected one nonempty edge vector per ray')
-    nodes = walk(p, d, old, n, edges)
-    if walk is _DEFAULT_SEGMENTS and profile is None and type(legacy) is bool and legacy != (optics is not None):
-        values = _profile_columns(p, d, edges, old, n, optics)
-        if values is not None:
-            if legacy:
-                return values, None, None
-            corrected = values
-            nodes = ()
-    if walk is _DEFAULT_SEGMENTS and legacy is False and optics is None and strato is not None:
-        from . import shell_segments as shell
+    strato_only = legacy is False and optics is None and strato is not None
+    if walk is _DEFAULT_SEGMENTS and strato_only and _try_strato_walk(p, d, old, n, edges, profile, strato):
+        return None, None, strato
 
-        if (density is stratosphere._COLUMN_DENSITY and stratosphere.np is np and Domain is shell._DOMAIN
-                and _plain_layer(p, d, profile) and shell._standard_numpy(np) and shell._standard_probe(old)
-                and shell._standard_domain(getattr(old, 'domain', Domain()))
-                and (edges is None or type(edges) is np.ndarray and edges.dtype == np.float64)):
-            loops = _host_loops()
-            if loops is not None:
-                cut = _edges(p, d, old, edges)
-                if _integrate_layer(loops, p, d, cut, *old.probe.gl(n), profile, strato):
-                    return None, None, strato
-    for active, r, ds in nodes:
-        h = r - 6371.0
+    for active, r, ds in walk(p, d, old, n, edges):
+        h = r - _RADIUS_KM
         if base is not None:
             base[active] += np.sum(old.profiles(h) * ds[..., None], axis=1)
         if corrected is not None:
             corrected[active] += np.sum(molecular_profiles(h, optics) * ds[..., None], axis=1)
         if strato is not None:
             strato[active] += np.sum(density(h, profile) * ds, axis=1)
+    return base, corrected, strato
+
+
+def _profile_integrals(p, d, old, n, *, legacy, optics, profile, edges, main):
+    if main:
+        from ..atmosphere import slant_columns
+
+        if slant_columns.method() != 'gl24':
+            return slant_columns.integrate(p, d, old, legacy=legacy, optics=optics, profile=profile, edges=edges)
+    if segments is _DEFAULT_SEGMENTS:
+        _check_directions(d)
+    p = np.broadcast_to(p, np.shape(d))
+    base, corrected, strato = _quadrature_columns(p, d, old, n, edges, legacy, optics, profile)
     if corrected is not None:
         from ..atmosphere.density import exact_profile_columns
 
+        # Always take NO2 and O4 from the exact integral. A custom probe
+        # supplies this endpoint separately, after the quadrature walk.
         end = old.probe.boundaries(p, d)[:, -1] if edges is None else edges[:, -1]
         corrected[:, 2:] = exact_profile_columns(p, d, end, optics, selected=(2, 3))[:, 2:]
     return base, corrected, strato
+
+
+def integrate(p, d, old, n=24, *, legacy=False, optics=None, profile=None, edges=None, main=False):
+    """Return legacy, molecular and stratospheric columns, with None for each unrequested group.
+
+    Main rays follow the configured column method. Other rays use the probe's
+    quadrature. Layered absorption overrides both for the molecular group.
+    """
+    if optics is not None and 'absorption_wavelength_nm' in optics:
+        if isinstance(edges, (list, tuple)):
+            edges = np.asarray(edges, 'f8')
+        corrected = _absorption_columns(p, d, old, edges, optics)
+        if not legacy and profile is None:
+            return None, corrected, None
+        base, _, strato = _profile_integrals(
+            p, d, old, n, legacy=legacy, optics=None, profile=profile, edges=edges, main=main
+        )
+        return base, corrected, strato
+    return _profile_integrals(p, d, old, n, legacy=legacy, optics=optics, profile=profile, edges=edges, main=main)
 
 
 _DEFAULT_INTEGRATE, _DEFAULT_REPLACE = integrate, replace

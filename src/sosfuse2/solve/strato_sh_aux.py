@@ -2,7 +2,7 @@
 
 import os
 import numpy as np
-from ..backends.sh_layout import count, padded
+from ..backends.sh_layout import count, pack_planes
 
 
 def strato_sh_aux(src, xp=np, pair=False, L=32):
@@ -13,26 +13,12 @@ def strato_sh_aux(src, xp=np, pair=False, L=32):
     Kernel source-cell count nh*nc must equal src.shape[0] (wrapper checks this).
     """
     K = count(L)
-    KPAD = padded(L)
     if src.ndim != 3 or src.shape[1] != 10 + 2 * K or src.dtype != np.dtype('f4'):
         raise ValueError(f'E_STRATO_SH_SOURCE: FP32 [cell,{10 + 2 * K},W] required')
-    cells, _, waves = src.shape
-    if waves not in (1, 15):
+    if src.shape[2] not in (1, 15):
         raise ValueError('E_STRATO_SH_WAVES: W must be 1 or 15')
-    if pair:
-        out = xp.zeros((2 * cells, (waves + 1) // 2, KPAD, 2), dtype='f4')
-        for plane, start in enumerate((10, 10 + K)):
-            target = out[plane * cells : (plane + 1) * cells]
-            target[:, :, :K, 0] = xp.transpose(src[:, start : start + K, 0::2], (0, 2, 1))
-            if waves > 1:
-                target[:, : waves // 2, :K, 1] = xp.transpose(src[:, start : start + K, 1::2], (0, 2, 1))
-    else:
-        out = xp.zeros((2 * cells, waves, KPAD), dtype='f4')
-        for plane, start in enumerate((10, 10 + K)):
-            out[plane * cells : (plane + 1) * cells, :, :K] = xp.transpose(src[:, start : start + K], (0, 2, 1))
-    if not out.flags.c_contiguous:
-        raise RuntimeError('E_STRATO_SH_LAYOUT')
-    return out
+    planes = src[:, 10 : 10 + K], src[:, 10 + K :]
+    return pack_planes(planes, L, xp, paired=pair)
 
 
 def _async_enabled(kernel):

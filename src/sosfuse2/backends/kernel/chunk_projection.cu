@@ -25,11 +25,11 @@
 #define SP_MOMENTS (SP_THREADS / 2)
 #define SP_RAYS 32
 #define SP_WAVES ((TW + 1) / 2)
-// Entry point sos_slim_proj, section 23.
+// Entry point sos_slim_proj, section 28.
 //   Compiled when: LUT_ONLY undefined; [SINV defined and SLIM_ON and not K_FIRST and K_PHASE == 0
 //     and ACC_IN_GLOBAL defined and SLIM_RAYS undefined and SLIM_RAYDUMP undefined] or
 //     FAST_VPROD_ON defined
-//   Its section uses names of sections: 1 2 3 19
+//   Its section uses names of sections: 1 3 21
 extern "C" __global__ void __launch_bounds__(SP_THREADS)
     sos_slim_proj(int cells, int nw, long long ray_base, const int64_t *cell_off,
                   const float *targets, const float *dirs, const float *weights,
@@ -57,17 +57,8 @@ extern "C" __global__ void __launch_bounds__(SP_THREADS)
             const int nr = (int)min((int64_t)SP_RAYS, end - rb);
             if (tid < nr) {
                 const float *d = dirs + 3 * (rb + tid);
-                float st = hypotf(d[0], d[1]);
-                float cp = st > 1e-12f ? (float)(d[0] / st) : 1.f;
-                cp = clip(cp, -1, 1);
-                cd[tid][0] = 1;
-                cd[tid][1] = cp;
-                for (int mm = 2; mm < 33; mm++)
-                    cd[tid][mm] = (2.f * cp) * cd[tid][mm - 1] - cd[tid][mm - 2];
-                float dlz = 0;
-                for (int k = 0; k < 3; k++)
-                    dlz += target[3 * k + 2] * d[k];
-                wg[tid] = weights[rb + tid] * fmaxf(0.f, (float)dlz);
+                projection_cosines(cd[tid], d[0], hypotf(d[0], d[1]));
+                wg[tid] = ground_weight(target, d, weights[rb + tid]);
             }
             // Consecutive lanes read consecutive coefficients in each original ray row.
             for (int i = tid; i < nr * SP_MOMENTS; i += SP_THREADS) {

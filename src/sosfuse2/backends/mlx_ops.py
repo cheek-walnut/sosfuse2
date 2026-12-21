@@ -2,9 +2,19 @@
 
 import numpy as np
 
+from .flags import GROUND_FLUX, MOMENTS
+from .sh_layout import count as harmonic_count
+
 
 def _domain_key(domain):
     return (domain.top_km, domain.step_km, domain.lower_end, domain.air_end)
+
+
+def _validate_source(c, field):
+    planes = 2 if 'strato_ext' in c else 1
+    expected = (len(c['h']) * len(c['chi']), 10 + harmonic_count(c['L']) * planes, c['W'])
+    if np.shape(field) != expected:
+        raise ValueError(f"expected source shape {expected}, received {np.shape(field)}")
 
 
 def _check_extended_profile(c):
@@ -48,37 +58,27 @@ def evaluate(geometry, s, field, first, phase, ground_only, boundary):
     _refuse_layers(by_order.values())
     if not all(_supported(c, first=first) for c in by_order.values()):
         return None
+    if not count or (phase == GROUND_FLUX and all(c['albedo'] == 0 for c in by_order.values())):
+        # With a black surface the Lambert flux is identically zero.
+        return np.zeros((count, 4 + s.kernel.K, s.W), 'f8'), np.zeros((count, s.W), 'f8')
+    if phase not in (MOMENTS, GROUND_FLUX):
+        return None
+
+    from .mlx_rays import CompactRays
+    from .mlx_warm import evaluate as evaluate_tiles
+
+    # ground_only selects cells. Phase selects the direction mask and reduction.
+    upward_only = phase == GROUND_FLUX
+    include_empty = boundary is not None and bool(np.any(boundary))
+    key = (bool(ground_only), include_empty, upward_only)
+    cache = getattr(geometry, '_mlx_rays_cache', None)
+    if cache is None:
+        cache = geometry._mlx_rays_cache = {}
+    packed = cache.get(key)
+    if packed is None or not packed.matches(cells):
+        packed = cache[key] = CompactRays(cells, include_empty=include_empty, upward_only=upward_only)
     constants = [by_order[g['nq']] for g in cells]
-    if not count:
-        return np.zeros((0, 4 + s.kernel.K, s.W), 'f8'), np.zeros((0, s.W), 'f8')
-    if phase == 1:
-        if all(c['albedo'] == 0 for c in by_order.values()):
-            # With a black surface the Lambert flux is identically zero.
-            return np.zeros((count, 4 + s.kernel.K, s.W), 'f8'), np.zeros((count, s.W), 'f8')
-        from .mlx_warm import CompactRays, evaluate as evaluate_tiles
-
-        cache = getattr(geometry, '_mlx_rays_cache', None)
-        if cache is None:
-            cache = geometry._mlx_rays_cache = {}
-        include_empty = boundary is not None and bool(np.any(boundary))
-        key = (bool(ground_only), include_empty, True)
-        packed = cache.get(key)
-        if packed is None or not packed.matches(cells):
-            packed = cache[key] = CompactRays(cells, include_empty=include_empty, upward_only=True)
-        return evaluate_tiles(cells, constants, field, boundary, packed, first=first, ground_only=True)
-    if phase == 0:
-        from .mlx_warm import CompactRays, evaluate as evaluate_tiles
-
-        cache = getattr(geometry, '_mlx_rays_cache', None)
-        if cache is None:
-            cache = geometry._mlx_rays_cache = {}
-        include_empty = boundary is not None and bool(np.any(boundary))
-        key = (bool(ground_only), include_empty, False)
-        packed = cache.get(key)
-        if packed is None or not packed.matches(cells):
-            packed = cache[key] = CompactRays(cells, include_empty=include_empty)
-        return evaluate_tiles(cells, constants, field, boundary, packed, first=first, ground_only=False)
-    return None
+    return evaluate_tiles(cells, constants, field, boundary, packed, first=first, ground_only=upward_only)
 
 
 def query(packs, constants, field, first):

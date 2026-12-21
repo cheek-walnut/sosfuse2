@@ -14,7 +14,7 @@ import pytest
 from sosfuse2.atmosphere import components, stratosphere
 from sosfuse2.backends import flags_env, numpy_reference
 from sosfuse2.jobs import run_storage, walkthrough
-from sosfuse2.outputs import radiance_table, stokes
+from sosfuse2.outputs import radiance_table, source_records, stokes
 from sosfuse2.precompute import host_cache
 from sosfuse2.solve import build
 from sosfuse2.solve.build import create_configured
@@ -372,6 +372,22 @@ def test_load_stokes_refuses_a_header_that_is_no_object_and_unpaired_sightlines(
     path = tmp_path / 'stokes.npz'
     np.savez(path, **arrays)
     assert stokes.load_stokes(path)['I'].shape == shape  # the unchanged archive is read
+    for dtype, accepted in (('uint16/int16', True), ('float64', False), (None, False)):
+        np.savez(path, **dict(arrays, meta=json.dumps(dict(storage_format=stokes.STOKES_Q_FORMAT, dtype=dtype))))
+        if accepted:
+            assert stokes.load_stokes(path)['I'].shape == shape
+        else:
+            with pytest.raises(ValueError, match='^E_STOKES_ARCHIVE: meta dtype'):
+                stokes.load_stokes(path)
+
+    np.savez(path, **dict(arrays, planes=planes.astype('u2')))
+    with pytest.raises(ValueError, match='^E_STOKES_Q_HEADER: planes must be uint8'):
+        stokes.load_stokes(path)
+    dark = planes.copy()
+    dark[0:2] = 0  # every intensity code 0, the polarisation codes kept
+    np.savez(path, **dict(arrays, planes=dark))
+    with pytest.raises(ValueError, match='^E_STOKES_Q_DECODE: polarisation code where I == 0'):
+        stokes.load_stokes(path)
 
     for text in ('[]', '"stokes_q/1"', '7', 'null'):
         np.savez(path, **dict(arrays, stokes_q=text))
@@ -391,6 +407,66 @@ def test_load_stokes_refuses_a_header_that_is_no_object_and_unpaired_sightlines(
         np.savez(path, **dict(arrays, **changed))
         with pytest.raises(ValueError, match='^E_STOKES_ARCHIVE: .* of equal length$'):
             stokes.load_stokes(path)
+
+
+@pytest.mark.parametrize('compress', ['none', 'zstd'])
+def test_load_stokes_compares_the_record_with_lossless_arrays(tmp_path, compress):
+    """A shape, dtype or compression in meta that the stored arrays do not have is refused; an absent field is not."""
+    shape = (2, 3, 4)
+    iqu = np.random.default_rng(4).uniform(1.0, 2.0, (3, *shape)).astype('<f4')
+    record = dict(storage_format='lossless', shape=list(shape), dtype='float32', compression=compress)
+    coordinates = dict(
+        wavelength_nm=np.arange(4, dtype=float),
+        solar_elevation_deg=np.arange(2, dtype=float),
+        view_elevation_deg=np.arange(3, dtype=float),
+        relative_azimuth_deg=np.arange(3, dtype=float),
+        units=radiance_table.UNITS,
+    )
+    if compress == 'zstd':
+        if not _has_zstd():
+            pytest.skip('requires zstd')
+        stored = dict(iqu_zstd=np.frombuffer(stokes._zstd_compress(stokes._shuffle_bytes(iqu)), dtype='u1'))
+    else:
+        stored = dict(zip('IQU', iqu))
+    path = tmp_path / 'stokes.npz'
+
+    def load(meta, arrays=stored):
+        np.savez(path, **arrays, **coordinates, meta=json.dumps(meta))
+        return stokes.load_stokes(path)
+
+    np.testing.assert_array_equal(load(record)['I'], iqu[0])
+    optional = ['shape', 'compression'] + (['dtype'] if compress == 'none' else [])  # zstd bytes need the dtype
+    for key in optional:
+        assert load({k: v for k, v in record.items() if k != key})['I'].shape == shape
+    wrong = [
+        ('shape', [2, 4, 3]), ('shape', [24]), ('shape', None), ('dtype', 'float64'),
+        ('compression', 'none' if compress == 'zstd' else 'zstd'), ('compression', 'lzma'),
+        ('dtype', None), ('dtype', ['float32']),
+    ]
+    for key, value in wrong:
+        with pytest.raises(ValueError, match='^E_STOKES_ARCHIVE:'):
+            load(dict(record, **{key: value}))
+    if compress == 'none':
+        assert load(dict(record, compression='zlib'))['I'].shape == shape
+        with pytest.raises(ValueError, match='^E_STOKES_ARCHIVE: meta dtype'):
+            load(record, dict(stored, U=iqu[2].astype('f8')))
+
+
+def test_zstandard_package_reads_what_the_command_line_tool_wrote(monkeypatch):
+    import shutil
+
+    zstandard = pytest.importorskip('zstandard')
+    binary = shutil.which('zstd')
+    if binary is None:
+        pytest.skip('requires the zstd command')
+    data = np.arange(30000, dtype='<f4').tobytes()
+    backends = (('cli', binary), ('zstandard', zstandard))
+    for writer in backends:
+        monkeypatch.setattr(stokes, '_zstd_backend', lambda: writer)
+        packed = stokes._zstd_compress(data)
+        for reader in backends:
+            monkeypatch.setattr(stokes, '_zstd_backend', lambda: reader)
+            assert stokes._zstd_decompress(packed) == data
 
 
 def test_replay_with_attach_cache_off(tmp_path, monkeypatch):
@@ -429,6 +505,21 @@ def test_replay_with_attach_cache_off(tmp_path, monkeypatch):
     radiance_table.main()
     with np.load(out) as spectra, np.load(table) as sky:
         np.testing.assert_allclose(spectra['I'][0, 0], sky['radiance'][0, 0, 0], rtol=1e-3)
+
+
+def test_late_output_keeps_the_other_archive(tmp_path, monkeypatch):
+    out = tmp_path / 'results.npz'
+    write = stokes._write_npz
+
+    def competing_writer(stream, entries, **kwargs):
+        write(stream, entries, **kwargs)
+        out.write_bytes(b'already published')
+
+    monkeypatch.setattr(stokes, '_write_npz', competing_writer)
+    with pytest.raises(FileExistsError, match='E_STOKES_OUTPUT_EXISTS'):
+        stokes._publish_stokes(out, {'I': np.array([1.0])}, 'zlib')
+    assert out.read_bytes() == b'already published'
+    assert list(tmp_path.iterdir()) == [out]
 
 
 def test_output_parent_checked_before_opening_source(tmp_path):
@@ -560,9 +651,9 @@ def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkey
         legacy_calls.append(('load', backend))
         return field
 
-    monkeypatch.setattr(radiance_table, 'restored_settings', lambda *a, **kw: None)
+    monkeypatch.setattr(source_records, 'restored_settings', lambda *a, **kw: None)
     monkeypatch.setattr(radiance_table, 'build_solver', fake_build)
-    monkeypatch.setattr(radiance_table, 'load_source', fake_load)
+    monkeypatch.setattr(source_records, 'load_source', fake_load)
     out_legacy = tmp_path / 'stokes_legacy.npz'
     stokes.export_stokes(source, prepare, out_legacy, [-3.], views, observer_backend='numpy')
     assert legacy_calls == [('build', 'numpy'), ('load', 'cupy')]

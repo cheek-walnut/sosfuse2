@@ -325,7 +325,7 @@ def bench_product_tile_profile(monkeypatch):
     dc = warm._constants(c)
     raw_src = warm._device(field)
     src = warm._pack_source(raw_src, L, W)
-    mx.eval(*src)
+    src.materialize()
     bd = warm._device([0.0])
     # Warm up JIT
     warm._tile(packed, 0, len(cells), c, src, None, dc, bd)

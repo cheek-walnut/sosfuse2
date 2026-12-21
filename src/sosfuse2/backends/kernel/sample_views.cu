@@ -83,17 +83,59 @@ template <class Compact> struct CompactSampleViewBase {
 };
 using CompactSampleView = CompactSampleViewBase<PointM2>;
 using WarmSampleView = CompactSampleViewBase<WarmPoint>;
-struct SampleLane {
-    int wave, sample;
-    bool active, odd;
-    __device__ __forceinline__ SampleLane(int lane, int step, int batch_end)
-        : wave(TransportPolicy::slim_rays ? lane & 15 : lane), sample(step), active(wave < TW),
-          odd(step + 1 < batch_end) {
-        if constexpr (TransportPolicy::slim_rays) {
-            const int half = lane >> 4;
-            sample = half && odd ? step + 1 : step;
-            active = active && (half == 0 || odd);
+
+// One vote per height. Direct transport uses the union of the aerosol
+// layers. The fused path can also use separate masks for its two SH planes.
+struct LayerMask {
+    unsigned long long lo, hi;
+
+    __device__ __forceinline__ bool contains(int ir) const {
+        return layer_live(lo, hi, ir);
+    }
+
+    static __device__ __forceinline__ LayerMask from_grid(int nh, int lane, const float *air,
+                                                           const float *density,
+                                                           const float *extra = nullptr) {
+        if constexpr (FW == 1) {
+            return {~0ull, ~0ull};
+        } else {
+            if (nh > 128)
+                return {~0ull, ~0ull};
+            unsigned long long words[4];
+#pragma unroll
+            for (int b = 0; b < 4; ++b) {
+                const int i = lane + 32 * b;
+                bool above_cutoff = false;
+                if (i < nh) {
+                    const float cutoff = SKIP_TAU * air[i];
+                    above_cutoff = density[i] > cutoff || (extra && extra[i] > cutoff);
+                }
+                words[b] = __ballot_sync(0xffffffffu, above_cutoff);
+            }
+            return {words[0] | (words[1] << 32), words[2] | (words[3] << 32)};
         }
     }
 };
+
+// A half warp owns all wavelengths of one node. On an odd tail the upper
+// lanes still take part in shuffles and address the valid (even) node.
+struct SampleLane {
+    static constexpr int half_width = 16;
+    int wave, sample;
+    bool active, odd;
+
+    static __device__ __forceinline__ SampleLane paired(int lane, int step, int end) {
+        const bool upper = lane >= half_width;
+        const int w = lane % half_width;
+        const bool has_odd = step + 1 < end;
+        return {w, upper && has_odd ? step + 1 : step, w < TW && (!upper || has_odd), has_odd};
+    }
+
+    static __device__ __forceinline__ SampleLane for_step(int lane, int step, int end) {
+        if constexpr (TransportPolicy::slim_rays)
+            return paired(lane, step, end);
+        return {lane, step, lane < TW, step + 1 < end};
+    }
+};
+static_assert(TW <= SampleLane::half_width, "E_SAMPLE_LANES");
 #endif // !LUT_ONLY

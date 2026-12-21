@@ -11,8 +11,8 @@ def assert_equivalent(actual, expected, rtol=1e-6, floor=1e-12):
     floor x scale still fails.
     """
     a, b = np.asarray(actual), np.asarray(expected)
-    assert a.shape == b.shape, (a.shape, b.shape)
-    assert a.dtype == b.dtype, (a.dtype, b.dtype)
+    if a.shape != b.shape or a.dtype != b.dtype:  # raised explicitly: python -O drops assert statements
+        raise AssertionError((a.shape, b.shape, a.dtype, b.dtype))
     if a.dtype.kind in 'fc':
         finite = np.abs(b[np.isfinite(b)]) if b.size else b
         atol = float(floor * finite.max()) if finite.size else 0.0

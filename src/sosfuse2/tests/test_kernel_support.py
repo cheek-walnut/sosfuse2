@@ -13,8 +13,7 @@ from sosfuse2.backends import numpy_reference as reference
 from sosfuse2.checks import testkit
 from sosfuse2.foundation import paths
 from sosfuse2.foundation.top import Domain
-from sosfuse2.tests.test_kernel_static import STUB, defines
-from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+from sosfuse2.tests.cuda_host import STUB, compile_scalar_library, defines
 
 DOMAINS = (Domain(), Domain(120.0, 0.5, (120.0,), 'vacuum'), Domain(120.0, 0.5, (120.0,), 'us76_neff'))
 DOMAIN_IDS = ('default', 'vacuum', 'us76_neff')
@@ -22,48 +21,20 @@ DOMAIN_IDS = ('default', 'vacuum', 'us76_neff')
 
 def test_native_column_record_layout(tmp_path):
     """Write a nonzero row in C++ and compare direct, preloaded and dumped values."""
-    compiler = testkit.require_tool('clang++')
     buf, hdr32, hdr64 = components.allocate_column_records(np, 8)
     header = components.column_record_bytes(0)
     stride = components.column_record_bytes(1) - header
     assert buf.nbytes == components.column_record_bytes(8)
     assert header == hdr64.nbytes == hdr32.nbytes and not hdr64.any()
     assert np.shares_memory(buf, hdr32) and np.shares_memory(buf, hdr64)
-    cpp = tmp_path / 'columns.cpp'
-    cpp.write_text(
-        '#include <math.h>\n' + STUB + SYNTAX_STUB_EXTRA
-        + '\nDim blockIdx{},threadIdx{},blockDim{};extern "C" { float4 shared_vectors[25000]; }\n'
-        + f'#include "{testkit.write_kernel(tmp_path)}"\n'
-        + f'static_assert(ColumnRecord::width == {components.SINV_F});\n'
-        + f'static_assert(sizeof(ColumnRecord) == {stride});\n'
-        + f'static_assert(ColumnRecord::header_words * sizeof(float) == {header});\n'
-        + f'static_assert(ColumnRecord::strato_slot == {components.STRATO_COLUMN_SLOT});\n'
-        + r'''
-extern "C" void columns(float *buffer, float *direct, float *preloaded) {
-    Transport<Sample> transport{};
-    transport.nq = 3;
-    transport.column_rows = ColumnRecord::rows(buffer);
-    ColumnRecord &row = transport.column_record(8, 7, 1);
-    for (int w = 0; w < FW; ++w)
-        row.write_basis(w, w + 0.5f);
-    ColumnRecord cached{};
-    cached.preload_from(row);
-    for (int k = 0; k < NCOMP; ++k) {
-        direct[k] = row.component(k);
-        preloaded[k] = cached.component(k);
-    }
-    direct[NCOMP] = row.stratosphere();
-    preloaded[NCOMP] = cached.stratosphere();
-}
-'''
-    )
-    library = tmp_path / 'columns.so'
-    link = ['-dynamiclib'] if platform.system() == 'Darwin' else ['-shared', '-fPIC', '-nostdinc++']
-    subprocess.run(
-        [compiler, '-std=c++17', '-O2', *defines(15, ('SINV', 'RECORD'), (0, 0, 1)), *link, str(cpp), '-o', str(library)],
-        check=True, capture_output=True,
-    )
-    columns = ctypes.CDLL(str(library)).columns
+    columns = compile_scalar_library(
+        tmp_path, 'column_record',
+        *defines(15, ('SINV', 'RECORD'), (0, 0, 1)),
+        f'-DTEST_COLUMN_WIDTH={components.SINV_F}',
+        f'-DTEST_COLUMN_STRIDE={stride}',
+        f'-DTEST_HEADER_BYTES={header}',
+        f'-DTEST_STRATO_SLOT={components.STRATO_COLUMN_SLOT}',
+    ).columns
     columns.argtypes, columns.restype = [ctypes.c_void_p] * 3, None
     buf.fill(-1)
     direct = np.full(components.NCOMP + 1, -1, 'f4')
@@ -196,7 +167,7 @@ def test_split_role_syntax(tmp_path, domain, order):
     testkit.require_tool('clang++')
     kernel = testkit.write_kernel(tmp_path)
     stub = tmp_path / 'stub.h'
-    stub.write_text(STUB + SYNTAX_STUB_EXTRA)
+    stub.write_text(STUB)
     variants = [
         (1, ('AEROSOL_2L',), (1, 2, 1)),
         (15, ('STRATO', 'AEROSOL_2L'), (1, 0, 1)),
@@ -237,6 +208,7 @@ def test_wavefront_dump_identifies_column_layout(tmp_path):
     import json
     from types import SimpleNamespace
     from sosfuse2.solve.ksplit import KsplitMixin
+    from sosfuse2.solve.transport_arguments import CellSpan
 
     buf, _, hdr = components.allocate_column_records(np, 1)
     row = np.arange(components.SINV_F, dtype='f4')
@@ -245,10 +217,16 @@ def test_wavefront_dump_identifies_column_layout(tmp_path):
     kernel = SimpleNamespace(xp=SimpleNamespace(cuda=SimpleNamespace(Device=lambda: device)),
                              host=np.asarray, ksplit_aero=np.zeros(16, 'f4'), K=1, L=0,
                              raw_kernel=lambda *a, **kw: SimpleNamespace(code='', options=[]))
-    args = [0] * 54
-    args[42] = np.zeros((1, 4, 1), 'f4')
+    from collections import defaultdict
+
+    args = defaultdict(int, src=np.arange(5, dtype='f4').reshape(1, 5, 1), first_arg=1, phase_arg=2,
+                       boundary_arg=1, aerosol_g=.7, st_end_col=np.array([77.], 'f4'))
     KsplitMixin.wf_dump(kernel, tmp_path, 'sample', dict(buf=buf, hdr64=hdr, pcum=[0, 1], co=[0, 1]),
-                        dict(args=args, sinv_index=44), None, 1, False, 0, 1, np.zeros(4), 1, 0, 0, 1, 0., {})
+                        args, 1, False, CellSpan(0, 1, 0, 1, 0, 1), np.zeros(4), 0., {})
     with np.load(tmp_path / 'sample.npz') as saved:
         assert json.loads(saved['meta'].item())['column_record_version'] == 2
         np.testing.assert_array_equal(saved['records'], row)
+        np.testing.assert_array_equal(saved['src_rows4'], args['src'][:, :4])
+        np.testing.assert_array_equal(saved['st_end_col'], args['st_end_col'])
+        for key, value in dict(first=1, phase=2, boundary_flag=1, g=.7).items():
+            assert saved[key].item() == value

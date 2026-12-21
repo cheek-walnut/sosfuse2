@@ -62,7 +62,7 @@ def test_record_is_pinned_with_decision_and_provenance():
     sources = meta['numerical_sha256']
     assert isinstance(sources, dict) and sources
     for name, sha in sources.items():
-        assert name.endswith(('.py', '.cu', '.cpp', '.h', '.json')) and isinstance(sha, str), name
+        assert name.endswith(('.py', '.c', '.cu', '.cpp', '.h', '.metal', '.json')) and isinstance(sha, str), name
         assert len(sha) == 64 and set(sha) <= set('0123456789abcdef'), name
     assert set(meta['previous']) == {'sha256'}  # the earlier record is named by its SHA-256 only
     rec = v.load_record()
@@ -184,3 +184,64 @@ def test_diagnostic_rejects_density_conflicts(tmp_path, monkeypatch, mode):
     finally:
         os.environ.clear()
         os.environ.update(saved)
+
+
+def test_diagnostic_uses_solver_shape_and_allocates_the_seed_only_for_apply(tmp_path):
+    from types import SimpleNamespace as NS
+
+    from sosfuse2.checks import solver_diagnostics as diagnostics
+
+    solve_args = NS(solve=True, states=None, max_eval=7, tolerance=.005)
+    solver = NS(solve=lambda limit, tolerance: (limit, tolerance))
+    # The solve path needs no second source allocation outside the solver.
+    assert diagnostics._exercise(solver, solve_args, tmp_path) == (7, .005)
+
+    solver.xp = np
+    solver.s = NS(geo=NS(ns=2), W=3, kernel=NS(K=325), strato={})
+    solver.apply = lambda source: source + 1
+    field, stats = diagnostics._exercise(solver, NS(solve=False, states=None, iterate=True), tmp_path)
+    assert field.shape == (2, 10 + 2 * 325, 3) and field.dtype == np.float32
+    assert stats == {'evaluations': 1}
+    np.testing.assert_array_equal(field, 1.)
+
+
+@pytest.mark.parametrize('interrupt', [False, True])
+def test_prefix_sweep_restores_the_kernel_and_records_completed_runs(tmp_path, interrupt):
+    from types import SimpleNamespace as NS
+
+    from sosfuse2.checks import solver_diagnostics as diagnostics
+
+    kernel = NS(block_size=128, cuda_events=[], attributes={'1': {}}, sync=lambda: None)
+    state = NS(W=1, geo=NS(chi=[0., .5]))
+    field = np.ones((3, 1))
+    calls = []
+
+    def launch(bundle, s, source, *, phase, boundary, timed=False):
+        assert s is state and source is field and phase == 0
+        np.testing.assert_array_equal(boundary, [5., 9.])
+        calls.append((kernel.block_size, bundle.rays, timed))
+        if interrupt and kernel.block_size == 64:
+            raise RuntimeError('interrupted sweep')
+        if timed:
+            kernel.cuda_events.append(.125)
+
+    kernel.launch = launch
+    geometry = NS(
+        bundle=NS(rays=19),
+        evaluate=lambda *a, **kw: (None, np.array([4., 7.])),
+        prefix=lambda n: NS(rays=n, cells=3, bytes=4 * n),
+    )
+    solver = NS(geometry=geometry, s=state, first_flux=np.array([1., 2., 3.]), kernel=kernel)
+    args = NS(block_sizes='32,64', ray_counts='4,full', repeats=2)
+    if interrupt:
+        with pytest.raises(RuntimeError, match='interrupted sweep'):
+            diagnostics._benchmark_prefixes(solver, field, args, tmp_path)
+    else:
+        diagnostics._benchmark_prefixes(solver, field, args, tmp_path)
+    assert kernel.block_size == 128
+    progress = json.loads((tmp_path / 'benchmark_progress.json').read_text())
+    completed = [(32, 4), (32, 19)] if interrupt else [(32, 4), (32, 19), (64, 4), (64, 19)]
+    assert [(r['block_size'], r['rays']) for r in progress] == completed
+    assert all(r['CUDA_seconds'] == [.125, .125] and len(r['wall_seconds']) == 2 for r in progress)
+    expected = [(b, n, timed) for b, n in completed for timed in (False, True, True)]
+    assert calls == expected + ([(64, 4, False)] if interrupt else [])

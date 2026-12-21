@@ -14,8 +14,7 @@ HERE = paths.PKG  # the package directory (kernel, configs, assets)
 from sosfuse2.checks import testkit
 from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.backends.sh_layout import kernel_source, workspace
-from sosfuse2.tests.test_kernel_static import STUB, defines
-from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+from sosfuse2.tests.cuda_host import STUB, defines
 
 
 @pytest.mark.parametrize('L,W', [(16, 1), (16, 15), (32, 1), (32, 15)])
@@ -24,7 +23,7 @@ def test_first_ground_syntax_and_scratch(tmp_path, L, W):
     flags = json.loads((HERE / 'backends/configs/C3.json').read_text())['kernel_flags']
     flags += ['STRATO', 'PROFILE']
     stub = tmp_path / 'stub.h'
-    stub.write_text(STUB + SYNTAX_STUB_EXTRA)
+    stub.write_text(STUB)
     code = tmp_path / 'kernel.cpp'
     code.write_text(kernel_source(L))
     assert workspace(L) >= 162  # Y rows must hold the phase/LUT-index scratch.

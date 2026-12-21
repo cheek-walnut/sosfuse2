@@ -2,7 +2,6 @@
 
 import ast
 import errno
-import inspect
 import io
 import json
 import shutil
@@ -22,7 +21,7 @@ from sosfuse2.atmosphere import density, tropo_profile
 from sosfuse2.checks import reference_checks, testkit
 from sosfuse2.outputs import radiance_table, quantized_table
 from sosfuse2.tests import (
-    test_b2_components,
+    test_optical_components,
     test_cache_store,
     test_density_order,
     test_spectral,
@@ -37,8 +36,8 @@ def test_density_parallel_really_runs_and_matches_serial(monkeypatch):
     monkeypatch.setattr(column_parallel, 'CHUNK', 2)
     monkeypatch.setattr(column_parallel, 'TASK_CHUNKS', 1)
     monkeypatch.setattr(column_parallel, 'MIN_RAYS', 1)
-    old = test_b2_components.old_solver()
-    optics = test_b2_components.atmosphere(True)
+    old = test_optical_components.old_solver()
+    optics = test_optical_components.atmosphere(True)
     starts = np.array([[0.0, 0.0, 6371.0], [0.0, 0.0, 6381.0]])
     dirs = np.array([[0.0, 0.0, 1.0], [0.2, 0.0, np.sqrt(0.96)], [0.0, 0.0, 1.0], [0.6, 0.0, 0.8]])
     offsets = np.array([0, 2, 4])
@@ -116,21 +115,28 @@ def test_reference_checks_refuses_empty_selection():
         reference_checks.selected({'fixtures': {}}, SimpleNamespace(flagsets=None, fixtures=None))
 
 
-def test_extra_source_file_is_work_root_relative():
-    tree = ast.parse(inspect.getsource(__import__('sosfuse2.jobs.run_state', fromlist=['run_extra']).run_extra))
-    value = next(
-        k.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        for k in node.keywords
-        if k.arg == 'source_file'
+@pytest.mark.parametrize('absolute', [False, True])
+def test_extra_source_file_is_work_root_relative(tmp_path, monkeypatch, absolute):
+    from sosfuse2.jobs import run_metadata
+
+    work = tmp_path if absolute else Path('work')
+    args = SimpleNamespace(
+        work_root=work, reduced=True, backend='numpy', id='test', polarization_model='depolarizing',
+        threads=1, attempt=1, group=1, batch=1,
     )
-    code = compile(ast.Expression(value), '<source_file>', 'eval')
-    work = Path('work')
-    assert (
-        eval(code, {'src': work / 'tmp' / 'job' / 'source.npz', 'a': SimpleNamespace(work_root=work)})
-        == 'tmp/job/source.npz'
+    kernel = SimpleNamespace(deterministic=True, flags=(), block_size=128, profile_n=161)
+    job = SimpleNamespace(
+        name='extra', state=dict(parameters={}), cfg=dict(anderson_tol=0.001), hashes={},
+        src=work / 'tmp' / 'job' / 'source.npz', source_sha='file-hash', source_meta=dict(signature='source-id'),
+        derived={}, optical_meta={}, numerical_environment={}, signature='derived-id', table_density={},
+        started=0, create_seconds=0, query_seconds=0, table=np.zeros((1, 1, 1, 1)),
+        s=SimpleNamespace(kernel=kernel, geo=SimpleNamespace(h=np.array([0.]))),
     )
+    monkeypatch.setattr(run_metadata, 'grid_metadata', lambda *args: {})
+    record = run_metadata.derived(job, args, {}, {}, {})
+    assert record['source_file'] == 'tmp/job/source.npz'
+    assert record['source_sha256'] == 'file-hash'
+    assert record['source_signature'] == 'source-id'
 
 
 def _source_fixture(path):
@@ -260,7 +266,7 @@ def test_strato_host_occupancy_model():
 @pytest.mark.skipif(shutil.which('clang++') is None, reason='clang++ required')
 def test_density_native_uses_all_three_profile_columns(tmp_path):
     native = test_density_order.compile_native(tmp_path)
-    optics = test_b2_components.atmosphere(True)
+    optics = test_optical_components.atmosphere(True)
     table = optics['table'].astype('f4')
     h = np.array([0.0, 12.3, 80.0], 'f4')
     actual = np.array([[native.profile_c(float(x), table.ctypes.data, k) for k in range(3)] for x in h], 'f4')
@@ -1044,7 +1050,7 @@ def test_legacy_batch_records_computed_stratosphere(tmp_path, monkeypatch, compu
     from sosfuse2.foundation import paths
     from sosfuse2.outputs import radiance_table as tf
     from sosfuse2.jobs import tables_from_sources as batch
-    from sosfuse2.outputs import pack_state as pm
+    from sosfuse2.jobs import run_storage
 
     state = json.loads((paths.ASSETS / 'states_v2.json').read_text())['states'][0]
     assert state['stratosphere']['status'] == 'enabled'
@@ -1053,7 +1059,7 @@ def test_legacy_batch_records_computed_stratosphere(tmp_path, monkeypatch, compu
     )
     wl, hs, el, az = tf.axes(True)
     source = tmp_path / 'source.npz'
-    np.savez(source, source_record=json.dumps(dict(settings={'legacy': True})))
+    np.savez(source, wavelength_nm=wl, source_record=json.dumps(dict(settings={'legacy': True})))
     monkeypatch.setattr(components, 'production_only', lambda: None)
     monkeypatch.setattr(tf, 'restored_settings', lambda *args: None)
     monkeypatch.setattr(batch, 'signature_of', lambda *args: ('sig', {}))
@@ -1061,7 +1067,7 @@ def test_legacy_batch_records_computed_stratosphere(tmp_path, monkeypatch, compu
     monkeypatch.setattr(tf, 'load_source', lambda *args, **kw: None)
     monkeypatch.setattr(tf, 'make_table', lambda *args: (np.zeros((len(hs), len(el), len(az), len(wl)), 'f4'), 0.0))
     monkeypatch.setattr(tf, 'save_table', lambda *args: None)
-    monkeypatch.setattr(pm, 'pack_state', lambda *args, **kw: None)
+    monkeypatch.setattr(run_storage, 'pack_output', lambda *args, **kw: None)  # no table file to pack and compare
     args = SimpleNamespace(reduced=True, backend='numpy', group=1, batch=1, threads=1)
     assert batch.process(tmp_path, 'legacy', source, state, args, lambda message: None).startswith('done ')
     meta = json.loads((tmp_path / 'out/legacy/meta.json').read_text())

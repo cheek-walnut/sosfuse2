@@ -1,23 +1,67 @@
-"""Prepare optical sidecars and evaluate captured observer rays."""
+"""Capture, pack and evaluate observer rays and replay their results."""
+
+from ..backends.flags import QUERY
+from .bundle_columns import prepare_bundle as prepare_bundle
 
 
-def prepare_bundle(kernel, s, bundle):
-    """Compute the same lazy optical sidecars while every array is on the CPU."""
-    c = kernel.setup(s, bundle.nq)
-    if 'solar_beams' in c and bundle.arrays['edges'].ndim == 1:
-        bundle.refraction_edges = bundle.arrays['edge_off'], bundle.arrays['edges']
-    if 'density_optics' in c:
-        kernel.density_end_columns(bundle, c)
-    if 'strato_ext' in c:
-        prepared = bundle.__dict__.pop('prepared_strato', None)
-        if prepared is not None:
-            from ..precompute.column_cache import cached_columns
+def capture(query, *args, first):
+    """Record the packs a query or a set of monitor boxes requests, without a transport launch."""
+    import numpy as np
 
-            key = tuple(c['strato_profile'][k] for k in ('center', 'sigma', 'norm'))
-            value = cached_columns(kernel, bundle, c, 'strato', lambda: prepared)
-            bundle.strato_columns[key] = kernel.xp.asarray(value)
-        kernel.strato_end_columns(bundle, c)
-    return bundle
+    raws = []
+
+    def record(raw, solver, field, first_flag):
+        raws.append(raw)
+        return np.zeros((len(raw['d']), solver.W, 2, 4), 'f8')
+
+    query(*args, first=first, transport=record)
+    return raws
+
+
+def replay(query, *args, raws, values, first, paired=False):
+    """Replay exactly the recorded packs through the solver's reshape, weights and solar factor.
+
+    Full results contain four components per ray in each pack. A paired result
+    contains the FP64 intensity sums for both orders in one flat ray array.
+    """
+    import numpy as np
+
+    index = 0
+    offset = 0
+    if not paired and len(values) != len(raws):
+        raise RuntimeError('E_REPLAY_COUNT: result and capture have different pack counts')
+
+    def token(position, directions, nodes):
+        nonlocal index
+        if index >= len(raws):
+            raise RuntimeError('E_REPLAY_COUNT: more packs requested than captured')
+        if not np.array_equal(directions, raws[index]['d']):
+            raise RuntimeError('E_REPLAY_DRIFT: ray order changed')
+        index += 1
+        return index - 1
+
+    def fetch(i, solver, field, first_flag):
+        nonlocal offset
+        if bool(first_flag) != bool(first):
+            raise RuntimeError('E_REPLAY_FLAG')
+        n = len(raws[i]['d'])
+        if paired:
+            start = offset
+            offset += n
+            if offset > len(values):
+                raise RuntimeError('E_REPLAY_COUNT: missing paired rays')
+            return values[start:offset, :, :, None]
+        pack = values[i]
+        if pack.shape != (n, solver.W, 4):
+            raise RuntimeError(f'E_REPLAY_SHAPE: expected {(n, solver.W, 4)}, received {pack.shape}')
+        out = np.zeros((n, solver.W, 2, 4), 'f8')
+        out[:, :, 0] = pack
+        return out
+
+    result = query(*args, first=first, pack=token, transport=fetch)
+    if index != len(raws) or (paired and offset != len(values)):
+        raise RuntimeError('E_REPLAY_COUNT: unused packs or rays')
+    return result
 
 
 def _groups(raws, group):
@@ -34,20 +78,43 @@ def _groups(raws, group):
     return groups, sizes
 
 
+def query_bundle(raws, group, xp, *, refraction=False):
+    """Pack one batch and remember the raw pack sizes for both scattering orders."""
+    from .ray_bundle import Bundle
+
+    if group == 1:
+        # Each sightline keeps its own frame. Avoid one Python dictionary per ray.
+        bundle = Bundle(raws, xp, per_ray=True, refraction=refraction)
+        bundle.sizes = [len(g['d']) for g in raws]
+    else:
+        groups, sizes = _groups(raws, group)
+        bundle = Bundle(groups, xp, refraction=refraction)
+        bundle.sizes = sizes
+    return bundle
+
+
 def _bundle(s, raws, group):
-    """One Bundle per captured batch, shared by the first and multiple launches
-    (the ray set/order is identical; only the source field and FIRST differ)."""
+    """Only device evaluation needs an explicit block partition."""
     import numpy as np
-    from sosfuse2.solve.ray_geometry import Bundle
-    from sosfuse2.foundation.timers import stage
+    from ..foundation.timers import stage
 
     if s.kernel.xp is np:
         return None
     with stage('table_bundle'):
-        groups, sizes = _groups(raws, group)
-        bundle = Bundle(groups, s.kernel.xp, refraction=hasattr(s, 'solar_beams'))
-        bundle.sizes = sizes
-    return bundle
+        return query_bundle(raws, group, s.kernel.xp, refraction=hasattr(s, 'solar_beams'))
+
+
+def launch_query(s, field, first, bundle, table_query):
+    """Launch phase 2 and collect all four components in original ray order."""
+    from ..foundation.timers import stage
+
+    with stage('table_launch', device=True):
+        _, _, query = s.kernel.launch(bundle, s, field, first, QUERY, table_query=table_query)
+    with stage('table_d2h', device=True):
+        value = s.kernel.host(query)
+    if value.shape != (sum(bundle.sizes), s.W, 4):
+        raise RuntimeError('E_QUERY_SHAPE')
+    return value
 
 
 def _evaluate(s, raws, field, first, group, bundle=None, *, table_query=False, intensity_out=None):
@@ -74,15 +141,9 @@ def _evaluate(s, raws, field, first, group, bundle=None, *, table_query=False, i
             return [numpy_reference.transport(g, c, packed, first, statistics=kernel.metrics) for g, c in zip(raws, constants)]
     if bundle is None:
         bundle = _bundle(s, raws, group)
-    sizes = bundle.sizes
-    with stage('table_launch', device=True):
-        _, _, query = kernel.launch(bundle, s, field, first, 2, table_query=table_query)
-    with stage('table_d2h', device=True):
-        value = kernel.host(query)
-    if value.shape != (sum(sizes), s.W, 4):
-        raise RuntimeError('E_QUERY_SHAPE')
+    value = launch_query(s, field, first, bundle, table_query)
     if intensity_out is not None:
         np.add(value[..., 0], value[..., 1], dtype=np.float64, out=intensity_out)
         np.add(intensity_out, value[..., 2], out=intensity_out)
         return intensity_out
-    return np.split(value, np.cumsum(sizes)[:-1])
+    return np.split(value, np.cumsum(bundle.sizes)[:-1])

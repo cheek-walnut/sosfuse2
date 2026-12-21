@@ -5,9 +5,37 @@ kernel select the former C3 domain from STRATO; its four FW15-only choices are
 inactive at FW1. No stratosphere-off expansion is implied.
 """
 
-from dataclasses import dataclass
-import warnings
 import os
+import warnings
+from dataclasses import dataclass
+
+# Values of K_PHASE in CUDA and phase_arg in the runtime signature.
+# The scattering order (K_FIRST) and supplied boundary light are independent.
+MOMENTS = 0  # projected moments and flux for each cell
+GROUND_FLUX = 1  # incident flux for the ground boundary
+QUERY = 2  # radiance in the four Stokes components of each ray
+
+
+def stage1_flags(profile):
+    """Apply explicit arithmetic overrides to the selected device's defaults."""
+    defaults = set(profile.get('stage1_defaults') or ())
+    unknown = defaults.difference(STAGE1_FLAGS)
+    if unknown:
+        raise ValueError(f'E_DEVICE_PROFILE: unknown stage1_defaults {sorted(unknown)}')
+    enabled = []
+    for name in STAGE1_FLAGS:
+        value = os.environ.get('SOSFUSE2_' + name, '').strip()
+        if value not in ('', '0', '1'):
+            raise ValueError(f'E_STAGE1_FLAG: SOSFUSE2_{name} must be 0 or 1')
+        if value == '1' or (not value and name in defaults):
+            enabled.append(name)
+    return tuple(enabled)
+
+
+def default_flags():
+    """Read the user flags. resolve_config applies role and wavelength rules."""
+    names = os.environ.get('SOSFUSE2_KERNEL_FLAGS', '').replace(' ', '').split(',')
+    return tuple(name for name in names if name)
 
 
 def deterministic():
@@ -108,6 +136,7 @@ RETIRED_FLAGS = frozenset(
     )
 )
 STAGE1_FLAGS = ('FMAD', 'FASTMATH')
+KSPLIT_DEFAULT = '3'
 KSPLIT_VARIANTS = dict(
     record=('SINV', 'RECORD'),
     prod=('SINV', 'PROD'),
@@ -187,3 +216,33 @@ def resolve_config(flags=(), *, role=None, W=15):
         flags.add('EXP_SECTION_CLOCKS')
         flags.discard('WARM_RAYSPLIT')
     return KernelConfig(role, tuple(sorted(flags)), W)
+
+
+def ksplit_request(backend, config, L):
+    """Return the requested mode and, for an unsplit pass, the reason for disabling it.
+
+    Explicit orders and modes are validated by the caller once the kernel width is known.
+    """
+    text = os.environ.get('SOSFUSE2_KSPLIT', '').strip()
+    if text not in ('', '0', '1', '2', '3'):
+        raise ValueError(f'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3 (got {text!r})')
+    if config.instrumented:
+        return '0', 'instrumented'
+    if text:
+        return text, 'explicit_zero' if text == '0' else None
+    if backend != 'cupy':
+        return '0', 'numpy'
+    if config.W == 1:
+        return '0', 'fw1'
+    if L > 16:
+        return '0', 'sh_order_gt_16'
+    if not config.ksplit_supported:
+        return '0', 'no_strato' if not config.strato else 'warm_raysplit'
+    return KSPLIT_DEFAULT, None
+
+
+def ksplit_setting(backend, flags, L, W=15):
+    """Resolve KSPLIT for the given wavelength count.
+    The default needs CuPy, W=15, STRATO, L<=16 and uninstrumented transport.
+    """
+    return ksplit_request(backend, resolve_config(flags, W=W), L)[0]

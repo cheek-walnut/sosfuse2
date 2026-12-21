@@ -14,17 +14,20 @@ import os
 from pathlib import Path
 import re
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
-import uuid
+
+from sosfuse2.atmosphere import strato_options
 from sosfuse2.backends.vram_budget import KSPLIT_STATE_VRAM_GB
 from sosfuse2.foundation import paths
-from sosfuse2.foundation.top import NORMALIZATION_TOP_KM
+from sosfuse2.foundation.atomic_io import write_text as write_whole
+from sosfuse2.foundation.events import clocks
 from sosfuse2.foundation.host_limits import (
+    PREP_WORKER_ENV,
+    THREAD_ENV,
     default_rss_gb,
     default_workers,
     ksplit_fallback_warning,
@@ -32,32 +35,12 @@ from sosfuse2.foundation.host_limits import (
     small_host,
     usable_ram_gb,
 )
+from sosfuse2.jobs.queue_inputs import queue_ids, queue_states, resolve_plan
+from sosfuse2.jobs.run_options import QUEUE_OPTIONS, add_queue_profiles
 
-THREAD_ENV = (
-    'OMP_NUM_THREADS',
-    'OPENBLAS_NUM_THREADS',
-    'MKL_NUM_THREADS',
-    'VECLIB_MAXIMUM_THREADS',
-    'NUMEXPR_NUM_THREADS',
-    'BLIS_NUM_THREADS',
-)
-# Process pools of one state's CPU preparation (column_parallel, sun_parallel, ground_parallel, ray_geometry_parallel).
-# Unset, each pool takes every usable CPU, so W states prepared at once started W x cores processes
-# (4 states x 12 workers, solar table 52 s).
-PREP_WORKER_ENV = (
-    'SOSFUSE2_COLUMN_WORKERS',
-    'SOSFUSE2_SUN_WORKERS',
-    'SOSFUSE2_GROUND_WORKERS',
-    'SOSFUSE2_GEOMETRY_WORKERS',
-)
-SAFE_ID = re.compile(r'(?!(?i:GPU_SERVICE)\Z)[A-Za-z0-9_-]+\Z')
 SAMPLE_INTERVAL = 0.1
 TERMINATE_GRACE = 2.0
 SERVICE_START_SECONDS = 30  # wait for the persistent service's ready file
-
-
-def clocks():
-    return dict(timestamp_ns=time.time_ns(), monotonic_ns=time.monotonic_ns())
 
 
 CORES_LEFT_FREE = 4  # for the resident GPU service, the queue, telemetry and the OS
@@ -138,7 +121,9 @@ def auto_gpu_active(workers, backend):
     name, free = gpu_memory()
     _, profile, _ = select(name)
     per = profile.get('state_vram_gb') or 3.7
-    if os.environ.get('SOSFUSE2_KSPLIT', '').strip() != '0':  # KSPLIT is the CuPy default (source_solver.ksplit_setting)
+    if (
+        os.environ.get('SOSFUSE2_KSPLIT', '').strip() != '0'
+    ):  # KSPLIT is the CuPy default (source_solver.ksplit_setting)
         per += KSPLIT_STATE_VRAM_GB
     if free is None:
         return 1
@@ -209,14 +194,16 @@ def parser():
         '--threads',
         type=int,
         default=1,
-        help='Per state; its CPU preparation is single-threaded (measured) '
-        'except the cold column builds, which use this many processes (SOSFUSE2_COLUMN_WORKERS)',
+        help='BLAS/OpenMP threads per state (default 1) and the least number of its column build processes. The '
+        "preparation pools share the host's cores among --workers; a nonempty SOSFUSE2_COLUMN_WORKERS, "
+        'SOSFUSE2_SUN_WORKERS, SOSFUSE2_GROUND_WORKERS or SOSFUSE2_GEOMETRY_WORKERS is kept',
     )
     p.add_argument(
         '--rss-gb', type=float, help='Per state process; default from the host RAM and --workers ([default_rss_gb])'
     )
     p.add_argument(
-        '--gpu-lock', type=Path,
+        '--gpu-lock',
+        type=Path,
         help='GPU lock file (default: per user and first visible device in the temporary folder). '
         'A device number and its UUID select different lock files.',
     )
@@ -268,16 +255,7 @@ def parser():
         default='depolarizing',
         help='depolarizing (default); a state stops with E_UNSUPPORTED_POL_MODEL for preserving',
     )
-    p.add_argument(
-        '--stratosphere',
-        choices=('on',),
-        help='explicitly enable the stratospheric layer of the states; default honors state.stratosphere.status',
-    )
-    # These choices match density.add_arguments without importing it while building the parser.
-    density_help = 'overrides the density block of every state, as in run_state'
-    p.add_argument('--density-profile', choices=('exp8', 'usstd76'), help=density_help)
-    p.add_argument('--ozone-profile', choices=('triangle', 'usstd76'), help=density_help)
-    p.add_argument('--rayleigh-column', choices=('keep', 'usstd'), help=density_help)
+    add_queue_profiles(p)
     from sosfuse2.backends.flags_env import add_run_options  # standard library only
 
     add_run_options(p)
@@ -336,42 +314,22 @@ def _validate_budgets_and_mode(a, ids):
         raise ValueError('E_PIPELINE_MODE: Mac requires numpy + reduced')
 
 
-def _read_queue_states(path, ids):
-    try:
-        doc = json.loads(path.read_text())
-        states = list(doc['states'])
-        if doc.get('parent'):
-            inherited = json.loads((path.parent / doc['parent']).read_text())['states']
-            own = {s['id'] for s in states}
-            states.extend(s for s in inherited if s['id'] not in own)
-        for i in ids:
-            if sum(s['id'] == i and bool(s.get('runnable')) for s in states) != 1:
-                raise ValueError('E_PIPELINE_STATE_ID: exactly one runnable state required for ' + i)
-    except (OSError, KeyError, TypeError, AttributeError, json.JSONDecodeError) as e:
-        raise ValueError('E_PIPELINE_STATES_INPUT: invalid states or parent input') from e
-    return states
-
-
-def _validate_first_light(a, states, ids):
+def _validate_first_light(a, states):
     # Same first-light split rule as the runner, for every state before any process starts (split profile: C2 8.6 s launches).
     from sosfuse2.backends.device_profile import first_light_split_error, select, smi_device_name
+    from sosfuse2.backends.flags import default_flags
 
     pname, profile, _ = select(smi_device_name())
-    flags = [f for f in os.environ.get('SOSFUSE2_KERNEL_FLAGS', '').replace(' ', '').split(',') if f]
-    for i in ids:
-        st = next(s for s in states if s['id'] == i and s.get('runnable'))
-        layer = st.get('stratosphere') if isinstance(st.get('stratosphere'), dict) else {}
-        on = a.stratosphere == 'on' or layer.get('status') == 'enabled'
-        try:
-            tau = float(st.get('parameters', st).get('stratosphere_tau550', 0.0) or 0.0)
-        except (TypeError, ValueError):
-            tau = 0.0
-        err = first_light_split_error(flags, on and tau > 0, pname, profile)
+    flags = default_flags()
+    for state in states:
+        tau = strato_options.tau_of(state, force_on=a.stratosphere == 'on')
+        err = first_light_split_error(flags, tau > 0, pname, profile)
         if err:
-            raise ValueError(err.replace('E_LAUNCH_BUDGET_CONFIG', 'E_LAUNCH_BUDGET_CONFIG ' + i, 1))
+            message = err.replace('E_LAUNCH_BUDGET_CONFIG', 'E_LAUNCH_BUDGET_CONFIG ' + state['id'], 1)
+            raise ValueError(message)
 
 
-def _validate_queue_inputs(a, states, ids):
+def _validate_queue_inputs(a, states):
     if a.runner is not None and not a.runner.is_file():
         raise ValueError('E_PIPELINE_RUNNER: runner must be a Python file')
     if a.settings_json is not None and not a.settings_json.is_file():
@@ -385,8 +343,7 @@ def _validate_queue_inputs(a, states, ids):
                 raise ValueError('settings must be an object')
         except (OSError, ValueError) as exc:
             raise ValueError('E_PIPELINE_SETTINGS: invalid settings-json') from exc
-        selected = [s for s in states if s['id'] in ids and s.get('runnable')]
-        check_queue_transport(queue_settings, selected, persistent=a.persistent, gpu_lock=not a.legacy)
+        check_queue_transport(queue_settings, states, persistent=a.persistent, gpu_lock=not a.legacy)
 
 
 def _resolve_queue_paths(a, ids):
@@ -415,14 +372,12 @@ def validate(a):
     a = fill_backend(a)
     if a.work_root is None:
         raise ValueError('E_PIPELINE_ARGUMENTS: --work-root required')
-    ids = a.ids.split(',')
-    if not ids or any(not SAFE_ID.fullmatch(i) for i in ids) or len(set(ids)) != len(ids):
-        raise ValueError('E_PIPELINE_IDS: nonempty, unique safe IDs required')
+    ids = queue_ids(a.ids)
     _validate_budgets_and_mode(a, ids)
-    states = _read_queue_states(a.states, ids)
+    states = queue_states(a.states, ids)
     if a.backend == 'cupy':
-        _validate_first_light(a, states, ids)
-    _validate_queue_inputs(a, states, ids)
+        _validate_first_light(a, states)
+    _validate_queue_inputs(a, states)
     return _resolve_queue_paths(a, ids)
 
 
@@ -444,10 +399,7 @@ def child_command(a, state_id):
         'geometry_layers',
         'attempt',
         'polarization_model',
-        'stratosphere',
-        'density_profile',
-        'ozone_profile',
-        'rayleigh_column',
+        *QUEUE_OPTIONS,
         'gpu_lock',
         'column_cache',
     ):
@@ -590,27 +542,35 @@ class ServiceProcess:
         return code is not None
 
     def stop(self):
-        if self.process is not None:
-            self.lost()  # an exit of its own, seen before this stop signals the service, is a failure
-            delivered = set()  # the signals of this stop that kill_group delivered
-            if kill_group(self.process.pid, signal.SIGTERM):
-                delivered.add(signal.SIGTERM)
-            try:
-                code = self.process.wait(timeout=TERMINATE_GRACE)
-            except subprocess.TimeoutExpired:
-                if kill_group(self.process.pid, signal.SIGKILL):
-                    delivered.add(signal.SIGKILL)
-                code = self.process.wait()
-            if self.failure is None and -code not in delivered:
-                # The service ended after the last look, on its own or by a signal this stop did not deliver.
-                self.failure = dict(stage='run', cause='exit', exit_code=code)
-        if self.log is not None:
-            self.log.close()
-            if self.failure is not None:
-                code, log = self.failure['exit_code'], Path(self.log.name)
-                self.failure['reason'] = log_code(log) if code is None else failure_reason(log, code)
-        if self.session is not None:
-            self.session.cleanup()
+        """Close the log and session even if an earlier step of shutdown fails."""
+        with contextlib.ExitStack() as cleanup:
+            if self.session is not None:
+                cleanup.callback(self.session.cleanup)
+            if self.log is not None:
+                cleanup.callback(self._close_log)
+            if self.process is not None:
+                self._stop_process()
+
+    def _close_log(self):
+        self.log.close()
+        if self.failure is not None:
+            code, log = self.failure['exit_code'], Path(self.log.name)
+            self.failure['reason'] = log_code(log) if code is None else failure_reason(log, code)
+
+    def _stop_process(self):
+        self.lost()  # an exit of its own, seen before this stop signals the service, is a failure
+        delivered = set()  # the signals of this stop that kill_group delivered
+        if kill_group(self.process.pid, signal.SIGTERM):
+            delivered.add(signal.SIGTERM)
+        try:
+            code = self.process.wait(timeout=TERMINATE_GRACE)
+        except subprocess.TimeoutExpired:
+            if kill_group(self.process.pid, signal.SIGKILL):
+                delivered.add(signal.SIGKILL)
+            code = self.process.wait()
+        if self.failure is None and -code not in delivered:
+            # The service ended after the last look, on its own or by a signal this stop did not deliver.
+            self.failure = dict(stage='run', cause='exit', exit_code=code)
 
 
 class Children:
@@ -641,14 +601,14 @@ class Children:
 
     def finish(self, pid, code, reason=None):
         """Record the outcome of an exited child on its row."""
-        proc, stream, row = self.active.pop(pid)
-        stream.close()
+        _, stream, row = self.active.pop(pid)
         row.update(
             end=clocks(),
             exit_code=code,
             status='succeeded' if code == 0 and reason is None else 'failed',
             reason=reason if reason is not None else (None if code == 0 else failure_reason(Path(row['log']), code)),
         )
+        stream.close()
 
     def poll(self, samples, sampled):
         """Write one CPU sample per running child where the platform provides it, and finish the children that exited."""
@@ -688,85 +648,199 @@ class Children:
             time.sleep(0.05)
         for pid in owned:
             kill_group(pid, signal.SIGKILL)
-        for pid in owned:
-            self.finish(pid, self.active[pid][0].wait(), reason)
+        # A log close failure must not strand the remaining children.
+        with contextlib.ExitStack() as reap:
+            for pid in reversed(owned):
+                reap.callback(self._reap, pid, reason)
+
+    def _reap(self, pid, reason):
+        process, _, _ = self.active[pid]
+        self.finish(pid, process.wait(), reason)
+
+
+_PROFILE_CONTEXT = frozenset(('event', 'id', 'phase', 'utc', 'timestamp_ns', 'monotonic_ns', 'pid'))
+
+
+def _finite_float(text):
+    """The queue summary is strict JSON. Reject non-finite numbers, including overflow such as 1e999."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError('non-finite log value')
+    return value
+
+
+def _log_events(path):
+    """Read a mixed text and JSON log. Keep usable events on either side of a damaged line."""
+    with path.open(encoding='utf-8', errors='replace') as stream:
+        for line in stream:
+            try:
+                event = json.loads(line, parse_constant=_finite_float, parse_float=_finite_float)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(event, dict) and isinstance(event.get('id'), str):
+                yield event
+
+
+def _record_event(row, event):
+    phase = event.get('phase')
+    if phase in ('column_cache', 'attach_cache'):
+        result = event.get('result')
+        if isinstance(result, str) and result in row[phase]:
+            row[phase][result] += 1
+    elif phase == 'profile':
+        row['profile'].append({k: v for k, v in event.items() if k not in _PROFILE_CONTEXT})
+    elif phase == 'ksplit':
+        row['ksplit'] = event.get('decision')
+    elif phase == 'KSPLIT_FALLBACK':
+        row.setdefault('ksplit_fallback', []).append(event)
+        print(ksplit_fallback_warning(event, row['id']), file=sys.stderr, flush=True)
 
 
 def record_events(a, rows, logs):
-    """Read the PHASE events of every log into the rows; return the queue's attach-cache and column-cache totals.
-
-    Each row gains its column-cache and attach-cache counts, its profile events and its KSPLIT decision. A KSPLIT
-    fallback is also kept on the row and printed to stderr as a warning.
-    """
-    counts = {r['id']: dict(hit=0, miss=0, invalid=0, disabled=0) for r in rows}
-    profiles = {r['id']: [] for r in rows}  # ②b PROFILE evidence (run_state host, persistent service upload)
-    attach = {r['id']: dict(hit=0, miss=0, unused=0, disabled=0) for r in rows}
-    decisions = {r['id']: None for r in rows}
-    for path in [*(Path(r['log']) for r in rows), logs / 'GPU_SERVICE.log']:
-        if not path.is_file() or (path.name == 'GPU_SERVICE.log' and not a.persistent):
-            continue
-        # A log holds whatever the state printed; a byte that is not UTF-8 must not cost the queue its summary.
-        with path.open(encoding='utf-8', errors='replace') as stream:
-            for line in stream:
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(event, dict) and event.get('phase') == 'column_cache' and event.get('id') in counts:
-                    if event.get('result') in counts[event['id']]:
-                        counts[event['id']][event['result']] += 1
-                if isinstance(event, dict) and event.get('phase') == 'profile' and event.get('id') in profiles:
-                    profiles[event['id']].append(
-                        {
-                            k: v
-                            for k, v in event.items()
-                            if k not in ('event', 'id', 'phase', 'utc', 'timestamp_ns', 'monotonic_ns', 'pid')
-                        }
-                    )
-                if isinstance(event, dict) and event.get('phase') == 'attach_cache' and event.get('id') in attach:
-                    if event.get('result') in attach[event['id']]:
-                        attach[event['id']][event['result']] += 1
-                if isinstance(event, dict) and event.get('phase') == 'ksplit' and event.get('id') in decisions:
-                    decisions[event['id']] = event.get('decision')
-                if isinstance(event, dict) and event.get('phase') == 'KSPLIT_FALLBACK':
-                    for row in rows:
-                        if row['id'] == event.get('id'):
-                            row.setdefault('ksplit_fallback', []).append(event)
-                            print(ksplit_fallback_warning(event, row['id']), file=sys.stderr, flush=True)
+    """Collect state and service events in log order. Return the attach-cache and column-cache totals."""
+    by_id = {row['id']: row for row in rows}
+    attach = ('hit', 'miss', 'unused', 'disabled')
+    column = ('hit', 'miss', 'invalid', 'disabled')
     for row in rows:
-        row['column_cache'] = counts[row['id']]
-    for row in rows:
-        row['attach_cache'] = attach[row['id']]
-    for row in rows:
-        row['profile'] = profiles[row['id']]
-        row['ksplit'] = decisions[row['id']]
+        row.update(
+            column_cache=dict.fromkeys(column, 0), attach_cache=dict.fromkeys(attach, 0), profile=[], ksplit=None
+        )
+        row.pop('ksplit_fallback', None)
+    paths = [Path(row['log']) for row in rows]
+    if a.persistent:
+        paths.append(logs / 'GPU_SERVICE.log')
+    for path in paths:
+        if path.is_file():
+            for event in _log_events(path):
+                row = by_id.get(event['id'])
+                if row is not None:
+                    _record_event(row, event)
     return (
-        {k: sum(v[k] for v in attach.values()) for k in ('hit', 'miss', 'unused', 'disabled')},
-        {k: sum(v[k] for v in counts.values()) for k in ('hit', 'miss', 'invalid', 'disabled')},
+        {k: sum(row['attach_cache'][k] for row in rows) for k in attach},
+        {k: sum(row['column_cache'][k] for row in rows) for k in column},
     )
 
 
-def write_whole(path, text):
-    """Write text beside path and move it over path: an interrupted write leaves the previous file whole.
+class _QueueRun:
+    """One queue owns its child processes, service, samples and temporary signal handlers."""
 
-    The name beside it belongs to this call alone, so two queues that end in one work root at the same time each
-    move a whole file, and it is removed when the write or the move fails."""
-    part = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.part')
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        mode = None
-    stream = part.open('x')
-    try:
-        with stream:
-            if mode is not None and stat.S_ISREG(mode):
-                os.fchmod(stream.fileno(), stat.S_IMODE(mode))
-            stream.write(text)
-        os.replace(part, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            part.unlink()
-        raise
+    def __init__(self, args, logs):
+        self.args = args
+        self.logs = logs
+        self.start = clocks()
+        self.rows = [
+            dict(id=i, out_name=i, status='pending', exit_code=None, reason=None, log=str(logs / (i + '.log')))
+            for i in args.ids
+        ]
+        self.children = Children()
+        self.service = ServiceProcess()
+        self.sampled = sys.platform.startswith('linux') and Path('/proc/self/stat').is_file()
+        self.sample_path = logs / 'cpu_samples.jsonl'
+        self.interrupted = None
+        self.error = None
+        self.detail = None
+
+    def _on_signal(self, signum, _frame):
+        if self.interrupted is None:
+            self.interrupted = signum
+
+    @property
+    def reason(self):
+        return 'E_PIPELINE_INTERRUPTED' if self.interrupted is not None else self.error
+
+    def execute(self, env):
+        try:
+            with contextlib.ExitStack() as cleanup:
+                self._run(env, cleanup)
+        except Exception as exc:  # The controller still owes the caller a summary.
+            if self.error is None:
+                self.error = str(exc) if str(exc).startswith('E_PERSISTENT_') else 'E_PIPELINE_CONTROLLER'
+            self.detail = f'{type(exc).__name__}: {exc}'
+            traceback.print_exc(file=sys.stderr)
+
+        pending_reason = self.error or (
+            'E_NOT_STARTED_SIGNAL' if self.interrupted is not None else 'E_NOT_STARTED_CONTROLLER'
+        )
+        # A lost service fails the whole queue, including states that were waiting for a slot.
+        for row in self.rows:
+            if row['status'] == 'pending':
+                service_failure = self.error and self.error.startswith('E_PERSISTENT_')
+                row.update(
+                    status='failed' if service_failure else 'not_started',
+                    reason=pending_reason,
+                )
+
+    def _run(self, env, cleanup):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous = signal.signal(sig, self._on_signal)
+            cleanup.callback(signal.signal, sig, previous)
+
+        # Keep the same sample path on every platform, including those without /proc.
+        samples = cleanup.enter_context(self.sample_path.open('w'))
+        cleanup.callback(self.service.stop)
+        cleanup.callback(self._stop_children)
+        if self.args.persistent:
+            self.service.start(self.args, env, self.logs)
+        self._dispatch(env, samples)
+
+    def _dispatch(self, env, samples):
+        children = self.children
+        index = 0
+        while index < len(self.rows) or children.active:
+            if self.service.lost():
+                self.error = 'E_PERSISTENT_SERVICE_LOST'
+                return
+            if self.interrupted is not None:
+                return
+            while index < len(self.rows) and len(children.active) < self.args.workers and self.interrupted is None:
+                children.launch(self.args, self.rows[index], env)
+                index += 1
+            children.poll(samples, self.sampled)
+            if children.active and self.interrupted is None:
+                time.sleep(SAMPLE_INTERVAL)
+
+    def _stop_children(self):
+        if self.children.active:
+            self.children.terminate(self.reason or 'E_PIPELINE_CONTROLLER')
+
+    def _sampling_record(self):
+        count = self.children.sample_count
+        return dict(
+            status='available' if count else 'absent',
+            reason=None if count else ('E_CPU_SAMPLES_UNAVAILABLE' if self.sampled else 'E_CPU_SAMPLES_PLATFORM'),
+            path=str(self.sample_path),
+            count=count,
+            interval_seconds=SAMPLE_INTERVAL,
+        )
+
+    def summary(self, prep):
+        """A late service exit is still recorded even if all states have already succeeded."""
+        a = self.args
+        success = self.reason is None and all(row['status'] == 'succeeded' for row in self.rows)
+        code = 128 + self.interrupted if self.interrupted is not None else int(not success)
+        summary = dict(
+            complete=success,
+            exit_code=code,
+            signal=self.interrupted,
+            reason=self.reason,
+            controller_detail=self.detail,
+            controller=dict(pid=os.getpid(), start=self.start, end=clocks()),
+            workers=a.workers,
+            threads=a.threads,
+            prep_workers=prep,
+            rss_gb=a.rss_gb,
+            gpu_lock=str(a.gpu_lock) if a.gpu_lock is not None else None,
+            legacy=a.legacy,
+            persistent=a.persistent,
+            gpu_active=a.gpu_active,
+            logs=str(self.logs),
+            service_pid=self.service.process.pid if self.service.process else None,
+            service_failure=self.service.failure,
+            cpu_sampling=self._sampling_record(),
+            states=self.rows,
+        )
+        summary['attach_cache'], summary['column_cache'] = record_events(a, self.rows, self.logs)
+        return summary
 
 
 def run_queue(a):
@@ -774,148 +848,34 @@ def run_queue(a):
     from ..atmosphere.components import production_only
 
     production_only()
-    a.work_root.mkdir(parents=True, exist_ok=True)
     logs = a.work_root / 'logs' / str(time.time_ns())
     logs.mkdir(parents=True, exist_ok=False)
     env, prep = queue_environment(a)
-    start = clocks()
-    rows = [
-        dict(id=i, out_name=i, status='pending', exit_code=None, reason=None, log=str(logs / (i + '.log')))
-        for i in a.ids
-    ]
-    children = Children()
-    index = 0
-    interrupted = None
-    controller_error = None
-    controller_detail = None
-    sampled = sys.platform.startswith('linux') and Path('/proc/self/stat').is_file()
-    sample_path = logs / 'cpu_samples.jsonl'
-    service = ServiceProcess()
-    old_handlers = {}
-
-    def on_signal(signum, _frame):
-        nonlocal interrupted
-        if interrupted is None:
-            interrupted = signum
-
-    samples = None
-    try:
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            old_handlers[sig] = signal.signal(sig, on_signal)
-        # Create an empty file on unsupported platforms too, preventing stale
-        # samples from a previous run from being mistaken for this execution.
-        samples = sample_path.open('w')
-        if a.persistent:
-            service.start(a, env, logs)
-        while index < len(rows) or children.active:
-            if service.lost():
-                controller_error = 'E_PERSISTENT_SERVICE_LOST'
-                break
-            if interrupted is not None:
-                break
-            while index < len(rows) and len(children.active) < a.workers and interrupted is None:
-                row = rows[index]
-                index += 1
-                children.launch(a, row, env)
-            children.poll(samples, sampled)
-            if children.active and interrupted is None:
-                time.sleep(SAMPLE_INTERVAL)
-    except Exception as exc:  # noqa: BLE001 - Record controller failure before cleaning up the children.
-        controller_error = str(exc) if str(exc).startswith('E_PERSISTENT_') else 'E_PIPELINE_CONTROLLER'
-        controller_detail = (
-            f'{type(exc).__name__}: {exc}'  # the code alone hides the cause; the traceback goes to stderr
-        )
-        traceback.print_exc(file=sys.stderr)
-    finally:
-        reason = 'E_PIPELINE_INTERRUPTED' if interrupted is not None else controller_error or 'E_PIPELINE_CONTROLLER'
-        if children.active:
-            children.terminate(reason)
-        for row in rows:
-            if row['status'] == 'pending':
-                row.update(
-                    status='failed'
-                    if controller_error and controller_error.startswith('E_PERSISTENT_')
-                    else 'not_started',
-                    reason=controller_error
-                    or ('E_NOT_STARTED_SIGNAL' if interrupted is not None else 'E_NOT_STARTED_CONTROLLER'),
-                )
-        service.stop()
-        if samples is not None:
-            samples.close()
-        for sig, handler in old_handlers.items():
-            signal.signal(sig, handler)
-    success = interrupted is None and controller_error is None and all(r['status'] == 'succeeded' for r in rows)
-    code = 128 + interrupted if interrupted is not None else (0 if success else 1)
-    sample_count = children.sample_count
-    summary = dict(
-        complete=success,
-        exit_code=code,
-        signal=interrupted,
-        reason='E_PIPELINE_INTERRUPTED' if interrupted is not None else controller_error,
-        controller_detail=controller_detail,
-        controller=dict(pid=os.getpid(), start=start, end=clocks()),
-        workers=a.workers,
-        threads=a.threads,
-        prep_workers=prep,
-        rss_gb=a.rss_gb,
-        gpu_lock=str(a.gpu_lock) if a.gpu_lock is not None else None,
-        legacy=a.legacy,
-        persistent=a.persistent,
-        gpu_active=a.gpu_active,
-        logs=str(logs),
-        service_pid=service.process.pid if service.process else None,
-        service_failure=service.failure,
-        cpu_sampling=dict(
-            status='available' if sample_count else 'absent',
-            reason=None if sample_count else ('E_CPU_SAMPLES_UNAVAILABLE' if sampled else 'E_CPU_SAMPLES_PLATFORM'),
-            path=str(sample_path),
-            count=sample_count,
-            interval_seconds=SAMPLE_INTERVAL,
-        ),
-        states=rows,
-    )
-    summary['attach_cache'], summary['column_cache'] = record_events(a, rows, logs)
-    write_whole(a.work_root / 'pipeline_summary.json', json.dumps(summary, indent=2, allow_nan=False) + '\n')
-    print(
-        json.dumps(dict(complete=success, exit_code=code, summary=str(a.work_root / 'pipeline_summary.json'))),
-        flush=True,
-    )
+    queue = _QueueRun(a, logs)
+    queue.execute(env)
+    summary = queue.summary(prep)
+    path = a.work_root / 'pipeline_summary.json'
+    write_whole(path, json.dumps(summary, indent=2, allow_nan=False) + '\n')
+    code = summary['exit_code']
+    print(json.dumps(dict(complete=summary['complete'], exit_code=code, summary=str(path))), flush=True)
     return code
 
 
 def column_cache_plan(a):
-    # Same profile defaults as stratosphere.profile_config; no NumPy/CUDA imports.
-    doc = json.loads(a.states.read_text())
-    states = doc['states']
-    ids = a.ids.split(',')
-    if doc.get('parent'):
-        own = {s['id'] for s in states}
-        states += [s for s in json.loads((a.states.parent / doc['parent']).read_text())['states'] if s['id'] not in own]
-    if len(set(ids)) != len(ids) or any(not SAFE_ID.fullmatch(i) for i in ids):
-        raise ValueError('E_PIPELINE_IDS')
+    """Group the same Gaussian profiles as the solver, without loading NumPy or probing a device."""
+    states = queue_states(a.states, queue_ids(a.ids))
     groups = {}
     inactive = []
-    for identifier in ids:
-        found = [s for s in states if s['id'] == identifier and s.get('runnable')]
-        if len(found) != 1:
-            raise ValueError('E_PIPELINE_STATE_ID: ' + identifier)
-        state = found[0]
-        layer = state.get('stratosphere', {})
-        if (
-            not (a.stratosphere == 'on' or layer.get('status') == 'enabled')
-            or float(state['parameters'].get('stratosphere_tau550', 0)) == 0
-        ):
-            inactive.append(identifier)
-            continue
-        center, sigma = float(layer.get('center_km', 21)), float(layer.get('sigma_km', 3))
-        if (
-            not math.isfinite(center + sigma)
-            or not 0 <= center <= NORMALIZATION_TOP_KM
-            or sigma < 1
-            or layer.get('profile', 'gaussian') != 'gaussian'
-        ):
-            raise ValueError('E_PIPELINE_PROFILE')
-        groups.setdefault((center, sigma), []).append(identifier)
+    for state in states:
+        identifier = state['id']
+        try:
+            if strato_options.tau_of(state, force_on=a.stratosphere == 'on') == 0:
+                inactive.append(identifier)
+                continue
+            profile = strato_options.profile_parameters(state)
+        except ValueError as exc:
+            raise ValueError(f'E_PIPELINE_PROFILE: {identifier}: {exc}') from exc
+        groups.setdefault(profile, []).append(identifier)
     print(
         json.dumps(
             dict(
@@ -927,70 +887,6 @@ def column_cache_plan(a):
         )
     )
     return 0
-
-
-def resolve_plan(a):
-    """--plan: the ids of one GPU list of a plan_queue.py plan, in its order, if the plan was made from these states."""
-    if a.plan is None:
-        if not a.ids:
-            raise ValueError('E_PIPELINE_ARGUMENTS: --ids or --plan required')
-        return a
-    if a.ids:
-        raise ValueError('E_PIPELINE_PLAN: --ids and --plan are exclusive')
-    try:
-        plan = json.loads(a.plan.read_text())
-        inputs = plan['inputs']
-        ids = {g['gpu']: g['ids'] for g in plan['gpus']}.get(a.plan_gpu)
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        raise ValueError('E_PIPELINE_PLAN: unreadable plan') from e
-    if plan.get('version') != 1 or ids is None or not ids:
-        raise ValueError('E_PIPELINE_PLAN: version 1 plan with a nonempty list for --plan-gpu required')
-    import hashlib
-
-    sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    if sha(a.states) != inputs.get('states_sha256'):
-        raise ValueError('E_PIPELINE_PLAN_STALE: --states differs from the planned states file')
-    doc = json.loads(a.states.read_text())
-    parent = doc.get('parent')
-    states = list(doc['states'])
-    if parent:
-        if sha(a.states.parent / parent) != inputs.get('parent_sha256'):
-            raise ValueError('E_PIPELINE_PLAN_STALE: parent states file differs from the planned one')
-        own = {s['id'] for s in states}
-        states += [s for s in json.loads((a.states.parent / parent).read_text())['states'] if s['id'] not in own]
-    # The keys and groups also depend on the grid settings and the optical options the runner applies.
-    settings = (
-        sha(a.settings_json)
-        if a.settings_json is not None and a.settings_json.is_file()
-        else (None if a.settings_json is None else 'missing')
-    )
-    run = dict(
-        settings_sha256=settings,
-        reduced=bool(a.reduced),
-        geometry_layers=a.geometry_layers,
-        **{k: getattr(a, k) for k in ('stratosphere', 'density_profile', 'ozone_profile', 'rayleigh_column')},
-    )
-    planned = dict(
-        settings_sha256=inputs.get('settings_sha256'),
-        reduced=bool(inputs.get('reduced', False)),
-        geometry_layers=inputs.get('geometry_layers'),
-        **inputs.get('options', {}),
-    )
-    differ = sorted(k for k in run if run[k] != planned.get(k))
-    if differ:
-        raise ValueError('E_PIPELINE_PLAN_STALE: run arguments differ from the plan: ' + ','.join(differ))
-    # Every GPU list together: each planned state exactly once, and (planned without --ids) every runnable state.
-    every = [i for g in plan['gpus'] for i in g['ids']]
-    runnable = [s['id'] for s in states if s.get('runnable')]
-    if (
-        len(every) != len(set(every))
-        or set(every) != set(inputs.get('ids', ()))
-        or any(runnable.count(i) != 1 for i in every)
-        or (not inputs.get('ids_explicit') and set(every) != set(runnable))
-    ):
-        raise ValueError('E_PIPELINE_PLAN: GPU lists must hold every planned runnable state exactly once')
-    a.ids = ','.join(ids)
-    return a
 
 
 def main(argv=None):

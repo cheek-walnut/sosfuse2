@@ -45,6 +45,14 @@ def kernel_bytes():
     return b''.join((PKG / part).read_bytes() for part in dependencies.CUDA_PARTS)
 
 
+def metal_source(name):
+    """Read a registered MLX header or kernel body, without importing MLX."""
+    part = f'backends/metal/{name}.metal'
+    if part not in dependencies.METAL_SOURCES:
+        raise ValueError(f'E_METAL_SOURCE: unregistered source {part}')
+    return (PKG / part).read_text(encoding='utf-8')
+
+
 def work_root(*, create=True):
     """Writable root for caches, builds and run outputs. Created on first use. A root that cannot be located or
     created is E_WORK_ROOT with the path and the underlying error. create=False only locates it, for lookups that

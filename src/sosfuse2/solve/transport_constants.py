@@ -1,0 +1,229 @@
+"""Prepare host constants and pack the corresponding device buffers for transport.
+
+Kernel owns the caches. A prepared service payload may supply the host constants
+directly, so the same device packing and validation apply on both entry paths.
+"""
+
+import hashlib
+
+import numpy as np
+
+from ..atmosphere.tropo_mie import LUT_BINS as PHASE_BINS
+from ..backends import vram_trace
+from ..backends.arithmetic import F, norm_constants
+
+# Both phase tables use the STRATO_LUT_BINS grid from profiles.cu. The source
+# harmonic order can be lower than the fixed degree of the stratospheric phase.
+STRATO_COEFFICIENTS = 33
+
+_DEVICE_ARRAYS = ('h', 'chi', 'hr', 'ha', 'ext', 'asca', 'sun_h', 'sun_col', 'gm', 'goff', 'gdir', 'gval', 'u', 'wu')
+_STRATO_ARRAYS = ('strato_ext', 'strato_sca', 'strato_chi', 'strato_density', 'strato_sun_col')
+
+
+def _sha_f4(values):
+    return hashlib.sha256(np.ascontiguousarray(values, 'f4').tobytes()).hexdigest()
+
+
+def _state_features(kernel, s):
+    """Attach components in dependency order and match each one to its CUDA symbol."""
+    from ..atmosphere import density, stratosphere, tropo_mie, tropo_profile
+
+    flags = set(kernel.flags)
+
+    def enable(name, present, error):
+        if present:
+            flags.add(name)
+        elif name in flags:
+            raise ValueError(error)
+
+    air = density.attach(s, s.ctx)
+    if air is not None:
+        kernel.check_profile(air, 'setup')
+    layered = air is not None and 'layers' in air
+    enable('LAYERED_AIR', layered, 'E_LAYERS_FLAG: LAYERED_AIR is automatic for a state with homogeneous shells')
+
+    strato = stratosphere.attach(s, s.ctx)
+    enable('STRATO', strato is not None, 'E_STRATO_FLAG_ZERO: STRATO is automatic for nonzero tau')
+    tropo = tropo_mie.attach(s)
+    if kernel.ground_sh_l and (tropo is not None or strato is None):
+        raise ValueError('E_GROUND_SH_PHASE: requires tropospheric HG and enabled stratosphere')
+    enable(
+        'TROPO_MIE', tropo is not None, 'E_TROPO_FLAG_DEFAULT: TROPO_MIE is automatic for an enabled troposphere_phase'
+    )
+    aerosol = tropo_profile.attach(s)
+    enable(
+        'AEROSOL_2L',
+        aerosol is not None,
+        'E_AEROSOL_2L_FLAG_DEFAULT: AEROSOL_2L is automatic for an enabled troposphere_profile',
+    )
+    if layered and (strato is not None or tropo is not None or aerosol is not None):
+        raise ValueError(
+            'E_LAYERS_COMPONENTS: homogeneous shells exclude the stratospheric layer and '
+            'the tropospheric phase and profile options'
+        )
+    kernel.flags = tuple(sorted(flags))
+    kernel._configure_wavelengths(s, s.W)
+    return air, strato, tropo, aerosol
+
+
+def _ground_rows(s):
+    """Dense padded ground rows for the reference transport. CUDA uses the compact originals."""
+    width = int(max(np.diff(s.goff), default=0))
+    directions = np.zeros((s.geo.ns, width, 3), 'f4')
+    values = np.zeros((s.geo.ns, width, s.W), 'f4')
+    for cell in range(s.geo.ns):
+        a, b = s.goff[cell : cell + 2]
+        directions[cell, : b - a] = s.gdir[a:b]
+        values[cell, : b - a] = s.gval[a:b]
+    return directions, values
+
+
+def host_constants(kernel, s, nq):
+    """Build the immutable host arrays after all components have updated ground illumination."""
+    air, strato, tropo, aerosol = _state_features(kernel, s)
+    nodes, weights = np.polynomial.legendre.leggauss(nq)
+    directions, values = _ground_rows(s)
+    constants = dict(
+        domain=kernel.domain,
+        L=kernel.L,
+        W=s.W,
+        height=F(kernel.height),
+        g=F(kernel.g),
+        mix=F((1 - s.delta) / (1 + s.delta / 2)),
+        albedo=float(s.fuse_state['parameters']['albedo']),
+        u=(nodes + 1) / 2,
+        wu=weights / 2,
+        h=s.geo.h.astype('f4'),
+        chi=s.geo.chi.astype('f4'),
+        hr=s.hr.astype('f4'),
+        ha=s.ha.astype('f4'),
+        ext=s.ext.astype('f4'),
+        asca=s.asca.astype('f4'),
+        sun_h=s.geo.sun.h.astype('f4'),
+        sun_col=s.geo.sun.col.astype('f4'),
+        gm=s.gm.astype('f4'),
+        gd=directions,
+        gv=values,
+        goff=s.goff,
+        gdir=s.gdir,
+        gval=s.gval,
+    )
+    if hasattr(s, 'solar_beams'):
+        constants['solar_beams'] = s.solar_beams
+    if kernel.config().c3_fw15:
+        constants.update(sh_combine=True, sh_combine_skip=True)
+    if strato is not None:
+        constants.update(
+            strato_ext=strato['ext'].astype('f4'),
+            strato_sca=strato['sca'].astype('f4'),
+            strato_chi=strato['chi'].astype('f4'),
+            strato_density=strato['source_density'].astype('f4'),
+            strato_sun_col=strato['sun_col'].astype('f4'),
+            strato_profile=strato['profile'],
+            strato_old=strato['old'],
+        )
+    if air is not None:
+        constants['density_optics'] = air
+        if 'layers' in air:
+            from ..atmosphere.density import layer_buffer
+
+            constants['layer_buffer'] = layer_buffer(air)
+    if tropo is not None:
+        constants.update(tropo_lut=np.ascontiguousarray(tropo['lut'], 'f4').ravel(), tropo_bins=int(tropo['bins']))
+    if aerosol is not None:
+        constants['aer2'] = np.ascontiguousarray(aerosol['kernel'], 'f4')
+    return constants
+
+
+def _packed_inputs(c, flags):
+    """Preserve the CUDA pointer layout while appending optional data before the upload."""
+    if ('tropo_lut' in c) != ('TROPO_MIE' in flags):
+        raise RuntimeError('E_TROPO_LUT_FLAGS: table and TROPO_MIE must come together')
+    if ('aer2' in c) != ('AEROSOL_2L' in flags):
+        raise RuntimeError('E_AEROSOL_2L_FLAGS: profile vector and AEROSOL_2L must come together')
+    if ('layer_buffer' in c) != ('LAYERED_AIR' in flags) or ('layer_buffer' in c and 'aer2' in c):
+        raise RuntimeError('E_LAYERS_FLAGS: shell arrays and LAYERED_AIR must come together, without AEROSOL_2L')
+
+    arrays = {name: c[name] for name in _DEVICE_ARRAYS}
+    if 'strato_ext' in c:
+        arrays.update((name, c[name]) for name in _STRATO_ARRAYS)
+    if 'tropo_lut' in c:
+        # TROPO_LUT starts at asca + FW.
+        if c['tropo_lut'].size != (PHASE_BINS + 1) * c['W'] or c['tropo_bins'] != PHASE_BINS:
+            raise ValueError('E_TROPO_LUT_SHAPE')
+        arrays['asca'] = np.concatenate((c['asca'], c['tropo_lut']), dtype='f4')
+    # air_layers and aerosol_two_layer share the tail at sun_h + nsh.
+    if 'layer_buffer' in c:
+        arrays['sun_h'] = np.concatenate((c['sun_h'], c['layer_buffer']), dtype='f4')
+    elif 'aer2' in c:
+        if c['aer2'].shape != (7,):
+            raise ValueError('E_AEROSOL_2L_SHAPE')
+        arrays['sun_h'] = np.concatenate((c['sun_h'], c['aer2']), dtype='f4')
+    return arrays
+
+
+def _upload_profile(kernel, c, device):
+    """Bind verification evidence to the actual arrays that own the uploaded values."""
+    from ..atmosphere.density import evidence, upload_buffer
+
+    optics = c['density_optics']
+    buf = upload_buffer(optics)
+    kernel.check_profile(optics, 'upload', buf.shape[0])
+    device['profile_table'] = kernel.xp.asarray(buf)
+    kernel.profile_consumed = evidence(optics, kernel.profile_n, buf)
+    identities = kernel.__dict__.setdefault('device_profile_identity', {})
+    identities[id(device['profile_table'])] = kernel.profile_consumed['profile_identity']
+
+
+def _ground_table(kernel, state, c, phase):
+    """Share the same ground illumination across all quadrature orders of one state."""
+    from .ground_sh import lut_eigenvalues, project, synthesize
+
+    order = kernel.ground_sh_l
+    key = id(state), order
+    if key not in kernel.ground_sh_tables:
+        lut = kernel.host(phase).reshape(-1, c['W'])[STRATO_COEFFICIENTS:]
+        eigen = lut_eigenvalues(lut, order)
+        coeff = project(c['goff'], c['gdir'], c['gval'], c['g'], eigen, order)
+        with vram_trace.item('lut.ground_sh'):
+            kernel.ground_sh_tables[key] = synthesize(coeff, order, kernel.xp)
+    table = kernel.ground_sh_tables[key]
+    kernel.metrics.update(ground_sh_order=order, ground_sh_bytes=int(table.nbytes))
+    return table
+
+
+def upload_constants(kernel, state, c):
+    """Create one set of device arrays. The caller checks the result again on every reuse."""
+    xp = kernel.xp
+    device = {}
+    for name, array in _packed_inputs(c, kernel.flags).items():
+        with vram_trace.item(f'constants.{name}'):
+            dtype = 'f4' if name in ('u', 'wu') else None
+            device[name] = xp.asarray(np.ascontiguousarray(array, dtype=dtype))
+    if 'strato_ext' in c and kernel.config().strato:
+        with vram_trace.item('lut.strato'):
+            device['strato_chi'] = kernel.strato_lut_device(device['strato_chi'], c['W'])
+    if kernel.ground_sh_l and c['gval'].size:
+        device['ground_sh'] = _ground_table(kernel, state, c, device['strato_chi'])
+    if 'density_optics' in c:
+        _upload_profile(kernel, c, device)
+    if 'layer_buffer' in c:
+        hashes = kernel.__dict__.setdefault('device_layer_sha256', {})
+        hashes[id(device['sun_h'])] = _sha_f4(c['layer_buffer'])
+    for name, values in zip(('aa', 'bb', 'dd'), norm_constants(kernel.L), strict=True):
+        device[name] = xp.asarray(values, dtype='f4')
+    return device
+
+
+def clear_transport_buffers(kernel):
+    """After synchronization, drop the solve's arrays but keep programs and run diagnostics."""
+    kernel.constants.clear()
+    kernel.device_constants.clear()
+    kernel.ksplit_aero = None
+    kernel.ground_sh_tables.clear()
+    # Some paths only create these maps on first use. The verification maps
+    # refer to buffer identities that can be reused after the allocation dies.
+    for name in ('_sh_spline_bases', '_ksplit_held', 'device_profile_identity', 'device_layer_sha256'):
+        if cache := getattr(kernel, name, None):
+            cache.clear()
+    kernel.__dict__.pop('_ksplit_preflight_state', None)

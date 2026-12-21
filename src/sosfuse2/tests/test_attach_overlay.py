@@ -1,4 +1,4 @@
-"""attach_cache_event overlay (jobs.run_state): two processes attaching one key never share a folder.
+"""Stratosphere cache overlay (precompute.attach_cache): two processes attaching one key never share a folder.
 
 CPU only, no solver. Each worker stands in for stratosphere._ground_geometry: it writes a fixed-name tmp file (the
 worst case; the production writer names it per process) into STRATO_ATTACH_CACHE, holds it, checks the bytes are still
@@ -13,19 +13,20 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from sosfuse2.foundation import paths
+from sosfuse2.precompute import attach_cache
 
 STATE = json.loads((paths.FIXTURES / 'states_lutv2_strato_usstd.json').read_text())['states'][0]
 PUBLISHED = 'attach_geometry_' + 'a' * 24 + '.npz'
 
 
 def attach_once(root, record, start, out):
-    from sosfuse2.jobs import run_state as V3
-
     os.environ['STRATO_ATTACH_CACHE'] = root
-    records = []
-    V3.phase = lambda *args, **kw: records.append(args[1])
-    start.wait()
-    with V3.attach_cache_event('state', 0, STATE, record=record) as made:
+    result = dict(records=[])
+
+    def report(**fields):
+        result['records'].append(fields['result'])
+
+    def create():
         folder = Path(os.environ['STRATO_ATTACH_CACHE'])
         tmp = folder / 'key.tmp.npz'
         mine = str(os.getpid()).encode()
@@ -33,8 +34,12 @@ def attach_once(root, record, start, out):
         time.sleep(0.3)
         intact = tmp.read_bytes() == mine
         os.replace(tmp, folder / PUBLISHED)
-        made.append((SimpleNamespace(strato=None), {}))
-    out.put(dict(private=folder != Path(root), intact=intact, records=records))
+        result.update(private=folder != Path(root), intact=intact)
+        return SimpleNamespace(strato=None), {}
+
+    start.wait()
+    attach_cache.cached(STATE, create, report=report if record else None)
+    out.put(result)
 
 
 def run_pair(tmp_path, record):
@@ -67,22 +72,54 @@ def test_two_writers_of_one_key_stay_private(tmp_path):
 
 def test_record_true_keeps_the_phase_record(tmp_path):
     results = run_pair(tmp_path, record=True)
-    assert all(r['records'] == ['attach_cache'] for r in results)
+    assert all(r['records'] == ['unused'] for r in results)
 
 
 def test_failed_assembly_restores_environment_without_publishing(tmp_path, monkeypatch):
     import pytest
-    from sosfuse2.jobs import run_state
 
     setting = f'  {tmp_path}  '
     monkeypatch.setenv('STRATO_ATTACH_CACHE', setting)
+
+    def fail():
+        overlay = Path(os.environ['STRATO_ATTACH_CACHE'])
+        assert overlay.parent == tmp_path
+        (overlay / PUBLISHED).write_bytes(b'partial')
+        raise ValueError('assembly failed')
+
     with pytest.raises(ValueError, match='assembly failed'):
-        with run_state.attach_cache_event('state', 0, STATE):
-            overlay = Path(os.environ['STRATO_ATTACH_CACHE'])
-            assert overlay.parent == tmp_path
-            (overlay / PUBLISHED).write_bytes(b'partial')
-            raise ValueError('assembly failed')
+        attach_cache.cached(STATE, fail)
     assert os.environ['STRATO_ATTACH_CACHE'] == setting
-    assert not overlay.exists()
+    assert not list(tmp_path.glob('overlay-*'))
     assert not (tmp_path / PUBLISHED).exists()
     assert not list(tmp_path.glob('*.done'))
+
+
+def test_prefetch_publishes_the_same_file_that_a_worker_counts_as_a_hit(tmp_path, monkeypatch):
+    from sosfuse2.atmosphere import stratosphere
+
+    monkeypatch.setenv('STRATO_ATTACH_CACHE', str(tmp_path))
+    monkeypatch.setattr(stratosphere, '_geometry_key', lambda *args: 'a' * 24)
+    solver = SimpleNamespace(strato={'profile': {}})
+    calls = []
+
+    def create():
+        private = Path(os.environ['STRATO_ATTACH_CACHE'])
+        own = private / PUBLISHED
+        calls.append(own.exists())
+        if own.exists():
+            assert own.samefile(tmp_path / PUBLISHED)
+        else:
+            own.write_bytes(b'geometry')
+        return solver, None
+
+    records = []
+    attach_cache.cached(STATE, create)
+    group = attach_cache.attach_lock_name(STATE)
+    assert (tmp_path / f'{group}.done').is_file()
+    (tmp_path / 'foreign.tmp.npz').write_bytes(b'incomplete')
+    assert attach_cache.cached(STATE, create, report=lambda **kw: records.append(kw)) == (solver, None)
+    assert calls == [False, True]
+    event, = records
+    assert (event['result'], event['locked'], event['files'], event['lock']) == ('hit', False, 1, group)
+    assert os.environ['STRATO_ATTACH_CACHE'] == str(tmp_path)

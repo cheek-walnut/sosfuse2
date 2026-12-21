@@ -46,6 +46,19 @@ def test_seed_formula_and_partitions():
     assert sum(map(len, partitions)) == len(all_keys)
 
 
+def test_repeated_cases_and_seeds_are_refused():
+    config = read(DEFAULT_CONFIG)
+    data = fixture_data(config)
+    for change, code in (
+        (dict(pixels=config['pixels'] + config['pixels'][:1]), 'E_DUPLICATE_CASE'),
+        (dict(seed_ids=[11, 1011]), 'E_DUPLICATE_SEED'),
+        (dict(seed_ids=[11, 11]), 'E_DUPLICATE_SEED'),
+        (dict(seed_ids=[11, 10011]), 'E_DUPLICATE_SEED'),  # the stream of seed 11 at the next wavelength
+    ):
+        with pytest.raises(ValueError, match=code):
+            build_jobs(dict(config, **change), data, 'identity', 'lrt')
+
+
 def test_input_text(tmp_path):
     p = {'i': 77, 'j': 0, 'elevation_deg': 20.25, 'azimuth_deg': 0.5}
     data = {'states': {'x': {'wavelengths_nm': [550.0], 'state': {'parameters': {'albedo': 0.25}}}}}
@@ -366,3 +379,65 @@ def test_rejects_more_shards_than_geometries():
     assert build_jobs(config, data, 'identity', 'lrt', shard=(limit, limit))
     with pytest.raises(ValueError, match='E_SHARD_COUNT'):
         build_jobs(config, data, 'identity', 'lrt', shard=(1, limit + 1))
+
+
+def test_rejected_arm_resume_keeps_the_settings(tmp_path, monkeypatch):
+    import prepare_arm
+
+    work = tmp_path / 'work'
+    (work / 'out').mkdir(parents=True)
+    (work / 'states.json').write_text('{}')
+    (work / 'out/optics.json').write_text('{}')
+    monkeypatch.setenv('SOSFUSE2_WORK_ROOT', str(tmp_path / 'root'))
+    from sosfuse2.jobs import run_state
+
+    resolved = dict(observer_km=0.1, kernel={'ground_sh': {'order': 24}})
+    monkeypatch.setattr(run_state, 'settings_for', lambda a: dict(read(a.settings_json), **resolved))
+    monkeypatch.setattr(prepare_arm, 'package_identity', lambda: dict(version='1', commit='c'))
+    command = ['prepare_arm', '--work', str(work), '--arm', 'A0', '--config']
+    monkeypatch.setattr(sys, 'argv', [*command, str(DEFAULT_CONFIG)])
+    prepare_arm.main()
+    stored = {name: (work / 'engine/A0' / name).read_bytes() for name in ('settings.json', 'record.json')}
+    config = read(DEFAULT_CONFIG)
+    config['settings']['nmu'] = 20
+    changed = tmp_path / 'changed.json'
+    changed.write_text(json.dumps(config))
+    monkeypatch.setattr(sys, 'argv', [*command, str(changed)])
+    with pytest.raises(ValueError, match='E_ARM_RESUME_SHA'):
+        prepare_arm.main()
+    assert {name: (work / 'engine/A0' / name).read_bytes() for name in stored} == stored
+
+
+@pytest.mark.parametrize('fault', [None, 'missing', 'unresolved'])
+def test_summary_needs_every_comparison(tmp_path, monkeypatch, capsys, fault):
+    import summarize
+
+    out = tmp_path / 'out'
+    out.mkdir()
+    config = read(DEFAULT_CONFIG)
+    good, short = estimate([1.0, 1.1, 1.2]), estimate([1.0])
+    rows = [
+        dict(engine_config_id='A0', metric=metric, wavelength_nm='', case_id=f'{sid}_i{p["i"]}_j{p["j"]}_sza{sza:g}',
+             **{k: '' if good[k] is None else good[k] for k in ('mean', 'se', 'ci_low', 'ci_high', 'status', 'n')})
+        for metric in ('Y_ratio', 'delta_u_prime', 'delta_v_prime')
+        for sid in config['state_ids'] for p in config['pixels'] for sza in config['sza_deg']
+    ]
+    if fault == 'missing':
+        rows.pop()
+    if fault == 'unresolved':
+        rows[0].update({k: '' if short[k] is None else short[k] for k in ('mean', 'se', 'ci_low', 'ci_high', 'status', 'n')})
+    import csv
+
+    with (out / 'compare_long.csv').open('w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+    (out / 'engine_ratios.csv').write_text('engine_config_id,metric,wavelength_nm,value\n')
+    monkeypatch.setattr(sys, 'argv', ['summarize', '--work', str(tmp_path)])
+    if fault:
+        with pytest.raises(ValueError, match='E_SUMMARY_INCOMPLETE: 1 comparisons'):
+            summarize.main()
+        assert not (out / 'summary.json').exists()
+    else:
+        summarize.main()
+        assert 'all 96 rows' in capsys.readouterr().out

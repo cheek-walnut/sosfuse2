@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
 """Local D2 measurements, with strict thresholds and explicit unverified checks."""
 
-import argparse, contextlib, copy, fcntl, hashlib, io, json, os, stat, sys, time, uuid, zipfile, zlib
+import argparse
+import contextlib
+import copy
+import fcntl
+import hashlib
+import io
+import json
+import os
+import sys
+import time
+import zipfile
+import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from ..foundation.atomic_io import write_text as write_whole
 
 
 def _configure_process():
     sys.dont_write_bytecode = True
-    for key in (
-        'OMP_NUM_THREADS',
-        'OPENBLAS_NUM_THREADS',
-        'VECLIB_MAXIMUM_THREADS',
-        'MKL_NUM_THREADS',
-        'NUMEXPR_NUM_THREADS',
-        'BLIS_NUM_THREADS',
-    ):
+    from ..foundation.host_limits import THREAD_ENV
+
+    for key in THREAD_ENV:
         os.environ[key] = '4'
 
 
@@ -502,26 +510,6 @@ def timing(out, repeats=3):
         time_increase_fraction=rows[1]['median_seconds'] / rows[0]['median_seconds'] - 1,
         scope='40 cells, 1 wave, original selftest quadrature, warm fixed nonzero source, first light/setup excluded',
     )
-
-
-def write_whole(path, text):
-    """Write text beside path and move it over path: an interrupted write leaves the previous file whole.
-
-    The name beside it belongs to this call alone, so two runs with one output folder each move a whole report, and
-    it is removed when the write or the move fails."""
-    part = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.part')
-    try:
-        mode = path.lstat().st_mode if path.exists() else None
-        if mode is not None and stat.S_ISREG(mode):
-            part.touch(mode=0o600, exist_ok=False)
-        part.write_text(text)
-        if mode is not None and stat.S_ISREG(mode):
-            part.chmod(mode & 0o777)
-        os.replace(part, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            part.unlink()
-        raise
 
 
 def main():

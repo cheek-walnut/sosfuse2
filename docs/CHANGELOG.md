@@ -3,6 +3,59 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## 1.18.0
+
+Radiance tables from `run_state` equal those of 1.17.0 for `clear_34` on the full grid, alone and in a persistent queue. Cache keys of package code, CUDA programs and the native column library change, so earlier caches are rebuilt.
+
+- **Transport.** The Python launcher now binds CUDA arguments by name and separates
+  compilation, memory planning, ray queues and cell passes. The [kernel guide](KERNEL.md)
+  maps each entry point to its callers and CPU tests. `tools/check_cuda.py` can compile
+  the production sources with NVRTC on a machine without a GPU. The experimental MLX
+  backend now reads its Metal source files from `backends/metal/`.
+- **CUDA ground light.** The instrumented first-order kernel could write one float
+  past the shared ground workspace for a single warp. Its phase interpolation records
+  now fit the allocation at either float alignment.
+- **Saved sources.** Table and Stokes queries validate the header and coefficient arrays
+  from the same open file. They require real numeric coordinates and coefficients.
+  Ambiguous state IDs fail with `E_STATE_ID`. The batch continues with other states.
+- **Queue execution.** State plans reject malformed or ambiguous entries before
+  scheduling. The column-cache plan checks stratospheric optical depths with the
+  same rules as a solve. A kernel holding several states now sends only the active
+  state's quadrature constants to the resident service.
+- **Storage and diagnostics.** The runner publishes each completed source, table and
+  metadata file by atomic replacement. A NumPy service waiting for a job slot reports
+  JSON `null` for available GPU bytes. Mixed-precision observer angles now use separate
+  elevation and azimuth hashes in the `query02` cache.
+- **Reuse across versions.** The output format remains v6. Package hashes, CUDA programs
+  and the native column library have new cache keys. Use a new output name or work root
+  when a previous run has a different signature (`E_OUTPUT_IDENTITY`). Extra elevations
+  require a source run with matching code hashes (`E_EXTRA_SOURCE`).
+- **Precompiling.** `precompile` also builds the kernels of fixed launch splits, of the ground
+  order and the warm ray-range kernels, so the first state after it compiles nothing new. Split
+  modes the flags do not support stop with `E_KSPLIT_FLAGS` before compiling.
+- **Queue plans.** A multi-GPU plan has one list per GPU, and its queues share the host between
+  their preparation pools. A `--costs` file may list only some states' times; the others keep the profile's. An unreadable
+  column cache entry counts as a miss, with the same checksum rule as a run. States with another
+  tropospheric phase function are probed apart.
+- **Refracted view paths.** A knot table builds its double-precision work arrays in parts,
+  which bounds their memory.
+- **Reading and packing outputs.** `load_stokes` refuses a record whose shape, dtype or
+  compression disagrees with the stored arrays, and reads archives written by the `zstd` command
+  with the `zstandard` package. Quantized tables and Stokes archives refuse coordinates that are
+  not one-dimensional, planes of another dtype and polarisation codes at zero intensity.
+  `verify_pack` refuses an unsupported table format, and `pack_output` compares the archived
+  tables with the published ones. Batch tables check a new pack as `run_state` does.
+- **Spectral blocks.** The bin edges must be stored beside their digest, also for channel
+  weights, be one-dimensional and match the wavelength count.
+- **Commands and tools.** `tables_from_sources` refuses an empty `--ids` and a nonpositive
+  `--batch`. `tables_from_sources` and the walkthrough restore the caller's environment. Any
+  spelling of zero turns the launch budget off. `numerical_checks` compares shape and dtype also
+  under `python -O`. The MYSTIC comparison tools refuse repeated cases and seeds and stop when a
+  comparison is missing or has no interval; the IPRT tools keep no earlier day record after an
+  interrupted rerun.
+- **Cache folders.** Local and remote folders follow one rule for temporary files, and lock and
+  temporary files stay out of a loose endpoints unit.
+
 ## 1.17.0
 
 Radiance tables from `run_state` equal those of 1.16.1 for the two full-grid states in [Tested configurations](TESTED.md).

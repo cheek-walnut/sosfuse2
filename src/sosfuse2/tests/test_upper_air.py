@@ -8,7 +8,7 @@ import pytest
 
 from sosfuse2.atmosphere import density, rayleigh, upper_air
 from sosfuse2.foundation import top, content_identity
-from sosfuse2.tests.test_extended_top import config, state, small_solver, serial  # noqa: F401
+from sosfuse2.tests.solver_fixture import config, state, small_solver, serial as serial
 
 
 def test_upper_asset_and_default_settings(tmp_path):

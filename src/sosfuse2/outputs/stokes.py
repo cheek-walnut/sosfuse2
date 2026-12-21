@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 import zipfile
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import TemporaryDirectory
@@ -19,12 +20,20 @@ from ..backends import flags_env, numpy_reference, vram_trace
 from ..foundation import paths
 from ..precompute import host_cache
 from ..solve.build import create_configured
-from . import radiance_table
+from ..solve.bundle_queries import launch_query as _launch, query_bundle
+from ..solve.engine_core import observer_rays
+from ..foundation.harmonics import source_shape
+from . import radiance_table, source_records
+from .quantized_stokes import (
+    STOKES_Q_DTYPE,
+    STOKES_Q_FORMAT,
+    STOKES_Q_LEVELS,
+    STOKES_Q_MAX_WIDTH as STOKES_Q_MAX_WIDTH,
+    STOKES_Q_QU_SCALE,
+    decode_stokes_q,
+    encode_stokes_q,
+)
 
-STOKES_Q_FORMAT = 'stokes_q/1'
-STOKES_Q_LEVELS = 65534  # 0 marks I == 0; 1..65535 quantize ln(I) over [log_lo, log_hi]
-STOKES_Q_MAX_WIDTH = 26.2  # exp(26.2 / (2 * 65534)) - 1 = 1.9992e-4 < 2e-4
-STOKES_Q_QU_SCALE = 32767  # Q/I, U/I in [-1, 1] -> int16, max error 1.53e-5
 STORAGE_FORMATS = ('lossless', 'quantized')
 COMPRESSIONS = ('none', 'zlib', 'zstd')
 ZLIB_LEVEL = 1
@@ -39,7 +48,7 @@ def meridian_pack(raw, elevation, azimuth):
     x = np.cos(e) * up - np.sin(e) * horizontal
     d = raw['d']
     target = np.stack([x, d, np.cross(x, d)], axis=-1)
-    dloc = np.broadcast_to([0., 1., 0.], d.shape)
+    dloc = np.broadcast_to([0.0, 1.0, 0.0], d.shape)
     return dict(raw, target=target, dloc=dloc)
 
 
@@ -49,14 +58,12 @@ def capture_views(s, sun, views, block=4096):
     The directions are those of Solver.query (solve/engine_core.py), which packs 64 sightlines at a time
     through a recording transport. Every array row depends on its own sightline only.
     """
-    b = s.ctx.b
-    e, z = np.deg2rad(views).T
-    p, up, ex = b.sh.old.probe.frame(np.array(b.R + b.sh.OBS), np.deg2rad(90 - float(sun)))
-    ey = np.cross(up, ex)
-    d = np.sin(e)[:, None] * up + np.cos(e)[:, None] * (np.cos(z)[:, None] * ex + np.sin(z)[:, None] * ey)
+    p, d = observer_rays(s.ctx, float(sun), *views.T)
     n = getattr(s.geo, 'query_n', 24)
     return [
-        meridian_pack(s.geo.pack(np.broadcast_to(p, d[j:j + block].shape), d[j:j + block], n), *views[j:j + block].T)
+        meridian_pack(
+            s.geo.pack(np.broadcast_to(p, d[j : j + block].shape), d[j : j + block], n), *views[j : j + block].T
+        )
         for j in range(0, len(d), block)
     ]
 
@@ -78,50 +85,9 @@ def cell_bundle(s, rays):
     bundle_queries._bundle(s, rays, 1).
     """
     from ..foundation.timers import stage
-    from ..solve.ray_geometry import Bundle, _csr_vector
 
     with stage('table_bundle'):
-        bundle = Bundle.__new__(Bundle)
-        with stage('bundle_pack'):
-            if rays[0].get('curved_view'):
-                bundle.curved_view = True
-            bundle.nq = rays[0]['nq']
-            if any(g['nq'] != bundle.nq for g in rays):
-                raise ValueError('E_QUADRATURE: mixed path orders')
-            start = np.concatenate([g['p'] for g in rays])
-            bundle.rays = len(start)
-            bundle.cells = bundle.rays
-            sizes = np.ones(bundle.rays, 'i8')
-            frames = np.concatenate([g['target'] for g in rays])
-            counts, values, lower = [], [], []
-            i = 0
-            while i < len(rays):  # consecutive batches with one edge width share one array call
-                j = i + 1
-                while j < len(rays) and rays[j]['edges'].shape[1] == rays[i]['edges'].shape[1]:
-                    j += 1
-                ec, ev, fl = _csr_vector(np.concatenate([g['edges'] for g in rays[i:j]]),
-                                         np.concatenate([g['lower'] for g in rays[i:j]]))
-                counts.append(ec)
-                values.append(ev)
-                lower.append(fl)
-                i = j
-            counts, lower = np.concatenate(counts), np.concatenate(lower)
-        bundle._finish(rays, s.kernel.xp, start, frames, sizes, counts, values, lower,
-                       int(np.sum(counts, dtype='i8')), hasattr(s, 'solar_beams'))
-        bundle.sizes = [len(g['d']) for g in rays]
-    return bundle
-
-
-def _launch(s, field, first, bundle, table_query):
-    from ..foundation.timers import stage
-
-    with stage('table_launch', device=True):
-        _, _, query = s.kernel.launch(bundle, s, field, first, 2, table_query=table_query)
-    with stage('table_d2h', device=True):
-        value = s.kernel.host(query)
-    if value.shape != (bundle.rays, s.W, 4):
-        raise RuntimeError('E_QUERY_SHAPE')
-    return value
+        return query_bundle(rays, 1, s.kernel.xp, refraction=hasattr(s, 'solar_beams'))
 
 
 def _cuda_available():
@@ -167,14 +133,18 @@ def query_stokes(s, field, suns, views, *, batch=25, table_query=True, geometry=
     suns, views = np.asarray(suns, dtype=float), np.asarray(views, dtype=float)
     if suns.ndim != 1 or not suns.size or not np.isfinite(suns).all() or np.any(abs(suns) > 90):
         raise ValueError('E_STOKES_SUN: expected solar elevations in [-90, 90]')
-    if (views.ndim != 2 or not len(views) or views.shape[1] != 2 or not np.isfinite(views).all()
-            or np.any((views[:, 0] < 0) | (views[:, 0] > 90))):
+    if (
+        views.ndim != 2
+        or not len(views)
+        or views.shape[1] != 2
+        or not np.isfinite(views).all()
+        or np.any((views[:, 0] < 0) | (views[:, 0] > 90))
+    ):
         raise ValueError('E_STOKES_VIEW: expected sky elevations in [0, 90] and finite azimuths')
     if batch < 1:
         raise ValueError('E_STOKES_BATCH: batch must be positive')
     field = np.ascontiguousarray(field, dtype='f4')
-    expected = (s.geo.ns, 10 + s.kernel.K * (2 if getattr(s, 'strato', None) is not None else 1), s.W)
-    if field.shape != expected:
+    if field.shape != source_shape(s):
         raise ValueError(f'E_SOURCE_SHAPE: {field.shape}')
     result = np.empty((len(suns), len(views), s.W, 3), dtype='f8')
     dummy = np.empty(0, 'f4')
@@ -198,8 +168,14 @@ def query_stokes(s, field, suns, views, *, batch=25, table_query=True, geometry=
         with vram_trace.item('query.source'):
             device_field = xp.asarray(field)
         if geometry is not None:
-            key = (suns.tobytes(), views.tobytes(), batch, s.geo.ns,
-                   np.asarray(s.geo.h).tobytes(), np.asarray(s.geo.chi).tobytes())
+            key = (
+                suns.tobytes(),
+                views.tobytes(),
+                batch,
+                s.geo.ns,
+                np.asarray(s.geo.h).tobytes(),
+                np.asarray(s.geo.chi).tobytes(),
+            )
             if geometry.get('key') != key:
                 geometry.clear()
                 geometry['key'] = key
@@ -222,7 +198,7 @@ def query_stokes(s, field, suns, views, *, batch=25, table_query=True, geometry=
             with stage('stokes_host'):
                 values = _to_stokes(first, multiple, s.solar)
                 del first, multiple
-                result[part.start:part.stop] = values.reshape(len(part), len(views), s.W, 3)
+                result[part.start : part.stop] = values.reshape(len(part), len(views), s.W, 3)
     if not np.isfinite(result).all() or np.any(result[..., 0] < 0):
         raise ValueError('E_STOKES_RADIANCE: nonfinite Stokes component or negative intensity')
     return result
@@ -233,113 +209,6 @@ def linear_polarisation(i, q, u):
     degree = np.divide(amplitude, i, where=i > 0, out=np.full_like(amplitude, np.nan))
     angle = np.where((i > 0) & (amplitude > 0), 0.5 * np.rad2deg(np.arctan2(u, q)), np.nan)
     return degree, angle.astype(amplitude.dtype, copy=False)
-
-
-def _pack_u16_planes(u16, axis):
-    diff = np.diff(u16.astype('<u2', copy=False), axis=axis, prepend=np.uint16(0)).astype('<u2').ravel()
-    return np.ascontiguousarray(diff.view('u1').reshape(-1, 2)[:, ::-1].T)
-
-
-def _unpack_u16_planes(planes, shape, axis):
-    arr = np.asarray(planes, dtype='u1')
-    diff = ((arr[0].astype('<u2') << 8) | arr[1]).reshape(shape)
-    return np.cumsum(diff, axis=axis, dtype='<u2')
-
-
-def encode_stokes_q(i, q, u):
-    """Quantize (I, Q, U) into stokes_q/1: ln(I) uint16 (0 = dark) + Q/I, U/I int16 byte planes."""
-    i_arr = np.asarray(i, dtype='f8')
-    q_arr = np.asarray(q, dtype='f8')
-    u_arr = np.asarray(u, dtype='f8')
-    if i_arr.ndim != 3 or i_arr.size == 0 or q_arr.shape != i_arr.shape or u_arr.shape != i_arr.shape:
-        raise ValueError('E_STOKES_Q_SHAPE: expected matching non-empty 3D I, Q, U arrays')
-    if not (np.isfinite(i_arr).all() and np.isfinite(q_arr).all() and np.isfinite(u_arr).all()):
-        raise ValueError('E_STOKES_Q_NONFINITE: non-finite Stokes value')
-    if np.any(i_arr < 0):
-        raise ValueError('E_STOKES_Q_NEGATIVE: negative intensity')
-    pos = i_arr > 0
-    zero = ~pos
-    if np.any(zero) and (np.any(q_arr[zero] != 0) or np.any(u_arr[zero] != 0)):
-        raise ValueError('E_STOKES_Q_POLAR: nonzero Q or U where I == 0')
-    n_sun = i_arr.shape[0]
-    log_lo = np.zeros(n_sun, dtype='f8')
-    log_hi = np.zeros(n_sun, dtype='f8')
-    q_i = np.zeros(i_arr.shape, dtype='<u2')
-    for j in range(n_sun):
-        mask = pos[j]
-        if not np.any(mask):
-            continue
-        ln = np.log(i_arr[j][mask])
-        lo, hi = float(ln.min()), float(ln.max())
-        width = hi - lo
-        if width > STOKES_Q_MAX_WIDTH:
-            raise ValueError(f'E_STOKES_Q_RANGE: W {width:.3f} > {STOKES_Q_MAX_WIDTH} at slice {j}')
-        log_lo[j] = lo
-        log_hi[j] = hi
-        if width == 0.0:
-            q_i[j][mask] = 1
-        else:
-            scaled = np.rint((ln - lo) / width * STOKES_Q_LEVELS)
-            q_i[j][mask] = 1 + np.clip(scaled, 0, STOKES_Q_LEVELS).astype('<u2')
-    q_ratio = np.divide(q_arr, i_arr, where=pos, out=np.zeros_like(q_arr))
-    if np.any(np.abs(q_ratio) > 1.0 + 1e-3):
-        raise ValueError('E_STOKES_Q_POLAR: |Q/I| exceeds 1')
-    q_code = np.rint(np.clip(q_ratio, -1.0, 1.0) * STOKES_Q_QU_SCALE).astype('<i2')
-    del q_ratio
-    u_ratio = np.divide(u_arr, i_arr, where=pos, out=np.zeros_like(u_arr))
-    if np.any(np.abs(u_ratio) > 1.0 + 1e-3):
-        raise ValueError('E_STOKES_Q_POLAR: |U/I| exceeds 1')
-    u_code = np.rint(np.clip(u_ratio, -1.0, 1.0) * STOKES_Q_QU_SCALE).astype('<i2')
-    del u_ratio
-    planes = np.concatenate(
-        [
-            _pack_u16_planes(q_i, 1),
-            _pack_u16_planes(q_code.view('<u2'), 1),
-            _pack_u16_planes(u_code.view('<u2'), 1),
-        ],
-        axis=0,
-    )
-    header = dict(
-        format=STOKES_Q_FORMAT,
-        shape=list(i_arr.shape),
-        levels=STOKES_Q_LEVELS,
-        qu_scale=STOKES_Q_QU_SCALE,
-        delta_axis=1,
-        log_lo=log_lo.tolist(),
-        log_hi=log_hi.tolist(),
-        width=float((log_hi - log_lo).max()),
-        zero_count=int(np.count_nonzero(zero)),
-    )
-    return header, log_lo, log_hi, planes
-
-
-def decode_stokes_q(log_lo, log_hi, planes, shape, *, dtype='f4'):
-    """Reconstruct (I, Q, U) from stokes_q/1 log bounds and delta-encoded byte planes."""
-    shape = tuple(int(n) for n in shape)
-    if len(shape) != 3 or any(n <= 0 for n in shape):
-        raise ValueError('E_STOKES_Q_HEADER: invalid shape')
-    lo = np.asarray(log_lo, dtype='f8')
-    hi = np.asarray(log_hi, dtype='f8')
-    if (lo.shape != (shape[0],) or hi.shape != (shape[0],)
-            or not (np.isfinite(lo).all() and np.isfinite(hi).all() and np.all(lo <= hi))
-            or float((hi - lo).max()) > STOKES_Q_MAX_WIDTH):
-        raise ValueError('E_STOKES_Q_HEADER: invalid log range')
-    planes_arr = np.asarray(planes, dtype='u1')
-    if planes_arr.shape != (6, math.prod(shape)):
-        raise ValueError('E_STOKES_Q_HEADER: invalid planes shape')
-    q_i = _unpack_u16_planes(planes_arr[0:2], shape, 1)
-    q_code = _unpack_u16_planes(planes_arr[2:4], shape, 1).view('<i2')
-    u_code = _unpack_u16_planes(planes_arr[4:6], shape, 1).view('<i2')
-    if np.any(q_code == -32768) or np.any(u_code == -32768):
-        raise ValueError('E_STOKES_Q_DECODE: out-of-range polarisation code')
-    pos = q_i > 0
-    lo_b, hi_b = lo[:, None, None], hi[:, None, None]
-    scaled = lo_b + np.where(pos, q_i.astype('f8') - 1.0, 0.0) / STOKES_Q_LEVELS * (hi_b - lo_b)
-    i_val = np.where(pos, np.exp(scaled), 0.0)
-    q_val = i_val * (q_code.astype('f8') / STOKES_Q_QU_SCALE)
-    u_val = i_val * (u_code.astype('f8') / STOKES_Q_QU_SCALE)
-    out_dtype = np.dtype(dtype)
-    return i_val.astype(out_dtype, copy=False), q_val.astype(out_dtype, copy=False), u_val.astype(out_dtype, copy=False)
 
 
 def _zstd_threads():
@@ -394,7 +263,8 @@ def _zstd_decompress(data):
         return proc.stdout
     if kind == 'stdlib':
         return impl.decompress(data)
-    return impl.ZstdDecompressor().decompress(data)
+    # The command-line tool writes frames without their content size, which decompress() alone refuses.
+    return impl.ZstdDecompressor().decompressobj().decompress(data)
 
 
 def _shuffle_bytes(array):
@@ -441,7 +311,21 @@ def _read_coordinates(saved):
     return meta, (wl, suns, el, az), units, (len(suns), len(el), len(wl))
 
 
-def _read_quantized(saved, storage_format, expected_shape, dtype):
+def _check_record(meta, files, expected_shape):
+    """Compare the shape and compression in meta with the stored arrays. Archives before 1.14.0 carry neither field.
+
+    'none' and 'zlib' store the same arrays (zlib is applied by the zip container), so only 'zstd' is told apart."""
+    if 'shape' in meta and meta['shape'] != list(expected_shape):
+        raise ValueError(
+            f"E_STOKES_ARCHIVE: meta shape {meta['shape']!r} disagrees with coordinates {list(expected_shape)}"
+        )
+    if 'compression' in meta:
+        zstd = 'iqu_zstd' in files or 'planes_zstd' in files
+        if meta['compression'] not in (('zstd',) if zstd else ('none', 'zlib')):
+            raise ValueError(f"E_STOKES_ARCHIVE: meta compression {meta['compression']!r} disagrees with stored arrays")
+
+
+def _read_quantized(saved, meta, storage_format, expected_shape, dtype):
     if storage_format not in (None, STOKES_Q_FORMAT) or 'stokes_q' not in saved.files:
         raise ValueError(f'E_STOKES_FORMAT: unexpected quantized format {storage_format!r}')
     try:
@@ -451,16 +335,20 @@ def _read_quantized(saved, storage_format, expected_shape, dtype):
         raise ValueError('E_STOKES_Q_HEADER: missing quantized header or bounds') from exc
     if not isinstance(header, dict):
         raise ValueError('E_STOKES_Q_HEADER: header must be a JSON object')
+    if meta.get('dtype', STOKES_Q_DTYPE) != STOKES_Q_DTYPE:
+        raise ValueError(f"E_STOKES_ARCHIVE: meta dtype {meta['dtype']!r} disagrees with stored arrays")
     shape = header.get('shape')
     if not isinstance(shape, list) or len(shape) != 3 or any(type(n) is not int for n in shape):
         raise ValueError('E_STOKES_Q_HEADER: header disagrees with stored arrays')
-    if (header.get('format') != STOKES_Q_FORMAT
-            or tuple(shape) != expected_shape
-            or header.get('levels') != STOKES_Q_LEVELS
-            or header.get('qu_scale') != STOKES_Q_QU_SCALE
-            or header.get('delta_axis') != 1
-            or header.get('log_lo') != log_lo.tolist()
-            or header.get('log_hi') != log_hi.tolist()):
+    if (
+        header.get('format') != STOKES_Q_FORMAT
+        or tuple(shape) != expected_shape
+        or header.get('levels') != STOKES_Q_LEVELS
+        or header.get('qu_scale') != STOKES_Q_QU_SCALE
+        or header.get('delta_axis') != 1
+        or header.get('log_lo') != log_lo.tolist()
+        or header.get('log_hi') != log_hi.tolist()
+    ):
         raise ValueError('E_STOKES_Q_HEADER: header disagrees with stored arrays')
     if 'planes_zstd' in saved.files:
         raw = _zstd_decompress(saved['planes_zstd'].tobytes())
@@ -469,11 +357,11 @@ def _read_quantized(saved, storage_format, expected_shape, dtype):
         planes = np.frombuffer(raw, dtype='u1').reshape(6, -1)
     elif 'planes' in saved.files:
         planes = saved['planes']
+        if planes.dtype != np.uint8:
+            raise ValueError('E_STOKES_Q_HEADER: planes must be uint8')
     else:
         raise ValueError('E_STOKES_Q_HEADER: missing quantized planes')
-    return decode_stokes_q(
-        log_lo, log_hi, planes, expected_shape, dtype='f4' if dtype is None else dtype
-    )
+    return decode_stokes_q(log_lo, log_hi, planes, expected_shape, dtype='f4' if dtype is None else dtype)
 
 
 def _read_lossless(saved, meta, storage_format, expected_shape, dtype, include_polar):
@@ -481,7 +369,7 @@ def _read_lossless(saved, meta, storage_format, expected_shape, dtype, include_p
         if storage_format not in (None, 'lossless'):
             raise ValueError(f'E_STOKES_FORMAT: unexpected lossless format {storage_format!r}')
         dtype_map = {'float32': '<f4', 'f4': '<f4', 'float64': '<f8', 'f8': '<f8'}
-        stored_dt = dtype_map.get(meta.get('dtype'))
+        stored_dt = dtype_map.get(str(meta.get('dtype')))
         if stored_dt is None:
             raise ValueError(f"E_STOKES_ARCHIVE: unsupported dtype {meta.get('dtype')!r}")
         raw = _zstd_decompress(saved['iqu_zstd'].tobytes())
@@ -498,6 +386,8 @@ def _read_lossless(saved, meta, storage_format, expected_shape, dtype, include_p
     i_val, q_val, u_val = saved['I'], saved['Q'], saved['U']
     if i_val.shape != expected_shape or q_val.shape != expected_shape or u_val.shape != expected_shape:
         raise ValueError('E_STOKES_ARCHIVE: array shape disagrees with coordinates')
+    if 'dtype' in meta and any(meta['dtype'] not in (a.dtype.name, a.dtype.str[1:]) for a in (i_val, q_val, u_val)):
+        raise ValueError(f"E_STOKES_ARCHIVE: meta dtype {meta['dtype']!r} disagrees with stored arrays")
     if dtype is not None:
         out_dt = np.dtype(dtype)
         i_val = i_val.astype(out_dt, copy=False)
@@ -521,9 +411,10 @@ def load_stokes(path, *, include_polar=True, dtype=None):
     """Read any Stokes archive (lossless, quantized, zstd or legacy 5-array) in one uniform shape."""
     with np.load(path, allow_pickle=False) as saved:
         meta, (wl, suns, el, az), units, expected_shape = _read_coordinates(saved)
+        _check_record(meta, saved.files, expected_shape)
         storage_format = meta.get('storage_format')
         if storage_format == STOKES_Q_FORMAT or 'stokes_q' in saved.files:
-            i_val, q_val, u_val = _read_quantized(saved, storage_format, expected_shape, dtype)
+            i_val, q_val, u_val = _read_quantized(saved, meta, storage_format, expected_shape, dtype)
             stored_polar = None
         elif 'iqu_zstd' in saved.files or all(k in saved.files for k in ('I', 'Q', 'U')):
             i_val, q_val, u_val, stored_polar = _read_lossless(
@@ -573,6 +464,189 @@ def _published_state(state):
     return copied
 
 
+@dataclass(frozen=True)
+class _ArchiveFormat:
+    storage: str
+    dtype: str
+    compression: str
+
+    @property
+    def quantized(self):
+        return self.storage == 'quantized'
+
+    @property
+    def name(self):
+        return STOKES_Q_FORMAT if self.quantized else 'lossless'
+
+    @property
+    def stored_dtype(self):
+        return STOKES_Q_DTYPE if self.quantized else np.dtype(self.dtype).name
+
+    def encode(self, values):
+        """Separate encoding from compression so the query buffer can be released."""
+        components = np.moveaxis(values, -1, 0)
+        i, q, u = components
+        if self.quantized:
+            header, lo, hi, planes = encode_stokes_q(i, q, u)
+            return dict(stokes_q=json.dumps(header, allow_nan=False), log_lo=lo, log_hi=hi, planes=planes)
+        if self.compression == 'zstd':
+            return dict(iqu=np.ascontiguousarray(components, dtype='<' + self.dtype))
+        return dict(
+            I=np.ascontiguousarray(i, self.dtype),
+            Q=np.ascontiguousarray(q, self.dtype),
+            U=np.ascontiguousarray(u, self.dtype),
+        )
+
+    def compress(self, payload):
+        if self.compression == 'zstd':
+            if self.quantized:
+                raw = payload.pop('planes').tobytes()
+                key = 'planes_zstd'
+            else:
+                raw = _shuffle_bytes(payload.pop('iqu'))
+                key = 'iqu_zstd'
+            payload[key] = np.frombuffer(_zstd_compress(raw), dtype='u1')
+
+
+def _export_options(out, observer_backend, batch, storage, dtype, compress):
+    if os.path.lexists(out):  # also a broken symlink
+        raise FileExistsError(f'E_STOKES_OUTPUT_EXISTS: {out}')
+    if not out.parent.is_dir():
+        raise NotADirectoryError(f'E_STOKES_OUTPUT_DIR: {out.parent}')
+    if observer_backend not in ('auto', 'cupy', 'numpy'):
+        raise ValueError("E_STOKES_OBSERVER_BACKEND: expected 'auto', 'cupy' or 'numpy'")
+    if batch < 1:
+        raise ValueError('E_STOKES_BATCH: batch must be positive')
+    if storage not in STORAGE_FORMATS:
+        raise ValueError("E_STOKES_STORAGE: expected 'lossless' or 'quantized'")
+    if dtype not in ('f4', 'f8'):
+        raise ValueError("E_STOKES_DTYPE: expected 'f4' or 'f8'")
+    if storage == 'quantized' and dtype != 'f4':
+        raise ValueError("E_STOKES_DTYPE: quantized storage does not support dtype 'f8'")
+    if compress is None:
+        compress = 'none' if storage == 'lossless' else 'zlib'
+    if compress not in COMPRESSIONS:
+        raise ValueError("E_STOKES_COMPRESS: expected 'none', 'zlib' or 'zstd'")
+    if compress == 'zstd':
+        _zstd_backend()
+    return _ArchiveFormat(storage, dtype, compress)
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    state: dict
+    settings: dict
+    physics: dict
+    wavelengths: np.ndarray
+    source_backend: str
+    observer_backend: str
+    restored: dict | None
+
+
+def _read_snapshot(snapshot, observer_backend):
+    """Read the original settings for the record and the restored settings for replay."""
+    try:
+        header = source_records.read_source_header(snapshot, include_physics=True)
+        state, backend = header.record['state'], header.record['backend']
+        settings = header.settings
+        reduced = settings['nr'] == 4
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ValueError(f'E_STOKES_SOURCE: invalid stored source metadata ({type(exc).__name__})') from exc
+    if backend not in ('cupy', 'numpy'):
+        raise ValueError('E_STOKES_SOURCE_BACKEND: expected cupy or numpy')
+    cfg = source_records.restored_settings(header, state, reduced, backend)
+    chosen_backend = resolve_observer_backend(backend, settings if cfg is None else cfg, observer_backend)
+    if chosen_backend == 'cupy' and os.environ.get('SOSFUSE2_COMPILE_CACHE', '').strip():
+        from ..backends import compile_cache
+
+        block_size = ((cfg or {}).get('kernel') or {}).get('block_size', 128)
+        compile_cache.configure(os.environ['SOSFUSE2_COMPILE_CACHE'].strip(), 'cupy', block_size, honor_env=False)
+    snapshot.seek(0)
+    return _Snapshot(state, settings, header.physics, header.wavelengths, backend, chosen_backend, cfg)
+
+
+def _query_snapshot(snapshot, info, prepare, suns, views, batch, exact, geometry_cache, archive):
+    """Keep the source backend for validation even when a different observer runs the query."""
+    if info.restored is None:
+        t = time.monotonic()
+        reduced = info.settings['nr'] == 4
+        s, _, legacy = radiance_table.build_solver(info.state, prepare, reduced, info.observer_backend)
+        create_seconds = time.monotonic() - t
+        field = source_records.load_source(snapshot, s, info.wavelengths, settings=legacy, backend=info.source_backend)
+        t = time.monotonic()
+        values = query_stokes(s, field, suns, views, batch=batch, table_query=not exact, geometry=None)
+        return values, create_seconds, time.monotonic() - t
+
+    cache_root = host_cache.default_root() if geometry_cache is None else Path(geometry_cache)
+    create = partial(create_configured, geometry_cache=cache_root)
+    chunks = radiance_table.source_chunks(
+        snapshot,
+        info.state,
+        info.restored,
+        prepare,
+        info.source_backend,
+        info.observer_backend,
+        create,
+    )
+    parts, geometry = [], {}
+    create_seconds = query_seconds = 0.0
+    try:
+        for s, field, chunk, elapsed, _ in chunks:
+            create_seconds += elapsed
+            t = time.monotonic()
+            part = query_stokes(s, field, suns, views, batch=batch, table_query=not exact, geometry=geometry)[
+                :, :, : len(chunk)
+            ]
+            query_seconds += time.monotonic() - t
+            if not archive.quantized and archive.dtype == 'f4':
+                part = part.astype('f4', copy=False)
+            parts.append(part)
+    finally:
+        geometry.clear()
+    return np.concatenate(parts, axis=2), create_seconds, query_seconds
+
+
+def _export_metadata(info, archive, exact, shape):
+    from ..solve.configuration import refraction_metadata
+
+    return dict(
+        **refraction_metadata(info.settings),
+        axes=['solar_elevation_deg', 'view', 'wavelength_nm'],
+        view_coordinates=['view_elevation_deg', 'relative_azimuth_deg'],
+        units=radiance_table.UNITS,
+        state=_published_state(info.state),
+        settings=info.settings,
+        physics=info.physics,
+        source_backend=info.source_backend,
+        observer_backend=info.observer_backend,
+        observer_directions='exact' if exact or info.observer_backend != 'cupy' else 'tabulated',
+        storage_format=archive.name,
+        compression=archive.compression,
+        dtype=archive.stored_dtype,
+        shape=shape,
+        reference='x points toward increasing view elevation at the supplied azimuth, including at zenith. '
+        'z = x cross the observer-to-sky direction. Q = Jxx - Jzz, U = 2 Jxz. '
+        'Positive relative azimuth is counterclockwise from the Sun as seen from above.',
+        angle='AoLP_deg = atan2(U,Q)/2 from x toward z, modulo 180 degrees. NaN at zero I or zero linear amplitude.',
+        degree='DoLP = hypot(Q,U)/I, dimensionless and unclipped. NaN at zero I.',
+        scattering='First plus multiple scattering. Rayleigh transports linear polarisation at every order '
+        'with a fixed depolarisation factor of 0.03. Tropospheric and stratospheric aerosols fully '
+        'depolarise. Lambertian reflection is unpolarised. Circular polarisation V is not modelled.',
+    )
+
+
+def _publish_stokes(out, entries, compression):
+    """Link a completed archive without replacing any output that appeared during the query."""
+    with TemporaryDirectory(dir=out.parent) as staging:
+        archive = Path(staging) / 'stokes.npz'
+        with archive.open('xb') as tmp:
+            _write_npz(tmp, entries, compress_level=ZLIB_LEVEL if compression == 'zlib' else None)
+        try:
+            os.link(archive, out)
+        except FileExistsError:  # made while the query ran
+            raise FileExistsError(f'E_STOKES_OUTPUT_EXISTS: {out}') from None
+
+
 def export_stokes(
     source,
     prepare,
@@ -597,161 +671,45 @@ def export_stokes(
     are computed on read by load_stokes). storage='quantized' stores stokes_q/1 (default compress 'zlib').
     """
     source, prepare, out = Path(source), Path(prepare), Path(out)
-    if os.path.lexists(out):  # also a broken symlink
-        raise FileExistsError(f'E_STOKES_OUTPUT_EXISTS: {out}')
-    if not out.parent.is_dir():
-        raise NotADirectoryError(f'E_STOKES_OUTPUT_DIR: {out.parent}')
-    if observer_backend not in ('auto', 'cupy', 'numpy'):
-        raise ValueError("E_STOKES_OBSERVER_BACKEND: expected 'auto', 'cupy' or 'numpy'")
-    if batch < 1:
-        raise ValueError('E_STOKES_BATCH: batch must be positive')
-    if storage not in STORAGE_FORMATS:
-        raise ValueError("E_STOKES_STORAGE: expected 'lossless' or 'quantized'")
-    if dtype not in ('f4', 'f8'):
-        raise ValueError("E_STOKES_DTYPE: expected 'f4' or 'f8'")
-    if storage == 'quantized' and dtype != 'f4':
-        raise ValueError("E_STOKES_DTYPE: quantized storage does not support dtype 'f8'")
-    if compress is None:
-        compress = 'none' if storage == 'lossless' else 'zlib'
-    if compress not in COMPRESSIONS:
-        raise ValueError("E_STOKES_COMPRESS: expected 'none', 'zlib' or 'zstd'")
-    if compress == 'zstd':
-        _zstd_backend()
-    create_seconds = 0.0
-    query_seconds = 0.0
+    archive = _export_options(out, observer_backend, batch, storage, dtype, compress)
     with source.open('rb') as snapshot:
-        with np.load(snapshot, allow_pickle=False) as saved:
-            try:
-                record = radiance_table.read_source_record(saved)
-                state, backend, settings = record['state'], record['backend'], record['settings']
-                reduced = settings['nr'] == 4
-                physics = json.loads(str(saved['physics']))
-                wl = saved['wavelength_nm']
-            except (ValueError, TypeError, KeyError) as exc:
-                raise ValueError('E_STOKES_SOURCE: invalid stored source metadata') from exc
-        if backend not in ('cupy', 'numpy'):
-            raise ValueError('E_STOKES_SOURCE_BACKEND: expected cupy or numpy')
-        snapshot.seek(0)
-        cfg = radiance_table.restored_settings(snapshot, state, reduced, backend)
-        chosen_backend = resolve_observer_backend(backend, settings if cfg is None else cfg, observer_backend)
-        if chosen_backend == 'cupy' and os.environ.get('SOSFUSE2_COMPILE_CACHE', '').strip():
-            from ..backends import compile_cache
-
-            block_size = ((cfg or {}).get('kernel') or {}).get('block_size', 128)
-            compile_cache.configure(os.environ['SOSFUSE2_COMPILE_CACHE'].strip(), 'cupy', block_size, honor_env=False)
-        snapshot.seek(0)
-        if cfg is None:
-            t = time.monotonic()
-            s, _, legacy = radiance_table.build_solver(state, prepare, reduced, chosen_backend)
-            create_seconds = time.monotonic() - t
-            field = radiance_table.load_source(snapshot, s, wl, settings=legacy, backend=backend)
-            t = time.monotonic()
-            values = query_stokes(s, field, suns, views, batch=batch, table_query=not exact, geometry=None)
-            query_seconds = time.monotonic() - t
-        else:
-            cache_root = host_cache.default_root() if geometry_cache is None else Path(geometry_cache)
-            create = partial(create_configured, geometry_cache=cache_root)
-            chunks = radiance_table.source_chunks(snapshot, state, cfg, prepare, backend, chosen_backend, create)
-            parts = []
-            geometry = {}
-            try:
-                for s, field, chunk, elapsed, _ in chunks:
-                    create_seconds += elapsed
-                    t = time.monotonic()
-                    part = query_stokes(s, field, suns, views, batch=batch, table_query=not exact,
-                                        geometry=geometry)[:, :, :len(chunk)]
-                    query_seconds += time.monotonic() - t
-                    if storage == 'lossless' and dtype == 'f4':
-                        part = part.astype('f4', copy=False)
-                    parts.append(part)
-            finally:
-                geometry.clear()
-            values = np.concatenate(parts, axis=2)
-            del parts
-    started = time.monotonic()
-    i, q, u = np.moveaxis(values, -1, 0)
-    shape = list(i.shape)
-    from ..solve.configuration import refraction_metadata
-
-    stored_format = STOKES_Q_FORMAT if storage == 'quantized' else 'lossless'
-    stored_dtype = 'uint16/int16' if storage == 'quantized' else np.dtype(dtype).name
-    meta = dict(
-        **refraction_metadata(settings),
-        axes=['solar_elevation_deg', 'view', 'wavelength_nm'],
-        view_coordinates=['view_elevation_deg', 'relative_azimuth_deg'],
-        units=radiance_table.UNITS,
-        state=_published_state(state),
-        settings=settings,
-        physics=physics,
-        source_backend=backend,
-        observer_backend=chosen_backend,
-        observer_directions='exact' if exact or chosen_backend != 'cupy' else 'tabulated',
-        storage_format=stored_format,
-        compression=compress,
-        dtype=stored_dtype,
-        shape=shape,
-        reference='x points toward increasing view elevation at the supplied azimuth, including at zenith. '
-                  'z = x cross the observer-to-sky direction. Q = Jxx - Jzz, U = 2 Jxz. '
-                  'Positive relative azimuth is counterclockwise from the Sun as seen from above.',
-        angle='AoLP_deg = atan2(U,Q)/2 from x toward z, modulo 180 degrees. NaN at zero I or zero linear amplitude.',
-        degree='DoLP = hypot(Q,U)/I, dimensionless and unclipped. NaN at zero I.',
-        scattering='First plus multiple scattering. Rayleigh transports linear polarisation at every order '
-                   'with a fixed depolarisation factor of 0.03. Tropospheric and stratospheric aerosols fully '
-                   'depolarise. Lambertian reflection is unpolarised. Circular polarisation V is not modelled.',
-    )
-    if storage == 'quantized':
-        q_header, log_lo, log_hi, planes = encode_stokes_q(i, q, u)
-        del values, i, q, u
-        payload = dict(
-            stokes_q=json.dumps(q_header, allow_nan=False),
-            log_lo=log_lo,
-            log_hi=log_hi,
+        info = _read_snapshot(snapshot, observer_backend)
+        values, create_seconds, query_seconds = _query_snapshot(
+            snapshot,
+            info,
+            prepare,
+            suns,
+            views,
+            batch,
+            exact,
+            geometry_cache,
+            archive,
         )
-        if compress == 'zstd':
-            payload['planes_zstd'] = np.frombuffer(_zstd_compress(planes.tobytes()), dtype='u1')
-            del planes
-        else:
-            payload['planes'] = planes
-    else:
-        dt = np.dtype('<' + dtype)
-        if compress == 'zstd':
-            packed = np.ascontiguousarray(np.stack([i, q, u], axis=0), dtype=dt)
-            del values, i, q, u
-            payload = dict(iqu_zstd=np.frombuffer(_zstd_compress(_shuffle_bytes(packed)), dtype='u1'))
-            del packed
-        else:
-            payload = dict(
-                I=np.ascontiguousarray(i, dtype),
-                Q=np.ascontiguousarray(q, dtype),
-                U=np.ascontiguousarray(u, dtype),
-            )
-            del values, i, q, u
+
+    started = time.monotonic()
+    shape = list(values.shape[:-1])
+    meta = _export_metadata(info, archive, exact, shape)
+    entries = archive.encode(values)
+    del values
+    archive.compress(entries)
     el, az = np.asarray(views, dtype=float).T
-    entries = dict(
-        **payload,
-        wavelength_nm=wl,
+    entries.update(
+        wavelength_nm=info.wavelengths,
         solar_elevation_deg=np.asarray(suns, dtype=float),
         view_elevation_deg=el,
         relative_azimuth_deg=az,
         units=radiance_table.UNITS,
         meta=json.dumps(meta, allow_nan=False),
     )
-    with TemporaryDirectory(dir=out.parent) as staging:
-        archive = Path(staging) / 'stokes.npz'
-        with archive.open('xb') as tmp:
-            _write_npz(tmp, entries, compress_level=ZLIB_LEVEL if compress == 'zlib' else None)
-        try:
-            os.link(archive, out)
-        except FileExistsError:  # made while the query ran
-            raise FileExistsError(f'E_STOKES_OUTPUT_EXISTS: {out}') from None
+    _publish_stokes(out, entries, archive.compression)
     save_seconds = time.monotonic() - started
     summary = dict(
-        source_backend=backend,
-        observer_backend=chosen_backend,
+        source_backend=info.source_backend,
+        observer_backend=info.observer_backend,
         observer_directions=meta['observer_directions'],
-        storage_format=stored_format,
-        compression=compress,
-        dtype=stored_dtype,
+        storage_format=archive.name,
+        compression=archive.compression,
+        dtype=archive.stored_dtype,
         create_seconds=create_seconds,
         query_seconds=query_seconds,
         save_seconds=save_seconds,
@@ -759,9 +717,9 @@ def export_stokes(
     )
     if log is not None:
         log(
-            f'STOKES_DONE source_backend={backend} observer_backend={chosen_backend} '
-            f'directions={meta["observer_directions"]} storage={stored_format} '
-            f'compression={compress} dtype={stored_dtype} '
+            f'STOKES_DONE source_backend={info.source_backend} observer_backend={info.observer_backend} '
+            f'directions={meta["observer_directions"]} storage={archive.name} '
+            f'compression={archive.compression} dtype={archive.stored_dtype} '
             f'create_seconds={create_seconds:.2f} query_seconds={query_seconds:.2f} save_seconds={save_seconds:.2f} '
             f'shape={shape}'
         )
@@ -774,25 +732,56 @@ def main():
     parser.add_argument('--prepare', type=Path, required=True, help='solver scratch directory')
     parser.add_argument('--out', type=Path, required=True, help='new output archive')
     parser.add_argument('--sun', nargs='+', type=float, required=True, help='solar elevations in degrees')
-    parser.add_argument('--view', nargs=2, type=float, action='append', default=[], metavar=('EL', 'AZ'),
-                        help='sky elevation and relative azimuth in degrees (repeat for more sightlines)')
-    parser.add_argument('--view-file', type=Path, default=None,
-                        help='text file with one "EL AZ" pair per line; its sightlines come before those of --view '
-                             '(thousands of repeated --view options are slow to parse)')
-    parser.add_argument('--observer-backend', choices=('auto', 'cupy', 'numpy'), default='auto',
-                        help='observer transport backend (default: auto; uses cupy for unrefracted cupy sources '
-                             'when CUDA is available and stops with E_BACKEND_AUTO when the CUDA check is unclear)')
-    parser.add_argument('--geometry-cache', type=Path, default=None,
-                        help='shared geometry and sun-table cache folder (default: host_cache.default_root())')
+    parser.add_argument(
+        '--view',
+        nargs=2,
+        type=float,
+        action='append',
+        default=[],
+        metavar=('EL', 'AZ'),
+        help='sky elevation and relative azimuth in degrees (repeat for more sightlines)',
+    )
+    parser.add_argument(
+        '--view-file',
+        type=Path,
+        default=None,
+        help='text file with one "EL AZ" pair per line; its sightlines come before those of --view '
+        '(thousands of repeated --view options are slow to parse)',
+    )
+    parser.add_argument(
+        '--observer-backend',
+        choices=('auto', 'cupy', 'numpy'),
+        default='auto',
+        help='observer transport backend (default: auto; uses cupy for unrefracted cupy sources '
+        'when CUDA is available and stops with E_BACKEND_AUTO when the CUDA check is unclear)',
+    )
+    parser.add_argument(
+        '--geometry-cache',
+        type=Path,
+        default=None,
+        help='shared geometry and sun-table cache folder (default: host_cache.default_root())',
+    )
     parser.add_argument('--batch', type=int, default=25, help='solar elevations per CUDA query bundle')
-    parser.add_argument('--exact', action='store_true',
-                        help='CUDA observer: contract each direction directly instead of using tabulated directions')
-    parser.add_argument('--storage', choices=STORAGE_FORMATS, default='lossless',
-                        help='archive encoding: lossless I/Q/U (default) or quantized stokes_q/1')
-    parser.add_argument('--dtype', choices=('f4', 'f8'), default='f4',
-                        help='floating-point type for lossless storage (default: f4)')
-    parser.add_argument('--compress', choices=COMPRESSIONS, default=None,
-                        help='archive compression (default: none for lossless, zlib for quantized)')
+    parser.add_argument(
+        '--exact',
+        action='store_true',
+        help='CUDA observer: contract each direction directly instead of using tabulated directions',
+    )
+    parser.add_argument(
+        '--storage',
+        choices=STORAGE_FORMATS,
+        default='lossless',
+        help='archive encoding: lossless I/Q/U (default) or quantized stokes_q/1',
+    )
+    parser.add_argument(
+        '--dtype', choices=('f4', 'f8'), default='f4', help='floating-point type for lossless storage (default: f4)'
+    )
+    parser.add_argument(
+        '--compress',
+        choices=COMPRESSIONS,
+        default=None,
+        help='archive compression (default: none for lossless, zlib for quantized)',
+    )
     flags_env.add_run_options(parser)
     args = parser.parse_args()
     if args.batch < 1:

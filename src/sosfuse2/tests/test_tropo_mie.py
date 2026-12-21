@@ -30,6 +30,7 @@ import numpy as np
 from sosfuse2.checks import testkit
 from sosfuse2.checks.numerical_checks import within_tol
 from sosfuse2.foundation import paths
+from sosfuse2.tests.cuda_host import STUB, defines
 
 sys.dont_write_bytecode = True
 HERE = paths.PKG  # the package directory (kernel, configs, assets)
@@ -68,36 +69,13 @@ MIE = dict(
 )  # package-relative (tropo_mie.ROOT)
 
 
-SYNTAX_STUB_EXTRA = r'''
-struct int2{int x,y;}; inline int2 make_int2(int a,int b){return int2{a,b};}
-inline int __float_as_int(float){return 0;} inline float __int_as_float(int){return 0;}
-template<class T> T __ldcg(const T*p){return *p;}
-typedef long long int64_t; typedef unsigned int uint32_t; typedef unsigned short uint16_t; typedef unsigned char uint8_t;
-typedef int int32_t; typedef unsigned long long uint64_t;
-inline double atomicAdd(double*,double){return 0;} inline float atomicAdd(float*,float){return 0;} inline int atomicAdd(int*,int){return 0;}
-inline unsigned atomicAdd(unsigned*,unsigned){return 0;} inline int __syncthreads_or(int p){return p;}
-inline void __threadfence(){} inline int __popc(unsigned){return 0;} inline int __ffs(int){return 0;}
-template<class T>T __shfl_up_sync(unsigned,T v,int){return v;} template<class T>T __shfl_xor_sync(unsigned,T v,int){return v;}
-double exp(double);double log(double);float powf(float,float);double cos(double);double sin(double);double acos(double);
-float acosf(float);float rsqrtf(float);
-#define __launch_bounds__(...)
-'''
-
-
 def tokens(text):
     return re.findall(r'\w+|\S', text)
 
 
-def defines(flags, spec, W=15):
-    out = [f'-DFW={W}'] + [f'-D{f}' for f in sorted(set(flags))]
-    if spec is not None:
-        out += [f'-DK_FIRST={spec[0]}', f'-DK_PHASE={spec[1]}', f'-DK_BOUNDARY={spec[2]}']
-    return out
-
-
 def preprocess(path, flags, spec):
     r = subprocess.run(
-        ['clang++', '-E', '-P', '-x', 'c++', *defines(flags, spec), str(path)], capture_output=True, text=True
+        ['clang++', '-E', '-P', '-x', 'c++', *defines(15, flags, spec), str(path)], capture_output=True, text=True
     )
     return r.returncode, r.stdout, r.stderr
 
@@ -168,10 +146,9 @@ def static(out):
     ):
         rc, _, err = preprocess(new, flags, spec)
         errors.append(dict(expected=want, rc=rc, pass_=rc != 0 and want in err))
-    from sosfuse2.tests.test_kernel_static import STUB
 
     stub = out / 'cuda_stub.h'
-    stub.write_text(STUB + SYNTAX_STUB_EXTRA)
+    stub.write_text(STUB)
     syntax = []
     for (name, flags), spec, mie in itertools.product(sets.items(), SPECS, (False, True)):
         if name == 'C3_strato_raylimit' and spec != (1, 0, 0):
@@ -186,7 +163,7 @@ def static(out):
                 'c++',
                 '-include',
                 str(stub),
-                *defines(flags + (('TROPO_MIE',) if mie else ()), spec),
+                *defines(15, flags + (('TROPO_MIE',) if mie else ()), spec),
                 str(new),
             ],
             capture_output=True,

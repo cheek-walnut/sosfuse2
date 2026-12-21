@@ -145,7 +145,8 @@ data:
                 path = folder / f'component_{component}.dat'
                 path.write_text(''.join(f'{z:.6f} {v:.17e}\n' for z, v in zip(levels, np.r_[0.0, values], strict=True)))
                 read = np.loadtxt(path)[:, 1][1:]
-                errors = np.divide(abs(read - values), abs(values), out=np.zeros_like(values), where=values != 0)
+                # Absolute where the engine value is zero, as for the aerosol profile above.
+                errors = abs(read - values) / np.where(values != 0, abs(values), 1.0)
                 ledger.extend(
                     dict(
                         state=sid,

@@ -9,20 +9,16 @@
 // steradian behind the asca pointer: asca[0..FW) as before, table node i of wavelength w at
 // asca[FW+i*FW+w], u=-1+i*2/TROPO_LUT_BINS.
 #define TROPO_LUT_BINS 16384
-#define TROPO_LUT (asca + FW)
 #if defined(GF_ON) && (!defined(STRATO) || STRATO_LUT_BINS != TROPO_LUT_BINS)
 #error E_TROPO_MIE_GF_REQUIRES_STRATO_MIE_LUT_FINE
 #endif
 __device__ __forceinline__ float tropo_phase(float u, int w, const float *lut) {
-    float x = (clip(u, -1.f, 1.f) + 1.f) * (float)(TROPO_LUT_BINS / 2);
-    int i = min((int)x, TROPO_LUT_BINS - 1);
-    float f = x - (float)i;
-    float a = lut[i * FW + w], b = lut[(i + 1) * FW + w];
-    return a + f * (b - a);
+    return PhaseKnot::locate(u, TROPO_LUT_BINS).read(lut, w);
 }
 // Paired ground phase of direction j for wavelength w: the hg site's m0/m1 expressions, Mie table
 // instead of hg.
-__device__ __forceinline__ float tropo_pair(const Sample &s, const float *gdir, int64_t j, int w,
+template <class Point>
+__device__ __forceinline__ float tropo_pair(const Point &s, const float *gdir, int64_t j, int w,
                                             const float *lut) {
     float m0 = s.mu * gdir[3 * j + 2] + s.exd * gdir[3 * j], m1 = fabsf(s.eyd) * gdir[3 * j + 1];
     return (tropo_phase(clip(m0 + m1, -1, 1), w, lut) + tropo_phase(clip(m0 - m1, -1, 1), w, lut)) /
@@ -84,7 +80,46 @@ __device__ __forceinline__ void ground_sh_sums(const Sample &s, int lane, const 
 }
 #endif
 
-// Fused tropo+strato ground sums of one sample; scratch gph >= 32 floats + 66 int2.
+// The lower half reads the plus direction and the upper half reads the
+// mirror. Exchange both Mie values when the troposphere also uses a LUT.
+// The final short group uses the same arithmetic one direction at a time.
+template <int Count>
+__device__ __forceinline__ void sum_ground_group(int lane, int k, const PhaseKnot *nodes,
+                                                const float *gph, const float *gq, float swc,
+                                                const float *st_chi, const float *tr_lut,
+                                                float &accw, float &st_acc) {
+    const int w = lane & 15;
+    float strato[Count] = {}, g[Count] = {};
+    [[maybe_unused]] float tropo[Count] = {};  // only the two-LUT specialization
+#pragma unroll
+    for (int q = 0; q < Count; ++q) {
+        if (w < TW) {
+            const PhaseKnot node = nodes[k + q];
+            strato[q] = node.read(st_chi + 33 * FW, GW(w));
+            if constexpr (TransportPolicy::tropo_mie)
+                tropo[q] = node.read(tr_lut, GW(w));
+        }
+        if (lane < TW)
+            g[q] = gq[(k + q) * FW];
+    }
+#pragma unroll
+    for (int q = 0; q < Count; ++q) {
+        const float minus = __shfl_down_sync(0xffffffffu, strato[q], 16);
+        if constexpr (TransportPolicy::tropo_mie) {
+            const float lower_minus = __shfl_down_sync(0xffffffffu, tropo[q], 16);
+            if (lane < TW)
+                accw += (swc * ((tropo[q] + lower_minus) / 2.f)) * g[q];
+        } else if (lane < TW) {
+            accw += (swc * gph[k + q]) * g[q];
+        }
+        if (lane < TW)
+            st_acc += (swc * ((strato[q] + minus) / 2.f)) * g[q];
+    }
+}
+
+// The 162-float scratch holds 32 HG phases and two 32-knot rows with one
+// knot between them. A warp row may be only four-byte aligned, including
+// the last row in a single-warp launch with section clocks.
 template <class Pt>
 __device__ __forceinline__ void gf_sums(const Pt &s, int lane, float *gph, const int64_t *goff,
                                         const float *gdir, const float *gval, const float *st_chi,
@@ -92,8 +127,7 @@ __device__ __forceinline__ void gf_sums(const Pt &s, int lane, float *gph, const
                                         const float *tr_lut) {
     const int w = lane & 15;
     const float pmu = s.mu, pexd = s.exd, paey = fabsf(s.eyd);
-    int2 *gl = (int2 *)(((unsigned long long)(gph + 32) + 7ull) &
-                        ~7ull); // [k]: + node, [33+k]: - node; {li, f bits}
+    auto *knots = reinterpret_cast<PhaseKnot *>(gph + 32);
     for (int corner = 0; corner < 4; corner++) {
         int cc = s.cell[corner];
         const float swc = s.sw[corner];
@@ -103,101 +137,20 @@ __device__ __forceinline__ void gf_sums(const Pt &s, int lane, float *gph, const
             if (j < je) {
                 float m0 = pmu * gdir[3 * j + 2] + pexd * gdir[3 * j], m1 = paey * gdir[3 * j + 1];
                 float up = clip(m0 + m1, -1, 1), um = clip(m0 - m1, -1, 1);
-                gph[lane] = (hg(up, aerosol_g) + hg(um, aerosol_g)) / 2.f;
-                float xp = (clip(up, -1.f, 1.f) + 1.f) * (float)(STRATO_LUT_BINS / 2),
-                      xm = (clip(um, -1.f, 1.f) + 1.f) * (float)(STRATO_LUT_BINS / 2);
-                int lp = min((int)xp, STRATO_LUT_BINS - 1), lm = min((int)xm, STRATO_LUT_BINS - 1);
-                gl[lane] = make_int2(lp, __float_as_int(xp - (float)lp));
-                gl[33 + lane] = make_int2(lm, __float_as_int(xm - (float)lm));
+                if constexpr (!TransportPolicy::tropo_mie)
+                    gph[lane] = (hg(up, aerosol_g) + hg(um, aerosol_g)) / 2.f;
+                knots[lane] = PhaseKnot::locate(up, STRATO_LUT_BINS);
+                knots[33 + lane] = PhaseKnot::locate(um, STRATO_LUT_BINS);
             }
             __syncwarp();
             const int count = (int)((je - j0) < 32 ? (je - j0) : 32);
-            const int2 *gs = gl + (lane < 16 ? 0 : 33);
+            const PhaseKnot *gs = knots + (lane < 16 ? 0 : 33);
             const float *gq = gval + j0 * FW + GW(w);
             int k = 0;
-            for (; k + GFG <= count; k += GFG) {
-                float a[GFG], b[GFG], f[GFG], g[GFG];
-                float ta[GFG], tb[GFG];
-                _Pragma("unroll") for (int q = 0; q < GFG; q++) {
-                    const int2 e = gs[k + q];
-                    f[q] = __int_as_float(e.y);
-                    a[q] = 0.f;
-                    b[q] = 0.f;
-                    g[q] = 0.f;
-                    if (w < TW) {
-                        a[q] = st_chi[(33 + e.x) * FW + GW(w)];
-                        b[q] = st_chi[(34 + e.x) * FW + GW(w)];
-                    }
-                    if constexpr (TransportPolicy::tropo_mie) {
-                        ta[q] = 0.f;
-                        tb[q] = 0.f;
-                        if (w < TW) {
-                            ta[q] = tr_lut[e.x * FW + GW(w)];
-                            tb[q] = tr_lut[(e.x + 1) * FW + GW(w)];
-                        }
-                    }
-                    if (lane < TW)
-                        g[q] = gq[(k + q) * FW];
-                }
-                _Pragma("unroll") for (int q = 0; q < GFG; q++) {
-                    float paired = 0.f;
-                    if (w < TW)
-                        paired = a[q] + f[q] * (b[q] - a[q]);
-                    float minus = __shfl_down_sync(0xffffffff, paired, 16);
-                    if constexpr (TransportPolicy::tropo_mie) {
-                        // Same node index and fraction as the strato LUT
-                        // (TROPO_LUT_BINS==STRATO_LUT_BINS): = tropo_phase(up/um).
-                        float tpaired = 0.f;
-                        if (w < TW)
-                            tpaired = ta[q] + f[q] * (tb[q] - ta[q]);
-                        float tminus = __shfl_down_sync(0xffffffff, tpaired, 16);
-                        if (lane < TW) {
-                            accw += (swc * ((tpaired + tminus) / 2.f)) * g[q];
-                            float ph = (paired + minus) / 2.f;
-                            st_acc += (swc * ph) * g[q];
-                        }
-                    } else {
-                        if (lane < TW) {
-                            accw += (swc * gph[k + q]) * g[q];
-                            float ph = (paired + minus) / 2.f;
-                            st_acc += (swc * ph) * g[q];
-                        }
-                    }
-                }
-            }
-            for (; k < count; k++) {
-                const int2 e = gs[k];
-                const float fk = __int_as_float(e.y);
-                float paired = 0.f, gk = 0.f;
-                if (w < TW) {
-                    const float ak = st_chi[(33 + e.x) * FW + GW(w)],
-                                bk = st_chi[(34 + e.x) * FW + GW(w)];
-                    paired = ak + fk * (bk - ak);
-                }
-                if (lane < TW)
-                    gk = gq[k * FW];
-                float minus = __shfl_down_sync(0xffffffff, paired, 16);
-                if constexpr (TransportPolicy::tropo_mie) {
-                    float tpaired = 0.f;
-                    if (w < TW) {
-                        const float tak = tr_lut[e.x * FW + GW(w)],
-                                    tbk = tr_lut[(e.x + 1) * FW + GW(w)];
-                        tpaired = tak + fk * (tbk - tak);
-                    }
-                    float tminus = __shfl_down_sync(0xffffffff, tpaired, 16);
-                    if (lane < TW) {
-                        accw += (swc * ((tpaired + tminus) / 2.f)) * gk;
-                        float ph = (paired + minus) / 2.f;
-                        st_acc += (swc * ph) * gk;
-                    }
-                } else {
-                    if (lane < TW) {
-                        accw += (swc * gph[k]) * gk;
-                        float ph = (paired + minus) / 2.f;
-                        st_acc += (swc * ph) * gk;
-                    }
-                }
-            }
+            for (; k + GFG <= count; k += GFG)
+                sum_ground_group<GFG>(lane, k, gs, gph, gq, swc, st_chi, tr_lut, accw, st_acc);
+            for (; k < count; ++k)
+                sum_ground_group<1>(lane, k, gs, gph, gq, swc, st_chi, tr_lut, accw, st_acc);
             __syncwarp();
         }
     }

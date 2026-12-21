@@ -17,10 +17,13 @@ The kernel reads the table behind the asca pointer (asca[0:W] unchanged, table a
 signature and launch argument lists do not change.
 """
 
-import hashlib, json, math
+import hashlib
+import json
+import math
 from pathlib import Path
 import numpy as np
 
+from ..foundation.harmonics import eigen_by_sh as eigen_by_sh
 from ..foundation import paths
 
 ROOT = paths.PKG  # relative optics_table paths resolve inside the package
@@ -149,7 +152,7 @@ def build_optics(state, wavelengths_nm, bins=LUT_BINS):
     wanted = np.asarray(wavelengths_nm, float)
     if wanted.ndim != 1 or not np.isfinite(wanted).all() or np.any(wanted < wl[0]) or np.any(wanted > wl[-1]):
         raise ValueError('E_TROPO_WAVELENGTH_RANGE')
-    coeff = np.stack([np.interp(wanted, wl, chi[:, l]) for l in range(L + 1)])  # [33,W]
+    coeff = np.stack([np.interp(wanted, wl, chi[:, degree]) for degree in range(L + 1)])  # [33,W]
     u = lut_nodes(bins)
     theta = np.rad2deg(np.arccos(np.clip(u, -1, 1)))
     rows = phase_on(theta, th, P)  # [nwl, bins+1]
@@ -177,14 +180,6 @@ def build_optics(state, wavelengths_nm, bins=LUT_BINS):
             lut_energy_trapezoid=[float(x) for x in energy],
         ),
     )
-
-
-def eigen_by_sh(optics, L=32):
-    from ..foundation.harmonics import count
-
-    count(L)
-    levels = np.array([l for l in range(L + 1) for m in range(l + 1)])
-    return optics['eigen'][levels]
 
 
 def attach(s):

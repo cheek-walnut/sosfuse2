@@ -15,7 +15,8 @@ STRATO is added for stratospheric states; density tables are a runtime pointer/m
 (--profile-step-km selects the grid definitions). --W 1 warms the monochromatic
 specializations without the FW15-only KSPLIT kernels. Use --no-strato
 for C3_nostrato. Ray-range first light (LAUNCH_RAY_LIMIT + fl_project) is added when the device profile splits
-launches (split profile) or SOSFUSE2_FL_PROJECT=1.
+launches (split profile), or with SOSFUSE2_LAUNCH_CELLS or SOSFUSE2_FL_PROJECT=1. SOSFUSE2_GROUND_SH_L adds the first-light
+kernels of that ground order.
 """
 
 import argparse
@@ -25,55 +26,97 @@ import os
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
+from typing import NamedTuple
+
+from sosfuse2.backends.flags import GROUND_FLUX, MOMENTS, QUERY, default_flags, deterministic, ksplit_request, resolve_config
+from sosfuse2.foundation import top
 
 # (first, phase, boundary) launched by a state: first light, ground, warm with boundary, observer/table queries.
-SPECS = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0), (1, 2, 0), (0, 2, 0))
+SPECS = (
+    (1, MOMENTS, 0),
+    (0, GROUND_FLUX, 0),
+    (0, MOMENTS, 1),
+    (0, MOMENTS, 0),
+    (1, QUERY, 0),
+    (0, QUERY, 0),
+)
+
+
+class CompileJob(NamedTuple):
+    """All inputs for one worker. Only the worker creates a CUDA context."""
+
+    name: str | tuple
+    flags: tuple[str, ...]
+    block_size: int
+    cache: str
+    L: int
+    W: int
+    step: float
+    domain: top.Domain | None = None
+
+
+def _compile_split(k, W, mode, phase, boundary):
+    k.raw_kernel(W, 0, phase, boundary, variant='record')
+    if mode == '1':
+        k.raw_kernel(W, 0, phase, boundary, variant='prod')
+    else:
+        k.vprod_kernels(W, phase, boundary)
+        k.vprod_plan_module().get_function('vp_blocks')
+    if mode == '3' and phase == MOMENTS:
+        k.raw_kernel(W, 0, MOMENTS, boundary, ray_limit=True, variant='slimray')
+        k.slim_proj_kernel(W, boundary)
+    else:
+        k.raw_kernel(W, 0, phase, boundary, variant='slim')
+
+
+def _compile(k, W, name):
+    match name:
+        case 'strato_lut_build':
+            k.strato_lut_kernel(W)
+        case 'fl_project':
+            k.raw_kernel(W, 1, MOMENTS, 0, ray_limit=True)
+            k.fl_project_kernel(W, 0)
+        case ('warm_rays', boundary):
+            k.raw_kernel(W, 0, MOMENTS, boundary, ray_limit=True)
+            k.fl_project_kernel(W, boundary, first=False)
+        case ('ground_sh', ray_limit):
+            # Ground-reflected first light at both cells and observers.
+            order = k.ground_sh_l
+            for phase in (MOMENTS, QUERY):
+                k.raw_kernel(W, 1, phase, 0, ground_sh_l=order)
+            if ray_limit:
+                k.raw_kernel(W, 1, MOMENTS, 0, ray_limit=True, ground_sh_l=order)
+                k.fl_project_kernel(W, 0, ground_sh_l=order)
+        case ('ksplit', mode, phase, boundary):
+            _compile_split(k, W, mode, phase, boundary)
+        case (first, phase, boundary):
+            k.raw_kernel(W, first, phase, boundary)
+        case _:
+            raise ValueError(f'E_PRECOMPILE: unknown specialization {name!r}')
 
 
 def one(job):
-    name, flags, block_size, cache, L, W, step, *domain_arg = job
-    from sosfuse2.foundation.top import Domain
-
-    domain = domain_arg[0] if domain_arg else Domain(step_km=step)
     from sosfuse2.backends.compile_cache import configure
-
-    configure(cache, 'cupy', block_size, honor_env=False)
     from sosfuse2.solve.source_solver import Kernel
 
-    k = Kernel(1, backend='cupy', block_size=block_size, flags=flags, L=L, profile_step_km=step, domain=domain)
+    job = CompileJob(*job)
+    configure(job.cache, 'cupy', job.block_size, honor_env=False)
+    k = Kernel(
+        1, backend='cupy', block_size=job.block_size, flags=job.flags, L=job.L, profile_step_km=job.step,
+        domain=job.domain or top.Domain(step_km=job.step),
+    )
     started = time.perf_counter()
-    if name == 'strato_lut_build':
-        k.strato_lut_kernel(W)
-    elif name == 'fl_project':
-        k.raw_kernel(W, 1, 0, 0, ray_limit=True)
-        k.fl_project_kernel(W, 0)
-    elif name[0] == 'ksplit':
-        _, split_mode, phase, boundary = name
-        k.raw_kernel(15, 0, phase, boundary, variant='record')
-        if split_mode == '1':
-            k.raw_kernel(15, 0, phase, boundary, variant='prod')
-        else:
-            k.vprod_kernels(15, phase, boundary)
-            k.vprod_plan_module().get_function('vp_blocks')
-        if split_mode == '3' and phase == 0:
-            k.raw_kernel(15, 0, 0, boundary, ray_limit=True, variant='slimray')
-            k.slim_proj_kernel(15, boundary)
-        else:
-            k.raw_kernel(15, 0, phase, boundary, variant='slim')
-    else:
-        k.raw_kernel(W, *name)
-    return str(name), time.perf_counter() - started
+    _compile(k, job.W, job.name)
+    return str(job.name), time.perf_counter() - started
 
 
 def resolve_inputs(a):
     """Resolve settings with the runner; explicitly conflicting CLI values are errors."""
-    from sosfuse2.jobs.run_state import settings_for, SH_L
-    from sosfuse2.foundation import top
     from sosfuse2.atmosphere import spectral
+    from sosfuse2.solve.configuration import SH_L, validate_settings
 
     raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
-    cfg = settings_for(SimpleNamespace(reduced=False, settings_json=a.settings_json)) if a.settings_json else {}
+    cfg = validate_settings(raw, reduced=False) if a.settings_json else {}
 
     def choose(name, cli, setting, explicit, default):
         if cli is not None and explicit and cli != setting:
@@ -109,11 +152,11 @@ def parser():
         '--ray-limit',
         choices=('auto', 'on', 'off'),
         default='auto',
-        help='ray-range first-light kernels; auto (default): when the device profile splits launches or '
-        'SOSFUSE2_FL_PROJECT=1',
+        help='ray-range first-light kernels; auto (default): when the device profile splits launches, '
+        'or with SOSFUSE2_LAUNCH_CELLS or SOSFUSE2_FL_PROJECT=1',
     )
     p.add_argument(
-        '--L', type=int, choices=(16, 24, 32), default=None, help='SH order (default: run_state.SH_L)'
+        '--L', type=int, choices=(16, 24, 32), default=None, help='SH order (default: solve.configuration.SH_L)'
     )
     p.add_argument(
         '--profile-step-km',
@@ -128,33 +171,58 @@ def parser():
     return p
 
 
+def _ray_limit(option):
+    if option != 'auto':
+        return option == 'on'
+    from sosfuse2.backends.device_profile import select, smi_device_name
+
+    _, profile, _ = select(smi_device_name())
+    split = profile['launch_target_seconds'] or profile['launch_cells_fixed']
+    return bool(split) or os.environ.get('SOSFUSE2_FL_PROJECT', '').strip() == '1'
+
+
+def compile_specs(config, L, ray_limit):
+    """List the specializations in dispatch order and reject invalid modes before spawning."""
+    from sosfuse2.solve.ground_sh import configured_order
+
+    names = list(SPECS)
+    if config.strato:
+        names.append('strato_lut_build')
+    if ray_limit and config.split_first:
+        names.append('fl_project')
+    if ray_limit and config.split_warm:
+        names.extend(('warm_rays', boundary) for boundary in (0, 1))
+    if configured_order() and config.ground_sh_supported:
+        names.append(('ground_sh', ray_limit))
+
+    # VPROD has an order limit even before setup. FW1 always runs unsplit.
+    mode, _ = ksplit_request('cupy', config, L)
+    if (mode in ('2', '3') and L > 16) or (mode != '0' and config.W == 15 and not config.ksplit_supported):
+        raise ValueError(
+            f'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT={mode} needs STRATO, no WARM_RAYSPLIT and, for 2 and 3, L<=16'
+        )
+    if config.W == 15 and mode != '0':
+        names.extend(('ksplit', mode, phase, boundary) for phase, boundary in ((MOMENTS, 0), (MOMENTS, 1), (GROUND_FLUX, 0)))
+    return names
+
+
 def main():
     p = parser()
     a = p.parse_args()
     if not a.cache:
         p.error('E_PRECOMPILE: --cache or SOSFUSE2_COMPILE_CACHE required')
-    from sosfuse2.solve.source_solver import default_flags, ksplit_setting
-    from sosfuse2.backends.flags import resolve_config, deterministic
     mode = deterministic()
     L, W, step, domain = resolve_inputs(a)
-    flags = resolve_config(set(default_flags()) | (set() if a.no_strato else {'STRATO'})).flags
-    block_size = int(os.environ.get('SOSFUSE2_BLOCK_SIZE', '128'))
-    ray = a.ray_limit == 'on'
-    if a.ray_limit == 'auto':
-        from sosfuse2.backends.device_profile import select, smi_device_name
-
-        name = smi_device_name()
-        ray = bool(select(name)[1]['launch_target_seconds']) or os.environ.get('SOSFUSE2_FL_PROJECT', '').strip() == '1'
-    tail = (block_size, a.cache, L, W, step, domain)
-    jobs = [(spec, flags) + tail for spec in SPECS]
-    if resolve_config(flags, W=W).strato:
-        jobs.append(('strato_lut_build', flags) + tail)
-    if ray and resolve_config(flags, W=W).split_first:
-        jobs.append(('fl_project', flags) + tail)
-    # KSPLIT kernels are FW15 only (source_solver.Kernel.setup: ksplit_supported); W=1 states run the unsplit kernel.
-    split_mode = ksplit_setting('cupy', flags, L, W)
-    if W == 15 and split_mode in ('1', '2', '3'):
-        jobs += [(('ksplit', split_mode, phase, boundary), flags) + tail for phase, boundary in ((0, 0), (0, 1), (1, 0))]
+    flags = set(default_flags())
+    if not a.no_strato:
+        flags.add('STRATO')
+    config = resolve_config(flags, W=W)
+    block_size = int(os.environ.get('SOSFUSE2_BLOCK_SIZE', '').strip() or 128)
+    ray = _ray_limit(a.ray_limit)
+    jobs = [
+        CompileJob(name, config.flags, block_size, a.cache, L, W, step, domain)
+        for name in compile_specs(config, L, ray)
+    ]
     started = time.perf_counter()
     with ProcessPoolExecutor(max_workers=max(1, a.jobs), mp_context=mp.get_context('spawn')) as pool:
         results = list(pool.map(one, jobs))
@@ -166,7 +234,7 @@ def main():
                 jobs=a.jobs,
                 kernels=dict(results),
                 deterministic=mode,
-                flags=list(flags),
+                flags=list(config.flags),
                 block_size=block_size,
                 ray_limit=ray,
                 L=L,

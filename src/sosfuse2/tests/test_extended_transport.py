@@ -10,13 +10,12 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from sosfuse2.tests import test_extended_top
 from sosfuse2.foundation.top import Domain
 from sosfuse2.foundation import paths
 from sosfuse2.precompute import column_parallel as cp, sun_parallel as sp, ground_parallel as gp
 from sosfuse2.solve import ray_geometry as rg, ray_geometry_parallel as rp, source_solver as ss
 
-serial = test_extended_top.serial  # Register the autouse fixture for this module's tests.
+from sosfuse2.tests.solver_fixture import serial as serial, small_solver
 
 
 def test_boundary_literal_inventory():
@@ -25,9 +24,9 @@ def test_boundary_literal_inventory():
 
     pattern = re.compile(r'\b(80|79|6451|161|321|641|159|319|639)\b|TOP_KM|LEGACY_COLUMN|PROFILE_INV')
     allowed = json.loads((paths.PKG / 'tests/boundary_literals.json').read_text(encoding='utf-8'))
-    cuda_files = (dependencies.REFRACTED_CUDA_SOURCE, dependencies.LAYERED_CUDA_SOURCE)
+    other_sources = (*dependencies.AUXILIARY_CUDA_SOURCES, *dependencies.METAL_SOURCES, dependencies.COLUMN_SOURCE)
     sources = {str(p.relative_to(paths.PKG)): p for p in paths.production_files()}
-    sources.update({name: paths.PKG / name for name in cuda_files})
+    sources.update({name: paths.PKG / name for name in other_sources})
     sources['backends/kernel.cu'] = None
     unexpected = {}
     stale = {}
@@ -52,7 +51,7 @@ def worker_values(column, sun, ground, geometry, geo, optics, sun_data):
     p = np.array([[0., 0., 6371. + 79.]])
     d = np.array([[0., 0., 1.]])
     cp._init(column, 'density', p, np.array([0, 1]), optics, cp.SOURCE_HASHES)
-    col = cp._run((0, 1, d, np.zeros((1, 5))))[1][0]
+    col = cp._run((0, d, np.zeros((1, 5))))[1][0]
     sp._init(sun, np.array([80., 120.]), np.array([.5, 1.]), 6371., 24, None, 'gl', cp.SOURCE_HASHES)
     sun_value = sp._run((1, None))[1]
     gp._init(ground, sun_data, 'host', cp.SOURCE_HASHES)
@@ -66,9 +65,9 @@ def worker_values(column, sun, ground, geometry, geo, optics, sun_data):
 
 
 def test_spawn_and_payload(tmp_path, monkeypatch):
-    from sosfuse2.jobs import pipeline_execution as pe
+    from sosfuse2.jobs import pipeline_payload as transfer
 
-    s, ctx = test_extended_top.small_solver(tmp_path)
+    s, ctx = small_solver(tmp_path)
     old, sun = ctx.b.sh.old, s.geo.sun
     d = s.kernel.domain
     optics = {k: v for k, v in s.density_optics.items() if k != 'old'}
@@ -100,14 +99,15 @@ def test_spawn_and_payload(tmp_path, monkeypatch):
         return original(threads, height, g, 'numpy', block_size, **kw)
 
     monkeypatch.setattr(ss, 'Kernel', cpu_kernel)
-    monkeypatch.setattr(pe, 'promote_bundle', lambda bundle, xp: bundle)
-    pe.promote_solver(s, geometry, 'numpy', 128, 1)
-    payload = pe.device_payload(s, geometry)
-    restored, _ = pe.restore_device_payload(payload, ({}, {}))
+    monkeypatch.setattr(transfer, 'promote_bundle', lambda bundle, xp: bundle)
+    transfer.promote_solver(s, geometry, 'numpy', 128, 1)
+    payload = transfer.device_payload(s, geometry)
+    restored = payload['solver']
+    transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2))
     assert payload['domain'] == restored.kernel.domain == d
     assert restored.kernel.domain.defines() == d.defines()
     with pytest.raises(RuntimeError, match='E_PROFILE_N_MISMATCH'):
-        pe.install_constants(restored.kernel, restored, {1: dict(domain=Domain())})
+        transfer.install_constants(restored.kernel, restored, {1: dict(domain=Domain())})
 
 
 def test_observer_stop_acceleration_and_record(monkeypatch):

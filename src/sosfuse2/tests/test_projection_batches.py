@@ -1,15 +1,21 @@
-"""GPU projection checks: tails, empty cells/parts, offsets, all output slots, repeatability.
+"""Projection checks for tails, empty cells, offsets and every output slot.
 
-The production function bodies are compiled unchanged. The independent oracle sums
-per-ray float contributions in NumPy FP64, without production batch boundaries.
+The CPU and GPU drivers compile the same CUDA sections. The independent oracle
+sums per-ray contributions in NumPy FP64, without production batch boundaries.
 """
 
+import subprocess
+import unittest
 
 import numpy as np
-from sosfuse2.checks.reference_checks import repeat_arrays
-import unittest
+import pytest
+
 from sosfuse2.backends.arithmetic import basis, cosine, norm_constants
-from sosfuse2.backends.sh_layout import kernel_source, count
+from sosfuse2.backends.sh_layout import FastTransport, count
+from sosfuse2.checks.reference_checks import repeat_arrays
+from sosfuse2.foundation import paths
+from sosfuse2.solve.source_solver import Kernel
+from sosfuse2.tests.cuda_host import compile_host_driver
 
 try:
     import cupy as cp
@@ -17,65 +23,28 @@ except ImportError:
     cp = None
 
 
-def function(source, name):
-    if name == 'sh_basis':
-        start = source.index('__device__ void ' + name)
-    elif name == 'sh_basis_fast':
-        start = source.index('__device__ __forceinline__ void ' + name)
-    elif name == 'sh_project':
-        start = source.rindex('extern "C" __global__', 0, source.index('    sh_project('))
-    elif name == 'projection_radiance':
-        declaration = source.index('projection_radiance(')
-        start = source.rindex('template <int Threads, int Rays>', 0, declaration)
-    else:
-        start = source.index('extern "C" __global__', source.index('#define ' + name))
-    end = source.index('{', start)
-    depth = 1
-    while depth:
-        end += 1
-        depth += (source[end] == '{') - (source[end] == '}')
-    return source[start : end + 1] + '\n'
-
-
-def check_projection_batches(L, W, deterministic):
-    source = kernel_source(L)
-    K = count(L)
-    lm = source[source.index('struct LMTable') : source.index('#endif', source.index('struct LMTable'))]
-    fl_start = source.index('#define FLP_THREADS')
-    # SP_THREADS is chosen under #ifdef FAST_VPROD_ON; start at that directive so the #else/#endif stay paired.
-    sp_start = source.rindex('#ifdef FAST_VPROD_ON', 0, source.index('#define SP_THREADS'))
-    header = (
-        f'''typedef long long int64_t; typedef unsigned int uint32_t;
-#define K {K}
-#define NMOM (4+K)
-#define TW {W}
+def projection_program(L, W):
+    """Compile complete sections. Nine slim parts exercise empty and uneven partitions."""
+    count(L)
+    header = f'''#define SH_L {L}
 #define FW {W}
-#define SH_L {L}
-#define GW(w) (w)
-#define PI 3.14159265358979323846f
-#define SP_PARTS 9
-__device__ int ix(int l,int m){{return l*(l+1)/2+m;}}
-__device__ float clip(float x,float a,float b){{return fminf(b,fmaxf(a,x));}}
+#define K_FIRST 1
+#define K_PHASE 0
+#define FAST_VPROD_ON
+#define FAST_THREADS 128
+#define SH_ANGLE_BINS 64
 '''
-        + source[source.index('struct ProjectionSum {'):source.index('struct PointData {')]
-        + lm
-        + function(source, 'sh_basis')
-        + function(source, 'sh_basis_fast')  # fl_project builds its basis rows with the fast helper
-    )
-    code = (
-        header
-        + function(source, 'projection_radiance')
-        + source[fl_start : source.index('extern "C"', fl_start)]
-        + function(source, 'FLP_THREADS')
-        + function(source, 'sh_project')
-        + source[sp_start : source.index('extern "C"', sp_start)]
-        + function(source, 'SP_THREADS')
-    )
-    module = cp.RawModule(
-        code=code, options=('--std=c++17', '--fmad=false', f'-DSOSFUSE2_DETERMINISTIC={deterministic}')
-    )
+    root = paths.PKG / 'backends/kernel'
+    parts = ('configuration', 'profiles', 'samples', 'projection')
+    common = ''.join((root / f'{name}.cu').read_text(encoding='utf-8') for name in parts)
+    split = '#define SPLIT_ACTIVE\n#undef SPLIT_S\n#define SPLIT_S 9\n'
+    chunk = (root / 'chunk_projection.cu').read_text(encoding='utf-8')
+    return header + common + split + chunk + '\nstatic_assert(SP_PARTS == 9, "test partition");\n'
+
+
+def projection_inputs(L, W, *, boundary=False):
     rng = np.random.default_rng(744)
-    lengths = np.array([0, 1, 7, 8, 9, 31, 32, 33, 279, 288, 297], dtype='i8')
+    lengths = np.array([0, 1, 8, 0, 13, 69, 0] if boundary else [0, 1, 7, 8, 9, 31, 32, 33, 279, 288, 297], dtype='i8')
     base = 5
     offsets = np.r_[base, base + np.cumsum(lengths)].astype('i8')
     n = offsets[-1]
@@ -84,48 +53,142 @@ __device__ float clip(float x,float a,float b){{return fminf(b,fmaxf(a,x));}}
     dirs[base] = [0, 0, 1]  # pole branch
     weights = rng.uniform(0.01, 1, n).astype('f4')
     targets = np.broadcast_to(np.eye(3), (len(lengths), 3, 3)).copy()
-    radiance = rng.uniform(0, 1, (n - base, W, 4)).astype('f4')
+
+    if boundary:
+        # Rotate a subset of target frames so the local normal is not always global z.
+        targets[1::2] = targets[1::2][:, [2, 0, 1]]
+        light = rng.uniform(.1, 1., (n + 1, W)).astype('f4')
+        cell = np.repeat(np.arange(len(lengths)), lengths)
+        local = np.einsum('ri,rij->rj', dirs[base:], targets[cell])
+        tensor = np.column_stack((1 - local**2, -local[:, 0] * local[:, 2]))
+        incident = .75 * light[base:-1] + .25 * light[base + 1:]
+        incident[np.arange(base, n) % 7 == 0] = 0.
+        radiance = .5 * incident[:, :, None] * tensor[:, None, :]
+        source = light
+    else:
+        source = radiance = rng.uniform(0, 1, (n - base, W, 4)).astype('f4')
     y = basis(dirs[base:, 2], L)
+    expected = projection_oracle(L, offsets, targets, dirs, weights, radiance, y)
+    arrays = offsets, targets.astype('f4'), dirs.astype('f4'), weights
+    coefficients = tuple(row.astype('f4') for row in norm_constants(L))
+    return arrays, coefficients, source, y, expected
+
+
+def projection_oracle(L, offsets, targets, dirs, weights, radiance, y):
+    lengths = np.diff(offsets)
+    K, W, base = count(L), radiance.shape[1], offsets[0]
     st = np.sqrt(np.maximum(0, 1 - dirs[base:, 2] ** 2))
     az = np.ones_like(st)
     np.divide(dirs[base:, 0], st, out=az, where=st > 1e-12)
     cd = cosine(az.astype('f4'))
-    m = np.array([m for l in range(L + 1) for m in range(l + 1)])
+    orders = np.array([m for degree in range(L + 1) for m in range(degree + 1)])
     tr = (radiance[:, :, 0] + radiance[:, :, 1]) + radiance[:, :, 2]
     weighted = tr * weights[base:, None]
     terms = np.concatenate(
-        ((radiance * weights[base:, None, None]).transpose(0, 2, 1), weighted[:, None, :] * (y * cd[:, m])[:, :, None]),
+        ((radiance * weights[base:, None, None]).transpose(0, 2, 1), weighted[:, None, :] * (y * cd[:, orders])[:, :, None]),
         axis=1,
     )
-    flux_terms = tr * (weights[base:] * np.maximum(0, dirs[base:, 2].astype('f4')))[:, None]
+    normals = np.repeat(targets[:, :, 2], lengths, axis=0)
+    up = np.einsum('ri,ri->r', dirs[base:], normals).astype('f4')
+    flux_terms = tr * (weights[base:] * np.maximum(0, up))[:, None]
     want_m = np.zeros((len(lengths), 4 + K, W))
     want_f = np.zeros((len(lengths), W))
     for c, (a, b) in enumerate(zip(offsets[:-1] - base, offsets[1:] - base)):
         want_m[c] = terms[a:b].sum(axis=0, dtype='f8')
         want_f[c] = flux_terms[a:b].sum(axis=0, dtype='f8') * (0.2 / np.pi)
-    dev = [cp.asarray(x) for x in (offsets, targets.astype('f4'), dirs.astype('f4'), weights)]
+    return want_m, want_f
+
+
+def compare_projection(name, actual, expected):
+    # Near-zero moments use the scale of the largest entry in their array.
+    for got, want in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(got, want, rtol=1e-3, atol=1e-3 * np.abs(want).max(), err_msg=name)
+
+
+def host_projection(tmp_path, L, W):
+    """Run each projection with real barriers between its shared-memory stages."""
+    (tmp_path / 'projections.cu').write_text(projection_program(L, W), encoding='utf-8')
+    binary = compile_host_driver(tmp_path, 'projection_host')
+    arrays, coeff, radiance, y, expected = projection_inputs(L, W)
+    payload = b''.join(a.tobytes() for a in (*arrays, *coeff, radiance, y))
+    cells = len(arrays[0]) - 1
+    raw = subprocess.check_output([str(binary), str(cells)], input=payload, timeout=90)
+    names = ('fl_project', 'sh_project', 'sos_slim_proj')
+    results = np.frombuffer(raw, 'f4').reshape(len(names), -1)
+    moments, flux = expected
+    for name, values in zip(names, results, strict=True):
+        m, f = np.split(values, [moments.size])
+        compare_projection(name, (m.reshape(moments.shape), f.reshape(flux.shape)), expected)
+    return results
+
+
+@pytest.mark.parametrize('L,W', [(16, 1), (32, 15)])
+def test_projection_batches_on_host(tmp_path, L, W):
+    host_projection(tmp_path, L, W)
+
+
+@pytest.mark.parametrize('L,W,flags,first,phase', [
+    (16, 1, (), True, 0),                     # first light, last ray projects its cell
+    (24, 15, ('WARM_RAYSPLIT',), False, 0),   # warm queue, 15 wavelengths
+    (16, 1, (), False, 0),                    # sorted whole cells
+    (32, 15, ('STRATO',), False, 0),          # two parts per cell, moments and flux
+    (16, 15, (), False, 1),                   # split cells, flux only
+])
+def test_cell_projection_on_host(tmp_path, L, W, flags, first, phase):
+    """Exercise Transport::run through publication using a known boundary-only source."""
+    kernel = Kernel(L=L, block_size=32, flags=flags)
+    cfg = kernel.config(W)
+    layout = FastTransport.select(L, cfg, first, phase, boundary=True)
+    source, options = kernel.transport_program(layout, cfg.defines, (), first, phase, True)
+    (tmp_path / 'kernel.cu').write_text(source)
+    budget = kernel.shared_bytes(W, phase, first, boundary=True)
+    binary = compile_host_driver(tmp_path, 'projection_cell', f'-DHOST_BYTES={budget}',
+                                 *(o for o in options if o.startswith('-D')))
+    arrays, coeff, light, _, (moments, flux) = projection_inputs(L, W, boundary=True)
+    payload = b''.join(a.tobytes() for a in (*arrays, *coeff, light))
+    cells = len(arrays[0]) - 1
+    raw = subprocess.check_output([str(binary), str(cells)], input=payload, timeout=30)
+    actual = np.frombuffer(raw, 'f4')
+    if phase == 0:
+        compare_projection('cell moments', (actual[:-flux.size].reshape(moments.shape),), (moments,))
+    else:
+        assert actual.size == flux.size
+    compare_projection('cell flux', (actual[-flux.size:].reshape(flux.shape),), (flux,))
+
+
+def check_projection_batches(L, W, deterministic):
+    K = count(L)
+    code = projection_program(L, W)
+    module = cp.RawModule(
+        code=code, options=('--std=c++17', '--fmad=false', f'-DSOSFUSE2_DETERMINISTIC={deterministic}')
+    )
+    arrays, coefficients, radiance, y, expected = projection_inputs(L, W)
+    want_m, want_f = expected
+    cells = len(arrays[0]) - 1
+    base, n = arrays[0][0], arrays[0][-1]
+    dev = [cp.asarray(x) for x in arrays]
     rr = cp.asarray(radiance)
     yy = cp.asarray(y)
-    coeff = tuple(cp.asarray(x, dtype='f4') for x in norm_constants(L))
+    coeff = tuple(cp.asarray(x) for x in coefficients)
     edge = cp.arange(n + 1, dtype='uint32')
     for name, block, grid, args in (
         (
             'fl_project',
             256,
-            (len(lengths),),
-            (np.int32(len(lengths)), np.int64(base), *dev, *coeff, rr, np.float32(0.2)),
+            (cells,),
+            (np.int32(cells), np.int64(base), *dev, *coeff, rr, np.float32(0.2)),
         ),
         (
             'sh_project',
             256,
-            (((K + 127) // 128 + 1) * len(lengths),),
-            (np.int32(len(lengths)), np.int64(base), *dev, *coeff, rr, np.float32(0.2)),
+            (((K + 127) // 128 + 1) * cells,),
+            (np.int32(cells), np.int64(base), *dev, *coeff, rr, np.float32(0.2)),
         ),
         (
             'sos_slim_proj',
             128,
-            (len(lengths), (5 + K + 63) // 64),
-            (np.int32(len(lengths)), np.int32(4), np.int64(base), *dev, edge, yy, rr, np.float32(0.2)),
+            (cells, (5 + K + 63) // 64),
+            (np.int32(cells), np.int32(4), np.int64(base), *dev, edge, yy, rr, np.float32(0.2)),
         ),
     ):
         kernel = module.get_function(name)
@@ -135,10 +198,7 @@ __device__ float clip(float x,float a,float b){{return fminf(b,fmaxf(a,x));}}
             flux = cp.full(want_f.shape, cp.nan, dtype='f4')
             kernel(grid, (block,), args + (out, flux))
             actual = (cp.asnumpy(out), cp.asnumpy(flux))
-            # FP32 basis and compensated FP32 sums against the FP64 truth: rtol 1e-3, with near-zero
-            # moments judged against the array's largest magnitude (as twilight differences are).
-            for got, want in zip(actual, (want_m, want_f)):
-                np.testing.assert_allclose(got, want, rtol=1e-3, atol=1e-3 * np.abs(want).max(), err_msg=name)
+            compare_projection(name, actual, expected)
             outputs.append(actual)
         for a, b in zip(*outputs):
             if deterministic:

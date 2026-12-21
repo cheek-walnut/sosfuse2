@@ -15,79 +15,82 @@ Transport<Record>::ground_lookup(int64_t j, float mu, float exd, float aey, floa
     const int w = lane & 15;
     if (w < TW) {
         float m0 = mu * d2 + exd * d0, m1 = aey * d1;
-        float u = lane < 16 ? clip(m0 + m1, -1, 1) : clip(m0 - m1, -1, 1);
-        float x = (clip(u, -1.f, 1.f) + 1.f) * (float)(STRATO_LUT_BINS / 2);
-        int i = min((int)x, STRATO_LUT_BINS - 1);
-        result.a = st_chi[(33 + i) * FW + GW(w)];
-        result.b = st_chi[(34 + i) * FW + GW(w)];
-        result.f = x - (float)i;
+        const auto node = PhaseKnot::locate(lane < 16 ? m0 + m1 : m0 - m1, STRATO_LUT_BINS);
+        result.a = st_chi[(33 + node.index) * FW + GW(w)];
+        result.b = st_chi[(34 + node.index) * FW + GW(w)];
+        result.f = node.fraction;
     }
     if (lane < TW)
         result.value = gval[j * FW + GW(lane)];
     return result;
 }
 
+// A Henyey-Greenstein phase value is shared across wavelengths. Mie needs
+// one lookup per wavelength, so each lane reads its own table instead.
+template <class Point>
+__device__ __forceinline__ float ground_phase_at(const Point &s, const TransportInputs &in,
+                                                const float *shared_phase, int64_t start,
+                                                int slot, int w) {
+    if constexpr (TransportPolicy::tropo_mie)
+        return tropo_pair(s, in.gdir, start + slot, GW(w), in.asca + FW);
+    return shared_phase[slot];
+}
+
+template <class Point>
+__device__ __forceinline__ float tropo_ground_sum(const Point &s, const TransportInputs &in,
+                                                 int lane, float *shared_phase) {
+    float sum = 0.f;
+    for (int corner = 0; corner < 4; ++corner) {
+        const int cell = s.cell[corner];
+        const int64_t end = in.goff[cell + 1];
+        const float weight = s.sw[corner];
+        for (int64_t start = in.goff[cell]; start < end; start += 32) {
+            if constexpr (!TransportPolicy::tropo_mie) {
+                const int64_t j = start + lane;
+                if (j < end) {
+                    const float m0 = s.mu * in.gdir[3 * j + 2] + s.exd * in.gdir[3 * j];
+                    const float m1 = fabsf(s.eyd) * in.gdir[3 * j + 1];
+                    shared_phase[lane] = (hg(clip(m0 + m1, -1.f, 1.f), in.aerosol_g) +
+                                          hg(clip(m0 - m1, -1.f, 1.f), in.aerosol_g)) / 2.f;
+                }
+                __syncwarp();
+            }
+            if (lane < TW) {
+                const int count = (int)min(end - start, (int64_t)32);
+                const float *values = in.gval + start * FW + GW(lane);
+                int k = 0;
+                // The fast Mie path streams directions one at a time to limit register use.
+                if constexpr (!(TransportPolicy::fast_first && TransportPolicy::tropo_mie)) {
+                    for (; k + 8 <= count; k += 8) {
+                        float light[8], phase[8];
+#pragma unroll
+                        for (int q = 0; q < 8; ++q) {
+                            light[q] = values[(k + q) * FW];
+                            phase[q] = ground_phase_at(s, in, shared_phase, start, k + q, lane);
+                        }
+#pragma unroll
+                        for (int q = 0; q < 8; ++q)
+                            sum += (weight * phase[q]) * light[q];
+                    }
+                }
+                for (; k < count; ++k) {
+                    const float phase = ground_phase_at(s, in, shared_phase, start, k, lane);
+                    sum += (weight * phase) * values[k * FW];
+                }
+            }
+            if constexpr (!TransportPolicy::tropo_mie)
+                __syncwarp();  // all readers finish before the next batch overwrites shared_phase
+        }
+    }
+    return sum;
+}
+
 template <class Record>
 __device__ __forceinline__ void
 Transport<Record>::tropo_ground(Record &s) {
-
-    float accw = 0.f;
-    for (int corner = 0; corner < 4; corner++) {
-        int cc = s.cell[corner];
-        for (int64_t j0 = goff[cc]; j0 < goff[cc + 1]; j0 += 32) {
-            int64_t j = j0 + lane;
-            if (j < goff[cc + 1]) {
-                float m0 = s.mu * gdir[3 * j + 2] + s.exd * gdir[3 * j],
-                      m1 = fabsf(s.eyd) * gdir[3 * j + 1];
-                ground_phase[lane] = (hg(clip(m0 + m1, -1, 1), aerosol_g) +
-                                      hg(clip(m0 - m1, -1, 1), aerosol_g)) /
-                                     2.f;
-            }
-            __syncwarp();
-            int count = (int)((goff[cc + 1] - j0) < 32 ? (goff[cc + 1] - j0) : 32);
-            if constexpr (TransportPolicy::tropo_mie) {
-                // Mie: the per-direction phase depends on the wavelength, so lane w
-                // evaluates it itself (ground_phase unused).
-                if (lane < TW) {
-                    const float swc = s.sw[corner];
-                    const float *gq = gval + j0 * FW + GW(lane);
-                    int k = 0;
-                    for (; k + 8 <= count; k += 8) {
-                        float g[8], ph[8];
-                        _Pragma("unroll") for (int q = 0; q < 8; q++) {
-                            g[q] = gq[(k + q) * FW];
-                            ph[q] = tropo_pair(s, gdir, j0 + k + q, GW(lane), TROPO_LUT);
-                        }
-                        _Pragma("unroll") for (int q = 0; q < 8; q++) accw +=
-                            (swc * ph[q]) * g[q];
-                    }
-                    for (; k < count; k++)
-                        accw += (swc * tropo_pair(s, gdir, j0 + k, GW(lane), TROPO_LUT)) *
-                                gq[k * FW];
-                }
-            } else {
-                if (lane < TW) {
-                    const float swc = s.sw[corner];
-                    const float *gq = gval + j0 * FW + GW(lane);
-                    int k = 0;
-                    for (; k + 8 <= count; k += 8) {
-                        float g[8], ph[8];
-                        _Pragma("unroll") for (int q = 0; q < 8; q++) {
-                            g[q] = gq[(k + q) * FW];
-                            ph[q] = ground_phase[k + q];
-                        }
-                        _Pragma("unroll") for (int q = 0; q < 8; q++) accw +=
-                            (swc * ph[q]) * g[q];
-                    }
-                    for (; k < count; k++)
-                        accw += (swc * ground_phase[k]) * gq[k * FW];
-                }
-            }
-            __syncwarp();
-        }
-    }
+    const float sum = tropo_ground_sum(s, *this, lane, ground_phase);
     if (lane < TW)
-        s.c32[0][lane] = accw;
+        s.c32[0][lane] = sum;
     __syncwarp();
 }
 

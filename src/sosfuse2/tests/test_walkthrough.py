@@ -60,6 +60,31 @@ def test_first_output_explains_example_scope(tmp_path, monkeypatch, capsys):
         walkthrough.main(['--work-root', str(tmp_path)])
 
 
+@pytest.mark.parametrize('fails', [False, True])
+def test_example_gives_the_environment_back(tmp_path, monkeypatch, fails):
+    monkeypatch.setenv('SOSFUSE2_STATE_ID', 'caller')
+    monkeypatch.setenv('SOSFUSE2_GROUND_WORKERS', '3')
+    monkeypatch.delenv('SOSFUSE2_COLUMN_CACHE_JOB', raising=False)
+    before = dict(os.environ)
+    changed = []
+
+    def run(root):
+        os.environ.pop('SOSFUSE2_GROUND_WORKERS')
+        os.environ.update(SOSFUSE2_STATE_ID='example', SOSFUSE2_COLUMN_CACHE_JOB=str(root))
+        changed.append(dict(os.environ) != before)
+        if fails:
+            raise RuntimeError('E_NOT_CONVERGED: injected')
+        return {}
+
+    monkeypatch.setattr(walkthrough, '_run_example', run)
+    if fails:
+        with pytest.raises(RuntimeError, match='E_NOT_CONVERGED'):
+            walkthrough.run_example(tmp_path)
+    else:
+        assert walkthrough.run_example(tmp_path) == {}
+    assert changed == [True] and dict(os.environ) == before
+
+
 @pytest.mark.parametrize('where', ['run', 'render'])
 def test_failed_run_keeps_the_page(tmp_path, monkeypatch, where):
     page = tmp_path / 'WALKTHROUGH.md'
@@ -78,6 +103,26 @@ def test_failed_run_keeps_the_page(tmp_path, monkeypatch, where):
     assert page.read_text() == 'previous page\n'
     assert sorted(p.name for p in tmp_path.iterdir()) == ['WALKTHROUGH.md', 'tmp']
     assert not any((tmp_path / 'tmp').iterdir())  # the temporary work root is removed after a failure too
+
+
+def test_page_replace_failure_preserves_the_document_and_unrelated_file(tmp_path, monkeypatch):
+    from sosfuse2.foundation import atomic_io
+
+    page = tmp_path / 'WALKTHROUGH.md'
+    other = tmp_path / 'WALKTHROUGH.md.tmp'
+    page.write_bytes(b'old page')
+    other.write_bytes(b'separate work')
+
+    def fail(source, target):
+        assert source.parent == tmp_path and target == page
+        assert source.read_bytes() == 'new page μ'.encode('utf-8')
+        raise OSError('replace failed')
+
+    monkeypatch.setattr(atomic_io.os, 'replace', fail)
+    with pytest.raises(OSError, match='replace failed'):
+        walkthrough.write_document(page, 'new page μ')
+    assert page.read_bytes() == b'old page' and other.read_bytes() == b'separate work'
+    assert set(tmp_path.iterdir()) == {page, other}
 
 
 @pytest.mark.skipif(

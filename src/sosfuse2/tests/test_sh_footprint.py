@@ -5,17 +5,18 @@ import subprocess
 import numpy as np
 import pytest
 
-from sosfuse2.backends.sh_layout import FastTransport, kernel_source, source_size
+from sosfuse2.backends.sh_layout import FastTransport, source_size
 from sosfuse2.checks.testkit import require_tool
+from sosfuse2.foundation import paths
 from sosfuse2.solve.ray_geometry import Bundle
-from sosfuse2.tests.test_extended_top import serial, small_solver  # noqa: F401
-from sosfuse2.tests.test_kernel_static import STUB
+from sosfuse2.tests.solver_fixture import serial as serial, small_solver
+from sosfuse2.tests.cuda_host import STUB
 
 
 def test_footprint_corner_masks(tmp_path):
-    source = kernel_source()
-    footprint = source[source.index('struct ShSpline {'):source.index('\n#endif\n\n#define FS_WARPS')]
+    footprint = (paths.PKG / 'backends/kernel/fast_interpolation.cu').read_text()
     preamble = '''
+#define FAST_VPROD_ON
 #define SH_ANGLE_BINS 8
 #define SH_NODES (SH_ANGLE_BINS + 3)
 #define SH_SPLINE_TAPS 4
@@ -55,6 +56,12 @@ int main() {
                 for (int w = 0; w < FAST_WAVE_STRIDE; ++w)
                     if (sh_spline_row(fp.row[c], w, th, pw) != 0.f) return 3;
             } else if (fp.row[c]) return 4;
+        }
+        for (int w = 0; w < FAST_WAVE_STRIDE; ++w) {
+            float values[4] = {};
+            sh_corners(fp, th, w, values);
+            for (int c = 0; c < 4; ++c)
+                if (fabsf(values[c] - (cells[pt.cell[c]] ? 1.f : 0.f)) > 1e-6f) return 6;
         }
         sh_footprint(fp, pt, 81.f, cells, theta.knot, 6.25f);
         for (const float *row : fp.row)

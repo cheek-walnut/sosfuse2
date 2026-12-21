@@ -1,6 +1,6 @@
 """Fixed separable optical components; stratospheric aerosol is a separate field.
 
-CUDA's compile-time NCOMP is checked against this order by test_b2_components.
+CUDA's compile-time NCOMP is checked against this order by test_optical_components.
 B2 uses Bodhaine Rayleigh and the NO2/O4 cross sections on those columns.
 
 Physics identity of a product (table meta, spectral block, source.npz, q16 header):

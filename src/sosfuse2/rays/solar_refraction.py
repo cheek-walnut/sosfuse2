@@ -44,8 +44,29 @@ def _cubic_weights(nodes, at):
     return weights
 
 
-def _family(h, n, shapes, x, ends):
-    """Both branches of b=nr sin(zeta). Integrate in w=sqrt((nr)^2-b^2), regular at a tangent."""
+@dataclass(slots=True, eq=False)
+class _OutwardPaths:
+    """Integrals from each shell to space, indexed by shell and impact parameter."""
+
+    optical_radius: np.ndarray  # g = nr
+    impact: np.ndarray  # b = g sin(zeta)
+    bending: np.ndarray
+    columns: np.ndarray
+
+
+def _supported_intervals(h, shapes, ends):
+    """Each active component contributes up to its own last shell interval."""
+    for k in range(shapes.shape[1]):
+        hi = int(np.searchsorted(h[:-1], ends[k], side='left'))
+        if hi > 0:
+            s0 = shapes[:hi, k]
+            sd = shapes[1 : hi + 1, k] - s0
+            if np.any(s0) or np.any(sd):
+                yield k, hi, s0, sd
+
+
+def _outward_paths(h, n, shapes, ends):
+    """Integrate in w = sqrt(g² − b²), regular even at a tangent."""
     nh = len(h)
     ncomp = shapes.shape[-1]
     r = R + h
@@ -61,51 +82,82 @@ def _family(h, n, shapes, x, ends):
     d_inv_slope = inverse_slope[1:] - inverse_slope[:-1]
     ang_jac0 = angular_jacobian[:-1] - 1.0
     d_ang_jac = angular_jacobian[1:] - angular_jacobian[:-1]
-    # Per-component vertical support; rows with h[:-1] >= ends[k] contribute zero.
-    comp_specs = []
-    for k in range(ncomp):
-        hi = int(np.searchsorted(h[:-1], ends[k], side='left'))
-        if hi > 0:
-            s0 = shapes[:hi, k]
-            sd = shapes[1 : hi + 1, k] - s0
-            if np.any(s0) or np.any(sd):
-                comp_specs.append((k, hi, s0, sd))
+    profiles = tuple(_supported_intervals(h, shapes, ends))
     # One ray turns at every shell. Other rays reach the ground above its horizon.
     below = g[0] * np.sin(np.linspace(0, np.pi / 2, 400, endpoint=False))
     b = np.concatenate((below, g))
     offset = len(below)
     bend = np.zeros((nh, len(b)))
     col = np.zeros((nh, len(b), ncomp))
-    for j in range(0, len(b), 48):
-        j_end = min(j + 48, len(b))
+    batch = 48  # limit the temporary shell × impact arrays
+    for j in range(0, len(b), batch):
+        j_end = min(j + batch, len(b))
         # Columns j >= offset are only read at rows i >= j - offset; rows below the turning point are zero.
-        m0 = max(0, j - offset)
-        if m0 >= nh - 1:
+        start = max(0, j - offset)
+        if start >= nh - 1:
             continue
-        s = slice(j, j_end)
-        impact = b[s]
-        gm = g[m0:, None]
+        rays = slice(j, j_end)
+        impact = b[rays]
+        gm = g[start:, None]
         w = np.sqrt(np.maximum(0.0, (gm - impact) * (gm + impact)))
         w_mid = 0.5 * (w[1:] + w[:-1])
         mid = np.sqrt(impact * impact + w_mid * w_mid)
-        frac = (1.0 + 4.0 * np.clip((mid - g[m0:-1, None]) * inv_dg[m0:, None], 0.0, 1.0)) * (1.0 / 6.0)
+        frac = (1.0 + 4.0 * np.clip((mid - g[start:-1, None]) * inv_dg[start:, None], 0.0, 1.0)) * (1.0 / 6.0)
         # dchi-dzeta = (n/g' - 1) d atan(w/b). Outside the atmosphere n=1.
-        ds = (w[1:] - w[:-1]) * (inv_slope0[m0:, None] + frac * d_inv_slope[m0:, None])
+        ds = (w[1:] - w[:-1]) * (inv_slope0[start:, None] + frac * d_inv_slope[start:, None])
         theta = np.arctan2(w, impact)
-        angle = (theta[1:] - theta[:-1]) * (ang_jac0[m0:, None] + frac * d_ang_jac[m0:, None])
-        bend[m0:-1, s] = np.cumsum(angle[::-1], axis=0)[::-1]
+        angle = (theta[1:] - theta[:-1]) * (ang_jac0[start:, None] + frac * d_ang_jac[start:, None])
+        bend[start:-1, rays] = np.cumsum(angle[::-1], axis=0)[::-1]
         ds_frac = ds * frac
-        for k, hi, s0, sd in comp_specs:
-            if m0 >= hi:
+        for k, hi, s0, sd in profiles:
+            if start >= hi:
                 continue
-            span = hi - m0
-            section = ds[:span] * s0[m0:, None] + ds_frac[:span] * sd[m0:, None]
-            col[m0:hi, s, k] = np.cumsum(section[::-1], axis=0)[::-1]
+            span = hi - start
+            section = ds[:span] * s0[start:, None] + ds_frac[:span] * sd[start:, None]
+            col[start:hi, rays, k] = np.cumsum(section[::-1], axis=0)[::-1]
+    return _OutwardPaths(g, b, bend, col)
+
+
+def _sample_zeniths(index, x2, chi, sin_z, defl, vals, out):
+    """Resample one shell at the table's solar angles. Return the cosine at its limb."""
+    dchi = chi[1:] - chi[:-1]
+    # The US76 lapse rate changes at 11 km geopotential height, which kinks the bending near that tangent height.
+    # With height steps of 0.025 km or less chi was seen to fold there (tangent near 11.5 km) and this check
+    # stops; build() samples its regular grid at 0.125 km for every allowed PROFILE spacing (0.5, 0.25 or
+    # 0.125 km), apart from a few fixed heights near the ground.
+    if np.any(dchi <= 0):
+        raise ValueError('E_REFRACTION_MULTIPATH: solar angle folds')
+    lim = math.cos(float(chi[-1]))
+    angles = np.arccos(np.clip(lim + (1.0 - lim) * x2, -1.0, 1.0))
+    jac = 1.0 - _gradient_1d(defl, chi, dchi)
+    dilution = (index * index) * jac * np.divide(sin_z, np.sin(chi), out=jac.copy(), where=chi != 0)
+    vals[:, 0] = defl
+    vals[:, 1] = dilution
+    idx = np.clip(np.searchsorted(chi, angles, side='right') - 1, 0, len(chi) - 2)
+    t = np.clip((angles - chi[idx]) / dchi[idx], 0.0, 1.0)[:, None]
+    out[:] = vals[idx] + t * (vals[idx + 1] - vals[idx])
+    # Near the local horizontal the samples lie about 0.3 degrees apart at the 0.125 km step while the
+    # columns and the bending curve fast; a cubic through four samples follows them where a line was off
+    # by about a column unit. It stays between the two samples it lies between, so a component that
+    # starts or ends at a shell cannot ring below zero. The dilution, a derivative of the samples, stays linear.
+    near = np.clip(idx - 1, 0, len(chi) - 4)[:, None] + np.arange(4)
+    cubic = np.einsum('aj,ajc->ac', _cubic_weights(chi[near], angles), vals[near])
+    cubic = np.clip(cubic, np.minimum(vals[idx], vals[idx + 1]), np.maximum(vals[idx], vals[idx + 1]))
+    out[:, 0] = cubic[:, 0]
+    out[:, 2:] = cubic[:, 2:]
+    return lim
+
+
+def _family(h, n, shapes, x, ends):
+    """Join the two branches at each tangent, then tabulate bending, dilution and columns."""
+    paths = _outward_paths(h, n, shapes, ends)
+    nh, ncomp = len(h), shapes.shape[-1]
+    offset = len(paths.impact) - nh  # impact index of the ray tangent to the surface
     limits = np.empty(nh)
     table = np.empty((nh, len(x), 2 + ncomp))
     rows = np.arange(nh)
-    turn = bend[rows, offset + rows]
-    tangent_col = col[rows, offset + rows]
+    turn = paths.bending[rows, offset + rows]
+    tangent_col = paths.columns[rows, offset + rows]
     x2 = x * x
     max_len = offset + 2 * nh - 1
     z_buf = np.empty(max_len)
@@ -113,50 +165,26 @@ def _family(h, n, shapes, x, ends):
     defl_buf = np.empty(max_len)
     vals_buf = np.empty((max_len, 2 + ncomp))
     for i in range(nh):
+        # Upward rays include the tangent at this height. The downward branch
+        # retraces a tangent ray up to this shell, in reverse impact order.
         stop = offset + i
         m = stop + 1 + i
-        ratio = np.minimum(1.0, b[: stop + 1] / g[i])
+        ratio = np.minimum(1.0, paths.impact[: stop + 1] / paths.optical_radius[i])
         z0 = np.arcsin(ratio)
         z = z_buf[:m]
         z[: stop + 1] = z0
         sin_z = sin_z_buf[:m]
         sin_z[: stop + 1] = ratio
         defl = defl_buf[:m]
-        defl[: stop + 1] = bend[i, : stop + 1]
+        defl[: stop + 1] = paths.bending[i, : stop + 1]
         vals = vals_buf[:m]
-        vals[: stop + 1, 2:] = col[i, : stop + 1]
+        vals[: stop + 1, 2:] = paths.columns[i, : stop + 1]
         if i:
             z[stop + 1 :] = np.pi - z0[offset:stop][::-1]
             sin_z[stop + 1 :] = ratio[offset:stop][::-1]
-            defl[stop + 1 :] = (2.0 * turn[:i] - bend[i, offset:stop])[::-1]
-            vals[stop + 1 :, 2:] = (2.0 * tangent_col[:i] - col[i, offset:stop])[::-1]
-        chi = z + defl
-        dchi = chi[1:] - chi[:-1]
-        # The US76 lapse rate changes at 11 km geopotential height, which kinks the bending near that tangent height.
-        # With height steps of 0.025 km or less chi was seen to fold there (tangent near 11.5 km) and this check
-        # stops; build() samples its regular grid at 0.125 km for every allowed PROFILE spacing (0.5, 0.25 or
-        # 0.125 km), apart from a few fixed heights near the ground.
-        if np.any(dchi <= 0):
-            raise ValueError('E_REFRACTION_MULTIPATH: solar angle folds')
-        lim = math.cos(float(chi[-1]))
-        limits[i] = lim
-        angles = np.arccos(np.clip(lim + (1.0 - lim) * x2, -1.0, 1.0))
-        jac = 1.0 - _gradient_1d(defl, chi, dchi)
-        dilution = (n[i] * n[i]) * jac * np.divide(sin_z, np.sin(chi), out=jac.copy(), where=chi != 0)
-        vals[:, 0] = defl
-        vals[:, 1] = dilution
-        idx = np.clip(np.searchsorted(chi, angles, side='right') - 1, 0, m - 2)
-        t = np.clip((angles - chi[idx]) / dchi[idx], 0.0, 1.0)[:, None]
-        table[i] = vals[idx] + t * (vals[idx + 1] - vals[idx])
-        # Near the local horizontal the samples lie about 0.3 degrees apart at the 0.125 km step while the
-        # columns and the bending curve fast; a cubic through four samples follows them where a line was off
-        # by about a column unit. It stays between the two samples it lies between, so a component that
-        # starts or ends at a shell cannot ring below zero. The dilution, a derivative of the samples, stays linear.
-        near = np.clip(idx - 1, 0, m - 4)[:, None] + np.arange(4)
-        cubic = np.einsum('aj,ajc->ac', _cubic_weights(chi[near], angles), vals[near])
-        cubic = np.clip(cubic, np.minimum(vals[idx], vals[idx + 1]), np.maximum(vals[idx], vals[idx + 1]))
-        table[i, :, 0] = cubic[:, 0]
-        table[i, :, 2:] = cubic[:, 2:]
+            defl[stop + 1 :] = (2.0 * turn[:i] - paths.bending[i, offset:stop])[::-1]
+            vals[stop + 1 :, 2:] = (2.0 * tangent_col[:i] - paths.columns[i, offset:stop])[::-1]
+        limits[i] = _sample_zeniths(n[i], x2, z + defl, sin_z, defl, vals, table[i])
     return limits, table
 
 

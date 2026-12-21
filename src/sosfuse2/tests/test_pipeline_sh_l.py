@@ -10,7 +10,7 @@ import pytest
 
 from sosfuse2.solve import source_solver
 from sosfuse2.foundation.top import Domain
-from sosfuse2.jobs import pipeline_execution as pe  # noqa: E402,F401
+from sosfuse2.jobs import pipeline_payload as transfer
 
 
 class Recorder:
@@ -34,10 +34,11 @@ def test_promote_and_payload_keep_L(L):
     old = SimpleNamespace(height=1.2, g=0.8, flags=('SPECIALIZE',), block_size=256, L=L, constants={}, domain=Domain())
     s = SimpleNamespace(kernel=old, W=15, ext=0, rf=0, af=0, asca=0, geo=SimpleNamespace(ns=1, h=0, chi=0))
     geometry_instance = SimpleNamespace(s=None, bundle=None, ground_bundle=None)
-    with mock.patch.object(source_solver, 'Kernel', Recorder), mock.patch.object(pe, 'promote_bundle', lambda b, xp: b):
-        pe.promote_solver(s, geometry_instance, 'cupy', 256, 2)
+    with mock.patch.object(source_solver, 'Kernel', Recorder), mock.patch.object(transfer, 'promote_bundle', lambda b, xp: b):
+        transfer.promote_solver(s, geometry_instance, 'cupy', 256, 2)
         assert s.kernel.L == L
-        payload = pe.device_payload(s, geometry_instance)
+        payload = transfer.device_payload(s, geometry_instance)
         assert payload['L'] == L
-        restored, _ = pe.restore_device_payload(payload, ({}, {}))
+        restored = payload['solver']
+        transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2))
         assert restored.kernel.L == L

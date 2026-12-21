@@ -446,6 +446,34 @@ def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path, monkey
     assert '--keep-geometry' in single[0]['command']
 
 
+def test_queues_of_a_multi_gpu_plan_share_the_preparation_pools(tmp_path, monkeypatch):
+    """Each GPU's pipeline divides the host by its own states only, so the plan passes the share of all queues."""
+    import shlex
+
+    for name in (*pipeline.PREP_WORKER_ENV, 'CUDA_VISIBLE_DEVICES'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(pipeline, 'default_workers', lambda: 8)
+    a = plan_queue.parser().parse_args(
+        ['--states', 'states.json', '--geometry-cache', 'geo', '--out', str(tmp_path / 'plan.json')]
+    )
+    res = dict(workers=2, column_workers=1)
+
+    def environment(lists):
+        plan_queue.commands(a, lists, None, None, a.out, res)
+        words = [shlex.split(g['command']) for g in lists if g['ids']]
+        return [dict(w.split('=', 1) for w in row[:row.index('--states')] if '=' in w) for row in words]
+
+    def pools(env):
+        return [env.get(f'SOSFUSE2_{name}_WORKERS') for name in ('COLUMN', 'SUN', 'GROUND', 'GEOMETRY')]
+
+    pair = [dict(gpu=0, ids=['a', 'b']), dict(gpu=1, ids=['c', 'd'])]
+    assert [pools(env) for env in environment(pair)] == [['1', '2', '2', '2']] * 2  # 2 queues x 2 states x 2 = 8
+    for lists in ([dict(gpu=0, ids=['a'])], [dict(gpu=0, ids=['a']), dict(gpu=1, ids=[])]):
+        assert [pools(env) for env in environment(lists)] == [['1', None, None, None]]  # one queue: the pipeline's own
+    monkeypatch.setenv('SOSFUSE2_SUN_WORKERS', '5')
+    assert [pools(env) for env in environment(pair)] == [['1', None, '2', '2']] * 2  # inherited from the shell
+
+
 def test_visible_device_mapping(tmp_path, monkeypatch):
     import pytest
     import shlex
@@ -569,6 +597,7 @@ def test_ground_aerosol_record_has_unknown_cost_without_packed_geometry(tmp_path
     active['parameters'] = dict(state.get('parameters', {}), stratosphere_tau550=0.1)
     states.write_text(json.dumps(dict(states=[state, active])))
     args.gpus = 3
+    monkeypatch.setattr(pipeline, 'cpu_budget', lambda: 8)  # three GPUs need more than a two-CPU host
     monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
     plan = plan_queue.plan_queue(args)
     for key in (token, 'b' * 64):
@@ -601,6 +630,240 @@ def test_data_root_uses_current_geometry_signature(tmp_path, monkeypatch):
     monkeypatch.setenv('SOSFUSE2_TEST_DATA_ROOT', str(root))
     monkeypatch.setattr(module, '_SKY', None)
     assert module.data_root()['geometry_cache'] == root / 'geometry'
+
+
+def test_plan_with_two_lists_for_one_gpu_is_refused(tmp_path):
+    """Only the last list of a repeated GPU number would run, so the states of the other would be left out."""
+    import hashlib
+
+    import pytest
+
+    states, path = tmp_path / 'states.json', tmp_path / 'plan.json'
+    states.write_text(json.dumps(dict(states=[dict(id=i, runnable=True) for i in 'ab'])))
+    args = pipeline.parser().parse_args(['--states', str(states), '--plan', str(path), '--plan-gpu', '0'])
+    options = ('stratosphere', 'density_profile', 'ozone_profile', 'rayleigh_column')
+    inputs = dict(states_sha256=hashlib.sha256(states.read_bytes()).hexdigest(), geometry_layers=args.geometry_layers,
+                  options={k: getattr(args, k) for k in options}, ids=['a', 'b'])
+
+    def resolve(second):
+        path.write_text(json.dumps(dict(version=1, inputs=inputs, gpus=[dict(gpu=0, ids=['a']), dict(gpu=second, ids=['b'])])))
+        args.ids = None
+        return pipeline.resolve_plan(args).ids
+
+    assert resolve(1) == 'a'
+    with pytest.raises(ValueError, match='E_PIPELINE_PLAN: GPU lists'):
+        resolve(0)
+
+
+def test_plan_checks_the_complete_assignment_before_returning_one_queue(tmp_path, subtests):
+    """Only a boolean ids_explicit can allow a subset. An ID list must preserve whole IDs."""
+    import hashlib
+
+    import pytest
+
+    states, plan = tmp_path / 'states.json', tmp_path / 'plan.json'
+    states.write_text(json.dumps(dict(states=[dict(id=name, runnable=True) for name in ('a', 'b')])))
+    inputs = dict(states_sha256=hashlib.sha256(states.read_bytes()).hexdigest(), geometry_layers=2, ids=['a', 'b'])
+    args = pipeline.parser().parse_args(['--states', str(states), '--plan', str(plan)])
+
+    def resolve(metadata, *rows):
+        plan.write_text(json.dumps(dict(version=1, inputs=metadata, gpus=rows)))
+        args.ids = None
+        return pipeline.resolve_plan(args).ids
+
+    full = dict(gpu=0, ids=['b', 'a'])
+    first, second = dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])
+    subset = dict(inputs, ids=['a'])
+    assert resolve(inputs, full, dict(gpu=1, ids=[])) == 'b,a'
+    assert resolve(dict(subset, ids_explicit=True), first) == 'a'
+    for metadata, rows in (
+        (inputs, [dict(full, ids='ba')]),
+        (inputs, [dict(full, ids=['a', ['b']])]),
+        (inputs, [dict(full, gpu=False)]),
+        (inputs, [first, dict(second, ids='b')]),
+        (inputs, [first, dict(second, gpu=-1)]),
+        (inputs, [first, first]),
+        (dict(inputs, ids=['a', 'a', 'b']), [full]),
+        (dict(subset, ids_explicit='false'), [first]),
+        (subset, [first]),
+        (dict(inputs, options=None), [full]),
+        ([], [full]),
+    ):
+        with subtests.test(metadata=metadata, rows=rows):
+            with pytest.raises(ValueError, match='^E_PIPELINE_PLAN:'):
+                resolve(metadata, *rows)
+            assert args.ids is None
+
+
+def test_partial_cost_override_and_free_items(tmp_path):
+    """--costs may name one of the two state times, and an item that costs nothing still gets a state that builds it."""
+    from types import SimpleNamespace
+
+    path = tmp_path / 'costs.json'
+    path.write_text(json.dumps(dict(state_seconds=dict(strato=2.0))))
+    costs = plan_queue.cost_profile(SimpleNamespace(cost_profile='mac', costs=path))
+    assert costs['state_seconds'] == dict(strato=2.0, off=1.0)
+    for seconds in ([1.0, 0.0], [0.0, 0.0]):
+        items = {i: dict(hit=False, cost_seconds=s, kind='column') for i, s in zip('xy', seconds)}
+        rows = [dict(id='a', items=['x'], strato=None), dict(id='b', items=['y'], strato=None)]
+        lists = plan_queue.order(rows, items, costs, 1, 1, 1.0)
+        assert [items[i]['owner'] for i in 'xy'] == ['a', 'b']
+        assert [r['role'] for r in rows] == ['representative'] * 2 and lists
+
+
+def test_costs_distinguish_missing_measurements_from_invalid_values(tmp_path, subtests):
+    from types import SimpleNamespace
+    import pytest
+
+    path = tmp_path / 'costs.json'
+    args = SimpleNamespace(cost_profile='mac', costs=path)
+    path.write_text(json.dumps(dict(state_seconds=dict(off=0), attach_miss_seconds=None)))
+    costs = plan_queue.cost_profile(args)
+    assert costs['state_seconds'] == dict(strato=1.0, off=0)
+    assert costs['attach_miss_seconds'] is None
+    assert costs['sources']['override'] == str(path)
+    for field, value in (
+        ('state_seconds', None),
+        ('state_seconds', dict(strato=-1)),
+        ('state_seconds', dict(other=1.0)),
+        ('sources', 'not an object'),
+        ('host_ground_seconds', float('nan')),
+        ('host_sun02_seconds', True),
+        ('attach_miss_seconds', '20'),
+        ('geometry_build_seconds', 10**400),
+        ('strato_column_seconds_per_ray', []),
+    ):
+        with subtests.test(field=field, value=value):
+            path.write_text(json.dumps({field: value}))
+            with pytest.raises(ValueError, match=f'^E_PLAN_COSTS: {field}'):
+                plan_queue.cost_profile(args)
+
+
+def test_bad_costs_stop_before_any_probe(tmp_path, monkeypatch, capsys):
+    import pytest
+
+    costs, out = tmp_path / 'costs.json', tmp_path / 'plan.json'
+    costs.write_text('{"state_seconds":{"off":-20}}')
+    out.write_text('previous plan')
+    monkeypatch.setattr(plan_queue, 'probe', lambda *args: pytest.fail('started a probe'))
+    with pytest.raises(SystemExit) as exc:
+        plan_queue.main([
+            '--states', str(paths.ASSETS / 'states_v2.json'), '--ids', 'clear_34',
+            '--geometry-cache', str(tmp_path / 'geo'), '--workers-per-gpu', '1', '--column-workers', '1',
+            '--costs', str(costs), '--out', str(out),
+        ])
+    assert exc.value.code == 2
+    assert 'E_PLAN_COSTS: state_seconds.off' in capsys.readouterr().err
+    assert out.read_text() == 'previous plan' and not (tmp_path / 'geo').exists()
+
+
+def test_order_keeps_ties_and_charges_only_builders():
+    costs = dict(state_seconds=dict(strato=1.0, off=1.0))
+    items = {
+        'unknown': dict(kind='attach', hit=False, cost_seconds=None),
+        'known': dict(kind='column', hit=False, cost_seconds=1.0),
+        'free': dict(kind='column', hit=False, cost_seconds=0.0),
+        'hit': dict(kind='column', hit=True, cost_seconds=40.0),
+    }
+    # z and b tie in scheduling weight. z is the first of three states using the same missing file.
+    dependencies = [('z', 'unknown'), ('b', 'known'), ('m', 'unknown'), ('a', 'unknown'), ('f', 'free'), ('w', 'hit')]
+    rows = [dict(id=name, items=[item], strato=None) for name, item in dependencies]
+    queues = plan_queue.order(rows, items, costs, 2, 3, 2.0)
+    assert [it['owner'] for it in items.values()] == ['z', 'b', 'f', None]
+    assert [r['cold_seconds'] for r in rows] == [0, 0.5, 0, 0, 0, 0]
+    assert rows[1]['cold_cpu_seconds'] == 1.0
+    assert [q['ids'] for q in queues] == [['b', 'w', 'a'], ['z', 'f', 'm']]
+    assert [q['expected_waits'] for q in queues] == [
+        [dict(id='a', waits_for=['z'])], [dict(id='m', waits_for=['z'])]
+    ]
+
+
+def test_plan_binds_the_inputs_used_before_a_probe(tmp_path, monkeypatch):
+    """A change during a long probe cannot make an old plan pass the pipeline's freshness check."""
+    import hashlib
+    from types import SimpleNamespace
+
+    import pytest
+    from sosfuse2.solve.ray_geometry import normal_state
+
+    states, parent, settings, out = (tmp_path / (s + '.json') for s in ('states', 'parent', 'settings', 'plan'))
+    state = dict(normal_state(), runnable=True)
+    parent.write_text(json.dumps(dict(states=[dict(state, id='shadowed'), dict(state, id='p')])))
+    states.write_text(json.dumps(dict(parent=parent.name, states=[dict(state, id='shadowed', runnable=False), state])))
+    settings.write_text('{}')
+    original = {path: path.read_bytes() for path in (states, parent, settings)}
+
+    def probe(state, cfg, cache, folder):
+        for path, raw in original.items():
+            path.write_bytes(raw + b'\n')
+        return SimpleNamespace(s=SimpleNamespace(kernel=SimpleNamespace(height=1.2)), records=[])
+
+    def geometry(*args):
+        return dict(complete=False, signature='missing', folder=tmp_path, bundles={})
+
+    monkeypatch.setattr(plan_queue, 'probe', probe)
+    monkeypatch.setattr(plan_queue, 'geometry_layer', geometry)
+    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+    args = ['--states', str(states), '--settings-json', str(settings), '--geometry-cache', str(tmp_path / 'geo')]
+    plan = plan_queue.plan_queue(plan_queue.parser().parse_args([*args, '--out', str(out)]))
+    assert plan['inputs']['ids'] == [state['id'], 'p']
+    assert [row['probe'] for row in plan['states']] == [0, 0]
+    assert plan['items']['geometry:missing']['states'] == [state['id'], 'p']
+
+    def resolve():
+        return pipeline.resolve_plan(pipeline.parser().parse_args([*args, '--plan', str(out)]))
+
+    for name, path in [('states', states), ('parent', parent), ('settings', settings)]:
+        assert plan['inputs'][name + '_sha256'] == hashlib.sha256(original[path]).hexdigest()
+        with pytest.raises(ValueError, match='^E_PIPELINE_PLAN_STALE: .*' + name):
+            resolve()
+        path.write_bytes(original[path])
+    assert resolve().ids == state['id'] + ',p'
+
+
+def test_commands_name_the_settings_file_from_any_folder(tmp_path, monkeypatch):
+    import shlex
+
+    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+    monkeypatch.chdir(tmp_path)
+    a = plan_queue.parser().parse_args(
+        ['--states', 'states.json', '--geometry-cache', 'geo', '--out', 'plan.json', '--settings-json', 'grid.json']
+    )
+    row = [dict(gpu=0, ids=['a'])]
+    plan_queue.commands(a, row, None, None, a.out, dict(workers=1, column_workers=1))
+    words = shlex.split(row[0]['command'])
+    assert words[words.index('--settings-json') + 1] == str((tmp_path / 'grid.json').resolve())
+
+
+def test_column_hit_needs_a_matching_checksum(tmp_path):
+    import hashlib
+
+    path = tmp_path / 'key.npy'
+    assert not plan_queue.column_stored(path)
+    path.write_bytes(b'column')
+    assert not plan_queue.column_stored(path)
+    path.with_suffix('.sha256').write_text(hashlib.sha256(b'column').hexdigest())
+    assert plan_queue.column_stored(path)
+    path.chmod(0)
+    if os.geteuid():  # root reads it anyway
+        assert not plan_queue.column_stored(path)
+    path.chmod(0o600)
+    path.with_suffix('.sha256').write_text(hashlib.sha256(b'column').hexdigest() + '\n')
+    assert not plan_queue.column_stored(path)  # the run compares the text as it is
+    path.with_suffix('.sha256').write_text(hashlib.sha256(b'column').hexdigest())
+    path.write_bytes(b'colum_')  # replaced without its checksum
+    assert not plan_queue.column_stored(path)
+
+
+def test_states_with_another_phase_function_are_probed_apart():
+    from sosfuse2.precompute.host_cache import aerosol_identity
+    from types import SimpleNamespace
+
+    plain = dict(id='a', parameters=dict(aod550=0.1))
+    mie = dict(plain, id='b', troposphere_phase=dict(status='enabled'))
+    key = [aerosol_identity(SimpleNamespace(fuse_state=s)) for s in (plain, mie)]
+    assert key[0] != key[1] and plan_queue.probe_class(plain) != plan_queue.probe_class(mie)
+    assert plan_queue.probe_class(plain) == plan_queue.probe_class(dict(plain, id='c', parameters=dict(aod550=0.2)))
 
 
 if __name__ == '__main__':

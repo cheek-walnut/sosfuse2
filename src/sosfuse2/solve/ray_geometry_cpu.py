@@ -8,71 +8,48 @@ layers=2: EndpointTwoLayerGeometry = TwoLayerGeometry whose COMMON-layer
 """
 
 import copy
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
 import os
 import sys
 import time
-from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 
-def _endpoint_class():
-    import numpy as np
+def geometry_class(layers):
+    """Return the same endpoint layout for planning and preparation."""
     from . import ray_geometry as gm
-    from ..precompute import endpoint_identity as gc
 
-    class EndpointTwoLayerGeometry(gm.TwoLayerGeometry):
-        """TwoLayerGeometry with the common-layer signature."""
+    if int(layers) == 2:
+        from ..precompute import endpoint_identity
 
-        _version = gc.SIGNATURE_VERSION
-
-        def __init__(self, s, scope, cache):
-            gc.check(gm)
-            gm.TransientGeometry.__init__(self, s, scope)
-            if s.kernel.xp is np and not self._host_test:
-                raise ValueError('E_RESIDENT_BACKEND: production residency requires CUDA')
-            content, signature = gc.identity(s)
-            _, legacy = gm.identity(s, 1)
-            self.root = Path(cache)
-            self.cache = self.root / ('endpoints_' + signature)
-            self.cache.mkdir(parents=True, exist_ok=True)
-            self.legacy = self.find_legacy(legacy)
-            tmp = self.cache / f'identity.json.{os.getpid()}.tmp'
-            tmp.write_text(json.dumps(content, indent=2) + '\n')
-            os.replace(tmp, self.cache / 'identity.json')
-            self.stats.update(
-                scope='endpoint-resident option, no samples',
-                signature=signature,
-                legacy_signature=legacy,
-                build_seconds=0.0,
-                upload_seconds=0.0,
-                load_seconds=0.0,
-                legacy_cells_read=0,
-                layers=2,
-                geometry_identity=gc.VERSION,
-            )
-            self._host_offsets = None
-
-    return EndpointTwoLayerGeometry
+        endpoint_identity.check(gm)
+        return gm.EndpointTwoLayerGeometry
+    return gm.ResidentGeometry
 
 
 def host_geometry(s, scope, cache, layers=1):
+    """Prepare arrays on a private NumPy kernel before the worker promotes them to a device."""
     import numpy as np
-    from .ray_geometry import ResidentGeometry
     from ..atmosphere.stratosphere import attach
+    from ..precompute import endpoint_identity
 
     attach(s, scope)
-    cls = _endpoint_class() if int(layers) == 2 else ResidentGeometry
-    # Pass the residency guard without CUDA, then restore NumPy before cell work.
+    cls = geometry_class(layers)
     host = copy.copy(s)
     host.kernel = copy.copy(s.kernel)
-    host.kernel.xp = object()
-    geometry = cls(host, scope, cache)
     host.kernel.xp = np
+    geometry = cls(host, scope, cache, prepare_on_host=True)
+    if int(layers) == 2:
+        geometry.stats.update(layers=2, geometry_identity=endpoint_identity.VERSION)
     return geometry
 
 
@@ -80,6 +57,27 @@ def cache_complete(geometry):
     return geometry.packed().complete() and (
         not hasattr(geometry, 'column_path') or (geometry.cache / 'source_height.json').is_file()
     )
+
+
+@dataclass(frozen=True, slots=True)
+class CacheStatus:
+    """Report what was ready on arrival separately from how the column was obtained."""
+
+    cache: str
+    common: str
+    column: str | None
+
+
+def prepare_cache(geometry, root):
+    """Build common endpoints under the signature lock, then take only the height lock if needed."""
+    with (root / (geometry.stats['signature'] + '.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        common = 'hit' if cache_complete(geometry) else 'miss'
+        build_cells(geometry)
+    if not hasattr(geometry, 'column_path'):  # One-layer endpoints include their own column.
+        return CacheStatus(common, common, None)
+    result = _resolve_column(geometry)
+    return CacheStatus(common if result.ready else 'miss', common, result.method)
 
 
 def column_ready(geometry):
@@ -118,13 +116,27 @@ def read_column(path, rays):
     return column if np.isfinite(column).all() else None
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _Column:
+    values: 'np.ndarray'
+    method: str
+    source_height: float | None
+    ready: bool  # True only for a verified snapshot found before acquiring the writer lock.
+
+
 def ensure_column(geometry):
     """Prepare the aerosol column on the CPU, and return the cache outcome (None for layers=1)."""
-    return load_or_build_column(geometry)[1] if hasattr(geometry, 'column_path') else None
+    return _resolve_column(geometry).method if hasattr(geometry, 'column_path') else None
 
 
 def load_or_build_column(geometry, host=None):
-    """Load or repair the checksum pair under the shared per-height writer lock."""
+    """Return the checked values, how they were obtained and the original source height."""
+    result = _resolve_column(geometry, host)
+    return result.values, result.method, result.source_height
+
+
+def _resolve_column(geometry, host=None):
+    """Read one snapshot. After a miss, retry under the shared per-height writer lock."""
     import numpy as np
     from ..atmosphere.tropo_profile import same_source
     from ..foundation.timers import stage
@@ -133,6 +145,7 @@ def load_or_build_column(geometry, host=None):
     preparing_on_cpu = host is None
     path = geometry.column_path(height)
     rays = _packed_ray_count(geometry) if host is None else len(host['dirs'])
+    known_size = rays is not None
     if rays is None:
         host, _ = geometry.host_arrays()
         rays = len(host['dirs'])
@@ -140,13 +153,13 @@ def load_or_build_column(geometry, host=None):
     with stage('aerosol_column_load'):
         column = read_column(path, rays)
     if column is not None:
-        return column, 'cached', source
+        return _Column(column, 'cached', source, ready=known_size)
     path.parent.mkdir(exist_ok=True)
     with path.with_suffix('.f4.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         column = read_column(path, rays)
         if column is not None:
-            return column, 'cached', source
+            return _Column(column, 'cached', source, ready=False)
         if host is None:
             host, _ = geometry.host_arrays()
         started = time.monotonic()
@@ -176,7 +189,7 @@ def load_or_build_column(geometry, host=None):
             side_tmp.unlink(missing_ok=True)
         if preparing_on_cpu:
             print(f'CPU_AEROSOL_COLUMN height={height} how={how} seconds={time.monotonic() - started:.2f}', flush=True)
-        return column, how, source
+        return _Column(column, how, source, ready=False)
 
 
 def build_cells(geometry, count=None):

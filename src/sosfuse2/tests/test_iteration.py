@@ -22,6 +22,47 @@ class DummyKernel:
         pass
 
 
+@pytest.mark.parametrize('strato', [False, True])
+def test_apply_reuses_coefficients_and_preserves_the_input_moments(strato, monkeypatch):
+    from sosfuse2.foundation.harmonics import count
+
+    monkeypatch.setenv('SOSFUSE2_EXPORT_MOMENT', '1')
+    uploads = []
+
+    def upload(value):
+        uploads.append(value)
+        return value.copy()
+
+    kernel = DummyKernel()
+    kernel.L, kernel.K = 16, count(16)
+    kernel.xp = SimpleNamespace(asarray=upload, empty_like=np.empty_like)
+    s = SimpleNamespace(
+        kernel=kernel, geo=SimpleNamespace(ns=2, chi=[0.0]), W=2,
+        ext=np.array([[0.5, 0.25]]), rf=np.arange(6.0), af=np.linspace(0.01, 0.95, kernel.K),
+        asca=np.array([0.13, 0.17]),
+    )
+    if strato:
+        s.strato = dict(eigen=np.arange(34.).reshape(17, 2), sca=np.array([0.21, 0.42]))
+    flux = np.zeros((1, s.W))
+    moments = np.random.default_rng(94).random((2, 4 + kernel.K, s.W))
+    geometry = SimpleNamespace(evaluate=lambda *a, **kw: (moments.copy(), flux))
+    solver = Solver(s, geometry, prepared=True)
+    solver.first_moments = np.zeros_like(moments)
+    solver.first_flux = flux
+    field = np.zeros((2, 10 + (1 + strato) * kernel.K, s.W), 'f4')
+    first = solver.apply(field)
+    assert uploads
+    uploads.clear()
+    second = solver.apply(field)
+    assert not uploads
+    np.testing.assert_array_equal(second, first)
+    np.testing.assert_array_equal(solver.last_moment, moments)
+    expected = moments[:, 4:] * s.af.astype('f4')[:, None] * s.asca.astype('f4')
+    np.testing.assert_array_equal(first[:, 10 : 10 + kernel.K], expected.astype('f4'))
+    with pytest.raises(ValueError, match='^E_SOURCE_SHAPE:'):
+        solver.apply(field[:, :-1])
+
+
 def checks():
     # A diagonal affine operator has an independently known exact fixed point.
     # Wave zero settles at the first apply while other waves need more cycles.

@@ -139,7 +139,7 @@ def test_enable_spectral_previews_is_idempotent_and_avoids_double_load(tmp_path,
         monkeypatch.setattr(np, 'load', counting_load)
         pack_dir = tmp_path / f'pack_{count}'
         monkeypatch.setattr(pack_state, 'pack_state', lambda o, p, c, started=None, **kw: (pack_state.previews(o), p)[1])
-        run_storage.pack_output(out, pack_dir, 0.0, 'sig', verify=lambda p, s: None)
+        run_storage.pack_output(out, pack_dir, 0.0, 'sig', verify=lambda p, s, **sha: None)
         assert pack_state.previews is original
         assert len(table_loads) == 1
         monkeypatch.setattr(np, 'load', real_load)

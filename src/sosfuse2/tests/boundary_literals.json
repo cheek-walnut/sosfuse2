@@ -43,12 +43,9 @@
     "LEGACY_COLUMN = 8 * (-np.expm1(-top.NORMALIZATION_TOP_KM / 8))": 1,
     "ASSET_TOP_KM = 80.0": 1,
     "ASSET_N = int(ASSET_TOP_KM / ASSET_STEP_KM) + 1": 1,
-    "\"\"\"PROFILE nodes for n rows; the default grid is np.arange(161)*.5.\"\"\"": 1,
-    "boundary = top.NORMALIZATION_TOP_KM": 1,
-    "raise ValueError(f'E_PROFILE_GRID: z_km must equal arange(N)*{STEP_OF_N[len(z)]} km (0..{top.TOP_KM:g})')": 1,
     "air_column = float(normalization_integral(z, optics['table'][:, 0])) if optics['mask'] & 1 else LEGACY_COLUMN": 1,
     "if domain.top_km > top.NORMALIZATION_TOP_KM:": 4,
-    "if domain.top_km == top.TOP_KM:": 1,
+    "if lay is None and domain.top_km == top.TOP_KM:": 1,
     "rayleigh_tau550=0.013558 * LEGACY_COLUMN,": 1,
     "require_asset_range('usstd76_profile.json', z, [top.NORMALIZATION_TOP_KM])": 1,
     "[air * LEGACY_COLUMN / normalization_integral(z, air), oz * 15 / normalization_integral(z, oz)]": 1,
@@ -57,12 +54,17 @@
     "# Normalized on the asset's own 161 nodes above; linear refinement keeps the function (and its integrals).": 1,
     "NORMALIZATION_ASSET = 'asset: air*LEGACY_COLUMN/trapezoid, ozone*15/trapezoid on the 0.5 km asset nodes'": 1,
     "if top.TOP_KM == top.NORMALIZATION_TOP_KM": 1,
-    "else f'ozone column scaled to 15 on 0..{top.NORMALIZATION_TOP_KM:g} km')": 1,
-    "above = np.maximum(end - inside(RADIUS + TOP), 0) if TOP == top.TOP_KM else np.zeros_like(end)": 1,
+    "else f'ozone column scaled to 15 on 0..{top.NORMALIZATION_TOP_KM:g} km'": 1,
+    "above = np.maximum(end - inside(RADIUS + TOP), 0) if TOP == top.TOP_KM else np.zeros_like(end)": 1
+  },
+  "atmosphere/profile_inputs.py": {
+    "\"\"\"PROFILE nodes for n rows; the default grid is np.arange(161)*.5.\"\"\"": 1,
+    "boundary = top.NORMALIZATION_TOP_KM": 1,
+    "raise ValueError(f'E_PROFILE_GRID: z_km must equal arange(N)*{STEP_OF_N[len(z)]} km (0..{top.TOP_KM:g})')": 1,
     "is monochromatic in inverse km, including above 80 km. At most 128 shells.\"\"\"": 1
   },
-  "solve/source_solver.py": {
-    "key += (('PROFILE_N', self.profile_n), ('TOP_KM', self.domain.top_km), ('PROFILE_STEP', self.profile_step_km),": 1
+  "solve/transport_program.py": {
+    "('TOP_KM', self.domain.top_km),": 1
   },
   "checks/reference_checks.py": {
     "LEGACY_PROFILE_N = 161": 1,
@@ -82,10 +84,6 @@
     "if domain.top_km > TOP_KM:": 1,
     "np.arange(80, 85, 1),": 1
   },
-  "jobs/pipeline.py": {
-    "from sosfuse2.foundation.top import NORMALIZATION_TOP_KM": 1,
-    "or not 0 <= center <= NORMALIZATION_TOP_KM": 1
-  },
   "backends/numpy_reference.py": {},
   "backends/refracted.cu": {
     "return clip(path.h0 + diff / (r + path.r0), 0.f, TOP_KM);": 1
@@ -95,11 +93,14 @@
     "if domain.top_km > TOP_KM:": 2,
     "if 'nr' in raw and 'h_refine' not in raw and domain.top_km == TOP_KM:": 1,
     "if ('h_refine' in raw or domain.top_km > TOP_KM) and 'nr' not in raw:": 1,
-    "if cfg.get('top_km', TOP_KM) > TOP_KM:": 1
+    "upper = cfg['upper_heights_km'] if cfg.get('top_km', TOP_KM) > TOP_KM else ()": 1
+  },
+  "atmosphere/strato_options.py": {
+    "from ..foundation.top import NORMALIZATION_TOP_KM": 1,
+    "if sigma < 1 or not 0 <= center <= NORMALIZATION_TOP_KM:": 1
   },
   "atmosphere/stratosphere.py": {
     "from ..foundation.top import NORMALIZATION_TOP_KM": 1,
-    "if sigma < 1 or not 0 <= center <= NORMALIZATION_TOP_KM:": 1,
     "resolution = NORMALIZATION_TOP_KM / sigma * 40": 1,
     "count = max(int(NORMALIZATION_TOP_KM * 100) + 1, int(math.ceil(resolution)) + 1)": 1,
     "z = np.linspace(0, NORMALIZATION_TOP_KM, count)": 1,
@@ -152,15 +153,15 @@
     "normalization='n_eff(z) / n_eff(80 km)', n_tot_80_m3=float(total[0]),": 1,
     "f_at_km={str(h): float(f[int((h - 80) / .125)]) for h in (100, 120, 200)},": 1
   },
-  "solve/ray_geometry.py": {
+  "solve/ray_bundle.py": {
     "from ..foundation.top import NORMALIZATION_TOP_KM": 1,
     "shell_offset = (h0 - NORMALIZATION_TOP_KM) * (radius + R + NORMALIZATION_TOP_KM)": 1
   },
   "backends/mlx_warm.py": {
-    "tile_node_bytes = 0 if first else (108 + 16 * wp * (2 if (strat and not combine) else 1)) * max_nodes + (80 if extended else 36) * max_segments": 1
+    "segment_bytes = 80 if ref.support_extended(c['domain']) else 36": 1
   },
   "rays/ray_columns.py": {
-    "extended = domain.top_km > shell_segments.TOP_KM": 1,
+    "extended = domain.top_km > shell.TOP_KM": 1,
     "extended = domain.top_km > density.top.NORMALIZATION_TOP_KM": 1
   },
   "nightsky/floor.py": {

@@ -1,4 +1,4 @@
-"""attach_lock_name (jobs.run_state): synthetic state dicts, no solver, no CuPy."""
+"""attach_lock_name (precompute.attach_cache): synthetic state dicts, no solver, no CuPy."""
 
 from sosfuse2.foundation import paths
 import copy
@@ -6,7 +6,7 @@ import json
 import types
 import unittest
 import numpy as np
-from sosfuse2.jobs.run_state import attach_lock_name
+from sosfuse2.precompute.attach_cache import attach_lock_name
 from sosfuse2.atmosphere.stratosphere import _geometry_key, profile_config
 
 STATES = json.loads((paths.FIXTURES / 'states_lutv2_strato_usstd.json').read_text())['states']

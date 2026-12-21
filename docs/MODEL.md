@@ -458,9 +458,9 @@ with `E_SETTINGS_KEYS`.
 
 The spectral treatment (*Spectral treatment and colour*) is selected by `spectral_mode` (`band`, `point` or `legacy`),
 `bin_edges_nm`, `wavelengths` or `wavelengths_nm`, `ozone_temperature` (`profile_mean` or `233K`) and
-`ozone_temperature_K` (213, 233 or 253). A settings file that changes the wavelengths or bins must name `spectral_mode`
-(`E_SPECTRAL_MODE`). On the full grid, naming `ozone_temperature_K` alone keeps the default 45-band grid and uses that fixed ozone
-column; the reduced grid's default `legacy` mode takes no `ozone_temperature_K` (`E_SPECTRAL_MODE`).
+`ozone_temperature_K` (213, 233 or 253). On the full grid, a settings file that changes the wavelengths or bins must name
+`spectral_mode` (`E_SPECTRAL_MODE`); on the reduced grid, other wavelengths without it keep the `legacy` mode. On the full grid, naming `ozone_temperature_K` alone keeps the default 45-band grid and uses that fixed ozone
+column; the reduced grid's default `legacy` mode accepts only its own 233 K (`E_SPECTRAL_MODE` otherwise).
 
 Direct Python calls to `Solver.solve()` default to `max_eval=16` and `tolerance=0.005`, whereas `run_state` passes
 `--max-eval` (default 64) and resolved `anderson_tol` (default 0.001). To match the runner in Python, call

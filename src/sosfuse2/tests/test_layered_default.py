@@ -19,8 +19,8 @@ from sosfuse2.backends import numpy_reference as nr
 from sosfuse2.backends import vram_budget
 from sosfuse2.backends.sh_layout import FastTransport, kernel_source
 from sosfuse2.foundation import top
-from sosfuse2.jobs import pipeline_execution
-from sosfuse2.solve import configuration, engine, source_solver, transport_launch
+from sosfuse2.jobs import pipeline_payload
+from sosfuse2.solve import configuration, engine, source_solver, transport_arguments, transport_launch
 from sosfuse2.solve.build import create_configured
 from sosfuse2.solve.layered_observer import _sun_transmission, query
 
@@ -72,16 +72,16 @@ def test_full_layered_source_restores(tmp_path):
 
 
 def test_layered_signature_grid_matches_output(tmp_path, monkeypatch):
-    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs import run_metadata
     from sosfuse2.precompute import host_cache
     from sosfuse2.solve import engine_core
 
     state = shells()
     cfg = configuration.resolve_settings(settings(tmp_path, reduced=False), state)
     signed = []
-    original = run_state.grid_metadata
-    monkeypatch.setattr(run_state, 'grid_metadata', lambda *a, **kw: signed.append(original(*a, **kw)) or signed[-1])
-    run_state.signed_record(state, cfg, 'numpy', False, 'depolarizing')
+    original = run_metadata.grid_metadata
+    monkeypatch.setattr(run_metadata, 'grid_metadata', lambda *a, **kw: signed.append(original(*a, **kw)) or signed[-1])
+    run_metadata.signed_record(state, cfg, 'numpy', False, 'depolarizing')
 
     # The heights the solver is built on, which the output records as grid_metadata(cfg, geo.h), taken from the
     # geometry handed to the solver.
@@ -343,7 +343,7 @@ REFUSALS = [
     ('E_LAYERS_BACKEND', lambda f: engine.create(
         shells(), f, 'reduced', 1, kernel_factory=lambda *a: object.__new__(source_solver.load_engine().Kernel),
         domain=density.layer_domain(shells()))),
-    ('E_LAYERS_BACKEND', lambda f: pipeline_execution.promote_solver(solver(f, shells())[0], None, 'cupy', 128, 1)),
+    ('E_LAYERS_BACKEND', lambda f: pipeline_payload.promote_solver(solver(f, shells())[0], None, 'cupy', 128, 1)),
     ('E_LAYERS_BACKEND', lambda f: solver(f, shells()), dict(SOSFUSE2_KSPLIT='3')),
     ('E_LAYERS_BACKEND', lambda f: solver(f, shells()), dict(SOS_PERSISTENT_ROOT='service')),
     ('E_KERNEL_FLAGS', lambda f: settings(f), dict(SOSFUSE2_KERNEL_FLAGS='LAYERED_AIR')),
@@ -442,11 +442,10 @@ def layered_roles():
 
 def test_layered_kernel_roles_and_symbol_free_source():
     from sosfuse2.checks import testkit
-    from sosfuse2.tests.test_kernel_static import STUB
-    from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+    from sosfuse2.tests.cuda_host import STUB
 
     compiler = testkit.require_tool('clang++')
-    source = STUB + SYNTAX_STUB_EXTRA + '\nvoid sincosf(float, float*, float*);\n' + kernel_source(16)
+    source = STUB + kernel_source(16)
     def syntax(options, *more):
         defines = [o for o in options if o.startswith('-D')]
         return subprocess.run([compiler, options[0], '-fsyntax-only', '-x', 'c++', *defines, *more, '-'],
@@ -477,9 +476,10 @@ def test_layered_kernel_roles_and_symbol_free_source():
     rays = NS(_fast_vprod_meta=(co, pc), nq=6, _layer_work_key=EDGES.tobytes())
     launch = NS(c=dict(h=np.arange(2), chi=np.arange(2), asca=np.zeros(1, 'f4')), W=1, nr=int(co[-1]), mode='fixed',
                 table_query=False, step=4, flux_only=False, xp=np, src=np.ones((4, 4, 1), 'f4'))
-    assert transport_launch._prepare_fast_transport(k, launch, rays, 0, True)
-    assert not launch.angular and not launch.zero_volume and launch.fast_layout.role == 'direct'
-    assert launch.fast_work[-1] == 4 * pc[-1] + k.K * co[-1]
+    plan = transport_launch._prepare_fast_transport(k, launch, rays, 0, True)
+    assert plan is not None
+    assert not plan.angular and not plan.zero_volume and plan.layout.role == 'direct'
+    assert plan.work[-1] == 4 * pc[-1] + k.K * co[-1]
     assert vram_budget.transport_scratch(int(pc[-1]), 400, 4, k.K, 1, True, False, records=False) == 400 * (4 + k.K) * 4
     launch.c['asca'][:] = 0.1
     with pytest.raises(ValueError, match='E_LAYERS_COMPONENTS'):
@@ -806,7 +806,7 @@ def test_shell_bookkeeping_on_the_host(layered):
     assert bundle.arrays['ray_geometry'] is wide and wide.shape == (1, 6) and np.array_equal(wide[:, :3], plain)
     assert np.array_equal(wide[:, 3:], gm.layer_paths(p[3:], d[3:], EDGES))
     with pytest.raises(RuntimeError, match='E_LAYERS_BUNDLE'):
-        transport_launch._assemble_transport_arguments(NS(config=lambda W: NS(layered=False)), NS(W=1), bundle, s, False, 0, False)
+        transport_arguments.assemble_transport_arguments(NS(config=lambda W: NS(layered=False)), NS(W=1), bundle, s)
     # A prefix bundle shares the array of the whole bundle, whichever of the two is launched first: no view keeps
     # the narrow array alive.
     Rays = type('Rays', (NS,), {})  # a plain namespace takes no weak reference
@@ -1640,6 +1640,16 @@ def test_day_source_routing(tmp_path, monkeypatch, capsys):
         assert origin['80']['sha256'] != origin['87']['sha256']
         (out / 'day/source.npz').write_bytes((out / 'source.npz').read_bytes())
         assert tool.main() == 2 and 'source differs' in capsys.readouterr().out
+
+    def stopped(*args, **kwargs):
+        raise RuntimeError('twilight stopped')
+
+    # A rerun that stops in its first half leaves no earlier day record to score.
+    monkeypatch.setattr(tool, 'run', stopped)
+    monkeypatch.setattr(sys, 'argv', ['tool', 'run', *args])
+    with pytest.raises(RuntimeError, match='twilight stopped'):
+        tool.main()
+    assert json.loads((out / 'day/solve.json').read_text())['status'] == 'incomplete'
 
 
 def test_day_ladder_candidates_and_missing_runs(tmp_path, monkeypatch):

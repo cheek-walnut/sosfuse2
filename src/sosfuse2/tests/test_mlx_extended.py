@@ -327,7 +327,7 @@ def test_extended_boundary_cell_no_leakage(upper_air, W, combine):
         raw_src = warm._device(field_mix)
         src = warm._pack_source(raw_src, c['L'], c['W'], c, dc)
         ang_bins = 6 * c['L']
-        dc_ang = dict(dc, angular=warm._angular_field(src[2], c, ang_bins), ang_bins=ang_bins)
+        dc_ang = dict(dc, angular=warm._angular_field(src.plane, c, ang_bins), ang_bins=ang_bins)
         got_ang = warm._tile(packed, 0, 1, c, src, None, dc_ang, warm._device([0.0]))
         val_ref, y_ref = ref.transport(g, c, field_mix, False, return_basis=True)
         exp_m, _ = ref.project(g, val_ref, c, y_ref)

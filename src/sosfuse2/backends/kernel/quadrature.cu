@@ -1,7 +1,7 @@
 // ---- Quadrature nodes and corner SH contraction ----
 // Start with geometry.cu for point evaluation and samples.cu for the SH basis.
 // A corner is a source grid cell. The warp contracts its coefficients by azimuthal order m.
-// Compare cache reuse and source evaluation with reuse_corners and _transport in numpy_reference.py.
+// Compare CornerHarmonics in numpy_harmonics.py and _transport in numpy_reference.py.
 
 #ifndef LUT_ONLY
 

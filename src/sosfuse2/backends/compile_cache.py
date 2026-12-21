@@ -4,26 +4,24 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from ..foundation import paths
-from .flags import resolve_config, deterministic
+from ..foundation import dependencies, paths
+from .flags import default_flags, deterministic, resolve_config
 
 
 def cache_key(gpu_name, compiler, block_size=None):
-    here = Path(__file__).resolve().parent
     # Kernel sources only: CuPy keys every entry by the exact source text, NVRTC options, architecture and
     # compiler, so host-side Python edits need not orphan a deployment's compiled kernels.
-    sources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(here.glob('*.cu'))}
+    sources = {
+        name: hashlib.sha256((paths.PKG / name).read_bytes()).hexdigest()
+        for name in dependencies.AUXILIARY_CUDA_SOURCES
+    }
     sources['kernel.cu'] = hashlib.sha256(paths.kernel_bytes()).hexdigest()
     identity = dict(
         deterministic=deterministic(),
         sources=sources,
         gpu_name=gpu_name,
         compiler=compiler,
-        flags=list(
-            resolve_config(
-                f for f in os.environ.get('SOSFUSE2_KERNEL_FLAGS', '').replace(' ', '').split(',') if f
-            ).flags
-        ),
+        flags=list(resolve_config(default_flags()).flags),
         block_size=int(block_size or os.environ.get('SOSFUSE2_BLOCK_SIZE', '').strip() or 128),
         automatic_flags=['STRATO', 'TROPO_MIE', 'AEROSOL_2L'],
         note='CuPy also keys each entry by exact source/options/architecture/compiler',

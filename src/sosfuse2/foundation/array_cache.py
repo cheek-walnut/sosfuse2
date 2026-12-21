@@ -1,5 +1,6 @@
 """Checked array storage shared by the column tables and prepared geometry."""
 
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import io
@@ -10,8 +11,17 @@ import tempfile
 import time
 import warnings
 import zipfile
+import zlib
 from pathlib import Path
 import numpy as np
+
+
+def array_hash(value):
+    """Hash a numeric array in C order without a second copy of its contiguous bytes."""
+    a = np.ascontiguousarray(value)
+    return dict(
+        shape=list(a.shape), dtype=a.dtype.str, sha256=hashlib.sha256(memoryview(a.reshape(-1).view('u1'))).hexdigest()
+    )
 
 
 class CacheUnavailable(RuntimeError):
@@ -58,12 +68,98 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-def cached(folder, key, build, compressed=False):
-    """One builder across processes; retry reads after acquiring the writer lock.
+_INVALID_ENTRY = (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile, zlib.error)
 
-    SHA/size checks cover the NPZ payload; array descriptors check decoded shape
-    and dtype as well. Keys cover semantic inputs. A failed build publishes nothing.
-    """
+
+def _descriptors(arrays):
+    return {name: dict(shape=list(a.shape), dtype=a.dtype.str) for name, a in arrays.items()}
+
+
+def _read(path, key):
+    """Validate the envelope and decode its NPZ from the same file descriptor."""
+    with path.open('rb') as stream:
+        header = json.loads(stream.readline(1 << 20))
+        start = stream.tell()
+        if header['key'] != key or os.fstat(stream.fileno()).st_size - start != header['size']:
+            raise ValueError('cache key or size')
+
+        # The JSON line precedes a standalone ZIP stream. Seek back to its
+        # magic bytes for np.load, keeping the entire archive off the heap.
+        checksum = hashlib.sha256()
+        while block := stream.read(1 << 20):
+            checksum.update(block)
+        if checksum.hexdigest() != header['sha256']:
+            raise ValueError('cache checksum')
+        stream.seek(start)
+        with np.load(stream, allow_pickle=False) as archive:
+            arrays = {name: archive[name] for name in archive.files}
+    if _descriptors(arrays) != header['arrays']:
+        raise ValueError('cache array descriptors')
+    return arrays
+
+
+def _lookup(path, key, *, locked=False):
+    """A concurrent writer can replace an invalid file before we get the lock."""
+    attempts = 2 if locked else 1
+    for attempt in range(attempts):
+        try:
+            return _read(path, key)
+        except FileNotFoundError:
+            return None
+        except PermissionError as error:
+            unavailable('E_HOST_CACHE_PERMISSION', path, error)
+        except _INVALID_ENTRY:
+            if attempt + 1 < attempts:
+                time.sleep(0.01)
+    if locked and path.exists():
+        warnings.warn('E_HOST_CACHE_CORRUPT: ' + path.name, RuntimeWarning)
+    return None
+
+
+@contextmanager
+def _builder_lock(folder, token):
+    with ExitStack() as stack:
+        try:
+            lock = stack.enter_context((folder / (token + '.lock')).open('a'))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except OSError as error:
+            unavailable('E_HOST_CACHE_UNWRITABLE', folder, error)
+        yield
+
+
+def _encode(key, arrays, compressed):
+    buf = io.BytesIO()
+    save = np.savez_compressed if compressed else np.savez
+    save(buf, **arrays)
+    data = buf.getvalue()
+    header = dict(
+        key=key,
+        size=len(data),
+        sha256=hashlib.sha256(data).hexdigest(),
+        arrays=_descriptors(arrays),
+    )
+    return json.dumps(header, sort_keys=True).encode() + b'\n', data
+
+
+def _publish(path, header, data):
+    """Keep the temporary file locked through rename so housekeeping skips it."""
+    temp = tempfile.NamedTemporaryFile(prefix=path.stem + '.', suffix='.tmp', dir=path.parent, delete=False)
+    try:
+        with temp:
+            fcntl.flock(temp, fcntl.LOCK_EX)
+            temp.write(header)
+            temp.write(data)
+            temp.flush()
+            os.fsync(temp.fileno())
+            os.fchmod(temp.fileno(), 0o644)
+            os.replace(temp.name, path)
+    except BaseException:
+        Path(temp.name).unlink(missing_ok=True)
+        raise
+
+
+def cached(folder, key, build, compressed=False):
+    """Read checked arrays, or let one process build and publish a complete entry."""
     folder = Path(folder)
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -71,82 +167,24 @@ def cached(folder, key, build, compressed=False):
         unavailable('E_HOST_CACHE_UNWRITABLE', folder, error)
     token = digest(key)
     path = folder / (token + '.hcache')
-
-    def read():
-        with path.open('rb') as f:
-            header = json.loads(f.readline(1024 * 1024))
-            data = f.read()
-        if header['key'] != key or len(data) != header['size'] or hashlib.sha256(data).hexdigest() != header['sha256']:
-            raise ValueError('envelope')
-        with np.load(io.BytesIO(data), allow_pickle=False) as z:
-            arrays = {name: z[name] for name in z.files}
-        if {name: dict(shape=list(a.shape), dtype=a.dtype.str) for name, a in arrays.items()} != header['arrays']:
-            raise ValueError('arrays')
+    arrays = _lookup(path, key)
+    if arrays is not None:
         return arrays
 
-    failures = (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile)
-    try:
-        return read()
-    except PermissionError as error:
-        unavailable('E_HOST_CACHE_PERMISSION', path, error)
-    except failures:
-        pass
-    try:
-        lock = (folder / (token + '.lock')).open('a')
-    except OSError as error:
-        unavailable('E_HOST_CACHE_UNWRITABLE', folder, error)
-    with lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        except OSError as error:
-            unavailable('E_HOST_CACHE_UNWRITABLE', folder, error)
-        # A concurrent builder may have published while we waited.
-        for attempt in range(2):
-            try:
-                return read()
-            except PermissionError as error:
-                unavailable('E_HOST_CACHE_PERMISSION', path, error)
-            except FileNotFoundError:
-                break
-            except failures:
-                if attempt == 0:
-                    time.sleep(0.01)
-        if path.exists():
-            warnings.warn('E_HOST_CACHE_CORRUPT: ' + path.name, RuntimeWarning)
+    with _builder_lock(folder, token):
+        arrays = _lookup(path, key, locked=True)
+        if arrays is not None:
+            return arrays
         try:
             housekeeping(folder, token)
         except OSError as error:
             unavailable('E_HOST_CACHE_UNWRITABLE', folder, error)
+        # Propagate calculation errors. Only storage failures ask callers to
+        # recompute without the cache.
         arrays = {name: np.ascontiguousarray(a) for name, a in build().items()}
-        buf = io.BytesIO()
-        (np.savez_compressed if compressed else np.savez)(buf, **arrays)
-        data = buf.getvalue()
-        header = dict(
-            key=key,
-            size=len(data),
-            sha256=hashlib.sha256(data).hexdigest(),
-            arrays={name: dict(shape=list(a.shape), dtype=a.dtype.str) for name, a in arrays.items()},
-        )
+        header, data = _encode(key, arrays, compressed)
         try:
-            fd, name = tempfile.mkstemp(prefix=token + '.', suffix='.tmp', dir=folder)
+            _publish(path, header, data)
         except OSError as error:
             unavailable('E_HOST_CACHE_UNWRITABLE', folder, error)
-        try:
-            with os.fdopen(fd, 'wb') as f:
-                fcntl.flock(f, fcntl.LOCK_EX)
-                f.write(json.dumps(header, sort_keys=True).encode() + b'\n')
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
-                os.chmod(name, 0o644)
-                os.replace(name, path)
-        except OSError as error:
-            unavailable('E_HOST_CACHE_UNWRITABLE', folder, error)
-        finally:
-            try:
-                os.unlink(name)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                warnings.warn('E_HOST_CACHE_UNWRITABLE: ' + str(folder), RuntimeWarning)
         return arrays

@@ -527,28 +527,29 @@ class TransportChecks(unittest.TestCase):
         )
         np.testing.assert_allclose(actual[:, 10:571], trop, rtol=1e-5, atol=0)
 
-    def test_A15_Rayleigh_ground_recomputed_with_layer(self):
-        # Set column coefficients to zero on a fresh solver with unchanged
-        # scattering strengths: attach must recover the original ground tensor.
+    @staticmethod
+    def _before_strato(folder):
+        """Start with the density-corrected ground arrays that the layer will replace."""
+        from sosfuse2.atmosphere import density
         from sosfuse2.solve.ray_geometry import create, normal_state
 
         cfg = copy.deepcopy(normal_state())
         cfg['stratosphere']['status'] = 'enabled'
         cfg['parameters']['stratosphere_tau550'] = 0.03
-        # create() now eagerly attaches. Bypass only that call to preserve the
-        # pre-attach fixture whose ground tensor this test must compare.
-        from sosfuse2.atmosphere import density
-
         attach_density = density.attach
-        # With strato attach bypassed, also disable its deferred-ground optimization:
-        # the control must contain the corrected NO2/O4 columns before comparison.
+        # create() normally skips the straight ground pass for this state. Both
+        # controls need its actual output before we exercise stratosphere.attach.
         with (
             patch.object(st, 'attach', return_value=None),
             patch.object(
                 density, 'attach', side_effect=lambda s, scope, **kw: attach_density(s, scope, defer_ground=False)
             ),
         ):
-            s, scope, _ = create(OUT / 'ground_control', 'selftest', [550.0], state=cfg)
+            return create(OUT / folder, 'selftest', [550.0], state=cfg)
+
+    def test_A15_Rayleigh_ground_recomputed_with_layer(self):
+        # Zero extinction with unchanged scattering must recover the original ground tensor.
+        s, scope, _ = self._before_strato('ground_control')
         before = s.gm.copy()
         build = st.build_optics
 
@@ -566,13 +567,7 @@ class TransportChecks(unittest.TestCase):
         self.assertGreater(float(np.max(base - attenuated)), 0.0)
 
     def test_A19_failed_attach_is_retryable(self):
-        from sosfuse2.solve.ray_geometry import create, normal_state
-
-        cfg = copy.deepcopy(normal_state())
-        cfg['stratosphere']['status'] = 'enabled'
-        cfg['parameters']['stratosphere_tau550'] = 0.03
-        with patch.object(st, 'attach', return_value=None):
-            s, scope, _ = create(OUT / 'retry', 'selftest', [550.0], state=cfg)
+        s, scope, _ = self._before_strato('retry')
         before = {key: getattr(s, key).copy() for key in ('gm', 'gval', 'gdir', 'goff')}
         # _ground_geometry is memoized in-process regardless of STRATO_ATTACH_CACHE; an empty memo makes the
         # injected solar_grid failure reach the compute path, and patch.dict restores the memo for the other cases.

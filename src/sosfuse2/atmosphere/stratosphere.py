@@ -7,48 +7,30 @@ attach(s,scope) refreshes accepted first-ground illumination once per solver.
 All distances are km; beta is km^-1; AOD is dimensionless.
 """
 
-import hashlib, json, math, os
+import hashlib
+import json
+import math
+import os
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
 from uuid import uuid4
 import numpy as np
 
+from ..foundation.harmonics import eigen_by_sh as eigen_by_sh
 from ..foundation import content_identity as source_identity, dependencies, paths
 from ..foundation.top import NORMALIZATION_TOP_KM
+from .ground import reflected_sun, set_ground
+from .strato_options import profile_parameters, tau_of
 
 DEFAULT = paths.ASSETS / 'strato_sulfate_rg0.08_sg1.6_n1.43.json'
-# State parameters the attach geometry never reads (_geometry_key, run_state.attach_lock_name): optics
+# State parameters the attach geometry never reads (_geometry_key, attach_cache.attach_lock_name): optics
 # combined after attach; ssa/g/angstrom/ozone_du were byte-equal on the full grid.
 ATTACH_OPTICS_PARAMS = ('aod550', 'stratosphere_tau550', 'albedo', 'ssa', 'g', 'angstrom', 'ozone_du', 'no2_du', 'o4')
 
 
-def tau_of(state):
-    layer = state.get('stratosphere', {})
-    if not isinstance(layer, dict) or layer.get('status') != 'enabled':
-        return 0.0
-    try:
-        tau = float(state.get('parameters', state).get('stratosphere_tau550', 0.0))
-    except (TypeError, ValueError, OverflowError) as e:
-        raise ValueError('E_STRATO_TAU: invalid scalar') from e
-    if not np.isfinite(tau) or tau < 0:
-        raise ValueError('E_STRATO_TAU: finite nonnegative required')
-    return tau
-
-
 def profile_config(state):
-    cfg = state.get('stratosphere', {})
-    if cfg.get('profile', 'gaussian') != 'gaussian':
-        raise ValueError('E_STRATO_PROFILE')
-    try:
-        center = float(cfg.get('center_km', 21.0))
-        sigma = float(cfg.get('sigma_km', 3.0))
-    except (TypeError, ValueError, OverflowError) as e:
-        raise ValueError('E_STRATO_PROFILE_PARAMETERS') from e
-    if not np.isfinite([center, sigma]).all():
-        raise ValueError('E_STRATO_PROFILE_PARAMETERS')
-    if sigma < 1 or not 0 <= center <= NORMALIZATION_TOP_KM:
-        raise ValueError('E_STRATO_PROFILE_UNSUPPORTED')
+    center, sigma = profile_parameters(state)
     # Fixed trapezoid plus resolution derived from sigma; numerical normalization.
     resolution = NORMALIZATION_TOP_KM / sigma * 40
     if not np.isfinite(resolution) or resolution > 1_000_000:
@@ -189,7 +171,7 @@ def build_optics(state, h_km, wavelengths_nm, domain=None):
         raise ValueError('E_STRATO_WAVELENGTH_RANGE')
     ext = tau * np.interp(wanted, wl, ce) / np.interp(550.0, wl, ce)
     scatter = ext * np.interp(wanted, wl, ssa)
-    coeff = np.stack([np.interp(wanted, wl, chi[:, l]) for l in range(33)])
+    coeff = np.stack([np.interp(wanted, wl, chi[:, degree]) for degree in range(33)])
     den = density(np.asarray(h_km, float), profile)
     return dict(
         profile=profile,
@@ -344,6 +326,11 @@ def _remember_geometry(key, suncol, geom):
             del _GEOM_MEMO[next(iter(_GEOM_MEMO))]
 
 
+def geometry_parameters(state):
+    """Parameters shared by the geometry file key and the queue's attach lock."""
+    return {k: v for k, v in state.get('parameters', {}).items() if k not in ATTACH_OPTICS_PARAMS}
+
+
 def _geometry_key(s, scope, profile):
     """Everything the per-cell ground geometry below reads, except the state optics combined afterwards.
     Unknown dependence is fail-safe only if it shows in these inputs."""
@@ -358,7 +345,6 @@ def _geometry_key(s, scope, profile):
         h.update(name.encode())
         h.update(bytes.fromhex(source_identity.file_sha(paths.PKG / name)))
     d = getattr(s, 'density_optics', None)
-    p = {k: v for k, v in s.fuse_state.get('parameters', {}).items() if k not in ATTACH_OPTICS_PARAMS}
     # Include the PROFILE identity and ground-ray method, not only the sun.col bytes.
     h.update(
         json.dumps(
@@ -366,7 +352,7 @@ def _geometry_key(s, scope, profile):
                 domain=getattr(scope, 'domain', Domain()).identity(),
                 profile=[profile['center'], profile['sigma'], profile['norm']],
                 cfg=s.geo.cfg,
-                params=p,
+                params=geometry_parameters(s.fuse_state),
                 density=None
                 if d is None
                 else [d['meta'].get('asset_sha256'), d['mask'], profile_identity(d)['sha256'], _sun_method(s)],
@@ -447,14 +433,8 @@ def attach(s, scope, defer_ground=False):
         def values():
             for loc, w, sc, lit, col, st, ssc, ec, re in geom:
                 od = (sc + col) @ s.ext + (st + ssc)[:, None] * optics['ext']
-                value = (
-                    s.fuse_state['parameters']['albedo']
-                    / np.pi
-                    * np.maximum(0, np.cos(ec))[:, None]
-                    * np.exp(-od)
-                    * lit[:, None]
-                    * (re < 6371.0 + 1e-5)[:, None]
-                    * w[:, None]
+                value = reflected_sun(
+                    s.fuse_state['parameters']['albedo'], ec, np.exp(-od), lit, re < 6371.0 + 1e-5, w
                 )
                 yield loc, value
 
@@ -464,37 +444,7 @@ def attach(s, scope, defer_ground=False):
     return optics
 
 
-def set_ground(s, rows):
-    """Contract incident ground radiances into the direct-source angular pools."""
-    ds_all = []
-    vs = []
-    off = [0]
-    gm = np.zeros((s.geo.ns, 4, s.W), 'f4')
-    for cell, (loc, value) in enumerate(rows):
-        take = np.any(value > 0, axis=1)
-        ds_all.append(loc[take])
-        vs.append(value[take])
-        off.append(off[-1] + take.sum())
-        factor = np.stack(
-            [(1 - loc[:, 0] ** 2) / 2, (1 - loc[:, 1] ** 2) / 2, (1 - loc[:, 2] ** 2) / 2, -loc[:, 0] * loc[:, 2] / 2],
-            -1,
-        )
-        gm[cell] = (factor.T @ value) * (3 / (8 * np.pi) * s.ext[0])[None, :]
-    s.goff = np.array(off, 'i8')
-    s.gdir = np.ascontiguousarray(np.concatenate(ds_all), 'f4')
-    s.gval = np.ascontiguousarray(np.concatenate(vs), 'f4')
-    s.gm = gm
-
-
 def source_size(s):
     from ..foundation.harmonics import source_size as size
 
     return size(s)
-
-
-def eigen_by_sh(optics, L=32):
-    from ..foundation.harmonics import count
-
-    count(L)
-    levels = np.array([l for l in range(L + 1) for m in range(l + 1)])
-    return optics['eigen'][levels]

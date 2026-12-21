@@ -1,4 +1,4 @@
-"""rss_cap_gb host rules (host_limits.py). CPU only, stdlib + pytest.
+"""CPU and memory limits from host_limits.py. CPU only, stdlib and pytest.
 
 HOME points at a temporary folder; sys.platform and physical_ram_gb are faked so the Linux host rule is reached.
 
@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from sosfuse2.foundation import host_limits as hl  # noqa: E402
+from sosfuse2.foundation import available_cpus
+from sosfuse2.foundation import host_limits as hl
 from sosfuse2.jobs import pipeline
 
 RIG_RAM_GB = 64.0
@@ -47,6 +48,42 @@ def test_home_folders_do_not_change_the_cap(linux_rig):
     for parent in (linux_rig, linux_rig / 'tools'):
         (parent / 'gpu_guard').mkdir(parents=True)
     assert hl.rss_cap_gb() == 64.0
+
+
+@pytest.mark.parametrize('nproc,expected', [(2, 2), (16, 3)])
+def test_cpu_report_and_pools_see_the_same_parent_quota(cgroup, monkeypatch, nproc, expected):
+    mount = cgroup()
+    leaf = mount / 'parent' / 'leaf'
+    leaf.mkdir(parents=True)
+    (leaf / 'cpu.max').write_text('max 100000')
+    (leaf.parent / 'cpu.max').write_text('350000 100000')
+    (mount / 'cpu.max').write_text('600000 100000')
+    monkeypatch.setattr(hl.os, 'sched_getaffinity', lambda pid: set(range(8)), raising=False)
+    monkeypatch.setenv('OMP_NUM_THREADS', '1,2')
+
+    def probe(command, *, env, text, timeout):
+        assert command == ['nproc'] and 'OMP_NUM_THREADS' not in env
+        assert text and timeout > 0
+        return f'{nproc}\n'
+
+    monkeypatch.setattr(available_cpus.subprocess, 'check_output', probe)
+    assert hl.default_workers() == pipeline.cpu_budget() == 3
+    assert available_cpus.cores() == (
+        expected,
+        dict(affinity=8, cgroup=3, nproc_without_omp=nproc, note_OMP_NUM_THREADS_set_to='1,2'),
+    )
+
+
+def test_optional_cpu_probe_cannot_zero_the_budget(linux_rig, monkeypatch):
+    def denied(pid):
+        raise PermissionError('no affinity')
+
+    monkeypatch.setattr(hl.os, 'sched_getaffinity', denied, raising=False)
+    monkeypatch.setattr(hl.os, 'cpu_count', lambda: 4)
+    monkeypatch.delenv('OMP_NUM_THREADS', raising=False)
+    monkeypatch.setattr(available_cpus.subprocess, 'check_output', lambda *a, **kw: '0\n')
+    with pytest.warns(RuntimeWarning, match='W_CPU_PROBE: .*ValueError'):
+        assert available_cpus.cores() == (4, {'cpu_count': 4})
 
 
 def test_non_linux_keeps_six(linux_rig, monkeypatch):

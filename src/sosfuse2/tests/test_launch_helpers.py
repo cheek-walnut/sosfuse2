@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from sosfuse2.backends.arithmetic import basis
 from sosfuse2.backends.sh_layout import count, padded
@@ -38,6 +39,27 @@ def test_sidecars_place_each_coefficient_and_zero_the_padding():
     np.testing.assert_allclose(by_wave[:, :, :waves], src[:, 10 : 10 + K, :], rtol=1e-6, atol=0)
     assert not by_wave[:, :, waves:].any()
     assert source_solver.sh_aux is sh_sidecar.sh_aux and source_solver.sh_aux_waves is sh_sidecar.sh_aux_waves
+
+
+def test_short_source_cannot_broadcast_one_mode_across_the_plane():
+    layout = SimpleNamespace(L=16, stride=16)
+    source = np.ones((3, 11, 15), 'f4')
+    for build in (sh_sidecar.sh_aux, sh_sidecar.sh_aux_pair):
+        with pytest.raises(ValueError, match='^E_SH_AUX_SOURCE:'):
+            build(source, L=layout.L)
+    with pytest.raises(ValueError, match='^E_SH_AUX_SOURCE:'):
+        sh_sidecar.sh_aux_waves(source, layout)
+
+
+@pytest.mark.parametrize('L', [16, 24, 32])
+def test_mode_indices_match_degree_slices_and_cuda_order(L):
+    from sosfuse2.foundation.harmonics import degree_slices, mode_indices
+
+    degrees, orders = mode_indices(L)
+    assert len(degrees) == len(orders) == count(L)
+    for degree, indices in enumerate(degree_slices(L)):
+        assert (degrees[indices] == degree).all()
+        np.testing.assert_array_equal(orders[indices], np.arange(degree + 1))
 
 
 def test_spline_coefficients_interpolate_the_basis_at_the_knots():
@@ -78,7 +100,7 @@ def test_budget_and_work_seconds_follow_the_device_profile():
 
 
 def test_launch_fields_list_what_the_solve_package_assigns_and_reads():
-    """_TransportLaunch.FIELDS against the source text of the solve package.
+    """_TransportLaunch.__slots__ against the source text of the solve package.
 
     Only the name `launch` is followed, and `self` inside the methods of the class. A record passed under another
     name is not seen, and nothing here shows that a field is assigned before it is read."""
@@ -107,9 +129,22 @@ def test_launch_fields_list_what_the_solve_package_assigns_and_reads():
                             f'{path.name}: launch field looked up by a computed name'
                         )
                         read.add(sub.args[1].value)
-    fields = set(_TransportLaunch.FIELDS)
-    assert len(fields) == len(_TransportLaunch.FIELDS)
+    fields = set(_TransportLaunch.__slots__)
+    assert len(fields) == len(_TransportLaunch.__slots__)
     assert assigned == fields, sorted(assigned ^ fields)
-    class_names = set(dir(_TransportLaunch))  # methods and class attributes such as FIELDS itself
-    assert not fields & class_names
-    assert read <= fields | class_names, sorted(read - fields - class_names)
+    methods = {name for name, member in vars(_TransportLaunch).items() if callable(member)}
+    assert not fields & methods
+    assert read <= fields | methods, sorted(read - fields - methods)
+    launch = _TransportLaunch(first=False, phase=0, has_boundary=False)
+    assert not hasattr(launch, 'ray_rads')
+    with pytest.raises(AttributeError):
+        launch.ray_radiances = None
+
+
+def test_launch_budget_zero_is_off_in_every_spelling(monkeypatch):
+    from sosfuse2.backends import device_profile
+
+    monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'split')
+    for text in ('0', '0.0', '0e0', 'off'):
+        monkeypatch.setenv('SOSFUSE2_LAUNCH_BUDGET_SECONDS', text)
+        assert device_profile.select()[1]['launch_budget_seconds'] is None

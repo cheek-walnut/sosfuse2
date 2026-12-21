@@ -1,25 +1,20 @@
 """Disposable, content-addressed column arrays; no geometry/cache schema changes."""
 
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 import warnings
 import zipfile
 import numpy as np
 
+from ..foundation.atomic_io import atomic_output
+from ..foundation.events import worker_phase
 from ..foundation import content_identity as source_identity, dependencies
-
-
-def array_hash(value):
-    # Same descriptor as host_cache.array_hash, without its full .tobytes() copy.
-    a = np.ascontiguousarray(value)
-    return dict(
-        shape=list(a.shape), dtype=a.dtype.str, sha256=hashlib.sha256(memoryview(a.reshape(-1).view('u1'))).hexdigest()
-    )
+from ..foundation.array_cache import array_hash as array_hash
 
 
 def cache_key(kernel, bundle, c, kind):
@@ -30,6 +25,7 @@ def cache_key(kernel, bundle, c, kind):
     Tau, aod and albedo are excluded. A changed array requires a fresh Bundle.
     """
     from ..foundation.paths import PKG
+    from .column_parallel import CHUNK, GL_ORDER
 
     hashes = bundle.__dict__.setdefault('_column_array_hashes', {})
     names = ('starts', 'dirs', 'cell_off') + (('end_col',) if kind == 'density' else ())
@@ -42,27 +38,27 @@ def cache_key(kernel, bundle, c, kind):
     sources = {
         slot: source_identity.file_sha(PKG / name) for slot, name in dependencies.column_slots(optics is not None)
     }
-    from ..atmosphere.density import column_identity  # Grid, normalization, origin and table bytes.
+    from ..atmosphere.density import column_identity as density_identity
+    from ..atmosphere.slant_columns import identity as method_identity
+    from ..foundation.top import Domain
 
     parameters = (
-        column_identity(optics)
+        density_identity(optics)
         if optics is not None
         else {k: repr(float(c['strato_profile'][k])) for k in ('center', 'sigma', 'norm')}
     )
-    from ..atmosphere.slant_columns import identity as column_identity
-    from ..foundation.top import Domain
 
     return hashlib.sha256(
         json.dumps(
             dict(
                 version=3,
                 domain=getattr(kernel, 'domain', Domain()).identity(),
-                method=column_identity(),
+                method=method_identity(),
                 kind=kind,
                 rays={k: hashes[k] for k in names},
                 parameters=parameters,
-                gl=24,
-                chunk=2048,
+                gl=GL_ORDER,
+                chunk=CHUNK,
                 sources=sources,
             ),
             sort_keys=True,
@@ -83,146 +79,148 @@ def direct(build, shape):
     return value
 
 
-def first_use(job, key, payload, value, build, shape, reference=None):
-    """Called only under cached_columns' per-key flock, including the marker publication.
+_READ_ERRORS = (OSError, ValueError, EOFError, zipfile.BadZipFile)
 
-    One direct calculation per (key, payload SHA) and job. Markers are job-local evidence about that exact payload, never cache
-    content. A mismatch returns the direct bytes and disables the payload for the rest of the job;
-    the shared file is left untouched for diagnosis. Returns (array, verify, result or None, reason).
-    """
-    marker = Path(job) / '.column_cache_checks' / (key + '.' + payload + '.json')
-    status = None
+
+@dataclass(slots=True)
+class _Access:
+    """One column_cache event. Preserve the read result while checking a new publication."""
+
+    key: str = ''
+    result: str = 'disabled'
+    reason: str | None = None
+    verify: str | None = None
+    payload: str = ''
+
+    def report(self, kind, rays, started):
+        worker_phase(
+            'column_cache',
+            kind=kind,
+            result=self.result,
+            key=self.key[:16],
+            rays=rays,
+            seconds=time.monotonic() - started,
+            reason=self.reason,
+            verify=self.verify,
+            payload=self.payload[:16],
+        )
+
+
+def _load_array(stream):
+    value = np.load(stream, allow_pickle=False)
+    if not isinstance(value, np.ndarray):
+        value.close()
+        raise ValueError('E_COLUMN_CACHE_FORMAT')
+    return value
+
+
+def _read(path, shape, access):
+    """Read and hash the same open file while holding the per-key lock."""
+    if not path.exists():
+        return None
+    try:
+        with path.open('rb') as stream:
+            value = _load_array(stream)
+            if value.shape != shape or value.dtype != np.dtype('f4') or not np.isfinite(value).all():
+                raise ValueError('E_COLUMN_CACHE_ARRAY')
+            stream.seek(0)
+            access.payload = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if access.payload != path.with_suffix('.sha256').read_text():
+            raise ValueError('E_COLUMN_CACHE_CHECKSUM')
+    except _READ_ERRORS as exc:
+        access.result = 'invalid'
+        access.reason = str(exc) if str(exc).startswith('E_COLUMN_CACHE_') else 'E_COLUMN_CACHE_READ'
+        return None
+    access.result = 'hit'
+    return value
+
+
+def _publish(path, value):
+    """Publish the checksum first. A crash between renames leaves a detectable mismatch."""
+    with atomic_output(path, mode=0o600) as array:
+        np.save(array, value, allow_pickle=False)
+        array.flush()
+        digest = source_identity.raw_sha(array.name)
+        with atomic_output(path.with_suffix('.sha256'), mode=0o600) as checksum:
+            checksum.write(digest.encode('ascii'))
+    return digest
+
+
+def _first_use(job, access, value, build, shape, *, reference=None):
+    """Verify once per job, key and payload. A mismatch leaves the shared file for diagnosis."""
+    marker = job / '.column_cache_checks' / f'{access.key}.{access.payload}.json'
     if reference is None:
         try:
             status = json.loads(marker.read_text()).get('status')
         except (FileNotFoundError, ValueError, TypeError, AttributeError):
-            pass
-    if status == 'match':
-        return value, 'compare_skip', None, None
-    if status == 'mismatch':
-        return direct(build, shape), 'disabled', 'disabled', 'E_COLUMN_CACHE_MISMATCH'
+            status = None  # Missing or unreadable evidence requires a fresh comparison.
+        if status == 'match':
+            access.verify = 'compare_skip'
+            return value
+        if status == 'mismatch':
+            access.result = access.verify = 'disabled'
+            access.reason = 'E_COLUMN_CACHE_MISMATCH'
+            return direct(build, shape)
     fresh = direct(build, shape) if reference is None else reference
-    equal = value.shape == fresh.shape and value.dtype == fresh.dtype and value.tobytes() == fresh.tobytes()
+    # Compare the FP32 bits, including the sign of zero, without copying
+    # both arrays to byte strings. np.array_equal also checks shape.
+    equal = value.dtype == fresh.dtype and np.array_equal(value.view('u4'), fresh.view('u4'))
     marker.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode='w', dir=marker.parent, suffix='.tmp', delete=False) as tmp:
-        json.dump(dict(status='match' if equal else 'mismatch'), tmp)
-    try:
-        os.replace(tmp.name, marker)
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)
-    verify = 'first_compare' if reference is None else 'reload_compare'
+    with atomic_output(marker, mode=0o600) as stream:
+        stream.write(json.dumps(dict(status='match' if equal else 'mismatch')).encode())
+    access.verify = 'first_compare' if reference is None else 'reload_compare'
     if equal:
-        return value, verify, None, None
-    warnings.warn('E_COLUMN_CACHE_MISMATCH: ' + key[:16], RuntimeWarning)
-    return fresh, verify, 'invalid', 'E_COLUMN_CACHE_MISMATCH'
+        return value
+    access.result = 'invalid'
+    access.reason = 'E_COLUMN_CACHE_MISMATCH'
+    warnings.warn('E_COLUMN_CACHE_MISMATCH: ' + access.key[:16], RuntimeWarning)
+    return fresh
+
+
+def _check_publication(job, access, path, build, shape, reference):
+    """Check the round trip. The builder already has the direct bytes for this solve."""
+    try:
+        with path.open('rb') as stream:
+            reloaded = _load_array(stream)
+    except _READ_ERRORS:
+        access.verify = 'reload_failed'
+        access.result = 'invalid'
+        access.reason = 'E_COLUMN_CACHE_RELOAD' if access.reason is None else access.reason + ';E_COLUMN_CACHE_RELOAD'
+        return
+    _first_use(job, access, reloaded, build, shape, reference=reference)
 
 
 def cached_columns(kernel, bundle, c, kind, build):
+    """Read or rebuild a single column file. The lock also covers job-local verification."""
     started = time.monotonic()
-    key = ''
-    result = 'disabled'
-    reason = None
-    verify = None
-    payload = ''
+    access = _Access()
     shape = (bundle.rays,) if kind == 'strato' else bundle.arrays['end_col'].shape
     folder = os.environ.get('SOSFUSE2_COLUMN_CACHE')
-    job = job_root()
     try:
         if not folder:
             return build()
-        result = 'miss'
-        key = cache_key(kernel, bundle, c, kind)
+        access.result = 'miss'
+        access.key = cache_key(kernel, bundle, c, kind)
+        job = job_root()
         root = Path(folder)
         root.mkdir(parents=True, exist_ok=True)
-        path = root / (key + '.npy')
-        checksum = root / (key + '.sha256')
-        with (root / (key + '.lock')).open('a') as lock:
+        path = root / (access.key + '.npy')
+        with path.with_suffix('.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = 'miss'
-            loaded = None
-            if path.exists():
-                try:
-                    value = np.load(path, allow_pickle=False)
-                    if not isinstance(value, np.ndarray):
-                        value.close()
-                        raise ValueError('E_COLUMN_CACHE_FORMAT')
-                    if value.shape != shape or value.dtype != np.dtype('f4') or not np.isfinite(value).all():
-                        raise ValueError('E_COLUMN_CACHE_ARRAY')
-                    payload = hashlib.sha256(path.read_bytes()).hexdigest()
-                    if payload != checksum.read_text():
-                        raise ValueError('E_COLUMN_CACHE_CHECKSUM')
-                    loaded = value
-                except (OSError, ValueError, EOFError, zipfile.BadZipFile) as exc:
-                    result = 'invalid'
-                    reason = str(exc) if str(exc).startswith('E_COLUMN_CACHE_') else 'E_COLUMN_CACHE_READ'
-            if loaded is not None:
-                result = 'hit'
+            value = _read(path, shape, access)
+            if value is not None:
                 if job is None:
-                    return loaded
-                # Outside the read try: a build or marker failure is not a corrupt cache file.
-                value, verify, override, why = first_use(job, key, payload, loaded, build, shape)
-                result = override or result
-                reason = why or reason
-                return value
-            value = direct(build, shape)
-            # The writer lock covers both publications; a crash between them is
-            # detected as a checksum mismatch/missing sidecar on the next read.
-            temps = []
-            try:
-                with tempfile.NamedTemporaryFile(dir=root, suffix='.tmp', delete=False) as tmp:
-                    temps.append(Path(tmp.name))
-                    np.save(tmp, value, allow_pickle=False)
-                digest = hashlib.sha256(temps[0].read_bytes()).hexdigest()
-                with tempfile.NamedTemporaryFile(mode='w', dir=root, suffix='.tmp', delete=False) as side:
-                    temps.append(Path(side.name))
-                    side.write(digest)
-                os.replace(temps[1], checksum)
-                os.replace(temps[0], path)
-            finally:
-                for tmp in temps:
-                    tmp.unlink(missing_ok=True)
-            payload = digest
-            if job is not None:
-                # Reload what was published and compare it once with the direct bytes just built.
-                try:
-                    reloaded = np.load(path, allow_pickle=False)
-                    if not isinstance(reloaded, np.ndarray):
-                        reloaded.close()
-                        raise ValueError('E_COLUMN_CACHE_FORMAT')
-                except (OSError, ValueError, EOFError, zipfile.BadZipFile):
-                    # Keep an earlier read reason (e.g. E_COLUMN_CACHE_CHECKSUM) next to this one.
-                    verify = 'reload_failed'
-                    result = 'invalid'
-                    reason = 'E_COLUMN_CACHE_RELOAD' if reason is None else reason + ';E_COLUMN_CACHE_RELOAD'
                     return value
-                _, verify, override, why = first_use(job, key, payload, reloaded, build, shape, reference=value)
-                result = override or result
-                reason = why or reason
-            return value
+                return _first_use(job, access, value, build, shape)
+            fresh = direct(build, shape)
+            access.payload = _publish(path, fresh)
+            if job is not None:
+                _check_publication(job, access, path, build, shape, fresh)
+            return fresh
     except OSError as exc:
         if not folder:
             raise
-        reason = 'E_COLUMN_CACHE_IO'
-        raise RuntimeError(reason) from exc
+        access.reason = 'E_COLUMN_CACHE_IO'
+        raise RuntimeError(access.reason) from exc
     finally:
-        print(
-            json.dumps(
-                dict(
-                    event='PHASE',
-                    phase='column_cache',
-                    id=os.environ.get('SOSFUSE2_STATE_ID', 'COLUMN_CACHE'),
-                    pid=os.getpid(),
-                    timestamp_ns=time.time_ns(),
-                    monotonic_ns=time.monotonic_ns(),
-                    kind=kind,
-                    result=result,
-                    key=key[:16],
-                    rays=bundle.rays,
-                    seconds=time.monotonic() - started,
-                    reason=reason,
-                    verify=verify,
-                    payload=payload[:16],
-                )
-            ),
-            flush=True,
-        )
+        access.report(kind, bundle.rays, started)

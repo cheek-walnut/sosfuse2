@@ -37,6 +37,14 @@ def frame(r, chi):
     return r[..., None] * up, up, ex
 
 
+def incoming_rays(frame_at, radius, chi, local):
+    """World-space origins and directions from a cell's local quadrature."""
+    origin, up, meridian = frame_at(np.array(radius), chi)
+    transverse = np.cross(up, meridian)
+    directions = local[:, 0, None] * meridian + local[:, 1, None] * transverse + local[:, 2, None] * up
+    return np.broadcast_to(origin, directions.shape), directions
+
+
 def boundaries(p, d, *, domain=None):
     """Exact shell exit, opaque-ground hit, tangent, and cylindrical shadow hits.
     Sun is +z; only the back half of the Earth cylinder is shadow.
@@ -195,7 +203,7 @@ class SunGeometry:
         3-column table is incompatible with the 5-column solver. descriptor is the
         aerosol profile record (kind and parameters), so two profiles with one scale height never share a table even in
         one folder. sun_parallel.prebuild writes and checks the same string."""
-        from sosfuse2.atmosphere import components, density
+        from sosfuse2.atmosphere import components, density, native_columns
 
         files = (paths.PKG / name for name in dependencies.files('sun_table'))
         domain = domain or Domain()
@@ -213,7 +221,7 @@ class SunGeometry:
                 aerosol_height=None if height is None else float(height),
                 aerosol=descriptor,
                 no2_asset_sha256=density.no2_asset()[2],
-                native=density.host_native_source_hash(),
+                native=native_columns.source_hash(),
                 sources={f.name: source_identity.file_sha(f) for f in files},
             ),
             sort_keys=True,

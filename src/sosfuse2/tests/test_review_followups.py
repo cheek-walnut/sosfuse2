@@ -107,8 +107,9 @@ def test_refracted_rays_request_event_timing_without_budget():
 
     seen = []
     kernel = NS(metrics={}, timed_launch=lambda *a, **kw: seen.append(kw) or .5)
-    rays = NS(kernel=kernel, lanes=1, mode=0, geometry=(), medium=(), crossings=None, raw=None)
-    assert rt._Rays.launch(rays, 0, 2, np.empty((2, 1, 4))) == .5
+    rays = object.__new__(rt._Rays)
+    vars(rays).update(kernel=kernel, lanes=1, mode=0, view=None, geometry={}, medium={}, crossings=None, raw=None)
+    assert rays.launch(0, 2, np.empty((2, 1, 4))) == .5
     assert seen[0]['cum'] == (0, 2)
 
 

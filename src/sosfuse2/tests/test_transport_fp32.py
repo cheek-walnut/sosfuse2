@@ -2,74 +2,23 @@
 
 import ctypes
 import platform
-import subprocess
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sosfuse2.backends.arithmetic import basis, norm_constants
-from sosfuse2.checks import testkit
-from sosfuse2.jobs.pipeline_execution import _transport_payload, promote_bundle
+from sosfuse2.jobs.pipeline_payload import _transport_payload, promote_bundle
 from sosfuse2.solve.ray_geometry import Bundle, ResidentGeometry, device_geometry, device_paths
-from sosfuse2.solve.source_iteration import _anderson_weights
-from sosfuse2.tests.test_kernel_static import STUB, defines
-from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+from sosfuse2.solve.anderson import _anderson_weights
+from sosfuse2.tests.cuda_host import compile_scalar_library, defines
 
 
 @pytest.fixture(scope='module')
 def native(tmp_path_factory):
-    compiler = testkit.require_tool('clang++')
     folder = tmp_path_factory.mktemp('fp32')
-    cpp, library = folder / 'geometry.cpp', folder / 'geometry.so'
-    cpp.write_text(
-        '#include <math.h>\n' + STUB + SYNTAX_STUB_EXTRA +
-        '\nDim blockIdx{}, threadIdx{}, blockDim{}; extern "C" { float4 shared_vectors[25000]; }\n' +
-        f'#include "{testkit.write_kernel(folder)}"\n' + r'''
-extern "C" void panels(const float *p, const RayGeometry *r, const PathEdge *edges, int low,
-                       int n, const float *u, float *height, float *width, int *lit) {
-    const auto path = path_segment(p, *r, edges, low);
-    float prev = path.start();
-    for (int i=0; i<n; ++i) {
-        const float x = path.node(u[i]);
-        height[i] = path.height(x);
-        width[i] = path.width(prev,x);
-        lit[i] = path.lit(x);
-        prev = x;
-    }
-}
-extern "C" void harmonics(float mu, float st, const float *aa, const float *bb,
-                          const float *dd, float *out) {
-#if defined(__aarch64__)
-    unsigned long save;
-    asm volatile("mrs %0, fpcr" : "=r"(save));
-    const unsigned long flush = save | (1ul << 24);
-    asm volatile("msr fpcr, %0" :: "r"(flush) : "memory");
-#elif defined(__SSE__)
-    unsigned save, flush;
-    asm volatile("stmxcsr %0" : "=m"(save));
-    flush = save | (1u << 15);
-    asm volatile("ldmxcsr %0" :: "m"(flush) : "memory");
-#endif
-    for (int lane=0; lane<32; ++lane)
-        sh_basis(mu, st, lane, out, aa, bb, dd);
-#if defined(__aarch64__)
-    asm volatile("msr fpcr, %0" :: "r"(save) : "memory");
-#elif defined(__SSE__)
-    asm volatile("ldmxcsr %0" :: "m"(save) : "memory");
-#endif
-}
-extern "C" float projected(float *values, int n) {
-    ProjectionSum sum{};
-    for (int i=0; i<n; ++i) sum.add(values[i]);
-    return sum.value();
-}
-'''
-    )
-    link = ['-dynamiclib'] if platform.system() == 'Darwin' else ['-shared', '-fPIC', '-nostdinc++']
-    subprocess.run([compiler, '-std=c++17', '-O2', '-ffp-contract=off', *link,
-                    *defines(1, ('TOP_KM=200.f', 'LOWER_END_KM=80.f')), str(cpp), '-o', str(library)], check=True)
-    dll = ctypes.CDLL(str(library))
+    flags = defines(1, ('TOP_KM=200.f', 'LOWER_END_KM=80.f'))
+    dll = compile_scalar_library(folder, 'transport_fp32', *flags)
     f = np.ctypeslib.ndpointer(dtype='f4', flags='C_CONTIGUOUS')
     i = np.ctypeslib.ndpointer(dtype='i4', flags='C_CONTIGUOUS')
     dll.panels.argtypes = [f, f, f, ctypes.c_int, ctypes.c_int, f, f, f, i]

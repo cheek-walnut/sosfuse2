@@ -18,7 +18,9 @@ from pathlib import Path
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
+from sosfuse2.backends.flags import GROUND_FLUX, MOMENTS
 from sosfuse2.foundation import paths
+from sosfuse2.foundation.atomic_io import atomic_output, write_json as save
 from sosfuse2.foundation.host_limits import monitor
 
 
@@ -63,22 +65,123 @@ def peak():
     return peak_rss_bytes()
 
 
-def save(path, data):
-    path.write_text(json.dumps(data, indent=2, allow_nan=False) + '\n')
+def _time_prefix(solver, bundle, field, boundary, repeats):
+    """Prime the kernel and record both CUDA event times and wall times on a fixed source."""
+    kernel, state = solver.kernel, solver.s
+    kernel.launch(bundle, state, field, phase=MOMENTS, boundary=boundary)
+    kernel.sync()
+    kernel_seconds, wall_seconds = [], []
+    for _ in range(repeats):
+        kernel.sync()
+        started = time.perf_counter()
+        kernel.launch(bundle, state, field, phase=MOMENTS, boundary=boundary, timed=True)
+        kernel.sync()
+        wall_seconds.append(time.perf_counter() - started)
+        kernel_seconds.append(kernel.cuda_events[-1])
+    return dict(
+        rays=bundle.rays,
+        cells=bundle.cells,
+        block_size=kernel.block_size,
+        CUDA_seconds=kernel_seconds,
+        wall_seconds=wall_seconds,
+        attributes=dict(kernel.attributes[str(state.W)]),
+        geometry_bytes=bundle.bytes,
+        scope='fixed-source fused transport+SH projection; exact ray prefix, ground boundary prepared outside timer',
+    )
+
+
+def _benchmark_prefixes(solver, field, args, output):
+    """Keep the prepared ground boundary outside the timing loop, even when sweeping block sizes."""
+    geometry, state = solver.geometry, solver.s
+    blocks = [int(value) for value in args.block_sizes.split(',')]
+    if any(block not in (32, 64, 128, 256) for block in blocks):
+        raise ValueError('E_BLOCK_SIZE: sweep uses 32,64,128,256')
+    _, flux = geometry.evaluate(state, field, phase=GROUND_FLUX, ground_only=True)
+    boundary = flux + solver.first_flux[: len(state.geo.chi)]
+    ray_counts = [geometry.bundle.rays if v == 'full' else int(v) for v in args.ray_counts.split(',')]
+    previous = solver.kernel.block_size
+    records = []
+    try:
+        for block in blocks:
+            solver.kernel.block_size = block
+            for ray_count in ray_counts:
+                bundle = geometry.prefix(ray_count)
+                record = _time_prefix(solver, bundle, field, boundary, args.repeats)
+                records.append(record)
+                save(output / 'benchmark_progress.json', records)
+                best = min(record['CUDA_seconds'])
+                print(f'SOSFUSE BENCH rays={bundle.rays} block={block} CUDA_s={best:.6f}', flush=True)
+    finally:
+        solver.kernel.block_size = previous
+    return records
+
+
+def _exercise(solver, args, output):
+    """Run the requested operator. solve() allocates its own first iterate."""
+    from sosfuse2.foundation.harmonics import source_shape
+
+    if args.solve or args.states:
+        return solver.solve(args.max_eval, args.tolerance)
+
+    # An untimed nonzero seed includes all direct/ground illumination and geometry upload.
+    field = solver.apply(solver.xp.zeros(source_shape(solver.s), 'f4'))
+    if args.iterate:
+        return field, dict(evaluations=1)
+
+    records = _benchmark_prefixes(solver, field, args, output) if args.grid == 'full' else []
+    complete = []
+    for _ in range(args.repeats):
+        solver.kernel.sync()
+        started = time.perf_counter()
+        solver.apply(field)
+        solver.kernel.sync()
+        complete.append(time.perf_counter() - started)
+    return field, dict(
+        prefix_benchmarks=records,
+        complete_apply_seconds=complete,
+        scope='complete operator: ground transport+full transport+SH projection+source scaling; warm first light/geometry',
+    )
+
+
+def _device_report(kernel, total):
+    xp = kernel.xp
+    pool = xp.get_default_memory_pool()
+    runtime = xp.cuda.runtime
+    props = runtime.getDeviceProperties(runtime.getDevice())
+    name = props['name']
+    return dict(
+        VRAM=dict(
+            total_bytes=int(total),
+            used_pool_bytes=int(pool.used_bytes()),
+            reserved_pool_bytes=int(pool.total_bytes()),
+            sampled_peaks=kernel.pool_peaks,
+        ),
+        device=dict(
+            name=name.decode() if isinstance(name, bytes) else str(name),
+            compute_capability=[int(props['major']), int(props['minor'])],
+            CUDA_runtime=int(runtime.runtimeGetVersion()),
+            CuPy=xp.__version__,
+        ),
+    )
 
 
 def probe_state(args, output, wavelengths, state=None, cache=None):
     if args.benchmark:
         os.environ.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
     import numpy as np
-    from sosfuse2.solve.ray_geometry import create, TransientGeometry, ResidentGeometry, TwoLayerGeometry
-    from sosfuse2.solve.source_solver import Solver
+    from sosfuse2.atmosphere.density import metadata, with_options
+    from sosfuse2.atmosphere.stratosphere import computed_metadata
     from sosfuse2.foundation.timers import TIMERS
+    from sosfuse2.solve.ray_geometry import (
+        ResidentGeometry,
+        TransientGeometry,
+        TwoLayerGeometry,
+        create,
+        normal_state,
+    )
+    from sosfuse2.solve.source_solver import Solver
 
     TIMERS.reset()
-    from sosfuse2.atmosphere.density import with_options
-    from sosfuse2.solve.ray_geometry import normal_state
-
     state = with_options(normal_state() if state is None else state, args)
     started = time.perf_counter()
     s, scope, settings = create(output / 'prepare', args.grid, wavelengths, args.backend, args.block_size, state)
@@ -91,73 +194,9 @@ def probe_state(args, output, wavelengths, state=None, cache=None):
     resident = TwoLayerGeometry if args.geometry_mode == 'endpoints-2layer' else ResidentGeometry
     geometry = resident(s, scope, cache or output / 'geometry') if args.grid == 'full' else TransientGeometry(s, scope)
     solver = Solver(s, geometry, fixed_boxes=args.fixed_boxes)
-    field = xp.zeros((s.geo.ns, 1132 if getattr(s, 'strato', None) is not None else 571, s.W), 'f4')
-    if args.solve or args.states:
-        field, stats = solver.solve(args.max_eval, args.tolerance)
-    elif args.iterate:
-        field = solver.apply(field)
-        stats = dict(evaluations=1)
-    else:
-        # The first complete apply is an untimed, nonzero seed. It includes
-        # all direct/ground illumination and geometry upload; later samples
-        # time source transport at fixed input, without changing convergence.
-        field = solver.apply(field)
-        records = []
-        if args.grid == 'full':
-            _, flux = geometry.evaluate(s, field, phase=1, ground_only=True)
-            boundary = flux + solver.first_flux[: len(s.geo.chi)]
-            blocks = [int(v) for v in args.block_sizes.split(',')]
-            if any(v not in (32, 64, 128, 256) for v in blocks):
-                raise ValueError('E_BLOCK_SIZE: sweep uses 32,64,128,256')
-            ray_counts = [geometry.bundle.rays if v == 'full' else int(v) for v in args.ray_counts.split(',')]
-            for block in blocks:
-                s.kernel.block_size = block
-                for ray_count in ray_counts:
-                    bundle = geometry.prefix(ray_count)
-                    kernel_seconds = []
-                    wall_seconds = []
-                    # Prime cache and compilation separately from measurements.
-                    s.kernel.launch(bundle, s, field, phase=0, boundary=boundary)
-                    s.kernel.sync()
-                    for _ in range(args.repeats):
-                        s.kernel.sync()
-                        tt = time.perf_counter()
-                        s.kernel.launch(bundle, s, field, phase=0, boundary=boundary, timed=True)
-                        s.kernel.sync()
-                        wall_seconds.append(time.perf_counter() - tt)
-                        kernel_seconds.append(s.kernel.cuda_events[-1])
-                    record = dict(
-                        rays=bundle.rays,
-                        cells=bundle.cells,
-                        block_size=block,
-                        CUDA_seconds=kernel_seconds,
-                        wall_seconds=wall_seconds,
-                        attributes=dict(s.kernel.attributes[str(s.W)]),
-                        geometry_bytes=bundle.bytes,
-                        scope='fixed-source fused transport+SH projection; exact ray prefix, ground boundary prepared outside timer',
-                    )
-                    records.append(record)
-                    save(output / 'benchmark_progress.json', records)
-                    print(
-                        f'SOSFUSE BENCH rays={bundle.rays} block={block} CUDA_s={min(kernel_seconds):.6f}', flush=True
-                    )
-            s.kernel.block_size = args.block_size
-        complete = []
-        for _ in range(args.repeats):
-            s.kernel.sync()
-            tt = time.perf_counter()
-            solver.apply(field)
-            s.kernel.sync()
-            complete.append(time.perf_counter() - tt)
-        stats = dict(
-            prefix_benchmarks=records,
-            complete_apply_seconds=complete,
-            scope='complete operator: ground transport+full transport+SH projection+source scaling; warm first light/geometry',
-        )
-    np.savez_compressed(
-        output / 'source.npz', source=s.kernel.host(field), h=s.geo.h, chi=s.geo.chi, wavelength_nm=s.wl
-    )
-    from sosfuse2.atmosphere.stratosphere import computed_metadata
+    field, stats = _exercise(solver, args, output)
+    with atomic_output(output / 'source.npz') as stream:
+        np.savez_compressed(stream, source=s.kernel.host(field), h=s.geo.h, chi=s.geo.chi, wavelength_nm=s.wl)
 
     report = dict(
         backend=args.backend,
@@ -173,25 +212,9 @@ def probe_state(args, output, wavelengths, state=None, cache=None):
         physics='polarized Rayleigh + fully depolarizing tropospheric HG + scalar Mie stratosphere + ozone + Lambert',
         **computed_metadata(s.fuse_state, getattr(s, 'strato', None)),
     )
-    from sosfuse2.atmosphere.density import metadata
-
     report['density'] = metadata(s)
     if xp is not np:
-        report['VRAM'] = dict(
-            total_bytes=int(total),
-            used_pool_bytes=int(xp.get_default_memory_pool().used_bytes()),
-            reserved_pool_bytes=int(xp.get_default_memory_pool().total_bytes()),
-            sampled_peaks=s.kernel.pool_peaks,
-        )
-        props = xp.cuda.runtime.getDeviceProperties(xp.cuda.runtime.getDevice())
-        name = props['name']
-        name = name.decode() if isinstance(name, bytes) else str(name)
-        report['device'] = dict(
-            name=name,
-            compute_capability=[int(props['major']), int(props['minor'])],
-            CUDA_runtime=int(xp.cuda.runtime.runtimeGetVersion()),
-            CuPy=xp.__version__,
-        )
+        report.update(_device_report(s.kernel, total))
     timing_path = output / f'timings-{time.time_ns()}.json'
     report['timing_file'] = timing_path.name
     save(output / 'benchmark.json', report)
@@ -206,14 +229,9 @@ def probe_state(args, output, wavelengths, state=None, cache=None):
 
 
 def main():
-    for key in (
-        'OMP_NUM_THREADS',
-        'OPENBLAS_NUM_THREADS',
-        'VECLIB_MAXIMUM_THREADS',
-        'MKL_NUM_THREADS',
-        'NUMEXPR_NUM_THREADS',
-        'BLIS_NUM_THREADS',
-    ):
+    from ..foundation.host_limits import THREAD_ENV
+
+    for key in THREAD_ENV:
         os.environ.setdefault(key, os.environ.get('OMP_NUM_THREADS', str(os.cpu_count() or 1)))
     args = parser().parse_args()
     output = (args.work or paths.work_root() / 'run').resolve()

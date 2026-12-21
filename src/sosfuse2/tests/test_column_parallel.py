@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
+import pytest
 
 from sosfuse2.precompute import column_parallel
 from sosfuse2.jobs import plan_queue
@@ -182,8 +183,57 @@ def test_worker_source_drift_keeps_parent_reason_and_serial_result(tmp_path, mon
     assert [(e['result'], e['reason']) for e in events] == [('fallback', 'E_COLUMN_WORKER_SOURCE_DRIFT')]
 
 
+def irregular_cells():
+    # Two empty cells, a cell spanning two batches and a final partial batch.
+    starts = np.array([[0., 0., 6371. + h] for h in [0.2, 0.5, 7., 22., 50.]])
+    offsets = np.array([0, 0, 3, 12, 12, 17])
+    mu = np.linspace(-0.15, 0.7, offsets[-1])
+    dirs = np.column_stack((np.sqrt(1 - mu * mu), np.zeros_like(mu), mu))
+    return starts, offsets, dirs
+
+
+@pytest.mark.parametrize('kind', ['strato', 'density'])
+def test_partial_worker_then_serial_retry_keeps_global_cell_ownership(kind, tmp_path, monkeypatch):
+    """A task starts inside a cell, spans chunks and writes before a sibling task fails."""
+    from sosfuse2.atmosphere import density, stratosphere
+    from sosfuse2.solve.ray_geometry import normal_state
+    from sosfuse2.tests.test_solver_promotion import context_solver
+
+    state = normal_state()
+    _, context, _ = context_solver(tmp_path, state=state)
+    old = context.b.sh.old
+    starts, offsets, dirs = irregular_cells()
+    origins = np.repeat(starts, np.diff(offsets), axis=0)
+    if kind == 'density':
+        parameter = density.build(state)
+        out = old.total_columns(origins, dirs, 24).astype('f4')
+        expected = density.correct_columns(origins, dirs, out, old, parameter, 24)
+    else:
+        parameter = stratosphere.profile_config(state)
+        out = np.full(len(dirs), np.nan, 'f4')
+        expected = stratosphere.columns(origins, dirs, old, parameter, 24).astype('f4')
+
+    def partial_build(result, method, points, offsets, directions, engine, profile):
+        names = ['geometry_segments', 'probe'] if method == 'density' else ['geometry_segments']
+        frozen = column_parallel.freeze(engine, names)
+        column_parallel._init(frozen, method, points, offsets, profile, column_parallel.SOURCE_HASHES)
+        selected = slice(2, 15)
+        base = result[selected].copy() if method == 'density' else None
+        lo, parts = column_parallel._run((2, directions[selected], base))
+        assert lo == 2 and [len(values) for values in parts] == [4, 4, 4, 1]
+        result[selected] = np.concatenate(parts)
+        np.testing.assert_array_equal(result[selected], expected[selected])
+        return False
+
+    monkeypatch.setattr(column_parallel, '_WORKER', {})
+    monkeypatch.setattr(column_parallel, 'CHUNK', 4)
+    monkeypatch.setattr(column_parallel, 'parallel_columns', partial_build)
+    coordinates = dict(starts=starts, cell_off=offsets, dirs=dirs)
+    assert column_parallel.fill_columns(out, kind, coordinates, old, parameter) is out
+    np.testing.assert_array_equal(out, expected)
+
+
 def test_strato_table_threads_keep_irregular_cell_ownership(monkeypatch):
-    from types import SimpleNamespace
     from sosfuse2.atmosphere import stratosphere
     from sosfuse2.rays import column_table, shell_segments
 
@@ -192,10 +242,7 @@ def test_strato_table_threads_keep_irregular_cell_ownership(monkeypatch):
     monkeypatch.setattr(column_parallel, 'TASK_CHUNKS', 1)
     monkeypatch.setattr(column_parallel, 'CHUNK', 4)
     old = SimpleNamespace(probe=shell_segments)
-    starts = np.array([[0., 0., 6371. + h] for h in [0.2, 0.5, 7., 22., 50.]])
-    offsets = np.array([0, 0, 3, 12, 12, 17])
-    mu = np.linspace(-0.15, 0.7, offsets[-1])
-    dirs = np.column_stack((np.sqrt(1 - mu * mu), np.zeros_like(mu), mu))
+    starts, offsets, dirs = irregular_cells()
     profile = stratosphere.profile_config({})
     serial = np.zeros(len(dirs), 'f4')
     parallel = np.full_like(serial, np.nan)

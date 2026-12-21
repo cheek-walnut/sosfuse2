@@ -9,6 +9,15 @@ from sosfuse2.outputs.quantized_table import COORDS, MAX_REL, MAX_WIDTH, TableQE
 SHAPE = (3, 4, 5, 2)
 
 
+def test_delta_planes_wrap_and_keep_high_bytes_first():
+    from sosfuse2.outputs.quantized_table import pack_u16_planes, unpack_u16_planes
+
+    values = np.array([[0x1234, 0x1233, 0x0044]], dtype='>u2')
+    expected = np.array([[0x12, 0xff, 0xee], [0x34, 0xff, 0x11]], dtype='u1')
+    np.testing.assert_array_equal(pack_u16_planes(values, 1), expected, strict=True)
+    np.testing.assert_array_equal(unpack_u16_planes(expected, values.shape, 1), values.astype('<u2'), strict=True)
+
+
 def table(path, radiance, **override):
     path.with_name('meta.json').write_text(
         json.dumps(dict(record_format='v4', physics=physics(), optics_state=optics_state({})))
@@ -135,3 +144,18 @@ def test_old_table_format_and_new_key_priority(tmp_path, version):
     sidecar.write_text(json.dumps(dict(meta, record_format='unknown')))
     with pytest.raises(ValueError, match='E_PROVENANCE_FORMAT'):
         save(path, tmp_path / 'q.npz')
+
+
+def test_column_coordinate_is_rejected_by_writer_and_reader(tmp_path):
+    r = np.linspace(0.01, 1, np.prod(SHAPE)).reshape(SHAPE)
+    save(table(tmp_path / 'a.npz', r), tmp_path / 'q.npz')
+    with np.load(tmp_path / 'q.npz') as z:
+        arrays = dict(z)
+    arrays['wavelength_nm'] = arrays['wavelength_nm'][:, None]
+    np.savez(tmp_path / 'bad.npz', **arrays)
+    with pytest.raises(TableQError, match='E_TABLE_Q_HEADER: coordinate lengths'):
+        load(tmp_path / 'bad.npz')
+    column = table(tmp_path / 'column.npz', r, wavelength_nm=np.array([[400.0], [500.0]], 'f4'))
+    with pytest.raises(TableQError, match='E_TABLE_Q_HEADER: coordinate lengths'):
+        save(column, tmp_path / 'never.npz')
+    assert not (tmp_path / 'never.npz').exists()

@@ -1,13 +1,14 @@
-"""Options of jobs/run_state.py and jobs/pipeline.py that set environment variables (backends/flags_env.py).
+"""Options shared by the runner, queue and planner.
 
-Each option writes the variable the package reads, so the settings derived from an option equal the settings derived
-from the variable typed by hand.
+When an option sets an environment variable, the settings must match what a
+user would get by setting the variable by hand.
 
 The defaults: a command with no argument, or with some of them, resolves to the same arguments as the command typed in
 full.
 """
 
 import argparse
+import json
 
 import pytest
 
@@ -103,6 +104,26 @@ def test_kernel_settings_from_options_equal_those_from_variables(monkeypatch):
         monkeypatch.setenv(name, value)
     assert run_state.kernel_settings() == typed
     assert typed['ground_sh']['order'] == 24
+
+
+def test_profile_overrides_reach_the_runner_queue_and_planner():
+    from sosfuse2.atmosphere import density_options
+    from sosfuse2.jobs import pipeline, plan_queue, run_state
+    from sosfuse2.jobs.run_options import QUEUE_OPTIONS
+
+    states = ['--states', 'states.json']
+    for parser, required in (
+        (run_state.build_parser(), []),
+        (pipeline.parser(), states),
+        (plan_queue.parser(), [*states, '--geometry-cache', 'geometry', '--out', 'plan.json']),
+    ):
+        defaults = parser.parse_args(required)
+        assert all(getattr(defaults, key) is None for key in QUEUE_OPTIONS)
+        for profile in (density_options.LEGACY, density_options.DEFAULTS):
+            options = dict(stratosphere='on', **profile)
+            overrides = [f'--{key.replace("_", "-")}={value}' for key, value in options.items()]
+            args = parser.parse_args(required + overrides)
+            assert {key: getattr(args, key) for key in QUEUE_OPTIONS} == options
 
 
 def test_both_parsers_accept_the_options(tmp_path):
@@ -229,6 +250,57 @@ def test_column_cache_plan_looks_for_no_device(monkeypatch, capsys):
     monkeypatch.setattr(flags_env, 'cuda_device_present', never)
     assert pipeline.main(['--column-cache-plan', '--ids', 'clear_34']) in (0, None)
     assert 'clear_34' in capsys.readouterr().out
+
+
+def test_column_cache_plan_groups_equal_profiles_and_skips_inactive_layers(tmp_path, capsys):
+    from sosfuse2.jobs import pipeline
+
+    def state(name, tau, **layer):
+        return dict(id=name, runnable=True, parameters=dict(stratosphere_tau550=tau), stratosphere=layer)
+
+    states = [
+        state('first', 0.03, status='enabled'),
+        state('second', 0.05, center_km='21', sigma_km=3, status='disabled'),
+        state('empty', 0, sigma_km=0, status='enabled'),
+        state('third', 0.05, center_km=22, status='enabled'),
+    ]
+    path = tmp_path / 'states.json'
+    path.write_text(json.dumps(dict(states=states)))
+    args = ['--column-cache-plan', '--states', str(path), '--ids', 'second,third,first,empty']
+    assert pipeline.main(args) == 0
+    assert json.loads(capsys.readouterr().out)['inactive_ids'] == ['second', 'empty']
+    assert pipeline.main([*args, '--stratosphere', 'on']) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan['inactive_ids'] == ['empty']
+    assert plan['profiles'] == [
+        dict(center=21.0, sigma=3.0, ids=['second', 'first']),
+        dict(center=22.0, sigma=3.0, ids=['third']),
+    ]
+
+
+@pytest.mark.parametrize('tau, layer, code', [
+    (-0.03, {}, 'E_STRATO_TAU'),
+    ('NaN', {}, 'E_STRATO_TAU'),
+    ('inf', {}, 'E_STRATO_TAU'),
+    (0.03, dict(profile='unsupported'), 'E_STRATO_PROFILE'),
+    (0.03, dict(center_km=None), 'E_STRATO_PROFILE_PARAMETERS'),
+    (0.03, dict(sigma_km=0), 'E_STRATO_PROFILE_UNSUPPORTED'),
+])
+def test_column_cache_plan_reports_solver_input_errors(tmp_path, capsys, tau, layer, code):
+    from sosfuse2.atmosphere import stratosphere
+    from sosfuse2.jobs import pipeline
+
+    state = dict(id='case', runnable=True, parameters=dict(stratosphere_tau550=tau),
+                 stratosphere=dict(status='enabled', **layer))
+    path = tmp_path / 'states.json'
+    path.write_text(json.dumps(dict(states=[state])))
+    with pytest.raises(ValueError, match=code):
+        if stratosphere.tau_of(state):
+            stratosphere.profile_config(state)
+    with pytest.raises(SystemExit) as exc:
+        pipeline.main(['--column-cache-plan', '--states', str(path), '--ids', 'case'])
+    assert exc.value.code == 2
+    assert f'E_PIPELINE_PROFILE: case: {code}' in capsys.readouterr().err
 
 
 def test_plan_queue_commands_name_the_backend(tmp_path, monkeypatch):

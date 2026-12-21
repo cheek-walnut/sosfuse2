@@ -30,9 +30,13 @@ def test_pipeline_zero_threads(tmp_path):
 
 
 def test_table_nonpositive_batch(monkeypatch, tmp_path, capsys):
+    from sosfuse2.jobs.pipeline_tables import prepare_tables
+
     for batch in (0, -1):
         with pytest.raises(ValueError, match='E_TABLE_BATCH'):
             radiance_table.make_table(None, None, [], [], [], batch=batch)
+        with pytest.raises(ValueError, match='E_TABLE_BATCH'):
+            prepare_tables(None, [], [], [], group=32, batch=batch)
         monkeypatch.setattr(sys, 'argv', [
             'table_fast', '--id', 'A', '--source', str(tmp_path / 'missing.npz'),
             '--prepare', str(tmp_path), '--out', str(tmp_path / 'table.npz'),

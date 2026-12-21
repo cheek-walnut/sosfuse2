@@ -2,6 +2,8 @@
 
 from collections import Counter
 
+from .flags import MOMENTS
+from ..foundation.harmonics import source_size
 from .device_profile import reserved_field_bytes
 
 KSPLIT_STATE_VRAM_GB = 5.1
@@ -30,7 +32,7 @@ def ksplit_reserve(mode, free, field_bytes):
 def bundle_fixed_items(column_bytes, cells, phase, copies, grid_cells, K, W):
     return Counter(
         column_records=column_bytes,
-        moments_and_split_scratch=int(copies * cells * (4 + K) * W * (2 * 4)) if phase == 0 else 0,
+        moments_and_split_scratch=int(copies * cells * (4 + K) * W * (2 * 4)) if phase == MOMENTS else 0,
         flux=cells * W * 4,
         split_flux=copies * cells * W * (2 * 4) if copies > 1 else 0,
         sh_sidecar_and_scratch=int(5 * grid_cells * K * W * 4),
@@ -184,9 +186,13 @@ def state_peak_items(rows, plans):
     return retained
 
 
+def admission_field_bytes(state):
+    """Persistent admission reserves a full order-32 field even for smaller kernels."""
+    return state.geo.ns * source_size(state, order=32) * state.W * 4
+
+
 def admission_items(state, payload_bytes, ksplit):
-    """Persistent admission uses a fixed field width across SH orders."""
-    field_bytes = state.geo.ns * (1132 if state.strato is not None else 571) * state.W * 4
+    field_bytes = admission_field_bytes(state)
     return Counter(
         payload_arrays=payload_bytes,
         source_fields=reserved_field_bytes(field_bytes),

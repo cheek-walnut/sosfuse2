@@ -76,24 +76,24 @@ def test_offline_stop_is_the_error_itself_or_the_error_line_of_a_traceback(messa
     assert conftest.offline_stop(message) is skipped
 
 
-def test_a6_verdict_reads_the_reference_comparison_and_the_sample_count():
-    from sosfuse2.tests import test_a6_flags
+def test_flag_evidence_verdict_reads_the_reference_comparison_and_the_sample_count():
+    from sosfuse2.tests import test_kernel_flag_evidence
 
     def report(**ground):
         lane = dict(lane_vs_original_within_tol=True, original_vs_reference_within_tol=True, samples_checked=6)
         return dict(SH_AUX=dict(layout=dict(a=True), transport_within_tol=dict(b=True)), LANE_GROUND=dict(lane, **ground),
                     LM_LUT=dict(exact=True))
 
-    assert test_a6_flags.verdict(report()) is True
-    assert test_a6_flags.verdict(report(original_vs_reference_within_tol=False)) is False
-    assert test_a6_flags.verdict(report(samples_checked=0)) is False
-    assert test_a6_flags.verdict(report(lane_vs_original_within_tol=False)) is False
+    assert test_kernel_flag_evidence.verdict(report()) is True
+    assert test_kernel_flag_evidence.verdict(report(original_vs_reference_within_tol=False)) is False
+    assert test_kernel_flag_evidence.verdict(report(samples_checked=0)) is False
+    assert test_kernel_flag_evidence.verdict(report(lane_vs_original_within_tol=False)) is False
 
 
-def test_a2_command_exit_code_follows_the_verdict():
+def test_csr_packing_command_exit_code_follows_the_verdict():
     from sosfuse2.checks import testkit
 
-    text = (paths.PKG / 'tests/test_a2_csr.py').read_text()
+    text = (paths.PKG / 'tests/test_csr_packing.py').read_text()
     assert "raise SystemExit(0 if main(sys.argv[1])['pass'] else 1)" in text, testkit.ENV
 
 
@@ -208,7 +208,7 @@ def test_ground_boundary_columns_of_real_rays_agree_between_methods(tmp_path, mo
     service as `old`: the table method and the exact integral agree with each other to 1e-4 of the column."""
     from sosfuse2.atmosphere import stratosphere
     from sosfuse2.backends import numpy_reference
-    from sosfuse2.jobs.pipeline_execution import PreparedSegments
+    from sosfuse2.jobs.pipeline_payload import PreparedSegments
     from sosfuse2.rays import column_table, shell_segments
 
     monkeypatch.setenv('SOSFUSE2_COLUMN_TABLE_CACHE', str(tmp_path))
@@ -281,7 +281,7 @@ def test_query_restores_the_active_lanes_after_an_error():
     shell = types.SimpleNamespace(old=types.SimpleNamespace(probe=probe), OBS=0.0)
     solver = types.SimpleNamespace(
         ctx=types.SimpleNamespace(b=types.SimpleNamespace(sh=shell, R=1.0)),
-        W=1, ms=None, active=np.array([1, 0]), geo=types.SimpleNamespace(pack=pack), kernel=None,
+        W=1, solar=np.ones(1), ms=None, active=np.array([1, 0]), geo=types.SimpleNamespace(pack=pack), kernel=None,
     )
     with pytest.raises(PackFailed):
         engine_core.Solver.query(solver, 0.0, 10.0, 0.0)
@@ -294,7 +294,9 @@ def test_column_workers_compare_every_package_module_their_task_imports():
     from sosfuse2.precompute import column_parallel
 
     watched = set(column_parallel.source_hashes())
-    task = ast.parse(inspect.getsource(column_parallel._run))
+    task = ast.parse('\n'.join(
+        inspect.getsource(fn) for fn in (column_parallel._run, column_parallel.column_chunks)
+    ))
     imported = {
         'atmosphere/' + node.module.rsplit('.', 1)[-1] + '.py'
         for node in ast.walk(task)

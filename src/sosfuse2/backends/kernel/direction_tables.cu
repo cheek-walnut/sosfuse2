@@ -8,10 +8,10 @@
 #if K_PHASE == 2 && (defined(HG_ANGLE_BINS) || defined(SH_ANGLE_BINS))
 // Mark precisely the four interpolation corners used by each query node.
 // Each block combines its rays locally before publishing the occupied cells.
-// Entry point query_owners, section 6.
+// Entry point query_owners, section 7.
 //   Compiled when: LUT_ONLY undefined; K_PHASE == 2 and [HG_ANGLE_BINS defined or SH_ANGLE_BINS
 //     defined]
-//   Its section uses names of sections: 1 2 4 5
+//   Its section uses names of sections: 1 2 4 6
 extern "C" __global__ void query_owners(const int64_t *cell_off, const float *starts,
                                           const float *dirs, const uint32_t *edge_off,
                                           const PathEdge *edges, const uint16_t *lower,
@@ -54,16 +54,48 @@ extern "C" __global__ void query_owners(const int64_t *cell_off, const float *st
 #if defined(FAST_FIRST) && defined(HG_ANGLE_BINS) && !defined(TROPO_MIE)
 #define HG_TABLE_ON
 constexpr int HG_NODES = HG_ANGLE_BINS + 5;
-// Entry point hg_direction_table, section 6.
-//   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
-//     undefined
-//   Its section uses names of sections: 1 2 4 5
-extern "C" __global__ void hg_direction_table(const int *owners, const int64_t *off,
-                                             const float *dirs, const float *val, float g,
-                                             float *table) {
+
+// One half warp works on one direction for FW15. Each lane prepares the
+// phase for a different ground ray, then broadcasts it to all wavelengths.
+// FW1 uses a single direction at a time and needs no cross-lane exchange.
+struct HgPhase {
+    float tropo;
+    PhaseKnot plus, minus;
+
+    template <bool WithStrato>
+    __device__ __forceinline__ void prepare(float up, float um, float g) {
+        tropo = .5f * (hg(up, g) + hg(um, g));
+        if constexpr (WithStrato) {
+            plus = PhaseKnot::locate(up, STRATO_LUT_BINS);
+            minus = PhaseKnot::locate(um, STRATO_LUT_BINS);
+        }
+    }
+
+    template <bool WithStrato>
+    __device__ __forceinline__ HgPhase broadcast(int slot) const {
+        const int base = threadIdx.x & 16;
+        const unsigned mask = base ? 0xffff0000u : 0x0000ffffu;
+        const int src = base + slot;
+        HgPhase phase{};
+        phase.tropo = __shfl_sync(mask, tropo, src);
+        if constexpr (WithStrato) {
+            phase.plus.index = __shfl_sync(mask, plus.index, src);
+            phase.plus.fraction = __shfl_sync(mask, plus.fraction, src);
+            phase.minus.index = __shfl_sync(mask, minus.index, src);
+            phase.minus.fraction = __shfl_sync(mask, minus.fraction, src);
+        }
+        return phase;
+    }
+};
+
+template <bool WithStrato, class Value>
+__device__ __forceinline__ void build_hg_table(const int *owners, const int64_t *off,
+                                              const float *dirs, const float *val,
+                                              const float *st_chi, float g, Value *table) {
     const int c = blockIdx.x, ti = blockIdx.y;
     constexpr int rows = FAST_THREADS / FAST_WAVE_STRIDE;
-    const int pi = blockIdx.z * rows + threadIdx.x / FAST_WAVE_STRIDE, w = threadIdx.x % FAST_WAVE_STRIDE;
+    const int pi = blockIdx.z * rows + threadIdx.x / FAST_WAVE_STRIDE;
+    const int w = threadIdx.x % FAST_WAVE_STRIDE;
     if (pi >= HG_NODES)
         return;
     float st, ct, sp, cp;
@@ -71,43 +103,79 @@ extern "C" __global__ void hg_direction_table(const int *owners, const int64_t *
     sincosf((pi - 2) * ((float)PI / HG_ANGLE_BINS), &sp, &cp);
     const float ex = st * cp, ey = fabsf(st * sp);
     const int cell = owners[c];
-    const int64_t jb = off[cell], je = off[cell + 1];
-    float sum = 0.f;
-    if constexpr (FAST_WAVE_STRIDE == 16) {
-        const int hw_base = threadIdx.x & 16;
-        const unsigned hw_mask = hw_base ? 0xffff0000u : 0x0000ffffu;
-        for (int64_t j0 = jb; j0 < je; j0 += 16) {
-            const int cnt = (int)min((int64_t)16, je - j0);
-            float ph_j = 0.f;
-            if (w < cnt) {
-                const int64_t j = j0 + w;
-                const float d = ct * dirs[3 * j + 2] + ex * dirs[3 * j];
-                const float e = ey * dirs[3 * j + 1];
-                ph_j = .5f * (hg(clip(d + e, -1.f, 1.f), g) + hg(clip(d - e, -1.f, 1.f), g));
-            }
-            for (int k = 0; k < cnt; ++k) {
-                const float phase = __shfl_sync(hw_mask, ph_j, hw_base + k);
-                if (w < FW)
-                    sum = fmaf(phase, val[(j0 + k) * FW + w], sum);
-            }
+    const int64_t end = off[cell + 1];
+    constexpr int batch = FAST_WAVE_STRIDE == 16 ? 16 : 1;
+    float2 sum{};
+    for (int64_t j0 = off[cell]; j0 < end; j0 += batch) {
+        const int count = (int)min((int64_t)batch, end - j0);
+        HgPhase local{};
+        if (w < count) {
+            const float *d = dirs + 3 * (j0 + w);
+            const float a = ct * d[2] + ex * d[0], b = ey * d[1];
+            local.prepare<WithStrato>(clip(a + b, -1.f, 1.f), clip(a - b, -1.f, 1.f), g);
         }
-    } else if (w < FW) {
-        for (int64_t j = jb; j < je; ++j) {
-            const float d = ct * dirs[3 * j + 2] + ex * dirs[3 * j];
-            const float e = ey * dirs[3 * j + 1];
-            const float phase = .5f * (hg(clip(d + e, -1.f, 1.f), g) + hg(clip(d - e, -1.f, 1.f), g));
-            sum = fmaf(phase, val[j * FW + w], sum);
+        for (int k = 0; k < count; ++k) {
+            HgPhase phase = local;
+            if constexpr (batch > 1)
+                phase = local.broadcast<WithStrato>(k);
+            if (w < FW) {
+                const float v = val[(j0 + k) * FW + w];
+                sum.x = fmaf(phase.tropo, v, sum.x);
+                if constexpr (WithStrato) {
+                    const float *lut = st_chi + 33 * FW;
+                    const float mie = .5f * (phase.plus.read(lut, w) + phase.minus.read(lut, w));
+                    sum.y = fmaf(mie, v, sum.y);
+                }
+            }
         }
     }
-    if (w < FW)
-        table[((c * HG_NODES + ti) * HG_NODES + pi) * FAST_WAVE_STRIDE + w] = sum;
+    if (w < FW) {
+        const int index = ((c * HG_NODES + ti) * HG_NODES + pi) * FAST_WAVE_STRIDE + w;
+        if constexpr (WithStrato)
+            table[index] = sum;
+        else
+            table[index] = sum.x;
+    }
 }
 
-// Entry point hg_bspline_prefilter, section 6.
-//   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
-//     undefined
-//   Its section uses names of sections: 1 2 4 5
-extern "C" __global__ void hg_bspline_prefilter(int n_cells, float *table) {
+// The two tables use identical spline operations, independently for each
+// component. The prefilter follows --fmad. Interpolation always fuses.
+__device__ __forceinline__ float hg_forward(float sample, float prev, float u) {
+    return (6.f * sample - prev) * u;
+}
+__device__ __forceinline__ float2 hg_forward(float2 sample, float2 prev, float u) {
+    return {hg_forward(sample.x, prev.x, u), hg_forward(sample.y, prev.y, u)};
+}
+__device__ __forceinline__ float hg_backward(float sample, float next, float u) {
+    return sample - u * next;
+}
+__device__ __forceinline__ float2 hg_backward(float2 sample, float2 next, float u) {
+    return {hg_backward(sample.x, next.x, u), hg_backward(sample.y, next.y, u)};
+}
+__device__ __forceinline__ float hg_add(float w, float v, float sum) {
+    return fmaf(w, v, sum);
+}
+__device__ __forceinline__ float2 hg_add(float w, float2 v, float2 sum) {
+    return {fmaf(w, v.x, sum.x), fmaf(w, v.y, sum.y)};
+}
+
+// Tridiagonal solve along one axis. The two endpoints stay fixed.
+template <int Stride, class Value>
+__device__ __forceinline__ void hg_filter_line(Value *line, const float *u) {
+    Value prev = line[0];
+    for (int i = 1; i < HG_NODES - 1; ++i) {
+        prev = hg_forward(line[i * Stride], prev, u[i]);
+        line[i * Stride] = prev;
+    }
+    Value next = line[(HG_NODES - 1) * Stride];
+    for (int i = HG_NODES - 2; i >= 1; --i) {
+        next = hg_backward(line[i * Stride], next, u[i]);
+        line[i * Stride] = next;
+    }
+}
+
+template <class Value>
+__device__ __forceinline__ void hg_prefilter(int n_cells, Value *table) {
     const int c = blockIdx.x;
     if (c >= n_cells)
         return;
@@ -118,41 +186,17 @@ extern "C" __global__ void hg_bspline_prefilter(int n_cells, float *table) {
             u[i] = 1.f / (4.f - u[i - 1]);
     }
     __syncthreads();
-    const int hw = threadIdx.x / FAST_WAVE_STRIDE, w = threadIdx.x % FAST_WAVE_STRIDE;
+    constexpr int pitch = HG_NODES * FAST_WAVE_STRIDE;
+    const int line = threadIdx.x / FAST_WAVE_STRIDE, w = threadIdx.x % FAST_WAVE_STRIDE;
     const int step = blockDim.x / FAST_WAVE_STRIDE;
-    float *cell = table + (int64_t)c * (HG_NODES * HG_NODES * FAST_WAVE_STRIDE);
-    if (w < FW) {
-        for (int ti = hw; ti < HG_NODES; ti += step) {
-            float *row = cell + ti * (HG_NODES * FAST_WAVE_STRIDE) + w;
-            float prev = row[0];
-            for (int i = 1; i < HG_NODES - 1; ++i) {
-                prev = (6.f * row[i * FAST_WAVE_STRIDE] - prev) * u[i];
-                row[i * FAST_WAVE_STRIDE] = prev;
-            }
-            float next = row[(HG_NODES - 1) * FAST_WAVE_STRIDE];
-            for (int i = HG_NODES - 2; i >= 1; --i) {
-                next = row[i * FAST_WAVE_STRIDE] - u[i] * next;
-                row[i * FAST_WAVE_STRIDE] = next;
-            }
-        }
-    }
-    __syncthreads();
-    if (w < FW) {
-        constexpr int col_stride = HG_NODES * FAST_WAVE_STRIDE;
-        for (int pi = hw; pi < HG_NODES; pi += step) {
-            float *col = cell + pi * FAST_WAVE_STRIDE + w;
-            float prev = col[0];
-            for (int i = 1; i < HG_NODES - 1; ++i) {
-                prev = (6.f * col[i * col_stride] - prev) * u[i];
-                col[i * col_stride] = prev;
-            }
-            float next = col[(HG_NODES - 1) * col_stride];
-            for (int i = HG_NODES - 2; i >= 1; --i) {
-                next = col[i * col_stride] - u[i] * next;
-                col[i * col_stride] = next;
-            }
-        }
-    }
+    Value *cell = table + (int64_t)c * HG_NODES * pitch + w;
+    if (w < FW)
+        for (int i = line; i < HG_NODES; i += step)
+            hg_filter_line<FAST_WAVE_STRIDE>(cell + i * pitch, u);
+    __syncthreads();  // every row must be ready before any column is read
+    if (w < FW)
+        for (int i = line; i < HG_NODES; i += step)
+            hg_filter_line<pitch>(cell + i * FAST_WAVE_STRIDE, u);
 }
 
 struct HgSpline {
@@ -170,203 +214,72 @@ struct HgSpline {
     }
 };
 
-__device__ __forceinline__ float ground_hg_at(const float *const *cells, const FirstPoint &pt, int w) {
-    const HgSpline theta(pt.mu);
-    const HgSpline phi(pt.exd);
-    const int base_off = ((theta.knot + 1) * HG_NODES + (phi.knot + 1)) * FAST_WAVE_STRIDE + w;
-    const int4 cells4 = *(const int4 *)pt.cell;
-    const float4 swv = *(const float4 *)pt.sw;
-    const int cc_arr[4] = {cells4.x, cells4.y, cells4.z, cells4.w};
-    const float sw_arr[4] = {swv.x, swv.y, swv.z, swv.w};
-    float sum = 0.f;
+template <class Value>
+__device__ __forceinline__ Value ground_hg_at(const Value *const *cells, const FirstPoint &pt, int w) {
+    const HgSpline theta(pt.mu), phi(pt.exd);
+    const int start = ((theta.knot + 1) * HG_NODES + phi.knot + 1) * FAST_WAVE_STRIDE + w;
+    const int4 ids = *reinterpret_cast<const int4 *>(pt.cell);
+    const float4 weights = *reinterpret_cast<const float4 *>(pt.sw);
+    const int corner[4] = {ids.x, ids.y, ids.z, ids.w};
+    const float sw[4] = {weights.x, weights.y, weights.z, weights.w};
+    Value sum{};
 #pragma unroll
     for (int c = 0; c < 4; ++c) {
-        const float *table = cells[cc_arr[c]];
-        if (table) {
-            const float *row = table + base_off;
-            float value = 0.f;
+        const Value *table = cells[corner[c]];
+        if (!table)
+            continue;
+        Value value{};
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                float azimuth = 0.f;
+        for (int j = 0; j < 4; ++j) {
+            Value azimuth{};
 #pragma unroll
-                for (int i = 0; i < 4; ++i)
-                    azimuth = fmaf(phi.w[i], row[(j * HG_NODES + i) * FAST_WAVE_STRIDE], azimuth);
-                value = fmaf(theta.w[j], azimuth, value);
+            for (int i = 0; i < 4; ++i) {
+                const Value sample = table[start + (j * HG_NODES + i) * FAST_WAVE_STRIDE];
+                azimuth = hg_add(phi.w[i], sample, azimuth);
             }
-            sum = fmaf(sw_arr[c], value, sum);
+            value = hg_add(theta.w[j], azimuth, value);
         }
+        sum = hg_add(sw[c], value, sum);
     }
     return sum;
 }
+
+// Entry point hg_direction_table, section 7.
+//   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
+//     undefined
+//   Its section uses names of sections: 1 2 4 6
+extern "C" __global__ void hg_direction_table(const int *owners, const int64_t *off,
+                                             const float *dirs, const float *val, float g,
+                                             float *table) {
+    build_hg_table<false>(owners, off, dirs, val, nullptr, g, table);
+}
+
+// Entry point hg_bspline_prefilter, section 7.
+//   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
+//     undefined
+//   Its section uses names of sections: 1 2 4 6
+extern "C" __global__ void hg_bspline_prefilter(int n_cells, float *table) {
+    hg_prefilter(n_cells, table);
+}
+
 #ifdef STRATO
-// Tabulate mirrored tropospheric HG and stratospheric Mie ground quadratures together.
-// Entry point hg_strato_direction_table, section 6.
+// Entry point hg_strato_direction_table, section 7.
 //   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
 //     undefined; STRATO defined
-//   Its section uses names of sections: 1 2 4 5
+//   Its section uses names of sections: 1 2 4 6
 extern "C" __global__ void hg_strato_direction_table(const int *owners, const int64_t *off,
-                                                     const float *dirs, const float *val,
-                                                     const float *st_chi, float g, float2 *table) {
-    const int c = blockIdx.x, ti = blockIdx.y;
-    constexpr int rows = FAST_THREADS / FAST_WAVE_STRIDE;
-    const int pi = blockIdx.z * rows + threadIdx.x / FAST_WAVE_STRIDE,
-              w = threadIdx.x % FAST_WAVE_STRIDE;
-    if (pi >= HG_NODES)
-        return;
-    float st, ct, sp, cp;
-    sincosf((ti - 2) * ((float)PI / HG_ANGLE_BINS), &st, &ct);
-    sincosf((pi - 2) * ((float)PI / HG_ANGLE_BINS), &sp, &cp);
-    const float ex = st * cp, ey = fabsf(st * sp);
-    const int cell = owners[c];
-    const int64_t jb = off[cell], je = off[cell + 1];
-    float sum_hg = 0.f, sum_st = 0.f;
-    if constexpr (FAST_WAVE_STRIDE == 16) {
-        const int hw_base = threadIdx.x & 16;
-        const unsigned hw_mask = hw_base ? 0xffff0000u : 0x0000ffffu;
-        for (int64_t j0 = jb; j0 < je; j0 += 16) {
-            const int cnt = (int)min((int64_t)16, je - j0);
-            float ph_hg_j = 0.f, fp_j = 0.f, fm_j = 0.f;
-            int lp_j = 0, lm_j = 0;
-            if (w < cnt) {
-                const int64_t j = j0 + w;
-                const float d = ct * dirs[3 * j + 2] + ex * dirs[3 * j];
-                const float e = ey * dirs[3 * j + 1];
-                const float up = clip(d + e, -1.f, 1.f), um = clip(d - e, -1.f, 1.f);
-                ph_hg_j = .5f * (hg(up, g) + hg(um, g));
-                const float xp = (up + 1.f) * (float)(STRATO_LUT_BINS / 2);
-                const float xm = (um + 1.f) * (float)(STRATO_LUT_BINS / 2);
-                lp_j = min((int)xp, STRATO_LUT_BINS - 1);
-                fp_j = xp - (float)lp_j;
-                lm_j = min((int)xm, STRATO_LUT_BINS - 1);
-                fm_j = xm - (float)lm_j;
-            }
-            for (int k = 0; k < cnt; ++k) {
-                const int src_lane = hw_base + k;
-                const float ph_hg = __shfl_sync(hw_mask, ph_hg_j, src_lane);
-                const int lp = __shfl_sync(hw_mask, lp_j, src_lane);
-                const float fp = __shfl_sync(hw_mask, fp_j, src_lane);
-                const int lm = __shfl_sync(hw_mask, lm_j, src_lane);
-                const float fm = __shfl_sync(hw_mask, fm_j, src_lane);
-                if (w < FW) {
-                    const float v = val[(j0 + k) * FW + w];
-                    const float ap = st_chi[(33 + lp) * FW + w], bp = st_chi[(34 + lp) * FW + w];
-                    const float am = st_chi[(33 + lm) * FW + w], bm = st_chi[(34 + lm) * FW + w];
-                    const float ph_st = .5f * ((ap + fp * (bp - ap)) + (am + fm * (bm - am)));
-                    sum_hg = fmaf(ph_hg, v, sum_hg);
-                    sum_st = fmaf(ph_st, v, sum_st);
-                }
-            }
-        }
-    } else if (w < FW) {
-        for (int64_t j = jb; j < je; ++j) {
-            const float d = ct * dirs[3 * j + 2] + ex * dirs[3 * j];
-            const float e = ey * dirs[3 * j + 1];
-            const float up = clip(d + e, -1.f, 1.f), um = clip(d - e, -1.f, 1.f);
-            const float v = val[j * FW + w];
-            const float ph_hg = .5f * (hg(up, g) + hg(um, g));
-            const float ph_st = .5f * (mie_phase(up, w, st_chi) + mie_phase(um, w, st_chi));
-            sum_hg = fmaf(ph_hg, v, sum_hg);
-            sum_st = fmaf(ph_st, v, sum_st);
-        }
-    }
-    if (w < FW)
-        table[((c * HG_NODES + ti) * HG_NODES + pi) * FAST_WAVE_STRIDE + w] = float2{sum_hg, sum_st};
+                                                    const float *dirs, const float *val,
+                                                    const float *st_chi, float g, float2 *table) {
+    build_hg_table<true>(owners, off, dirs, val, st_chi, g, table);
 }
 
-// Entry point hg_strato_bspline_prefilter, section 6.
+// Entry point hg_strato_bspline_prefilter, section 7.
 //   Compiled when: LUT_ONLY undefined; FAST_FIRST defined and HG_ANGLE_BINS defined and TROPO_MIE
 //     undefined; STRATO defined
-//   Its section uses names of sections: 1 2 4 5
+//   Its section uses names of sections: 1 2 4 6
 extern "C" __global__ void hg_strato_bspline_prefilter(int n_cells, float2 *table) {
-    const int c = blockIdx.x;
-    if (c >= n_cells)
-        return;
-    __shared__ float u[HG_NODES];
-    if (threadIdx.x == 0) {
-        u[0] = 0.f;
-        for (int i = 1; i < HG_NODES - 1; ++i)
-            u[i] = 1.f / (4.f - u[i - 1]);
-    }
-    __syncthreads();
-    const int hw = threadIdx.x / FAST_WAVE_STRIDE, w = threadIdx.x % FAST_WAVE_STRIDE;
-    const int step = blockDim.x / FAST_WAVE_STRIDE;
-    float2 *cell = table + (int64_t)c * (HG_NODES * HG_NODES * FAST_WAVE_STRIDE);
-    if (w < FW) {
-        for (int ti = hw; ti < HG_NODES; ti += step) {
-            float2 *row = cell + ti * (HG_NODES * FAST_WAVE_STRIDE) + w;
-            float2 prev = row[0];
-            for (int i = 1; i < HG_NODES - 1; ++i) {
-                const float ui = u[i];
-                const float2 s = row[i * FAST_WAVE_STRIDE];
-                prev = float2{(6.f * s.x - prev.x) * ui, (6.f * s.y - prev.y) * ui};
-                row[i * FAST_WAVE_STRIDE] = prev;
-            }
-            float2 next = row[(HG_NODES - 1) * FAST_WAVE_STRIDE];
-            for (int i = HG_NODES - 2; i >= 1; --i) {
-                const float ui = u[i];
-                const float2 cur = row[i * FAST_WAVE_STRIDE];
-                next = float2{cur.x - ui * next.x, cur.y - ui * next.y};
-                row[i * FAST_WAVE_STRIDE] = next;
-            }
-        }
-    }
-    __syncthreads();
-    if (w < FW) {
-        constexpr int col_stride = HG_NODES * FAST_WAVE_STRIDE;
-        for (int pi = hw; pi < HG_NODES; pi += step) {
-            float2 *col = cell + pi * FAST_WAVE_STRIDE + w;
-            float2 prev = col[0];
-            for (int i = 1; i < HG_NODES - 1; ++i) {
-                const float ui = u[i];
-                const float2 s = col[i * col_stride];
-                prev = float2{(6.f * s.x - prev.x) * ui, (6.f * s.y - prev.y) * ui};
-                col[i * col_stride] = prev;
-            }
-            float2 next = col[(HG_NODES - 1) * col_stride];
-            for (int i = HG_NODES - 2; i >= 1; --i) {
-                const float ui = u[i];
-                const float2 cur = col[i * col_stride];
-                next = float2{cur.x - ui * next.x, cur.y - ui * next.y};
-                col[i * col_stride] = next;
-            }
-        }
-    }
+    hg_prefilter(n_cells, table);
 }
-
-__device__ __forceinline__ float2 ground_hg_strato_at(const float2 *const *cells,
-                                                      const FirstPoint &pt, int w) {
-    const HgSpline theta(pt.mu);
-    const HgSpline phi(pt.exd);
-    const int base_off = ((theta.knot + 1) * HG_NODES + (phi.knot + 1)) * FAST_WAVE_STRIDE + w;
-    const int4 cells4 = *(const int4 *)pt.cell;
-    const float4 swv = *(const float4 *)pt.sw;
-    const int cc_arr[4] = {cells4.x, cells4.y, cells4.z, cells4.w};
-    const float sw_arr[4] = {swv.x, swv.y, swv.z, swv.w};
-    float2 sum = float2{0.f, 0.f};
-#pragma unroll
-    for (int c = 0; c < 4; ++c) {
-        const float2 *table = cells[cc_arr[c]];
-        if (table) {
-            const float2 *row = table + base_off;
-            float2 value = float2{0.f, 0.f};
-#pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                float2 azimuth = float2{0.f, 0.f};
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    const float2 v = row[(j * HG_NODES + i) * FAST_WAVE_STRIDE];
-                    azimuth.x = fmaf(phi.w[i], v.x, azimuth.x);
-                    azimuth.y = fmaf(phi.w[i], v.y, azimuth.y);
-                }
-                value.x = fmaf(theta.w[j], azimuth.x, value.x);
-                value.y = fmaf(theta.w[j], azimuth.y, value.y);
-            }
-            sum.x = fmaf(sw_arr[c], value.x, sum.x);
-            sum.y = fmaf(sw_arr[c], value.y, sum.y);
-        }
-    }
-    return sum;
-}
-#endif
-#endif
+#endif // STRATO
+#endif // FAST_FIRST && HG_ANGLE_BINS && !TROPO_MIE
 #endif // !LUT_ONLY

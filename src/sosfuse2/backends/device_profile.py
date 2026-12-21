@@ -28,7 +28,7 @@ def _number(name, value, allow_none=True):
         raise ValueError(f'E_DEVICE_PROFILE: invalid {name}={value!r}') from exc
     if not math.isfinite(out) or out < 0:
         raise ValueError(f'E_DEVICE_PROFILE: invalid {name}={value!r}')
-    return out
+    return None if allow_none and out == 0 else out
 
 
 def profiles():

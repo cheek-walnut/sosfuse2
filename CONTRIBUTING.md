@@ -33,6 +33,24 @@ default atmosphere uses [separate evidence](docs/VALIDATION.md).
 The required command must collect tests, and every selected check must pass; skips, expected failures and unexpected
 passes all fail the command. Keep reference outputs fixed when refactoring.
 
+For CUDA work, the [kernel guide](docs/KERNEL.md#editing-a-transport-method) pairs device functions
+with host code and tests. It also explains how to [compile representative programs offline](docs/KERNEL.md#optional-offline-cuda-compilation)
+and map compiler diagnostics back to source files.
+
+### Formatting changed code
+
+Use the Ruff settings in `pyproject.toml` for Python. The checkout's `.clang-format`
+sets four-space indents and keeps the include order in native, CUDA and Metal sources.
+Preview the lines you touched before applying a change. For example,
+
+```sh
+clang-format --lines=10:18 src/sosfuse2/backends/kernel/fast_transport.cu
+```
+
+Keep the archived kernels under `assets/` intact. If lines in a CUDA section move,
+run `python tools/refresh_kernel_guide.py --write` from the checkout and review the
+updated line numbers.
+
 ## Worked example
 
 For the preview PNG save option, start with **Observation table and previews** in the [task table](AGENTS.md#where-to-start).

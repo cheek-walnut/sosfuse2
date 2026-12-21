@@ -134,6 +134,13 @@ def edges_sha(edges):
     return hashlib.sha256(np.ascontiguousarray(np.asarray(edges, float)).tobytes()).hexdigest()
 
 
+def check_edges(b):
+    """A stored block carries its bin edges and their digest; blocks are compared by the digest alone."""
+    edges = b.get('bin_edges_nm')
+    if edges is None or np.ndim(edges) != 1 or b.get('bin_edges_sha256') != edges_sha(edges):
+        raise ValueError('E_SPECTRAL_EDGES: bin_edges_nm missing or different from bin_edges_sha256')
+
+
 def block(raw, wavelengths, explicit_wavelengths):
     """Pop the spectral keys from a settings dict and return the spectral settings block (None for legacy).
 
@@ -190,7 +197,7 @@ def block(raw, wavelengths, explicit_wavelengths):
         mode=mode,
         asset='assets/spectra_fine.json',
         asset_sha256=asset()['sha'],
-        ozone_column=f'ozone_{temp}K',
+        ozone_column=f'ozone_{int(temp)}K',  # 233.0 in a settings file names the same column as 233
         bin_edges_nm=edges.tolist(),
         bin_edges_sha256=edges_sha(edges),
     )
@@ -460,6 +467,11 @@ def table_weights(block, wavelengths):
                 f'E_SPECTRAL_MISMATCH: legacy weights are the 15-bin E_sun set, table has {len(wl)} wavelengths'
             )
         return legacy_channel_weights(wl)
+    check_edges(block)
+    if wl.shape != (len(block['bin_edges_nm']) - 1,):
+        raise ValueError(
+            f"E_SPECTRAL_MISMATCH: {wl.size} wavelengths for {len(block['bin_edges_nm']) - 1} spectral bins"
+        )
     W = channel_weights(block, wl)
     info = dict(
         edges_nm=list(block['bin_edges_nm']),
@@ -538,6 +550,7 @@ def block_key(b):
     b = canonical_block(b)
     if b is None:
         return None
+    check_edges(b)
     from .components import identity  # a block without physics (before B2) keys as the legacy identity
 
     physical = json.dumps(identity(b.get('physics')), sort_keys=True)

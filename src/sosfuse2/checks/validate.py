@@ -14,6 +14,7 @@ import time
 import zipfile
 import zlib
 import numpy as np
+from ..backends.flags import MOMENTS, QUERY
 from ..solve.source_solver import Solver, load_engine
 from ..solve.ray_geometry import create, TransientGeometry, normal_state
 from ..atmosphere.density import LEGACY as DENSITY_LEGACY
@@ -606,9 +607,9 @@ def parity(output, block_size, field):
         for first in (True, False):
             ref, Y = numpy_reference.transport(g, c, src, first, return_basis=True)
             moment, flux = numpy_reference.project(g, ref, c, Y)
-            gm, gf, gq = s.kernel.launch(bundle, s, s.kernel.xp.asarray(src), first, phase=2)
+            gm, gf, gq = s.kernel.launch(bundle, s, s.kernel.xp.asarray(src), first, phase=QUERY)
             qerror = relative(s.kernel.host(gq), ref)
-            gm, gf, _ = s.kernel.launch(bundle, s, s.kernel.xp.asarray(src), first, phase=0)
+            gm, gf, _ = s.kernel.launch(bundle, s, s.kernel.xp.asarray(src), first, phase=MOMENTS)
             mactual = s.kernel.host(gm)[0]
             comparison = moment_comparison(mactual, moment)
             ferr = relative(s.kernel.host(gf)[0], flux)

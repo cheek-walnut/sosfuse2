@@ -23,7 +23,7 @@ from sosfuse2.jobs import run_state as rs
 from sosfuse2.outputs.radiance_table import make_table
 from sosfuse2.solve.ray_geometry import TransientGeometry, normal_state
 from sosfuse2.solve.source_solver import Kernel, Solver, ksplit_setting
-from sosfuse2.tests.test_extended_top import config, serial, small_solver  # noqa: F401
+from sosfuse2.tests.solver_fixture import config, serial as serial, small_solver
 
 
 EXTENDED = dict(top_km=200, h_refine='b2a6', chi_refine_deg=[[88, 104.5], [104, 104.25]])

@@ -306,8 +306,8 @@ def test_store_error_fails_v1_with_its_code(tmp_path, monkeypatch):
 def test_report_is_replaced_whole_or_not_at_all(tmp_path, monkeypatch):
     """The report is written beside its place and moved over it. A write that stops half way (full disk) leaves the
     report of the run before readable, and a finished run leaves no partial file."""
-    from pathlib import Path
     from sosfuse2.checks.stratosphere_checks import write_whole
+    from sosfuse2.foundation import atomic_io
 
     baseline = baseline_pair(tmp_path / 'reference')
     report, _ = run_check(tmp_path, monkeypatch, baseline)
@@ -326,19 +326,28 @@ def test_report_is_replaced_whole_or_not_at_all(tmp_path, monkeypatch):
         os.umask(mask)
     assert place.stat().st_mode & 0o777 == 0o600
     assert [p.name for p in (tmp_path / 'out').iterdir() if 'strato_validation' in p.name] == [place.name]
-    write = Path.write_text
+    prior = set(place.parent.iterdir())
+    publish = atomic_io.atomic_output
 
-    def half_written(path, text, *args, **kwargs):
-        if 'strato_validation' in path.name:
-            write(path, text[: len(text) // 2], *args, **kwargs)
-            raise OSError(errno.ENOSPC, 'No space left on device')
-        return write(path, text, *args, **kwargs)
+    @contextlib.contextmanager
+    def run_out_of_space(path):
+        with publish(path) as stream:
+            write = stream.write
 
-    monkeypatch.setattr(Path, 'write_text', half_written)
+            def half_written(data):
+                write(data[: len(data) // 2])
+                raise OSError(errno.ENOSPC, 'No space left on device')
+
+            if path == place:
+                stream.write = half_written
+            yield stream
+
+    monkeypatch.setattr(atomic_io, 'atomic_output', run_out_of_space)
     with pytest.raises(OSError, match='No space left on device'):
         run_check(tmp_path, monkeypatch, baseline)
     assert place.read_text() == first
-    assert [p.name for p in (tmp_path / 'out').iterdir() if 'strato_validation' in p.name] == [place.name]
+    assert place.stat().st_mode & 0o777 == 0o600
+    assert set(place.parent.iterdir()) == prior
 
 
 def test_two_runs_that_end_together_each_move_a_whole_report(tmp_path, monkeypatch):

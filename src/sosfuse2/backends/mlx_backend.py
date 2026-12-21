@@ -16,6 +16,8 @@ than the bound is one tile by itself.
 
 import os
 
+from .flags import GROUND_FLUX, MOMENTS
+
 ENV = 'SOSFUSE2_MLX'
 TILE_ENV = 'SOSFUSE2_MLX_TILE_SAMPLES'
 DEFAULT_TILE_SAMPLES = 1 << 20
@@ -45,7 +47,7 @@ def tile_samples():
 
 
 def mode_name(first, phase, ground_only):
-    return 'first' if first else 'ground' if (phase == 1 or ground_only) else 'warm'
+    return 'first' if first else 'ground' if (phase == GROUND_FLUX or ground_only) else 'warm'
 
 
 def require_mlx():
@@ -58,7 +60,7 @@ def require_mlx():
         ) from exc
 
 
-def evaluate(geometry, s, field, first=False, phase=0, ground_only=False, boundary=None):
+def evaluate(geometry, s, field, first=False, phase=MOMENTS, ground_only=False, boundary=None):
     """(moments, flux) from the MLX implementation, or None to fall back to the NumPy reference."""
     if hasattr(s, 'solar_beams'):
         raise ValueError('E_REFRACTION_BACKEND: MLX does not transport refracted rays')
@@ -96,7 +98,7 @@ def _eval_shadow(geometry, s, field, first, phase, ground_only, boundary, result
         g = geometry.cell(i)
         c = s.kernel.setup(s, g['nq'])
         value, Y = numpy_reference.transport(g, c, field, first, boundary, None, return_basis=True)
-        moments[i], flux[i] = numpy_reference.project(g, value, c, Y, ground_only=phase == 1)
+        moments[i], flux[i] = numpy_reference.project(g, value, c, Y, ground_only=phase == GROUND_FLUX)
     got_m, got_f = (np.asarray(x, 'f8') for x in result)
     if got_m.shape != moments.shape or got_f.shape != flux.shape:
         rec['problems'].append(f'shapes {got_m.shape} {got_f.shape} != {moments.shape} {flux.shape}')

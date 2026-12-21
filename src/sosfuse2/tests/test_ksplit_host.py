@@ -2,7 +2,6 @@
 
 import ctypes
 from pathlib import Path
-import platform
 import subprocess
 import sys
 
@@ -11,45 +10,24 @@ import numpy as np
 from sosfuse2.atmosphere.components import SINV_F
 from sosfuse2.backends.flags import KSPLIT_VARIANTS
 from sosfuse2.checks import testkit
-from sosfuse2.tests.ground_native import host_warp_stub
-from sosfuse2.tests.test_kernel_static import defines
+from sosfuse2.tests.cuda_host import WARP_COMPILE_TIMEOUT, compile_warp_library, defines
 
 WAVES = 15
 RTOL = 1e-3
-COMPILE_TIMEOUT = 120
 HEIGHTS = np.array([0, 4, 9, 17, 30, 80], 'f4')
 ANGLES = np.array([0, 0.67, 0.73, 1.38, 1.45, 3.15], 'f4')
 
 
 def build_kernels(compiler, build):
     testkit.write_kernel(build)
-    (build / 'cuda_stub.h').write_text(host_warp_stub())
-    source = Path(__file__).with_name('ksplit_host.cpp')
     functions = {}
     for role in ('direct', 'record', 'slim', 'slimray'):
         flags = ('STRATO', 'SH_COMBINE', 'SH_L=16') + (() if role == 'direct' else KSPLIT_VARIANTS[role])
         if role == 'slimray':
             flags += ('LAUNCH_RAY_LIMIT',)
         library = build / f'{role}.so'
-        cmd = [
-            compiler,
-            '-std=c++17',
-            '-O2',
-            '-ffp-contract=off',
-            '-pthread',
-            '-fPIC',
-            '-fvisibility=hidden',
-            '-dynamiclib' if platform.system() == 'Darwin' else '-shared',
-            *defines(WAVES, flags, (0, 0, 1)),
-            '-I',
-            str(build),
-            str(source),
-            '-o',
-            str(library),
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
-        assert result.returncode == 0, f'{role}: {result.stderr}'
-        run = ctypes.CDLL(str(library)).run_segment
+        native = compile_warp_library(compiler, build, 'ksplit_host', library, *defines(WAVES, flags, (0, 0, 1)))
+        run = native.run_segment
         f64 = np.ctypeslib.ndpointer(dtype='f8', flags='C_CONTIGUOUS')
         f32 = np.ctypeslib.ndpointer(dtype='f4', flags='C_CONTIGUOUS')
         integer = ctypes.c_int
@@ -194,7 +172,7 @@ def test_ksplit_column_roundtrip(tmp_path):
         [sys.executable, '-B', __file__, compiler, str(tmp_path)],
         capture_output=True,
         text=True,
-        timeout=4 * COMPILE_TIMEOUT + 60,
+        timeout=4 * WARP_COMPILE_TIMEOUT + 60,
     )
     assert result.returncode == 0, f'KSPLIT host exit {result.returncode}\n{result.stdout}{result.stderr}'
 

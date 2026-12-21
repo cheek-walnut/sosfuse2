@@ -277,11 +277,14 @@ struct PathCell {
     float angle;
     int ir, j;
 };
-__device__ __forceinline__ PathCell path_cell(const float *p, const float *d, const PathSegment &path,
-                                              float u, const float *h, int nh, const float *chi, int nc) {
-    const PathPoint pt = path_point(p, d, path, u);
+__device__ __forceinline__ PathCell locate_cell(const PathPoint &pt, const float *h, int nh,
+                                              const float *chi, int nc) {
     const float angle = atan2f(pt.rho, pt.z);
     return {pt, angle, search(h, nh, pt.h), search(chi, nc, angle)};
+}
+__device__ __forceinline__ PathCell path_cell(const float *p, const float *d, const PathSegment &path,
+                                            float u, const float *h, int nh, const float *chi, int nc) {
+    return locate_cell(path_point(p, d, path, u), h, nh, chi, nc);
 }
 __device__ __forceinline__ float solar_coordinate(float h, float z) {
     const float tangent_distance = sqrtf(h * (12742.f + h));

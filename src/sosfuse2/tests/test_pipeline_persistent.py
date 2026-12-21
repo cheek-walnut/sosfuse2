@@ -83,19 +83,19 @@ def test_cuda_single_ray_and_service_bundle(tmp_path):
         pytest.skip('CUDA device is unavailable')
 
     from sosfuse2.backends.sh_layout import source_size
-    from sosfuse2.jobs import pipeline_execution as pe
+    from sosfuse2.jobs import pipeline_payload, pipeline_tables
     from sosfuse2.outputs import radiance_table as rt
     from sosfuse2.solve.source_solver import Kernel
-    from sosfuse2.tests.test_extended_top import small_solver
+    from sosfuse2.tests.solver_fixture import small_solver
 
     s, _ = small_solver(tmp_path, wavelengths=np.linspace(450., 650., 15))
     # One direction per solar elevation makes batch=1 a sequence of single-ray launches.
     hs = np.linspace(-6., 2., len(s.goff))
     el, az = [32.], [47.]
-    prepared = pe.prepare_tables(s, hs, el, az, group=32, batch=len(hs))
+    prepared = pipeline_tables.prepare_tables(s, hs, el, az, group=32, batch=len(hs))
     host = s.kernel
     s.kernel = Kernel(1, host.height, host.g, 'cupy', flags=host.flags, L=host.L, domain=host.domain)
-    pe.install_constants(s.kernel, s, {nq: c for (_, nq), c in host.constants.items()})
+    pipeline_payload.install_constants(s.kernel, s, {nq: c for (_, nq), c in host.constants.items()})
     source = np.zeros((s.geo.ns, source_size(s), s.W), 'f4')
     source[:, :3] = .01
     source[:, 10] = .03
@@ -104,13 +104,13 @@ def test_cuda_single_ray_and_service_bundle(tmp_path):
     s.export_first_order = True
     single, _ = rt.make_table(s, source, hs, el, az, group=1, batch=1, log=lambda _: None)
     first = s.first_order_table.copy()
-    service = pe.replay_tables(s, prepared, pe.evaluate_tables(s, field, prepared, paired=True))
+    service = pipeline_tables.replay_tables(s, prepared, pipeline_tables.evaluate_tables(s, field, prepared, paired=True))
     assert np.any(first > 0) and np.any(single > first)
     assert_equivalent(s.first_order_table, first, rtol=1e-5)
     assert_equivalent(service, single, rtol=1e-5)
 
     batch, = prepared['batches']
-    bundle = pe.promote_bundle(batch['bundle'], cp)
+    bundle = pipeline_payload.promote_bundle(batch['bundle'], cp)
     monitor = rt._evaluate(s, batch['flat'], field, False, 32, bundle, table_query=False)
     interleaved = np.zeros((*source.shape[:2], 2 * s.W), 'f4')
     interleaved[..., ::2] = source
@@ -202,7 +202,12 @@ class PersistentTests(unittest.TestCase):
         ]
 
     @classmethod
-    def run_queue(cls, label, count, persistent=True, extra=None, kill=False):
+    def service_events(cls, label):
+        logs = sorted((cls.root / label / 'logs').glob('*/GPU_SERVICE.log'))
+        return cls.events(logs[-1]) if logs else []
+
+    @classmethod
+    def run_queue(cls, label, count, persistent=True, extra=None, *, kill=False, expect_failure=False):
         env = dict(child_environment(), **(extra or {}))
         start = time.monotonic()
         with (cls.root / (label + '.log')).open('w') as log:
@@ -216,8 +221,7 @@ class PersistentTests(unittest.TestCase):
             try:
                 if kill:
                     while time.monotonic() - start < 50:
-                        logs = sorted((cls.root / label / 'logs').glob('*/GPU_SERVICE.log'))
-                        events = cls.events(logs[-1]) if logs else []
+                        events = cls.service_events(label)
                         hit = next((e for e in events if e['phase'] == 'gpu_piece_start'), None)
                         if hit:
                             os.kill(hit['pid'], signal.SIGKILL)
@@ -250,14 +254,20 @@ class PersistentTests(unittest.TestCase):
                 + '\n'.join(tail)
             )
         summary = json.loads(path.read_text())
-        if not extra and not kill:
-            assert code == 0, (label, summary, str(cls.root))
+        if code and not expect_failure:
+            # The summary carries only E_PERSISTENT_STATE. Surface the service's
+            # actual failure before class cleanup removes the per-state logs.
+            errors = [
+                (e.get('id'), e.get('phase'), e['reason'], e.get('detail'))
+                for e in cls.service_events(label) if 'reason' in e
+            ]
+            raise AssertionError((label, code, errors[-8:], summary, str(cls.root)))
         return code, summary
 
     @staticmethod
     def events(path):
         result = []
-        for line in path.read_text().splitlines():
+        for line in path.read_text(errors='replace').splitlines():
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
@@ -293,7 +303,9 @@ class PersistentTests(unittest.TestCase):
             self.assertNotEqual(self.arrays('pair', i)[0].tobytes(), self.arrays('baseline', 1 - i)[0].tobytes())
 
     def test_3_prepare_failure(self):
-        code, summary = self.run_queue('prepare-failure', 2, extra={'SOS_PERSISTENT_TEST_PREP_FAIL': 'P0'})
+        code, summary = self.run_queue(
+            'prepare-failure', 2, extra={'SOS_PERSISTENT_TEST_PREP_FAIL': 'P0'}, expect_failure=True
+        )
         self.assertNotEqual(code, 0)
         rows = {r['id']: r for r in summary['states']}
         self.assertEqual(rows['P0']['status'], 'failed')
@@ -301,7 +313,9 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(rows['P1']['status'], 'succeeded')
 
     def test_4_service_death(self):
-        code, summary = self.run_queue('death', 4, kill=True, extra={'SOS_PERSISTENT_TEST_OBSERVER_DELAY': '0.1'})
+        code, summary = self.run_queue(
+            'death', 4, kill=True, extra={'SOS_PERSISTENT_TEST_OBSERVER_DELAY': '0.1'}, expect_failure=True
+        )
         self.assertNotEqual(code, 0)
         self.assertTrue(all(r['status'] == 'failed' and r['reason'].startswith('E_') for r in summary['states']))
 
@@ -312,9 +326,8 @@ class PersistentTests(unittest.TestCase):
         base = 'baseline'
         if kernel:
             base = 'baseline_ksplit0'
-            code, summary = self.run_queue(base, 4, persistent=False, extra=kernel)
-            self.assertEqual(code, 0, summary)
-        code, summary = self.run_queue(
+            self.run_queue(base, 4, persistent=False, extra=kernel)
+        self.run_queue(
             'interleaved',
             4,
             extra={
@@ -322,10 +335,9 @@ class PersistentTests(unittest.TestCase):
                 **kernel,
             },
         )
-        self.assertEqual(code, 0, summary)
         for i in range(4):
             self.equal_state('interleaved', i, base)
-        events = self.events(sorted((self.root / 'interleaved/logs').glob('*/GPU_SERVICE.log'))[-1])
+        events = self.service_events('interleaved')
         pieces = [
             e['id']
             for e in events

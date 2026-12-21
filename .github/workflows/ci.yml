@@ -66,6 +66,12 @@ jobs:
           python -m pip install "pytest-xdist==3.8.0"
       - name: Compiler for the kernel syntax tests
         run: clang++ --version
+      # These tests need the documentation and source tools omitted from the wheel.
+      - name: Check source maps and documentation links
+        env:
+          PYTHONPATH: src
+          SOSFUSE2_OFFLINE: "1"
+        run: python -B -m pytest -q src/sosfuse2/tests/test_kernel_guide.py src/sosfuse2/tests/test_docs_pointers.py
       - name: Required offline CPU checks
         working-directory: ${{ runner.temp }}
         env:
@@ -132,9 +138,16 @@ jobs:
       - name: Installed package smoke (resources readable)
         working-directory: ${{ runner.temp }}
         run: |
-          python -B -c "import sosfuse2, importlib.resources as r; from sosfuse2.foundation import dependencies; p=r.files('sosfuse2'); \
-            [ (p/f).read_bytes() for f in (*dependencies.CUDA_PARTS,'backends/native/sh_cpu.cpp','assets/rgb_weights.npy','checks/reference_data/baselines/numpy/FX-C3.npz') ]; \
-            print(sosfuse2.__name__, p)"
+          python -B - <<'PY'
+          from importlib.resources import files
+          from sosfuse2.foundation import dependencies
+
+          package = files('sosfuse2')
+          for name in (*dependencies.COMPILED_SOURCES,
+                       'assets/rgb_weights.npy', 'checks/reference_data/baselines/numpy/FX-C3.npz'):
+              (package / name).read_bytes()
+          print('sosfuse2', package)
+          PY
       - name: Runner CPU and NumPy SIMD dispatch
         # NumPy picks its float32 kernels by CPU (X86_V3 = AVX2, X86_V4 = AVX-512); a failure seen on only some runners
         # can be matched to the dispatch it ran with.

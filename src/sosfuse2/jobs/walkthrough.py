@@ -1,11 +1,9 @@
-"""Follow one small state through the real code: input -> create_configured -> Solver.solve -> make_table.
+"""Follow one small state through create_configured, Solver.solve and make_table.
 
-The example is the reduced NumPy path of jobs/run_state.py with the parameters of clear_34 (assets/states_v2.json),
-O4 off and the stratospheric layer disabled, in an empty work root with the environment pinned. The driver repeats the
-glue of run_state.main() and run() for that path (endpoint cache registration, the cell fill, s.ms, the
-make_table arguments) and calls the same functions; it computes nothing itself and writes no archive (zstd is not
-needed). tests/test_walkthrough.py compares its table with the one run_state makes for the same state.
---write renders docs/WALKTHROUGH.md (relative to the current directory); a failed run leaves an existing file as it was.
+The reduced NumPy example shares command defaults, cell preparation and
+table axes with jobs/run_state.py. It runs offline without packing an
+archive. tests/test_walkthrough.py compares its table with the production
+run for the same state. Use --write to regenerate docs/WALKTHROUGH.md.
 """
 
 import argparse
@@ -21,24 +19,19 @@ from pathlib import Path
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
 from sosfuse2.foundation import paths
+from sosfuse2.foundation.atomic_io import atomic_output, write_text as write_document
+from sosfuse2.jobs import run_options
+from sosfuse2.foundation.host_limits import THREAD_ENV as THREAD_VARIABLES
 
 STATE_ID = 'walkthrough'
 EXAMPLE_SCOPE = (
     'This example shows the program flow with O4 absorption and the stratospheric aerosol layer disabled. '
     'It does not test the accuracy of the default atmosphere.'
 )
-THREAD_VARIABLES = (
-    'OMP_NUM_THREADS',
-    'OPENBLAS_NUM_THREADS',
-    'MKL_NUM_THREADS',
-    'VECLIB_MAXIMUM_THREADS',
-    'NUMEXPR_NUM_THREADS',
-    'BLIS_NUM_THREADS',
-)
 # Set before NumPy is imported; inherited SOSFUSE2_* and STRATO_ATTACH_CACHE are removed first. Two threads = the
 # run_state --threads default; one worker for each of the four preparation pools.
 EXAMPLE_ENVIRONMENT = dict(
-    {name: '2' for name in THREAD_VARIABLES},
+    {name: str(run_options.DEFAULT_THREADS) for name in THREAD_VARIABLES},
     SOSFUSE2_OFFLINE='1',
     SOSFUSE2_COLUMN_WORKERS='1',
     SOSFUSE2_SUN_WORKERS='1',
@@ -48,7 +41,7 @@ EXAMPLE_ENVIRONMENT = dict(
 
 # Static map: read from the code, not traced. (step, what happens, 'file:function' pointers, boundary shown above or None)
 STEPS = (
-    ('input', 'Read the example state.', ('jobs/walkthrough.py:example_state',), 'input'),
+    ('input', 'Read the example state.', ('jobs/walkthrough.py:example_state', 'jobs/run_options.py:prepare'), 'input'),
     (
         'state',
         'Fill in the component amounts the state leaves out (NO2 column, O4 switch).',
@@ -88,10 +81,11 @@ STEPS = (
     ),
     (
         'cells',
-        'Register and build the endpoint cache as run() does, then build the rays of every cell for the solve.',
+        'Register the endpoint cache and build the rays for every cell.',
         (
             'jobs/run_state.py:register_geometry',
-            'solve/ray_geometry_cpu.py:build_cells',
+            'solve/ray_geometry_cpu.py:prepare_cache',
+            'solve/ray_geometry.py:filled_transient',
             'solve/ray_geometry.py:TransientGeometry.cell',
         ),
         1,
@@ -125,7 +119,11 @@ STEPS = (
     (
         'convergence',
         'Mix the next source (Anderson); stop when the observer and source changes are within the tolerance.',
-        ('solve/source_iteration.py:Solver.boxes', 'solve/source_iteration.py:_AndersonHistory.update', 'solve/source_iteration.py:Solver.solve'),
+        (
+            'solve/source_iteration.py:Solver.boxes',
+            'solve/anderson.py:AndersonHistory.update',
+            'solve/source_iteration.py:Solver.solve',
+        ),
         2,
     ),
     (
@@ -143,7 +141,11 @@ NOT_RUN = (
         ('solve/configuration.py:refined_heights', 'solve/configuration.py:refined_chi'),
         'the reduced grid is fixed; the same grid without --reduced is refused with E_SETTINGS_GRID',
     ),
-    ('CUDA transport', ('backends/kernel/transport.cu', 'solve/source_solver.py:Kernel.launch'), 'the NumPy backend is used'),
+    (
+        'CUDA transport',
+        ('backends/kernel/transport.cu', 'solve/source_solver.py:Kernel.launch'),
+        'the NumPy backend is used',
+    ),
     (
         'endpoint residency on the device',
         ('solve/ray_geometry.py:TwoLayerGeometry.prepare',),
@@ -159,7 +161,7 @@ NOT_RUN = (
         ),
         'every preparation pool is pinned to one worker and takes its serial path',
     ),
-    ('KSPLIT split launches', ('solve/ksplit.py', 'solve/source_solver.py:ksplit_setting'), 'CUDA only'),
+    ('KSPLIT split launches', ('solve/ksplit.py', 'backends/flags.py:ksplit_setting'), 'CUDA only'),
     ('stratospheric aerosol layer', ('atmosphere/stratosphere.py:attach',), 'disabled in the example state'),
     (
         'O4 absorption',
@@ -174,7 +176,7 @@ NOT_RUN = (
     ('spectral bands and wavelength chunks', ('atmosphere/spectral.py:block',), 'one wavelength, 550 nm'),
     (
         'signature, archive and verification',
-        ('jobs/run_state.py:signed_record', 'outputs/pack_state.py:pack_state', 'jobs/run_storage.py:verify_pack'),
+        ('jobs/run_metadata.py:signed_record', 'outputs/pack_state.py:pack_state', 'outputs/product_archive.py:verify_pack'),
         'the table is saved as table.npz without a production signature, archive or verification',
     ),
     ('queue and persistent service', ('jobs/pipeline.py', 'jobs/pipeline_execution.py'), 'one state in one process'),
@@ -183,7 +185,7 @@ NOT_RUN = (
 
 def example_state():
     """clear_34 of assets/states_v2.json with O4 off and the stratospheric layer disabled."""
-    from sosfuse2.jobs.run_state import read_states
+    from sosfuse2.solve.configuration import read_states
 
     state = next(s for s in read_states(paths.ASSETS / 'states_v2.json', True) if s['id'] == 'clear_34')
     state = copy.deepcopy(state)
@@ -209,45 +211,42 @@ def example_environment(root, base=None):
 
 
 def run_example(root):
-    """Run the example in the empty folder `root`; return the observed record (JSON values) and save root/table.npz."""
-    root = Path(root).resolve()
-    env = example_environment(root)
-    for k in set(os.environ) - set(env):
-        del os.environ[k]
-    os.environ.update(env)
-    # run_state.main(): the geometry cache under the work root, column-cache job scope, attach cache default.
-    geometry_cache = root / 'geometry_cache'
-    os.environ.update(
-        SOSFUSE2_COLUMN_CACHE_JOB=str(root),
-        SOSFUSE2_STATE_ID=STATE_ID,
-        STRATO_ATTACH_CACHE=str(geometry_cache / 'attach_cache'),
-    )
-    import fcntl
-    from types import SimpleNamespace
-    from sosfuse2.atmosphere.components import canonical_state, production_only
-    from sosfuse2.jobs import run_state as rs
+    """Run the example in the empty folder `root`; return the observed record (JSON values) and save root/table.npz.
 
-    production_only()
+    The process environment is the example's during the run and the caller's again afterwards."""
+    before = dict(os.environ)
+    try:
+        return _run_example(Path(root).resolve())
+    finally:
+        for k in set(os.environ) - set(before):
+            del os.environ[k]
+        os.environ.update(before)
+
+
+def _example_options(root):
+    """Read the runner's defaults with the same two changes as the reduced NumPy command."""
+    from sosfuse2.jobs import run_state
+
+    parser = run_state.build_parser()
+    args = parser.parse_args(
+        [
+            '--work-root',
+            str(root),
+            '--id',
+            STATE_ID,
+            '--reduced',
+            '--backend',
+            'numpy',
+            '--keep-geometry',
+        ]
+    )
+    run_options.prepare(args, parser)
+    return args
+
+
+def _check_example_path(s):
     import numpy as np
-    from sosfuse2.solve import ray_geometry as gm
-    from sosfuse2.solve.source_solver import Solver
-    from sosfuse2.solve.ray_geometry_cpu import build_cells, cache_complete, ensure_column
-    from sosfuse2.outputs.radiance_table import make_table
 
-    a = SimpleNamespace(reduced=True, settings_json=None, stratosphere=None)  # run_state --reduced, no other options
-    state = rs.effective_state(example_state(), a)
-    cfg = rs.resolve_settings(rs.settings_for(a), state)
-    amounts = canonical_state(state)['parameters']
-    wl, hs = np.asarray(cfg['wavelengths_nm']), np.asarray(cfg['solar_elevation_deg'])
-    nr, nc = cfg['view_shape']
-    el = 90 - (np.arange(nr) + 0.5) * 90 / nr
-    az = (np.arange(nc) + 0.5) * 180 / nc
-    seconds = {}
-    t = time.monotonic()
-    s, scope = rs.create_configured(
-        root / 'tmp' / STATE_ID / 'prepare_0', cfg, wl, 'numpy', state, 128, geometry_cache=geometry_cache
-    )
-    seconds['create_configured'] = time.monotonic() - t
     off = dict(
         cuda=s.kernel.xp is not np,
         stratosphere=getattr(s, 'strato', None) is not None,
@@ -256,43 +255,79 @@ def run_example(root):
     )
     if any(off.values()):
         raise RuntimeError('E_WALKTHROUGH_PATH: the example reached a path its page lists as not run: %r' % off)
-    t = time.monotonic()
-    leased = rs.register_geometry(s, scope, geometry_cache, 2)  # run_state --geometry-layers default
+
+
+def _run_example(root):
+    env = example_environment(root)
+    for key in set(os.environ) - set(env):
+        del os.environ[key]
+    os.environ.update(env)
+
+    from sosfuse2.atmosphere.components import production_only
+    from sosfuse2.jobs import run_state
+    from sosfuse2.solve import configuration, ray_geometry
+    from sosfuse2.solve.ray_geometry_cpu import prepare_cache
+    from sosfuse2.solve.source_solver import Solver
+    from sosfuse2.outputs.radiance_table import interleaved_source, make_table, restored_axes, table_arrays
+    import numpy as np
+
+    production_only()
+    args = _example_options(root)
+    state = configuration.effective_state(example_state(), args)
+    cfg = configuration.resolve_settings(configuration.settings_for(args), state)
+    wl, hs, el, az = restored_axes(cfg)
+    seconds = {}
+    start = time.monotonic()
+    s, scope = run_state.create_configured(
+        root / 'tmp' / STATE_ID / 'prepare_0',
+        cfg,
+        wl,
+        args.backend,
+        state,
+        args.block_size,
+        geometry_cache=args.geometry_cache,
+    )
+    seconds['create_configured'] = time.monotonic() - start
+    _check_example_path(s)
+
+    start = time.monotonic()
+    leased = run_state.register_geometry(s, scope, args.geometry_cache, args.geometry_layers)
     success = False
     try:
-        with (geometry_cache / (leased.stats['signature'] + '.lock')).open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            cache_complete(leased)
-            build_cells(leased)
-        ensure_column(leased)
-        geometry = gm.TransientGeometry(s, scope)  # reduced: the solve reads transient cells
-        for i in range(s.geo.ns):
-            geometry.cell(i)
-        seconds['cells'] = time.monotonic() - t
-        t = time.monotonic()
-        field, stats = Solver(s, geometry, fixed_boxes=False).solve(64, cfg['anderson_tol'])  # --max-eval 64
+        prepare_cache(leased, args.geometry_cache)
+        geometry = ray_geometry.filled_transient(s, scope)
+        seconds['cells'] = time.monotonic() - start
+
+        start = time.monotonic()
+        solver = Solver(s, geometry, fixed_boxes=args.fixed_boxes)
+        field, stats = solver.solve(args.max_eval, cfg['anderson_tol'])
         s.kernel.sync()
         host = s.kernel.host(field)
-        seconds['Solver.solve'] = time.monotonic() - t
-        s.ms = np.zeros((*host.shape[:2], 2 * s.W), 'f4')
-        s.ms[..., ::2] = host
-        t = time.monotonic()
-        table, _ = make_table(s, host, hs, el, az, 32, 25)  # --group 32 --batch 25
+        seconds['Solver.solve'] = time.monotonic() - start
+
+        s.ms = interleaved_source(host)
+        start = time.monotonic()
+        table, _ = make_table(s, host, hs, el, az, args.group, args.batch)
         table = table[..., : len(wl)]
-        seconds['make_table'] = time.monotonic() - t
+        seconds['make_table'] = time.monotonic() - start
         if not np.isfinite(table).all():
             raise RuntimeError('E_TABLE_FINITE')
         success = True
     finally:
-        rs.release_geometry(geometry_cache, leased.cache, success, True)
-    np.savez(
-        root / 'table.npz',
-        radiance=table,
-        wavelength_nm=wl.astype('f4'),
-        solar_elevation_deg=hs.astype('f4'),
-        view_elevation_deg=el.astype('f4'),
-        relative_azimuth_deg=az.astype('f4'),
-    )
+        run_state.release_geometry(args.geometry_cache, leased.cache, success, args.keep_geometry)
+
+    arrays = table_arrays(table, wl, hs, el, az)
+    with atomic_output(root / 'table.npz') as stream:
+        np.savez(stream, **arrays)
+    return _observations(state, cfg, s, geometry, stats, host.shape, arrays, seconds)
+
+
+def _observations(state, cfg, s, geometry, stats, source_shape, arrays, seconds):
+    from sosfuse2.atmosphere.components import canonical_state
+    import numpy as np
+
+    table = arrays['radiance']
+    amounts = canonical_state(state)['parameters']
     last = stats['history'][-1]
     return dict(
         state=state,
@@ -309,7 +344,7 @@ def run_example(root):
         ),
         geometry={k: int(geometry.stats[k]) for k in ('cells', 'rays', 'samples')},
         solved=dict(
-            source_shape=list(host.shape),
+            source_shape=list(source_shape),
             evaluations=int(stats['evaluations']),
             tolerance=stats['tolerance'],
             converged=stats['converged'],
@@ -321,9 +356,9 @@ def run_example(root):
             finite=True,
             minimum=float(table.min()),
             maximum=float(table.max()),
-            solar_elevation_deg=hs.tolist(),
-            view_elevation_deg=el.tolist(),
-            relative_azimuth_deg=az.tolist(),
+            solar_elevation_deg=arrays['solar_elevation_deg'].tolist(),
+            view_elevation_deg=arrays['view_elevation_deg'].tolist(),
+            relative_azimuth_deg=arrays['relative_azimuth_deg'].tolist(),
             sunward=table[:, :, 0, 0].tolist(),
         ),
         seconds=seconds,
@@ -334,90 +369,86 @@ def _pointer(ref):
     return '`%s`' % ref.replace(':', ': ')
 
 
-def render(record):
-    """docs/WALKTHROUGH.md from a run record: no paths, process ids, times, host or thread values."""
-    g = '%.4g'
-    a, sv, t = record['assembled'], record['solved'], record['table']
-    shown = {'input': 'input', 1: '1', 2: '2', 3: '3', None: ''}
-    out = [
-        '# Walkthrough: one state from input to radiance table',
-        '',
-        EXAMPLE_SCOPE,
-        '',
-        'Generated by `python -m sosfuse2 walkthrough --write`; do not edit by hand. The sections marked *observed* '
-        'come from running the calculation. The *static map* is read from the code and is not traced at run time.',
-        '',
+def _input_lines(record):
+    amounts = record['amounts']
+    workers = '`, `'.join(k for k in EXAMPLE_ENVIRONMENT if k.endswith('_WORKERS'))
+    return [
         '## Input (observed)',
         '',
-        'State `%s`: the parameters of `clear_34` in `assets/states_v2.json`, with O4 off and the stratospheric layer '
-        'disabled. Resolved amounts (`atmosphere/components.py: canonical_state`): NO2 %s DU, O4 %s.'
-        % (STATE_ID, g % record['amounts']['no2_du'], 'on' if record['amounts']['o4'] else 'off'),
-        'The example uses exp8/triangle/keep to run without downloads; the default is usstd76/usstd76/usstd.',
+        f'State `{STATE_ID}` uses the parameters of `clear_34` in `assets/states_v2.json` with O4 and the '
+        'stratospheric layer disabled. '
+        f"`atmosphere/components.py: canonical_state` resolves NO2 to {amounts['no2_du']:.4g} DU "
+        f"and turns O4 {'on' if amounts['o4'] else 'off'}.",
+        'The example uses exp8/triangle/keep to run without downloads. The default is usstd76/usstd76/usstd.',
         '',
         '```json',
         json.dumps(record['state'], indent=1),
         '```',
         '',
-        'Settings from `solve/configuration.py: settings_for` with `--reduced`, then `resolve_settings`:',
+        'The runner selects the settings with `solve/configuration.py: settings_for` and `--reduced`, '
+        'then applies `resolve_settings`.',
         '',
         '```json',
         json.dumps(record['settings'], indent=1),
         '```',
         '',
-        'The command runs in a new empty work root with `SOSFUSE2_OFFLINE=1`, one worker for each preparation pool '
-        '(`%s`) and the BLAS/OpenMP thread variables pinned. Other `SOSFUSE2_*` variables are removed.'
-        % '`, `'.join(k for k in EXAMPLE_ENVIRONMENT if k.endswith('_WORKERS')),
+        'The command starts in an empty work root with `SOSFUSE2_OFFLINE=1`, one worker for each preparation pool '
+        f'(`{workers}`) and the BLAS/OpenMP thread variables pinned. Other `SOSFUSE2_*` variables are removed.',
         '',
+    ]
+
+
+def _boundary_lines(record):
+    assembled = record['assembled']
+    solved = record['solved']
+    table = record['table']
+    quadrature = assembled['quadrature']
+
+    def numbers(values):
+        return ', '.join(f'{v:.4g}' for v in values)
+
+    return [
         '## Three boundaries (observed)',
         '',
-        'The driver (`jobs/walkthrough.py: run_example`) repeats the glue of `jobs/run_state.py: run` for the reduced '
-        'NumPy path and calls the same functions.',
+        '`jobs/walkthrough.py: run_example` uses the reduced NumPy path. The state runner and this example share '
+        'the command defaults, cell preparation, solver and table axes. Only the state runner packs a run archive.',
         '',
         '| # | call | what came out |',
         '|---|---|---|',
-        '| 1 | `solve/build.py: create_configured`, then the cell fill | NumPy backend; %d wavelength (%s nm); '
-        'heights %s km; %d solar zenith nodes (%s deg); %d cells; quadrature nmu %d, nphi %d, path_n %d; SH order L %d '
-        '(%d scalar coefficients); %d rays in the cells |'
-        % (
-            len(a['wavelengths_nm']),
-            ', '.join(g % w for w in a['wavelengths_nm']),
-            ', '.join(g % h for h in a['heights_km']),
-            len(a['solar_zenith_deg']),
-            ', '.join(g % c for c in a['solar_zenith_deg']),
-            a['cells'],
-            a['quadrature']['nmu'],
-            a['quadrature']['nphi'],
-            a['quadrature']['path_n'],
-            a['L'],
-            a['K'],
-            record['geometry']['rays'],
-        ),
-        '| 2 | `solve/source_iteration.py: Solver.solve` | source field shape %s (cell, source slot, wavelength); '
-        '%d evaluations; tolerance %s; converged %s; last observer change %s, last source change %s |'
-        % (
-            tuple(sv['source_shape']),
-            sv['evaluations'],
-            g % sv['tolerance'],
-            'yes' if all(sv['converged']) else 'no',
-            '%.2e' % sv['observer_change'],
-            '%.2e' % sv['source_change'],
-        ),
-        '| 3 | `outputs/radiance_table.py: make_table` | table shape %s (solar elevation, view elevation, relative '
-        'azimuth, wavelength); all values finite; minimum %s, maximum %s W m^-2 sr^-1 nm^-1 |'
-        % (tuple(t['shape']), g % t['minimum'], g % t['maximum']),
+        '| 1 | `solve/build.py: create_configured`, then the cell fill | '
+        f"NumPy backend, {len(assembled['wavelengths_nm'])} wavelength ({numbers(assembled['wavelengths_nm'])} nm). "
+        f"Heights {numbers(assembled['heights_km'])} km, {len(assembled['solar_zenith_deg'])} solar zenith nodes "
+        f"({numbers(assembled['solar_zenith_deg'])} deg), {assembled['cells']} cells. "
+        f"Quadrature nmu {quadrature['nmu']}, nphi {quadrature['nphi']}, path_n {quadrature['path_n']}. "
+        f"SH order L {assembled['L']} ({assembled['K']} scalar coefficients), "
+        f"{record['geometry']['rays']} rays in the cells |",
+        '| 2 | `solve/source_iteration.py: Solver.solve` | '
+        f"Source field shape {tuple(solved['source_shape'])} (cell, source slot, wavelength). "
+        f"{solved['evaluations']} evaluations, tolerance {solved['tolerance']:.4g}, "
+        f"converged {'yes' if all(solved['converged']) else 'no'}. "
+        f"Last observer change {solved['observer_change']:.2e}, last source change {solved['source_change']:.2e} |",
+        '| 3 | `outputs/radiance_table.py: make_table` | '
+        f"Table shape {tuple(table['shape'])} (solar elevation, view elevation, relative azimuth, wavelength). "
+        f"All values finite, minimum {table['minimum']:.4g}, maximum {table['maximum']:.4g} W m^-2 sr^-1 nm^-1 |",
         '',
-        'Radiance in the azimuth column nearest the sun (relative azimuth %s deg), W m^-2 sr^-1 nm^-1. The evaluation '
-        'count and these values are information only; the tests compare the table with `jobs/run_state.py` at rtol '
-        '1e-3.' % (g % t['relative_azimuth_deg'][0]),
+        'The table below shows radiance in the azimuth column nearest the sun '
+        f"(relative azimuth {table['relative_azimuth_deg'][0]:.4g} deg), in W m^-2 sr^-1 nm^-1. "
+        'The tests compare the complete table with `jobs/run_state.py` at rtol 1e-3.',
         '',
-        '| solar elevation | ' + ' | '.join('view %s deg' % (g % e) for e in t['view_elevation_deg']) + ' |',
-        '|---|' + '---|' * len(t['view_elevation_deg']),
+        '| solar elevation | ' + ' | '.join(f'view {e:.4g} deg' for e in table['view_elevation_deg']) + ' |',
+        '|---|' + '---|' * len(table['view_elevation_deg']),
         *(
-            '| %s deg | ' % (g % h) + ' | '.join('%.4e' % v for v in row) + ' |'
-            for h, row in zip(t['solar_elevation_deg'], t['sunward'])
+            f'| {angle:.4g} deg | ' + ' | '.join(f'{value:.4e}' for value in row) + ' |'
+            for angle, row in zip(table['solar_elevation_deg'], table['sunward'], strict=True)
         ),
         '',
-        '## Static map (read from the code, not traced)',
+    ]
+
+
+def _map_lines():
+    shown = {'input': 'input', 1: '1', 2: '2', 3: '3', None: ''}
+    return [
+        '## Static map of the code',
         '',
         'Inside the boundaries, in the order the code reaches them. The last column names the boundary above where the '
         'outcome is shown.',
@@ -431,7 +462,7 @@ def render(record):
         '',
         '## Production paths this example does not run',
         '',
-        'Each pointer names the function or module where the path starts. Several are reached here too and return at '
+        'Each pointer names the function or module where the path starts. Several functions return at '
         'once because the path is off (stratosphere, troposphere, spectral block, KSPLIT setting, one-worker pools).',
         '',
         *('- %s (%s): %s.' % (what, ', '.join(_pointer(r) for r in refs), why) for what, refs, why in NOT_RUN),
@@ -442,18 +473,23 @@ def render(record):
         'python -m sosfuse2 walkthrough --write',
         '```',
     ]
-    return '\n'.join(out) + '\n'
 
 
-def write_document(path, text):
-    """Replace `path` with `text` through a temporary file in the same folder; on failure the old file stays."""
-    path = Path(path)
-    tmp = path.with_name(path.name + '.tmp')
-    try:
-        tmp.write_text(text)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+def render(record):
+    """Render the observed inputs and outputs alongside the static source map."""
+    lines = [
+        '# Walkthrough: one state from input to radiance table',
+        '',
+        EXAMPLE_SCOPE,
+        '',
+        'Regenerate this page with `python -m sosfuse2 walkthrough --write`. The *observed* sections come from '
+        'running the calculation. The *static map* lists the corresponding source files and functions.',
+        '',
+        *_input_lines(record),
+        *_boundary_lines(record),
+        *_map_lines(),
+    ]
+    return '\n'.join(lines) + '\n'
 
 
 def main(argv=None):

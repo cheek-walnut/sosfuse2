@@ -30,6 +30,34 @@ struct ColumnRecord {
     float values[width];
 };
 
+// Lane 0 writes one frame per warp. The caller publishes it with a warp barrier
+// before other lanes read the local direction, projector or direct-light tensor.
+struct RayFrame {
+    float global_st;
+    float dl[3], pu[4], sun[3], direct[4];
+
+    __device__ __forceinline__ void project(const float *target, const float *d, const float *B) {
+        for (int j = 0; j < 3; ++j) {
+            float x = 0.f;
+            for (int k = 0; k < 3; ++k)
+                x += target[3 * k + j] * d[k];
+            dl[j] = x;
+        }
+        pu[0] = 1.f - dl[0] * dl[0];
+        pu[1] = 1.f - dl[1] * dl[1];
+        pu[2] = 1.f - dl[2] * dl[2];
+        pu[3] = -dl[0] * dl[2];
+        const float sun_dot = (dl[0] * B[6] + dl[1] * B[7]) + dl[2] * B[8];
+        for (int k = 0; k < 3; ++k)
+            sun[k] = B[6 + k] - dl[k] * sun_dot;
+        direct[0] = (pu[0] - sun[0] * sun[0]) / 2.f;
+        direct[1] = (pu[1] - sun[1] * sun[1]) / 2.f;
+        direct[2] = (pu[2] - sun[2] * sun[2]) / 2.f;
+        direct[3] = (pu[3] - sun[0] * sun[2]) / 2.f;
+    }
+};
+static_assert(sizeof(RayFrame) == RAY_CONST_F * sizeof(float), "E_RAY_FRAME_LAYOUT");
+
 // The launch ABI is normalized once here. Optional inputs are never read by an
 // inactive compile-time role; no device allocation or record layout changes.
 struct TransportInputs {
@@ -117,20 +145,25 @@ template <class Record> struct Transport : TransportInputs {
     int sinv_mode = 0;
     ColumnRecord *column_rows = nullptr;
     int64_t slim_base = 0;
-    unsigned long long live_a = ~0ull, live_a_hi = ~0ull, live_s = ~0ull, live_s_hi = ~0ull;
+    LayerMask live_a{~0ull, ~0ull}, live_s{~0ull, ~0ull};
 #ifdef EXP_SECTION_CLOCKS
     unsigned long long section_cycles[8] = {}, section_begin = 0, total_begin = 0;
 #endif
     Record *samples = nullptr;
-    float *ray_constants, *ground_phase = nullptr;
+    RayFrame *frame;
+    float *ground_phase = nullptr;
     float *cell_B = nullptr, *warm_cm = nullptr, *warm_c32 = nullptr;
     FirstPoint *fpts = nullptr;
-    float *fmp = nullptr, *fB = nullptr;
+    PanelSample *first_panels = nullptr;
+    float *fB = nullptr;
     using PtBatch = typename SelectType<
         TransportPolicy::slim_rays, PointM2,
         typename SelectType<TransportPolicy::fast_warm, WarmPoint, PointData>::type>::type;
     PtBatch *pts = nullptr;
-    unsigned char *rs_key = nullptr, *rs_perm = nullptr;
+    struct RayOrder {
+        unsigned char key[256], permutation[256];
+    };
+    RayOrder *order = nullptr;
 
     // Record addressing and sample views are defined in transport_ray.cu.
     __device__ __forceinline__ ColumnRecord &column_record(uint32_t seg, int64_t ray,
@@ -160,9 +193,9 @@ template <class Record> struct Transport : TransportInputs {
 
     // ---- Ray state, ray tracing and source start ----
     struct RayState {
-        const float *p, *target, *d;
+        const float *p, *d;
         const float *B;
-        float *y, *rad, *rc, *cd, *dl, *pu, *se, *direct;
+        float *y, *rad, *rc, *cd;
         float global_st, pu_r[4];
         float lane_rad[4] = {}, lane_rc[4] = {}, lane_val[4], lane_log, lane_wg, lane_am;
         float ray_ext[NCOMP] = {}, ray_st_ext = 0.f;
@@ -190,15 +223,25 @@ template <class Record> struct Transport : TransportInputs {
     __device__ __forceinline__ void initialize_source(RayState &r, const SampleLane &ownership);
 
     // ---- Corner shading ----
-    template <int Dst, int Src>
-    __device__ __forceinline__ void reuse_fast_corner(float (&cache)[4][TW], int (&tags)[4],
-                                                      int target_cc) const;
+    template <int Dst, int Src, class View>
+    __device__ __forceinline__ void reuse_neighbor(RayState &r, const View &view) const;
+    template <class View>
+    __device__ __forceinline__ void reuse_neighbors(RayState &r, const View &view) const;
+    template <class View>
+    __device__ __forceinline__ void add_corner(RayState &r, const View &view, int corner, int w,
+                                               const float *rm, float density, float aero, float strato) const;
+    template <class View>
+    __device__ __forceinline__ void shade_warm_corners(RayState &r, const SampleLane &owner,
+                                                       const View &view) const;
+    __device__ __forceinline__ float2 corner_aerosol(RayState &r, int corner, int cell, int ir) const;
     template <class View>
     __device__ __forceinline__ void shade_corners(RayState &r, SampleScratch &scratch, int64_t ray,
                                                   uint32_t seg, int step,
                                                   const SampleLane &ownership, const View &view);
 
     // ---- Attenuation, accumulation and segment integration ----
+    __device__ __forceinline__ float column_depth(const RayState &r, const SampleScratch &scratch,
+                                                  int64_t ray, uint32_t seg, int step, int w, float depth);
     template <class View>
     __device__ __forceinline__ void attenuate_sample(RayState &r, SampleScratch &scratch,
                                                      int64_t ray, uint32_t seg, int step, int step0,
@@ -209,6 +252,11 @@ template <class Record> struct Transport : TransportInputs {
     __device__ __forceinline__ void consume_sample(RayState &r, int64_t ray, uint32_t seg, int step,
                                                    int step0, const PathSegment &path, const NodeWeights &node,
                                                    const SampleLane &ownership, const View &view);
+    __device__ __forceinline__ void integrate_warm_batch(RayState &r, int64_t ray, uint32_t seg,
+                                                          const PathSegment &path, int step0, int count,
+                                                          float end_beta);
+    __device__ __forceinline__ void integrate_piece(RayState &r, int64_t ray, uint32_t seg,
+                                                     const PathSegment &path);
     __device__ __forceinline__ void integrate_segments(RayState &r, int64_t ray);
 
     // ---- Cell selection and shared memory ----
@@ -233,7 +281,6 @@ template <class Record> struct Transport : TransportInputs {
     __device__ __forceinline__ void publish_ray(int cell, int64_t ray, int64_t ray_lo,
                                                 const SharedViews &memory, const float *target,
                                                 float *y, float *rad, float *cd);
-    __device__ __forceinline__ int owning_cell(int64_t ray) const;
 
     // ---- Fast first-light ray ----
     __device__ __forceinline__ void trace_fast_first_ray(int cell, int64_t ray, int64_t ray_lo);
@@ -244,6 +291,8 @@ template <class Record> struct Transport : TransportInputs {
                                                      const SharedViews &memory,
                                                      const float *target);
     __device__ __forceinline__ void trace_cell_rays(int cell, int part, const SharedViews &memory);
+    __device__ __forceinline__ void finish_split_cell(int cell, int part,
+                                                      const SharedViews &memory);
     __device__ __forceinline__ void finish_cell(int cell, int split_part,
                                                 const SharedViews &memory);
     __device__ __forceinline__ void run();

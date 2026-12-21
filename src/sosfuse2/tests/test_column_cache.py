@@ -8,6 +8,7 @@ import subprocess
 import unittest
 from sosfuse2.tests import test_pipeline_persistent as base
 import numpy as np
+import pytest
 from sosfuse2.checks.numerical_checks import assert_equivalent
 
 # Tiny changes around the known original; convergence still needs a measurement.
@@ -107,6 +108,67 @@ class ColumnCacheTests(unittest.TestCase):
         events = self.events(2)
         self.assertTrue(any(e['result'] == 'miss' for e in events))
         self.assertTrue({e['key'] for e in events}.isdisjoint(e['key'] for e in self.events(0)))
+
+
+@pytest.fixture
+def column_access(tmp_path, monkeypatch):
+    """A fixed test key isolates file I/O and job verification from the integrator."""
+    from types import SimpleNamespace
+    from sosfuse2.precompute import column_cache
+
+    events = []
+    bundle = SimpleNamespace(rays=2)
+    monkeypatch.setenv('SOSFUSE2_COLUMN_CACHE', str(tmp_path / 'columns'))
+    monkeypatch.setenv('SOSFUSE2_COLUMN_CACHE_JOB', str(tmp_path / 'job'))
+    monkeypatch.setattr(column_cache, 'cache_key', lambda *_: '7' * 64)
+    monkeypatch.setattr(column_cache, 'worker_phase', lambda _, **event: events.append(event))
+
+    def lookup():
+        value = column_cache.cached_columns(None, bundle, {}, 'strato', lambda: np.array([-0.0, 1], 'f4'))
+        assert value.tobytes() == np.array([-0.0, 1], 'f4').tobytes()
+        return events[-1]
+
+    return lookup, tmp_path / 'columns' / ('7' * 64 + '.npy')
+
+
+def test_job_compare_observes_the_sign_of_zero(column_access):
+    from sosfuse2.foundation.content_identity import raw_sha
+
+    lookup, path = column_access
+    assert lookup()['result'] == 'miss'
+    np.save(path, np.array([0.0, 1], 'f4'))
+    digest = raw_sha(path)
+    path.with_suffix('.sha256').write_text(digest)
+    with pytest.warns(RuntimeWarning, match='E_COLUMN_CACHE_MISMATCH'):
+        event = lookup()
+    assert (event['verify'], event['result']) == ('first_compare', 'invalid')
+    assert lookup()['result'] == 'disabled'
+    assert raw_sha(path) == digest
+
+
+@pytest.mark.parametrize('failure', ['.sha256', '.npy', '.json'])
+def test_partial_column_publication_recovers(column_access, tmp_path, monkeypatch, failure):
+    lookup, path = column_access
+    replace = os.replace
+
+    def interrupted(source, target):
+        if target.suffix == failure:
+            raise OSError('test disk full')
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'replace', interrupted)
+        with pytest.raises(RuntimeError, match='E_COLUMN_CACHE_IO') as error:
+            lookup()
+        assert 'test disk full' in str(error.value.__cause__)
+    assert not list(tmp_path.rglob('*.tmp'))
+    assert path.exists() == (failure == '.json')
+    assert path.with_suffix('.sha256').exists() == (failure != '.sha256')
+    event = lookup()
+    assert event['verify'] == ('first_compare' if failure == '.json' else 'reload_compare')
+    assert lookup()['verify'] == 'compare_skip'
+    for file in (path, path.with_suffix('.sha256'), *tmp_path.rglob('*.json')):
+        assert file.stat().st_mode & 0o077 == 0
 
 
 if __name__ == '__main__':

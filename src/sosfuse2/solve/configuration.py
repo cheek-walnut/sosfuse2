@@ -35,6 +35,7 @@ def numerical_environment(scope):
     """Settings of the invocation that generated a table. A query can reuse an older source."""
     from sosfuse2.atmosphere.density import sun_method
     from sosfuse2.backends import mlx_backend
+    from sosfuse2.foundation.host_limits import THREAD_ENV
     from sosfuse2.atmosphere.slant_columns import method as column_method
 
     # Every run calls this first: an unreadable switch stops here, not at the first host evaluation.
@@ -53,18 +54,16 @@ def numerical_environment(scope):
         'STRATO_HOST_COMPONENT_RADIUS', 'STRATO_HOST_NOPREFIX',
     )
     keys = ['SOSFUSE2_' + name for name in names]
-    keys.extend(('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
-                 'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS', 'BLIS_NUM_THREADS'))
+    keys.extend(THREAD_ENV)
     return dict(scope=scope, sun_method=sun_method(), column_method=column_method(),
                 overrides={key: os.environ[key] for key in keys if key in os.environ})
 
 
 def kernel_settings(block_size=None):
     """Resolve the kernel variant and block size. None selects default transport with block 128."""
-    from sosfuse2.backends.flags import KERNEL_FLAGS, resolve_config
+    from sosfuse2.backends.flags import KERNEL_FLAGS, default_flags, resolve_config
 
-    flags = sorted({f for f in os.environ.get('SOSFUSE2_KERNEL_FLAGS', '').replace(' ', '').split(',') if f})
-    flags = list(resolve_config(flags).flags)
+    flags = list(resolve_config(default_flags()).flags)
     allowed = [f for f in KERNEL_FLAGS if f not in AUTO_FLAGS]
     if set(flags) - set(allowed):
         raise ValueError(
@@ -253,7 +252,7 @@ def _resolve_grid_counts(cfg, raw, reduced, domain, day_step):
                 'b<m>a<k>[.<k2>.<k3>.<k4>.<k5>] with m, k in 1-12 (nr 20, 39, 44 alone name the first three)'
                 % ((cfg['nr'], cfg['h_refine']),)
             )
-        want = len(refined_heights(base_h, cfg['h_refine'])) + len(domain.upper_heights_km)
+        want = len(source_heights(base_h, cfg, domain.upper_heights_km))
         if ('h_refine' in raw or domain.top_km > TOP_KM) and 'nr' not in raw:
             cfg['nr'] = want
         if cfg['nr'] != want:
@@ -290,46 +289,68 @@ def _validate_observer(cfg, domain):
         raise ValueError('E_SETTINGS_SOLAR: unique finite elevations including -3,-6 required')
 
 
-def settings_for(a):
+def _read_json(path):
+    return json.loads(path.read_text())
+
+
+def settings_for(a, *, read_json=_read_json):
+    raw = read_json(a.settings_json) if a.settings_json else {}
+    return validate_settings(raw, reduced=a.reduced, block_size=getattr(a, 'block_size', None))
+
+
+def default_table_settings(reduced):
+    """The legacy table axes, also used when a new run omits its grid settings."""
     import numpy as np
 
-    # Production defaults; overrides are checked before any expensive work.
+    return dict(
+        wavelengths=1 if reduced else 15,
+        wavelengths_nm=[550.0] if reduced else (360 + (np.arange(15) + 0.5) * 470 / 15).tolist(),
+        solar_elevation_deg=[-3.0, -6.0] if reduced else np.arange(6.0, -19.0, -1.0).tolist(),
+        view_shape=[4, 6] if reduced else [100, 180],
+    )
+
+
+def validate_settings(raw, *, reduced, block_size=None):
+    """Apply grid defaults and execution options to a single decoded settings document."""
+    from sosfuse2.atmosphere import spectral
+
+    if not isinstance(raw, dict):
+        raise ValueError('E_SETTINGS_KEYS: unknown settings')
+    # Defaults and aliases can add or consume keys. Preserve which options were explicit.
+    raw = raw.copy()
     cfg = dict(
-        nr=4 if a.reduced else 44,
-        h_refine='none' if a.reduced else 'below13mid_above13thirds',
-        chi_step_deg=None if a.reduced else 0.5,
-        nchi=10 if a.reduced else 75,
-        nmu=1 if a.reduced else 12,
-        nphi=2 if a.reduced else 16,
-        path_n=4 if a.reduced else 12,
+        nr=4 if reduced else 44,
+        h_refine='none' if reduced else 'below13mid_above13thirds',
+        chi_step_deg=None if reduced else 0.5,
+        nchi=10 if reduced else 75,
+        nmu=1 if reduced else 12,
+        nphi=2 if reduced else 16,
+        path_n=4 if reduced else 12,
         L=SH_L,
         anderson_tol=effective_tol({}),
         interpolation='log',
         observer_km=0.1,
-        wavelengths=1 if a.reduced else 15,
-        wavelengths_nm=[550.0] if a.reduced else (360 + (np.arange(15) + 0.5) * 470 / 15).tolist(),
-        solar_elevation_deg=[-3.0, -6.0] if a.reduced else np.arange(6.0, -19.0, -1.0).tolist(),
-        view_shape=[4, 6] if a.reduced else [100, 180],
+        **default_table_settings(reduced),
     )
-    raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
-    from sosfuse2.atmosphere import spectral
 
     # Spectral keys leave raw before the key check; legacy adds nothing, so explicit-legacy settings bytes are unchanged.
-    spectral_raw = {k: raw.pop(k) for k in spectral.KEYS if isinstance(raw, dict) and k in raw}
-    # chi_refine_deg has no default entry: absent (or null) means no refinement, so settings without it stay as they were.
-    # query_n has no default entry either: absent means the engine's own node count per observer segment.
-    if not isinstance(raw, dict) or set(raw) - set(cfg) - {'chi_refine_deg', 'chi_day_step_deg', 'top_km', 'upper_heights_km', 'upper_air', 'export_first_order', 'solar_refraction', 'observer_refraction', 'query_n'}:
+    spectral_raw = {k: raw.pop(k) for k in spectral.KEYS if k in raw}
+    optional = {
+        'chi_refine_deg', 'chi_day_step_deg', 'top_km', 'upper_heights_km', 'upper_air',
+        'export_first_order', 'solar_refraction', 'observer_refraction', 'query_n',
+    }
+    if set(raw) - set(cfg) - optional:
         raise ValueError('E_SETTINGS_KEYS: unknown settings')
-    day_step, domain = _parse_feature_flags(raw, a.reduced)
+    day_step, domain = _parse_feature_flags(raw, reduced)
     # Product grid default band BM45; the reduced 550 nm smoke grid stays legacy unless a mode is named.
-    if not a.reduced:
+    if not reduced:
         spectral.product_default(spectral_raw, raw)
     cfg.update(raw)
-    wl = _validate_axes_and_wavelengths(cfg, raw, a.reduced, domain)
-    _resolve_grid_counts(cfg, raw, a.reduced, domain, day_step)
+    wl = _validate_axes_and_wavelengths(cfg, raw, reduced, domain)
+    _resolve_grid_counts(cfg, raw, reduced, domain, day_step)
     _validate_observer(cfg, domain)
     # After the settings_json key check, so a settings file can never set or override it.
-    kernel = kernel_settings(getattr(a, 'block_size', None))
+    kernel = kernel_settings(block_size)
     if kernel is not None:
         cfg['kernel'] = kernel
     block = spectral.block(spectral_raw, wl, 'wavelengths_nm' in raw)
@@ -395,6 +416,26 @@ def layer_heights(h, edges):
     return out
 
 
+def source_heights(base, cfg, upper=(), edges=()):
+    """Build the full source axis in the same order for settings, signatures and the solver."""
+    import numpy as np
+
+    heights = refined_heights(base, cfg['h_refine'])
+    if len(upper):
+        heights = np.r_[heights, upper]
+    return layer_heights(heights, edges) if len(edges) else heights
+
+
+def configured_grid(cfg, domain, mode, heights, chi, *_counts):
+    """Apply production refinements and quadrature counts to an engine grid."""
+    if mode == 'full':
+        heights = source_heights(heights, cfg, domain.upper_heights_km, domain.layer_edges_km)
+        chi = refined_chi(chi, cfg['chi_step_deg'], cfg.get('chi_refine_deg'), cfg.get('chi_day_step_deg'))
+    if len(heights) != cfg['nr'] or len(chi) != cfg['nchi']:
+        raise ValueError('E_SETTINGS_GRID_COUNT: actual grid disagrees with nr/nchi')
+    return heights, chi, cfg['nmu'], cfg['nphi'], cfg['path_n']
+
+
 def check_layer_backend(cfg, backend, state):
     """Refuse the transports that do not read homogeneous shells, before any preparation."""
     from sosfuse2.atmosphere import density
@@ -429,11 +470,9 @@ def resolve_settings(cfg, state):
     resolved = spectral.resolve(block, state)
     nr = cfg.get('nr')
     if domain.layer_edges_km and nr != 4:
-        # The shell boundaries join the source heights (build.create_configured applies the same rule).
         from sosfuse2.rays.shell_segments import grids
 
-        h = refined_heights(grids(1)[0], cfg['h_refine'])
-        nr = len(layer_heights([*h, *domain.upper_heights_km], domain.layer_edges_km))
+        nr = len(source_heights(grids(1)[0], cfg, domain.upper_heights_km, domain.layer_edges_km))
     if resolved is block and nr == cfg.get('nr'):
         return cfg
     out = copy.deepcopy(cfg)
@@ -450,15 +489,14 @@ def grid_metadata(cfg, h=None, *, state=None):
     if h is None:
         from sosfuse2.rays.shell_segments import grids, small_heights
 
-        h = refined_heights(grids(1)[0], cfg['h_refine']) if cfg['nr'] != 4 else small_heights()
-        if cfg.get('top_km', TOP_KM) > TOP_KM:
-            h = np.r_[h, cfg['upper_heights_km']]
-        if state is not None and cfg['nr'] != 4:
-            from sosfuse2.atmosphere import density
+        if cfg['nr'] == 4:
+            h = small_heights()
+        else:
+            from ..atmosphere import density
 
-            lay = density.layers(state)
-            if lay is not None:
-                h = layer_heights(h, lay['edges'])
+            layers = density.layers(state) if state is not None else None
+            upper = cfg['upper_heights_km'] if cfg.get('top_km', TOP_KM) > TOP_KM else ()
+            h = source_heights(grids(1)[0], cfg, upper, layers['edges'] if layers else ())
     result = dict(h_refine=cfg['h_refine'], h_sha256=hashlib.sha256(np.ascontiguousarray(h).tobytes()).hexdigest())
     result.update({k: cfg[k] for k in ('top_km', 'upper_heights_km', 'upper_air') if k in cfg})
     return result
@@ -475,12 +513,16 @@ def check_queue_transport(cfg, states, *, persistent, gpu_lock):
 
 
 def effective_state(state, a):
-    state = copy.deepcopy(state)
-    if getattr(a, 'stratosphere', None) == 'on':
-        state.setdefault('stratosphere', {})['status'] = 'enabled'
     from sosfuse2.atmosphere.density import with_options
 
-    return with_options(state, a)
+    # with_options already makes a private copy, including any external profile table.
+    state = with_options(state, a)
+    if getattr(a, 'stratosphere', None) == 'on':
+        layer = state.setdefault('stratosphere', {})
+        if not isinstance(layer, dict):
+            raise ValueError('E_STRATO_PROFILE')
+        layer['status'] = 'enabled'
+    return state
 
 
 def parse_elevations(text):
@@ -488,6 +530,23 @@ def parse_elevations(text):
     if not values or len(set(values)) != len(values) or not all(abs(v) < 90 for v in values):
         raise ValueError('E_EXTRA_ELEVATIONS: unique finite |h|<90 list required')
     return values
+
+
+_KERNEL_WAVES = 15
+
+
+def wavelength_chunks(wavelengths):
+    """Physical wavelengths per launch, in output order and without padding."""
+    return [wavelengths[i : i + _KERNEL_WAVES] for i in range(0, len(wavelengths), _KERNEL_WAVES)]
+
+
+def kernel_wavelengths(chunk, *, single_chunk):
+    """Use width one only for a monochromatic job. Even a one-lane tail stays wide."""
+    import numpy as np
+
+    if len(chunk) == _KERNEL_WAVES or (single_chunk and len(chunk) == 1):
+        return chunk
+    return np.pad(chunk, (0, _KERNEL_WAVES - len(chunk)), mode='edge')
 
 
 def extra_record(cfg, extra, source_out_name):
@@ -508,15 +567,28 @@ def extra_record(cfg, extra, source_out_name):
     )
 
 
-def read_states(path, include_parent=False):
-    doc = json.loads(path.read_text())
+def read_states(path, include_parent=False, *, read_json=_read_json):
+    """Child IDs shadow entries in the immediate parent, even when marked inactive.
+
+    A queue can hash or verify the bytes in read_json before decoding those same bytes.
+    """
+    doc = read_json(path)
     states = list(doc['states'])
     if include_parent and doc.get('parent'):
-        parent = json.loads((path.parent / doc['parent']).read_text())['states']
+        parent = read_json(path.parent / doc['parent'])['states']
         own = {s['id'] for s in states}
         states.extend(s for s in parent if s['id'] not in own)
     return states
 
+
+def runnable_by_id(states):
+    """Keep file order and duplicates so callers can require one runnable match per requested ID."""
+    groups = {}
+    for state in states:
+        identifier = state['id']
+        if state.get('runnable'):
+            groups.setdefault(identifier, []).append(state)
+    return groups
 
 
 def refraction_metadata(cfg):

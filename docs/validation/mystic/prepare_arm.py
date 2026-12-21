@@ -1,6 +1,8 @@
 """Materialize settings and signed input identities."""
 
 import argparse
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from common import (
@@ -33,8 +35,10 @@ def main():
         raise ValueError('E_TOLERANCE')
     require_legacy_top(settings)
     require_observer(settings)
-    dump(dest / 'settings.json', settings)
-    cfg = engine.settings_for(SimpleNamespace(reduced=False, settings_json=dest / 'settings.json'))
+    with TemporaryDirectory() as scratch:  # the stored settings.json changes only after the record has been compared
+        resolved = Path(scratch) / 'settings.json'
+        dump(resolved, settings)
+        cfg = engine.settings_for(SimpleNamespace(reduced=False, settings_json=resolved))
     require_observer(cfg)
     if cfg.get('kernel', {}).get('ground_sh', {}).get('order') != 24:
         raise ValueError('E_GROUND_SH')
@@ -55,6 +59,7 @@ def main():
     path = dest / 'record.json'
     if path.exists() and read(path) != record:
         raise ValueError('E_ARM_RESUME_SHA ' + args.arm)
+    dump(dest / 'settings.json', settings)
     dump(path, record)
 
 

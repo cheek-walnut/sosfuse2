@@ -4,10 +4,9 @@ The RSS ceiling is 6 GB on a non-Linux host and on a host of unknown size. A Lin
 ceiling: 0.8 x usable RAM below 24 GB, 0.75 x usable RAM from 24 GB, and at most 128 GB from 48 GB. Usable RAM
 is bounded by physical RAM and visible cgroup memory limits. SOSFUSE2_RSS_GB replaces the
 host rule: it is both the ceiling and the per-process default.
-default_workers (usable CPUs: affinity and cgroup-v2 cpu.max) moved here from column_parallel.py so the stdlib-only
-pipeline controller can size the per-state process pools with the same rule the children use.
-monitor (the RSS watchdog thread of the runners) moved here from checks/solver_diagnostics.py so the runners in jobs/ do
-not import a diagnostics module.
+
+The pipeline controller and its workers use the same affinity and cgroup
+limits. The available_cpus command reports these limits individually.
 """
 
 import math
@@ -16,6 +15,24 @@ import sys
 import time
 import warnings
 from pathlib import Path
+
+# All BLAS thread limits must be in place before a worker first imports NumPy.
+THREAD_ENV = (
+    'OMP_NUM_THREADS',
+    'OPENBLAS_NUM_THREADS',
+    'MKL_NUM_THREADS',
+    'VECLIB_MAXIMUM_THREADS',
+    'NUMEXPR_NUM_THREADS',
+    'BLIS_NUM_THREADS',
+)
+
+# CPU preparation pools share the same names in the queue and standalone runner.
+PREP_WORKER_ENV = (
+    'SOSFUSE2_COLUMN_WORKERS',
+    'SOSFUSE2_SUN_WORKERS',
+    'SOSFUSE2_GROUND_WORKERS',
+    'SOSFUSE2_GEOMETRY_WORKERS',
+)
 
 PROTECTED_RSS_GB = 6.0
 RIG_RSS_GB = 128.0
@@ -141,21 +158,32 @@ def ksplit_fallback_warning(decision, state=None):
     return warning
 
 
-def default_workers():
-    """Bound process parallelism by affinity and every visible cgroup-v2 ancestor quota."""
+def cpu_limits():
+    """Return the affinity or host count and the tightest visible cgroup-v2 quota."""
     try:
-        count = max(1, len(os.sched_getaffinity(0)))
+        limits = {'affinity': max(1, len(os.sched_getaffinity(0)))}
     except (AttributeError, OSError):
-        count = max(1, os.cpu_count() or 1)
+        limits = {'cpu_count': max(1, os.cpu_count() or 1)}
     try:
         groups = _PROC_CGROUP.read_text()
         mounts = _PROC_MOUNTINFO.read_text()
     except FileNotFoundError:  # macOS, or procfs unavailable
-        return count
+        return limits
     except (OSError, ValueError) as exc:
-        warnings.warn(f'W_CPU_QUOTA: cannot read the CPU quota ({type(exc).__name__}); using {count} CPUs', stacklevel=2)
-        return count
-    return min([count, *_quota_limits(groups, mounts)])
+        warnings.warn(
+            f'W_CPU_QUOTA: cannot read the CPU quota ({type(exc).__name__}); using {min(limits.values())} CPUs',
+            stacklevel=2,
+        )
+        return limits
+    quotas = _quota_limits(groups, mounts)
+    if quotas:
+        limits['cgroup'] = min(quotas)
+    return limits
+
+
+def default_workers():
+    """Bound process parallelism independently of BLAS and OpenMP settings."""
+    return min(cpu_limits().values())
 
 
 def _quota_limits(groups, mounts):

@@ -1,30 +1,49 @@
-"""Direction tables and the fast transport launch of source_solver.Kernel.
+"""Prepare direction tables and execute fast CUDA transport.
 
-FastTransportMixin holds the Kernel methods that replace repeated sums by tables and run the fast kernels: the
-zero-source scan, the owner cells of a query, the ground direction table of first light (prepare_hg_table), the
-compiled fast kernels with their resource checks (fast_vprod_kernels), the SH direction table and the chunk loop
-(fast_vprod_launch). solve/transport_launch.py decides per launch whether this path is used. The mixin calls the
-compile and launch members of Kernel through self (kernel_key, raw_options, timed_launch, table_ranges, budget_end,
-vprod_build_plan). The launches need a CUDA device; the test below checks selection and compilation with stand-ins.
-Run after editing: python -m pytest -q src/sosfuse2/tests/test_fast_transport.py
+The launcher in transport_launch.py selects a FastPlan and checks it again
+after compilation. _FastPass owns the buffers and table pages for its chunks.
+test_fused_host.py exercises the direct producer and consumer on CPU threads.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 
+from ..backends.flags import MOMENTS, QUERY
 from ..backends import vram_budget, vram_trace
-from ..backends.arithmetic import F
-from ..backends.sh_layout import kernel_source
-from ..backends.sh_layout import live_sh_cells as _live_sh_cells
+from ..backends.sh_layout import FastTransport
 from ..backends.vram_budget import aero_w
-from ..foundation.timers import stage
 from .launch_budget import TABLE_WORK_RATE, _work_seconds
 from .sh_sidecar import sh_quad_spline_basis, sh_spline_basis
+from .transport_arguments import CellSpan, projection_arguments, slim_projection_arguments
+from .transport_program import compile_entry
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class FastPlan:
+    """One producer choice for an entire pass. Recompute the cell ranges after compilation.
+
+    The source and optional table remain resident across chunks. The compiled
+    kernels' local memory is charged separately when the final ranges are chosen.
+    """
+
+    layout: FastTransport
+    chunks: list[tuple[int, int]]
+    work: np.ndarray
+    resident_bytes: int
+    owners: np.ndarray | None = None
+    zero_volume: bool = False
+    kernels: dict | None = None
+
+    @property
+    def angular(self):
+        return self.layout.role == 'angular'
 
 
 class _FastResourceError(RuntimeError):
     """The compiled variant cannot launch on this device."""
+
+    pass
 
 
 def _transport_resource_error(exc):
@@ -35,6 +54,47 @@ def _transport_resource_error(exc):
     )
 
 
+def _fast_entries(layout, *, query, layered):
+    """All entry points needed by a candidate must fit on the device."""
+    angular = layout.role == 'angular'
+    if query:
+        projection = ('query_owners', 'sh_direction_table') if angular else ('vp_c0cp_chunk', 'sh_query_ray')
+        return ('sos_fast_slim', *projection)
+    if layered:
+        # Homogeneous shells have no aerosol and need no point records.
+        production = ('sos_vprod_y',)
+    elif angular:
+        production = ('sh_project', 'sh_direction_table')
+    else:
+        production = ('sos_vprod_y', 'vp_c0cp_chunk', 'sos_vprod_direct')
+    return ('sos_fast_slim', 'sos_slim_proj', *production)
+
+
+def _fast_resources(cuda, raw, attrs, threads, dynamic):
+    """Ask the driver for occupancy only after the per-block requirements fit."""
+    props = cuda.runtime.getDeviceProperties(cuda.runtime.getDevice())
+    shared = attrs['shared_size_bytes'] + dynamic
+    limit = props.get('sharedMemPerBlockOptin') or props['sharedMemPerBlock']
+    active = 0
+    if (
+        shared <= limit
+        and attrs['max_threads_per_block'] >= threads
+        and attrs['num_regs'] * threads <= props['regsPerBlock']
+    ):
+        if shared > props['sharedMemPerBlock']:
+            raw.max_dynamic_shared_size_bytes = dynamic
+        active = cuda.driver.occupancyMaxActiveBlocksPerMultiprocessor(raw.kernel.ptr, threads, dynamic)
+    return dict(
+        attrs,
+        block_size=threads,
+        shared_bytes=dynamic,
+        resident_blocks_per_sm=active,
+        local_reserve_bytes=attrs['local_size_bytes']
+        * props['maxThreadsPerMultiProcessor']
+        * props['multiProcessorCount'],
+    )
+
+
 def _hg_fits(layout, counts, free, seconds):
     if not len(counts) or not layout.hg:
         return False
@@ -42,8 +102,25 @@ def _hg_fits(layout, counts, free, seconds):
     nodes = layout.hg_nodes
     peak = int(counts.max())
     channels = 2 if layout.strato else 1
-    return (owners > 0 and peak <= 512 and peak * nodes**2 * layout.W * channels <= TABLE_WORK_RATE * seconds
-            and owners * (nodes**2 * layout.stride * 4 * channels + 4) + 8 * len(counts) + (256 << 20) <= free)
+    return (
+        owners > 0
+        and peak <= 512
+        and peak * nodes**2 * layout.W * channels <= TABLE_WORK_RATE * seconds
+        and owners * (nodes**2 * layout.stride * 4 * channels + 4) + 8 * len(counts) + (256 << 20) <= free
+    )
+
+
+def _direction_pages(xp, cells, owners, capacity, shape):
+    """Map absolute cell indices to contiguous rows. Keep pages alive while the device reads their addresses."""
+    pointers = np.zeros(cells, dtype='u8')
+    pages = []
+    for start in range(0, len(owners), capacity):
+        stop = min(start + capacity, len(owners))
+        page = xp.empty((stop - start, *shape), 'f4')
+        address = page.ctypes.data if xp is np else page.data.ptr
+        pointers[owners[start:stop]] = address + np.arange(len(page), dtype='u8') * page.strides[0]
+        pages.append((start, stop, page))
+    return pages, pointers
 
 
 class FastTransportMixin:
@@ -71,8 +148,9 @@ class FastTransportMixin:
         name = 'transport_zero_source'
         for a, b in self.table_ranges(name, 0, cells, work, max_span=span):
             n = (b - a) * row
-            self.timed_launch(name, scan, (-(-n // threads),), (threads,), (np.int32(n), src[a:b], found),
-                              0, b - a, work, a, b)
+            self.timed_launch(
+                name, scan, (-(-n // threads),), (threads,), (np.int32(n), src[a:b], found), 0, b - a, work, a, b
+            )
             if bool(found[0]):
                 return False
         return True
@@ -86,12 +164,19 @@ class FastTransportMixin:
         marks = self.xp.empty(words, 'u4')
         arrays = bundle.arrays
         fixed = tuple(arrays[k] for k in ('dirs', 'edge_off', 'edges', 'lower', 'ray_geometry'))
-        fixed += (np.int32(bundle.nq), launch.dc['u'], np.int32(nh), launch.dc['h'],
-                  np.int32(nc), launch.dc['chi'], marks)
+        fixed += (
+            np.int32(bundle.nq),
+            launch.dc['u'],
+            np.int32(nh),
+            launch.dc['h'],
+            np.int32(nc),
+            launch.dc['chi'],
+            marks,
+        )
         work = work + np.arange(bundle.cells + 1) * words
 
         def mark(grid, block, args, shared_mem):
-            start, = args
+            (start,) = args
             if start == 0:
                 marks.fill(0)
             raw(grid, block, (arrays['cell_off'][start:], arrays['starts'][start:], *fixed), shared_mem=shared_mem)
@@ -99,7 +184,16 @@ class FastTransportMixin:
         name = 'query_owners'
         for a, b in self.table_ranges(name, 0, bundle.cells, work):
             seconds = self.timed_launch(
-                name, mark, (b - a,), (128,), (a,), words * 4, b - a, work, a, b,
+                name,
+                mark,
+                (b - a,),
+                (128,),
+                (a,),
+                words * 4,
+                b - a,
+                work,
+                a,
+                b,
             )
             launch.charge_table(seconds)
         indices = np.arange(nh * nc)
@@ -125,14 +219,11 @@ class FastTransportMixin:
             live_h[1:] = h[:-1] <= np.float32(domain.lower_end)
             counts = np.where(np.repeat(live_h, nc), counts, 0)
         channels = 2 if layout.strato else 1
-        stride = nodes * nodes * layout.stride * 4 * channels
-        key = self.kernel_key(
-            self.config(layout.W).defines, layout.W, self.tile_width(layout.W, True, launch.phase), 1, launch.phase, False,
-            ray_limit=launch.ray_mode, stage1=self.stage1_flags(),
-        )
+        key = self.transport_spec(layout.W, True, launch.phase, ray_limit=launch.ray_mode).key()
         if bundle is not None:
-            used = self.query_owners(launch, bundle, self.table_kernel(key, 'query_owners'),
-                                     self.cell_work(bundle) * bundle.nq)
+            used = self.query_owners(
+                launch, bundle, self.table_kernel(key, 'query_owners'), self.cell_work(bundle) * bundle.nq
+            )
             counts = np.where(used, counts, 0)
         if not _hg_fits(layout, counts, self.ksplit_memory(), _work_seconds(self.device()[1])):
             return
@@ -142,114 +233,94 @@ class FastTransportMixin:
         generate = self.table_kernel(key, name)
         prefilter = self.table_kernel(key, prefilter_name)
         ids = self.xp.asarray(owners)
-        pointers = np.zeros(len(counts), dtype='u8')
-        page_tail = (nodes, nodes, layout.stride, 2) if layout.strato else (nodes, nodes, layout.stride)
-        launch.hg_pages = [
-            self.xp.empty((min(owners.size - start, layout.HG_PAGE_CELLS), *page_tail), 'f4')
-            for start in range(0, owners.size, layout.HG_PAGE_CELLS)
-        ]
+        shape = (nodes, nodes, layout.stride, 2) if layout.strato else (nodes, nodes, layout.stride)
+        launch.hg_pages, pointers = _direction_pages(self.xp, len(counts), owners, layout.HG_PAGE_CELLS, shape)
         dc = launch.dc
         work = np.r_[0, np.cumsum(counts[owners], dtype='i8')] * nodes**2 * launch.W * channels
         pwork = np.arange(owners.size + 1, dtype='i8') * (2 * nodes * nodes * launch.W * channels)
         rows = layout.THREADS // layout.stride
-        for i, page in enumerate(launch.hg_pages):
-            start = i * layout.HG_PAGE_CELLS
-            end = start + len(page)
-            pointers[owners[start:end]] = page.data.ptr + np.arange(len(page), dtype='u8') * stride
+        for start, end, page in launch.hg_pages:
             for a, b in self.table_ranges(name, start, end, work):
                 kargs = (
-                    (ids[a:], dc['goff'], dc['gdir'], dc['gval'], dc['strato_chi'], launch.c['g'], page[a - start:])
+                    (ids[a:], dc['goff'], dc['gdir'], dc['gval'], dc['strato_chi'], launch.c['g'], page[a - start :])
                     if layout.strato
-                    else (ids[a:], dc['goff'], dc['gdir'], dc['gval'], launch.c['g'], page[a - start:])
+                    else (ids[a:], dc['goff'], dc['gdir'], dc['gval'], launch.c['g'], page[a - start :])
                 )
                 seconds = self.timed_launch(
-                    name, generate, (b - a, nodes, -(-nodes // rows)), (layout.THREADS,),
-                    kargs, 0, b - a, work, a, b,
+                    name,
+                    generate,
+                    (b - a, nodes, -(-nodes // rows)),
+                    (layout.THREADS,),
+                    kargs,
+                    0,
+                    b - a,
+                    work,
+                    a,
+                    b,
                 )
-                if layout.strato or launch.phase == 2:
+                if layout.strato or launch.phase == QUERY:
                     launch.charge_table(seconds)
             for a, b in self.table_ranges(prefilter_name, start, end, pwork):
                 seconds = self.timed_launch(
-                    prefilter_name, prefilter, (b - a,), (layout.THREADS,),
-                    (np.int32(b - a), page[a - start:]), 0, b - a, pwork, a, b,
+                    prefilter_name,
+                    prefilter,
+                    (b - a,),
+                    (layout.THREADS,),
+                    (np.int32(b - a), page[a - start :]),
+                    0,
+                    b - a,
+                    pwork,
+                    a,
+                    b,
                 )
-                if layout.strato or launch.phase == 2:
+                if layout.strato or launch.phase == QUERY:
                     launch.charge_table(seconds)
         # A null offset pointer selects the table in the first-light kernel.
-        launch.args[launch.goff_index + 2] = self.xp.asarray(pointers)
-        launch.args[launch.goff_index] = np.uint64(0)
+        launch.args['gval'] = self.xp.asarray(pointers)
+        launch.args['goff'] = np.uint64(0)
 
     def fast_vprod_kernels(self, layout, boundary, query=False):
-        """Compile and check the actual functions before choosing coefficient staging."""
-        W = layout.W
-        flags = self.config(W).defines
-        stage1 = self.stage1_flags()
-        phase = 2 if query else 0
-        base = self.kernel_key(flags, W, self.tile_width(W, False, phase), 0, phase, boundary, stage1=stage1)
-        if query:
-            names = ['sos_fast_slim']
-            names += ['query_owners', 'sh_direction_table'] if layout.role == 'angular' else ['vp_c0cp_chunk', 'sh_query_ray']
-        else:
-            names = ['sos_fast_slim', 'sos_slim_proj']
-            if self.config(W).layered:
-                names += ['sos_vprod_y']  # no aerosol: no point records (transport_launch._prepare_fast_transport)
-            else:
-                names += ['sh_project', 'sh_direction_table'] if layout.role == 'angular' else [
-                    'sos_vprod_y', 'vp_c0cp_chunk', 'sos_vprod_direct'
-                ]
+        """Read the resources of each compiled entry, then check the current free memory."""
+        spec = self.transport_spec(layout.W, False, QUERY if query else MOMENTS, boundary)
+        base = spec.key()
+        label = spec.attribute_name()
+        names = _fast_entries(layout, query=query, layered=self.config(layout.W).layered)
         free = self.ksplit_memory()
+        programs = {}
         out = {'local_reserve_bytes': 0}
         for name in names:
-            threads = 256 if name == 'sh_project' else layout.THREADS
+            threads = layout.ANGULAR_THREADS if name == 'sh_project' else layout.THREADS
             candidates = [layout]
             if name == 'sos_vprod_direct':
-                # The second variant reads the coefficient plane from global memory;
-                # it retains only the visitor tile in shared memory.
+                # The fallback reads the plane from global memory, staging only the visitor tile.
                 candidates.append(replace(layout, stage_plane=False))
             for candidate in candidates:
-                options = self.transport_options(candidate, flags, stage1, False, phase, boundary)
                 key = base + (candidate.defines(), name)
-                akey = (f'{name}:{W}_L{layout.L}_{candidate.role}_plane{int(candidate.stage_plane)}'
-                        f'_boundary{int(boundary)}_det{int(self.deterministic)}'
-                        + (f'_taps{candidate.sh_taps}' if candidate.role == 'angular' else '')
-                        + ('_query' if query else '') + ''.join('_' + f for f in (*flags, *stage1)) + self.attribute_suffix())
+                akey = f'{name}:{label}_{candidate.role}'
+                if candidate.role == 'angular':
+                    akey += f'_taps{candidate.sh_taps}'
+                elif candidate.role == 'direct':
+                    akey += f'_plane{int(candidate.stage_plane)}'
                 dynamic = candidate.direct_shared if name == 'sos_vprod_direct' else 0
                 if key not in self.raw:
-                    with stage('raw_compile'):
-                        raw = self.xp.RawKernel(
-                            kernel_source(self.L, combine=self.config(W).c3_fw15), name, options=options, backend='nvrtc'
-                        )
-                        raw.compile()
-                    props = self.xp.cuda.runtime.getDeviceProperties(self.xp.cuda.runtime.getDevice())
-                    attr = raw.attributes
-                    static = attr['shared_size_bytes']
-                    shared_limit = props.get('sharedMemPerBlockOptin') or props['sharedMemPerBlock']
-                    active = 0
-                    if (static + dynamic <= shared_limit and attr['max_threads_per_block'] >= threads
-                            and attr['num_regs'] * threads <= props['regsPerBlock']):
-                        if static + dynamic > props['sharedMemPerBlock']:
-                            raw.max_dynamic_shared_size_bytes = dynamic
-                        active = self.xp.cuda.driver.occupancyMaxActiveBlocksPerMultiprocessor(
-                            raw.kernel.ptr, threads, dynamic)
-                    self.attributes[akey] = dict(
-                        attr, block_size=threads, shared_bytes=dynamic, resident_blocks_per_sm=active,
-                        local_reserve_bytes=attr['local_size_bytes'] * props['maxThreadsPerMultiProcessor']
-                                            * props['multiProcessorCount'],
-                        compiler='NVRTC', stage1=list(stage1), implicit_fma='--fmad=true' in options,
-                        coordinate_precision='FP32', profile_n=self.profile_n, flags=list(flags),
-                    )
+                    if candidate not in programs:
+                        programs[candidate] = spec.inputs(layout=candidate)
+                    raw = compile_entry(self.xp, name, programs[candidate])
+                    attrs = spec.attributes(raw, programs[candidate][1])
+                    self.attributes[akey] = _fast_resources(self.xp.cuda, raw, attrs, threads, dynamic)
                     self.raw[key] = raw
                 attrs = self.attributes[akey]
-                if attrs['resident_blocks_per_sm'] and attrs['local_reserve_bytes'] <= free:
-                    out[name] = self.raw[key]
-                    out['local_reserve_bytes'] = max(out['local_reserve_bytes'], attrs['local_reserve_bytes'])
-                    if name == 'sos_vprod_direct':
-                        out['shared_bytes'] = dynamic
-                    if name == 'sos_fast_slim':
-                        self.attributes.setdefault(str(W), attrs)
-                    break
+                if not attrs['resident_blocks_per_sm'] or attrs['local_reserve_bytes'] > free:
+                    continue
+                out[name] = self.raw[key]
+                out['local_reserve_bytes'] = max(out['local_reserve_bytes'], attrs['local_reserve_bytes'])
+                if name == 'sos_vprod_direct':
+                    out['shared_bytes'] = dynamic
+                if name == 'sos_fast_slim':
+                    self.attributes[str(layout.W)] = attrs
+                break
             else:
-                raise _FastResourceError(f'No resident block for {name} at L{layout.L}, FW{W}')
+                raise _FastResourceError(f'No resident block for {name} at L{layout.L}, FW{layout.W}')
         return out
 
     def sh_table_basis(self, layout):
@@ -259,303 +330,312 @@ class FastTransportMixin:
             self._sh_spline_bases[taps] = tuple(self.xp.asarray(v) for v in build(layout))
         return self._sh_spline_bases[taps]
 
-    def fast_vprod_launch(self, launch, bundle, s, boundary):
-        """Project each bounded cell span, evaluating aerosol from a table or direct SH contraction."""
-        xp = self.xp
-        kmap = launch.fv_kernels
-        c0cp_kern = kmap.get('vp_c0cp_chunk')
-        ykern = kmap.get('sos_vprod_y')
-        vkern = kmap.get('sos_vprod_direct')
-        layout = launch.fast_layout
-        skim = kmap['sos_fast_slim']
-        pkern = kmap.get('sos_slim_proj')
-        angular_proj = kmap.get('sh_project')
-        query_ray = kmap.get('sh_query_ray')
-        nh, nc = len(s.geo.h), len(s.geo.chi)
-        dc = launch.dc
-        src_sh = launch.args[launch.sh_index]
-        end_col_arr = launch.args[9 + launch.names.index('end_col')]
-        profile_table = dc.get('profile_table', np.uint64(0))
-        profile_mask = np.int32(launch.c.get('density_optics', {}).get('mask', 0))
-        air_surface = F(launch.c.get('density_optics', {}).get('air_surface', 1.0))
-        nsh = np.int32(len(launch.c['sun_h']))
-        co, pcum = bundle._fast_vprod_meta
-        chunks = launch.fast_chunks
-        max_npt = max((int(pcum[b] - pcum[a]) for a, b in chunks), default=1)
-        max_nray = max((int(co[b] - co[a]) for a, b in chunks), default=1)
-        AW = aero_w(launch.W)
-        t_table = table_max = 0.0
-        zero_volume = launch.zero_volume
-        if zero_volume and launch.flux_only and not boundary:
-            work = np.arange(launch.ncell + 1, dtype='i8') * launch.W
-            name = launch.kind + '_zero_flux'
-            report = dict(chunks=0, gpu_seconds=0.0, max_seconds=0.0, max_cells=0)
-
-            def clear(grid, block, args, shared_mem):
-                args[0].fill(0)
-
-            for a, b in self.table_ranges(name, 0, launch.ncell, work):
-                elapsed = self.timed_launch(name, clear, (), (), (launch.flux[a:b],), 0, b - a, work, a, b)
-                report['gpu_seconds'] += elapsed
-                report['max_seconds'] = max(report['max_seconds'], elapsed)
-                report['max_cells'] = max(report['max_cells'], b - a)
-                report['chunks'] += 1
-            launch.report = report
+    def fast_vprod_launch(self, launch, bundle, boundary):
+        """Project budgeted cell spans, evaluating the aerosol from a table or direct SH contraction."""
+        if launch.fast.zero_volume and launch.flux_only and not boundary:
+            self._clear_fast_flux(launch)
             return
-        is_strato = 'strato_ext' in launch.c and self.config(launch.W).strato
-        st_c0cp = (dc['strato_density'],) if is_strato else ()
-        st_vprod = (dc['strato_density'],) if is_strato else ()
-        st_slim = (
-            (
-                dc['strato_ext'],
-                dc['strato_density'],
-                launch.endst,
-                F(launch.profile['center']),
-                F(launch.profile['sigma']),
-                F(launch.profile['norm']),
-            )
-            if is_strato
-            else ()
-        )
         with vram_trace.item('fast_vprod.scratch'):
-            if zero_volume:
-                aero = np.uint64(0)
-                c0cp = None
-                src_rm = np.uint64(0)
-            else:
-                src_rm = (launch.src if query_ray is not None
-                          else xp.empty((launch.src.shape[0], layout.stride, 4), 'f4'))
-                if launch.angular:
-                    nodes = layout.sh_nodes
-                    cells = nh * nc
-                    owners = getattr(launch, 'live_cells', None)
-                    if owners is None:
-                        owners = _live_sh_cells(launch.c, is_strato, nh, nc, launch.W)
-                    if launch.phase == 2:
-                        used = self.query_owners(launch, bundle, kmap['query_owners'], pcum - pcum[0])
-                        owners = owners[used[owners]]
-                    sh_pairs = (nodes + 1) // 2
-                    stride = nodes * nodes * layout.stride * 4
-                    pages = [xp.empty((min(len(owners) - i, layout.PAGE_CELLS), nodes, nodes, layout.stride), 'f4')
-                             for i in range(0, len(owners), layout.PAGE_CELLS)]
-                    pointers = np.zeros(cells, dtype='u8')
-                    if len(owners):
-                        basis = self.sh_table_basis(layout)
-                        owners_dev = xp.asarray(owners)
-                        per_cell = nodes * layout.stride * (self.K + nodes * (self.L + 1))
-                        work = np.arange(len(owners) + 1, dtype='i8') * per_cell
-                        for i, page in enumerate(pages):
-                            start = i * layout.PAGE_CELLS
-                            end = start + len(page)
-                            pointers[owners[start:end]] = page.data.ptr + np.arange(len(page), dtype='u8') * stride
-                            for a, b in self.table_ranges('sh_direction_table', start, end, work):
-                                elapsed = self.timed_launch(
-                                    'sh_direction_table', kmap['sh_direction_table'], (b - a, sh_pairs), (layout.THREADS,),
-                                    (owners_dev[a:], src_sh, *basis, page[a - start:]), 0, b - a, work, a, b,
-                                )
-                                if launch.phase == 2:
-                                    launch.charge_table(elapsed)
-                                else:
-                                    t_table += elapsed
-                                    table_max = max(table_max, elapsed)
-                    aero = xp.asarray(pointers)
-                    c0cp = None
-                elif c0cp_kern is None:
-                    # Without point records (homogeneous shells) the consumer reads none; a null pointer would
-                    # mean a zero source and skip the volume integral, so it gets one zero record.
-                    aero = xp.zeros(4 * AW, 'f4')
-                    c0cp = None
-                else:
-                    aero = xp.empty(max(max_npt, 1) * 4 * AW, 'f4')
-                    c0cp = xp.empty(max(max_npt, 1) * 2, 'i4')
-            yb = (xp.empty((max(max_nray, 1), self.K), 'f4') if ykern is not None else np.uint64(0))
-            ray_rads = None if launch.phase == 2 else xp.empty(max(max_nray, 1) * 4 * launch.W, 'f4')
-        report = dict(chunks=0, gpu_seconds=t_table, max_seconds=table_max, max_cells=0)
-        kind = launch.kind
-        tiles = 1 if launch.flux_only else -(-(5 + self.K) // layout.PROJ_MOMENTS)
-        work = launch.fast_work
-        warps = layout.THREADS // 32
+            transport = _FastPass(self, launch, bundle)
+        transport.run()
 
-        def run_chunk(c0, c1):
-            if c0 == 0 and not zero_volume and query_ray is None:
-                # Each consumer reads four adjacent tensor components for its wavelength.
-                src_rm[:, :launch.W, :] = launch.src[:, :4, :].transpose(0, 2, 1)
-            base = int(pcum[c0])
-            npt = int(pcum[c1]) - base
-            r0, r1 = int(co[c0]), int(co[c1])
-            nray = r1 - r0
-            c0cp_view = None if c0cp is None else c0cp[: max(2 * npt, 2)]
-            if c0cp_view is not None and nray and npt:
-                nb_c = -(-nray // warps)
-                c0cp_kern(
-                    (nb_c,),
-                    (layout.THREADS,),
-                    (
-                        np.int32(c1 - c0),
-                        np.int32(nh),
-                        np.int32(nc),
-                        np.int32(bundle.nq),
-                        np.int64(r0),
-                        np.int32(nray),
-                        np.int64(base),
-                        bundle.arrays['cell_off'][c0:],
-                        bundle.arrays['starts'][c0:],
-                        bundle.arrays['dirs'],
-                        bundle.arrays['edge_off'],
-                        bundle.arrays['edges'],
-                        bundle.arrays['lower'],
-                        bundle.arrays['ray_geometry'],
-                        dc['u'],
-                        dc['h'],
-                        dc['chi'],
-                        dc['hr'],
-                        dc['ha'],
-                        c0cp_view,
-                        *st_c0cp,
-                    ),
-                )
-            plan = None
-            if query_ray is not None and npt:
-                query_ray((nray, 4), (layout.THREADS,),
-                          (np.int64(r0), np.int64(base), np.int32(bundle.nq), np.int32(nc),
-                           bundle.arrays['edge_off'], bundle.arrays['dirs'], dc['aa'], dc['bb'], dc['dd'],
-                           c0cp_view, src_sh, aero))
-            elif vkern is not None:
-                # The enclosing timed launch includes the plan kernels and the CuPy scan/sort.
-                kb = dict(chunks=[(c0, c1)], pcum=pcum, co=co)
-                plan = self.vprod_build_plan(kb, 0, bundle, c0cp_view, nh, nc,
-                                             count_blocks=vram_budget.PLAN_COUNT_BLOCKS, measure_blocks=False)
-            if nray and ykern is not None:
-                nb_y = -(-nray // warps)
-                ykern(
-                    (nb_y,),
-                    (layout.THREADS,),
-                    (
-                        np.int32(nray),
-                        bundle.arrays['dirs'].reshape(-1)[3 * r0 :],
-                        dc['aa'],
-                        dc['bb'],
-                        dc['dd'],
-                        yb,
-                    ),
-                )
-            nblk = 0 if plan is None else plan['nblk']
-            if nblk:
-                vargs = (
+    def _clear_fast_flux(self, launch):
+        """Skip all transport kernels for a zero source without boundary light."""
+        work = np.arange(launch.ncell + 1, dtype='i8') * launch.W
+        name = launch.kind + '_zero_flux'
+
+        def clear(grid, block, args, shared_mem):
+            args[0].fill(0)
+
+        for a, b in self.table_ranges(name, 0, launch.ncell, work):
+            elapsed = self.timed_launch(name, clear, (), (), (launch.flux[a:b],), 0, b - a, work, a, b)
+            launch.charge(elapsed)
+            launch.finish_chunk(b - a)
+
+
+class _FastPass:
+    """Own one pass's buffers and direction-table pages across every timed chunk."""
+
+    def __init__(self, kernel, launch, bundle):
+        self.kernel = kernel
+        self.launch = launch
+        self.bundle = bundle
+        self.plan = launch.fast
+        self.layout = self.plan.layout
+        self.kernels = self.plan.kernels
+        self.args = launch.args
+        self.co, self.pcum = bundle._fast_vprod_meta
+        self.nh, self.nc = int(self.args['nh']), int(self.args['nc'])
+        self.block = (self.layout.THREADS,)
+        self.warps = self.layout.THREADS // 32
+        self.density = ()
+        self.strato = ()
+        if 'strato_ext' in launch.c and kernel.config(launch.W).strato:
+            self.density = (self.args['st_density'],)
+            self.strato = tuple(
+                self.args[k] for k in ('st_ext', 'st_density', 'st_end_col', 'st_center', 'st_sigma', 'st_norm')
+            )
+        self._allocate()
+
+    def _allocate(self):
+        """Size point and ray buffers independently. Their maxima can occur in different chunks."""
+        launch, xp = self.launch, self.kernel.xp
+        chunks = self.plan.chunks
+        rays = max(1, max((int(self.co[b] - self.co[a]) for a, b in chunks), default=0))
+        self.records = None
+        if self.plan.zero_volume:
+            self.aerosol = self.source = np.uint64(0)
+        else:
+            if 'sh_query_ray' in self.kernels:
+                self.source = launch.src  # sparse queries read the original component-major rows
+            else:
+                self.source = xp.empty((launch.src.shape[0], self.layout.stride, 4), 'f4')
+            if self.plan.angular:
+                self.aerosol = self._direction_table()
+            elif 'vp_c0cp_chunk' in self.kernels:
+                points = max(1, max((int(self.pcum[b] - self.pcum[a]) for a, b in chunks), default=0))
+                self.aerosol = xp.empty(points * 4 * aero_w(launch.W), 'f4')
+                self.records = xp.empty(points * 2, 'i4')
+            else:
+                # Homogeneous shells have no point records. A null aerosol pointer would skip the volume integral.
+                self.aerosol = xp.zeros(4 * aero_w(launch.W), 'f4')
+        self.basis = xp.empty((rays, self.kernel.K), 'f4') if 'sos_vprod_y' in self.kernels else np.uint64(0)
+        self.radiance = None if launch.phase == QUERY else xp.empty(rays * 4 * launch.W, 'f4')
+
+    def _direction_table(self):
+        kernel, launch, layout = self.kernel, self.launch, self.layout
+        owners = self.plan.owners
+        if launch.phase == QUERY:
+            used = kernel.query_owners(launch, self.bundle, self.kernels['query_owners'], self.pcum - self.pcum[0])
+            owners = owners[used[owners]]
+        nodes = layout.sh_nodes
+        self.pages, pointers = _direction_pages(
+            kernel.xp, self.nh * self.nc, owners, layout.PAGE_CELLS, (nodes, nodes, layout.stride)
+        )
+        if self.pages:
+            basis = kernel.sh_table_basis(layout)
+            ids = kernel.xp.asarray(owners)
+            per_cell = nodes * layout.stride * (kernel.K + nodes * (kernel.L + 1))
+            work = np.arange(len(owners) + 1, dtype='i8') * per_cell
+            for start, end, page in self.pages:
+                for a, b in kernel.table_ranges('sh_direction_table', start, end, work):
+                    elapsed = kernel.timed_launch(
+                        'sh_direction_table',
+                        self.kernels['sh_direction_table'],
+                        (b - a, (nodes + 1) // 2),
+                        self.block,
+                        (ids[a:], self.args['src_sh'], *basis, page[a - start :]),
+                        0,
+                        b - a,
+                        work,
+                        a,
+                        b,
+                    )
+                    if launch.phase == QUERY:
+                        launch.charge_table(elapsed)
+                    else:
+                        launch.charge(elapsed)
+        return kernel.xp.asarray(pointers)
+
+    def run(self):
+        """Budget before planning. The timed group includes the scan and sort kernels."""
+        kernel, launch = self.kernel, self.launch
+        group = launch.kind + ('_angular' if self.plan.angular else '_direct')
+        initial = kernel.device()[1]['launch_cells_initial']
+        work = self.plan.work
+        for start, limit in self.plan.chunks:
+            a = start
+            while a < limit:
+                b = kernel.budget_end(group, a, limit, launch.step, work, initial)
+                seconds = kernel.timed_launch(group, self._execute, (), (), (a, b), 0, b - a, work, a, b)
+                launch.charge(seconds)
+                launch.finish_chunk(b - a)
+                a = b
+
+    def _execute(self, grid, block, args, shared_mem):
+        """RawKernel-compatible callback for all stages of one cell chunk."""
+        start, stop = args
+        launch = self.launch
+        if start == 0 and not self.plan.zero_volume and 'sh_query_ray' not in self.kernels:
+            # Stage the four tensor components next to each other once per pass.
+            self.source[:, : launch.W, :] = launch.src[:, :4, :].transpose(0, 2, 1)
+        chunk = CellSpan.from_offsets(start, stop, self.co, self.pcum)
+        if chunk.rays:
+            self._produce(chunk)
+            self._integrate(chunk)
+        if launch.phase != QUERY:
+            self._project(chunk)
+
+    def _ray_grid(self, chunk):
+        return (-(-chunk.rays // self.warps),)
+
+    def _point_records(self, chunk):
+        """Stage cell indices and interpolation weights for the direct SH producer."""
+        if self.records is None:
+            return None
+        records = self.records[: max(2 * chunk.points, 2)]
+        if chunk.points:
+            a, start = self.args, chunk.start
+            self.kernels['vp_c0cp_chunk'](
+                self._ray_grid(chunk),
+                self.block,
+                (
+                    np.int32(chunk.cells),
+                    a['nh'],
+                    a['nc'],
+                    a['nq'],
+                    np.int64(chunk.ray),
+                    np.int32(chunk.rays),
+                    np.int64(chunk.point),
+                    a['cell_off'][start:],
+                    a['starts'][start:],
+                    a['dirs'],
+                    a['edge_off'],
+                    a['edges'],
+                    a['lower'],
+                    a['ray_geometry'],
+                    a['gu'],
+                    a['h'],
+                    a['chi'],
+                    a['hr'],
+                    a['ha'],
+                    records,
+                    *self.density,
+                ),
+            )
+        return records
+
+    def _produce(self, chunk):
+        """Keep the visitor plan local. The ray consumer needs only the contracted coefficients."""
+        a = self.args
+        records = self._point_records(chunk)
+        plan = None
+        if 'sh_query_ray' in self.kernels and chunk.points:
+            self.kernels['sh_query_ray'](
+                (chunk.rays, 4),
+                self.block,
+                (
+                    np.int64(chunk.ray),
+                    np.int64(chunk.point),
+                    a['nq'],
+                    a['nc'],
+                    a['edge_off'],
+                    a['dirs'],
+                    a['aa'],
+                    a['bb'],
+                    a['dd'],
+                    records,
+                    a['src_sh'],
+                    self.aerosol,
+                ),
+            )
+        elif 'sos_vprod_direct' in self.kernels and chunk.points:
+            offsets = dict(chunks=[(chunk.start, chunk.stop)], pcum=self.pcum, co=self.co)
+            plan = self.kernel.vprod_build_plan(
+                offsets,
+                0,
+                self.bundle,
+                records,
+                self.nh,
+                self.nc,
+                count_blocks=vram_budget.PLAN_COUNT_BLOCKS,
+                measure_blocks=False,
+            )
+        if 'sos_vprod_y' in self.kernels:
+            directions = a['dirs'].reshape(-1)[3 * chunk.ray :]
+            self.kernels['sos_vprod_y'](
+                self._ray_grid(chunk),
+                self.block,
+                (np.int32(chunk.rays), directions, a['aa'], a['bb'], a['dd'], self.basis),
+            )
+        if plan is not None and plan['nblk']:
+            self.kernels['sos_vprod_direct'](
+                (plan['nblk'],),
+                self.block,
+                (
                     plan['blk'],
                     plan['vis_rbeg'],
                     plan['vis_ray'],
                     plan['slot'],
-                    c0cp_view,
-                    yb,
-                    src_sh,
-                    dc['hr'],
-                    dc['ha'],
-                    np.int32(nh),
-                    np.int32(nc),
-                    aero,
-                    *st_vprod,
-                )
-                vkern((nblk,), (layout.THREADS,), vargs, shared_mem=kmap['shared_bytes'])
-            del plan
-            if nray:
-                nb_s = -(-nray // warps)
-                sargs = (
-                    np.int32(c1 - c0),
-                    np.int32(nh),
-                    np.int32(nc),
-                    np.int32(bundle.nq),
-                    np.int64(r0),
-                    np.int32(0),
-                    np.int32(nray),
-                    np.int64(base),
-                    bundle.arrays['cell_off'][c0:],
-                    bundle.arrays['starts'][c0:],
-                    bundle.arrays['targets'][c0:],
-                    bundle.arrays['dirs'],
-                    bundle.arrays['edge_off'],
-                    bundle.arrays['edges'],
-                    bundle.arrays['lower'],
-                    bundle.arrays['ray_geometry'],
-                    bundle.arrays['end_j'],
-                    bundle.arrays['end_f'],
-                    end_col_arr,
-                    bundle.arrays['hits'],
-                    dc['u'],
-                    dc['wu'],
-                    dc['h'],
-                    dc['chi'],
-                    dc['hr'],
-                    dc['ha'],
-                    dc['ext'],
-                    dc['sun_h'],
-                    nsh,
-                    launch.c['height'],
-                    launch.c['mix'],
-                    src_rm,
-                    launch.bd,
-                    aero,
-                    profile_table,
-                    profile_mask,
-                    air_surface,
-                    launch.query[r0:r1] if launch.phase == 2 else ray_rads,
-                    *st_slim,
-                )
-                skim((nb_s,), (layout.THREADS,), sargs)
-            if launch.phase == 2:
-                return
-            if launch.angular and not launch.flux_only:
-                flpargs = (
-                    np.int32(c1 - c0),
-                    np.int64(r0),
-                    bundle.arrays['cell_off'][c0:],
-                    bundle.arrays['targets'][c0:],
-                    bundle.arrays['dirs'],
-                    bundle.arrays['weights'],
-                    dc['aa'],
-                    dc['bb'],
-                    dc['dd'],
-                    ray_rads,
-                    F(launch.c['albedo']),
-                    launch.moments[c0:c1],
-                    launch.flux[c0:c1],
-                )
-                groups = (self.K + 127) // 128 + 1
-                angular_proj(((c1 - c0) * groups,), (256,), flpargs)
-            else:
-                pargs = (
-                    np.int32(c1 - c0),
-                    np.int32(-1 if launch.flux_only else 4),
-                    np.int64(r0),
-                    bundle.arrays['cell_off'][c0:],
-                    bundle.arrays['targets'][c0:],
-                    bundle.arrays['dirs'],
-                    bundle.arrays['weights'],
-                    bundle.arrays['edge_off'],
-                    yb,
-                    ray_rads,
-                    F(launch.c['albedo']),
-                    launch.moments if launch.flux_only else launch.moments[c0:c1],
-                    launch.flux[c0:c1],
-                )
-                pkern((c1 - c0, tiles), (layout.THREADS,), pargs)
+                    records,
+                    self.basis,
+                    a['src_sh'],
+                    a['hr'],
+                    a['ha'],
+                    a['nh'],
+                    a['nc'],
+                    self.aerosol,
+                    *self.density,
+                ),
+                shared_mem=self.kernels['shared_bytes'],
+            )
 
-        # Time the whole dependency chain as one launch group. This charges the
-        # scan/sort library kernels too, and splits their input *before* planning.
-        group = kind + ('_angular' if launch.angular else '_direct')
-        initial = self.device()[1]['launch_cells_initial']
+    def _integrate(self, chunk):
+        a, start = self.args, chunk.start
+        output = self.radiance
+        if self.launch.phase == QUERY:
+            output = a['query'][chunk.ray : chunk.ray + chunk.rays]
+        self.kernels['sos_fast_slim'](
+            self._ray_grid(chunk),
+            self.block,
+            (
+                np.int32(chunk.cells),
+                a['nh'],
+                a['nc'],
+                a['nq'],
+                np.int64(chunk.ray),
+                np.int32(0),
+                np.int32(chunk.rays),
+                np.int64(chunk.point),
+                a['cell_off'][start:],
+                a['starts'][start:],
+                a['targets'][start:],
+                a['dirs'],
+                a['edge_off'],
+                a['edges'],
+                a['lower'],
+                a['ray_geometry'],
+                a['end_j'],
+                a['end_f'],
+                a['end_col'],
+                a['hits'],
+                a['gu'],
+                a['gw'],
+                a['h'],
+                a['chi'],
+                a['hr'],
+                a['ha'],
+                a['ext'],
+                a['sun_h'],
+                a['nsh'],
+                a['height'],
+                a['mix'],
+                self.source,
+                a['boundary'],
+                self.aerosol,
+                a['profile_table'],
+                a['profile_mask'],
+                a['air_surface'],
+                output,
+                *self.strato,
+            ),
+        )
 
-        def execute(grid, block, args, shared_mem):
-            run_chunk(*args)
-
-        for start, limit in chunks:
-            a = start
-            while a < limit:
-                b = self.budget_end(group, a, limit, launch.step, work, initial)
-                seconds = self.timed_launch(group, execute, (), (), (a, b), 0, b - a, work, a, b)
-                report['gpu_seconds'] += seconds
-                report['max_seconds'] = max(report['max_seconds'], seconds)
-                report['max_cells'] = max(report['max_cells'], b - a)
-                report['chunks'] += 1
-                a = b
-        launch.report = report
+    def _project(self, chunk):
+        launch = self.launch
+        if self.plan.angular and not launch.flux_only:
+            groups = self.layout.angular_groups
+            args = projection_arguments(self.args, chunk.start, chunk.stop, chunk.ray, self.radiance)
+            self.kernels['sh_project']((chunk.cells * groups,), (self.layout.ANGULAR_THREADS,), args)
+        else:
+            tiles = 1 if launch.flux_only else -(-(5 + self.kernel.K) // self.layout.PROJ_MOMENTS)
+            args = slim_projection_arguments(
+                self.args,
+                chunk.start,
+                chunk.stop,
+                chunk.ray,
+                self.radiance,
+                self.basis,
+                -1 if launch.flux_only else self.warps,
+            )
+            self.kernels['sos_slim_proj']((chunk.cells, tiles), self.block, args)

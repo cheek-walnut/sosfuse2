@@ -1,0 +1,8 @@
+# For edited regions of C, C++, CUDA and Metal sources.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 110
+AllowShortFunctionsOnASingleLine: InlineOnly
+PointerAlignment: Right
+# The CUDA host tests install definitions before including the real kernels.
+SortIncludes: Never

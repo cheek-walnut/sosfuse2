@@ -22,7 +22,7 @@ Transport<Record>::trace_queued_rays(const SharedViews &memory) {
         if ((TransportPolicy::ray_limit && q >= limit) || ray_lo + q >= ray_hi)
             break;
         const int64_t ray = ray_lo + q;
-        const int cell = owning_cell(ray);
+        const int cell = cell_for_ray(cell_off, cells, ray);
         if constexpr (TransportPolicy::fast_first) {
             trace_fast_first_ray(cell, ray, ray_lo);
         } else {
@@ -45,39 +45,25 @@ Transport<Record>::accumulate_round(int64_t round, int64_t end, int64_t window,
                                     const SharedViews &memory, const float *target) {
 
     SECTION_BEGIN()
+    const int count = min((int64_t)nwarps, end - round);
     for (int k = tid; k < memory.nm; k += blockDim.x) {
-        int moment = k / TW, w = k % TW;
+        const int moment = k / TW, w = k % TW;
         ProjectionSum acc{memory.acc[k], memory.error[k]};
-        for (int wp = 0; wp < nwarps; wp++)
-            if (round + wp < end) {
-                float *rr = memory.rads + wp * 4 * TW;
-                float wt = weights[ordered_ray(round + wp, window)], v;
-                if (moment < 4)
-                    v = rr[4 * w + moment] * wt;
-                else {
-                    int sk = moment - 4;
-                    int m = LM.m[sk];
-                    float tr = (rr[4 * w] + rr[4 * w + 1]) + rr[4 * w + 2];
-                    v = (tr * wt) * (memory.Y[wp * YPAD + sk] * memory.cosdest[wp * 33 + m]);
-                }
-                acc.add(v);
-            }
+        for (int wp = 0; wp < count; ++wp) {
+            const ProjectionRay<false> ray{memory.rads + 4 * (wp * TW + w)};
+            const float weight = weights[ordered_ray(round + wp, window)];
+            acc.add(ray.moment(moment, weight, memory.Y + wp * YPAD, memory.cosdest + wp * 33));
+        }
         memory.acc[k] = acc.sum;
         memory.error[k] = acc.error;
     }
-    for (int w = tid; w < TW; w += blockDim.x)
-        for (int wp = 0; wp < nwarps; wp++)
-            if (round + wp < end) {
-                int64_t rridx = ordered_ray(round + wp, window);
-                const float *d = dirs + 3 * rridx;
-                float dlz = 0;
-                for (int k = 0; k < 3; k++)
-                    dlz += target[3 * k + 2] * d[k];
-                float *rr = memory.rads + wp * 4 * TW,
-                      tr = (rr[4 * w] + rr[4 * w + 1]) + rr[4 * w + 2],
-                      wt = weights[rridx] * fmaxf(0.f, (float)dlz);
-                memory.ground[w].add(tr * wt);
-            }
+    for (int w = tid; w < TW; w += blockDim.x) {
+        for (int wp = 0; wp < count; ++wp) {
+            const int64_t index = ordered_ray(round + wp, window);
+            const ProjectionRay<false> ray{memory.rads + 4 * (wp * TW + w)};
+            memory.ground[w].add(ray.trace() * ground_weight(target, dirs + 3 * index, weights[index]));
+        }
+    }
     SECTION_END(5)
 }
 
@@ -86,7 +72,7 @@ __device__ __forceinline__ void
 Transport<Record>::trace_cell_rays(int cell, int part, const SharedViews &memory) {
     const float *p = starts + 5 * (int64_t)cell, *target = targets + 9 * cell;
     const float *B_ptr;
-    float B_local[9];
+    [[maybe_unused]] float B_local[9];  // fast warm rays use the shared cell_B
     if constexpr (TransportPolicy::fast_warm) {
         if (tid < 9)
             cell_B[tid] = target[tid];
@@ -135,57 +121,62 @@ Transport<Record>::trace_cell_rays(int cell, int part, const SharedViews &memory
     }
 }
 
+// Each part has a private ground sum and, in phase zero, a private moment
+// range. All writers fence their stores before thread zero publishes the part.
+// The last block reduces in part order, regardless of completion order.
+template <class Record>
+__device__ __forceinline__ void
+Transport<Record>::finish_split_cell(int cell, int part, const SharedViews &memory) {
+    for (int w = tid; w < TW; w += blockDim.x)
+        split_flux[((int64_t)part * cells + cell) * TW + w] = memory.ground[w];
+
+    __threadfence();
+    __syncthreads();
+    const bool last = tid == 0 && atomicAdd(split_count + cell, 1) == SPLIT_S - 1;
+    if (!__syncthreads_or(last))
+        return;
+
+    __threadfence();
+    for (int w = tid; w < TW; w += blockDim.x) {
+        ProjectionSum ground{};
+        for (int q = 0; q < SPLIT_S; ++q) {
+            const auto *v = split_flux + ((int64_t)q * cells + cell) * TW + w;
+            ground.add(__ldcg(&v->sum));
+            ground.add(__ldcg(&v->error));
+        }
+        flux[cell * FW + GW(w)] = ground.value() * (albedo / PI);
+    }
+    if constexpr (phase == 0) {
+        // Part zero writes directly to the outputs. Each subsequent part owns
+        // two planes in split_scratch, one for sums and one for corrections.
+        const int64_t stride = (int64_t)cells * memory.nm;
+        for (int k = tid; k < memory.nm; k += blockDim.x) {
+            const int64_t idx = (int64_t)cell * memory.nm + k;
+            ProjectionSum value{__ldcg(moments + idx), __ldcg(moment_error + idx)};
+            for (int q = 1; q < SPLIT_S; ++q) {
+                const float *row = split_scratch + 2 * (q - 1) * stride + idx;
+                value.add(__ldcg(row));
+                value.add(__ldcg(row + stride));
+            }
+            moments[idx] = value.value();
+        }
+    }
+}
+
 template <class Record>
 __device__ __forceinline__ void
 Transport<Record>::finish_cell(int cell, int split_part, const SharedViews &memory) {
-    if constexpr (!TransportPolicy::split_cells && !TransportPolicy::split_rays) {
-        if (phase == 0 && !NOOUT_ON)
+    if constexpr (TransportPolicy::split_rays || TransportPolicy::no_output || phase == 2) {
+        // Queued rays, diagnostics and queries have no block-level outputs.
+        return;
+    } else if constexpr (TransportPolicy::split_cells) {
+        finish_split_cell(cell, split_part, memory);
+    } else {
+        if constexpr (phase == 0)
             for (int k = tid; k < memory.nm; k += blockDim.x)
                 moments[(int64_t)cell * memory.nm + k] = memory.acc[k] + memory.error[k];
-    }
-    if constexpr (!TransportPolicy::split_rays) {
-
-        if constexpr (TransportPolicy::split_cells) {
-            if (phase != 2 && !NOOUT_ON) {
-                for (int w = tid; w < TW; w += blockDim.x)
-                    split_flux[((int64_t)split_part * cells + cell) * TW + w] =
-                        memory.ground[w];
-                __threadfence();
-                __syncthreads();
-                int split_last = 0;
-                if (tid == 0)
-                    split_last = atomicAdd(split_count + cell, 1) == SPLIT_S - 1;
-                split_last = __syncthreads_or(split_last);
-                if (split_last) {
-                    __threadfence();
-                    for (int w = tid; w < TW; w += blockDim.x) {
-                        ProjectionSum g{};
-                        for (int q = 0; q < SPLIT_S; q++) {
-                            const auto *v = split_flux + ((int64_t)q * cells + cell) * TW + w;
-                            g.add(__ldcg(&v->sum));
-                            g.add(__ldcg(&v->error));
-                        }
-                        flux[cell * FW + GW(w)] = g.value() * (albedo / PI);
-                    }
-                    if (phase == 0)
-                        for (int k = tid; k < memory.nm; k += blockDim.x) {
-                            const int64_t idx = (int64_t)cell * memory.nm + k;
-                            const int64_t stride = (int64_t)cells * memory.nm;
-                            ProjectionSum v{__ldcg(moments + idx), __ldcg(moment_error + idx)};
-                            for (int q = 1; q < SPLIT_S; q++) {
-                                const float *row = split_scratch + 2 * (q - 1) * stride + idx;
-                                v.add(__ldcg(row));
-                                v.add(__ldcg(row + stride));
-                            }
-                            moments[idx] = v.value();
-                        }
-                }
-            }
-        } else {
-            if (phase != 2 && !NOOUT_ON)
-                for (int w = tid; w < TW; w += blockDim.x)
-                    flux[cell * FW + GW(w)] = memory.ground[w].value() * (albedo / PI);
-        }
+        for (int w = tid; w < TW; w += blockDim.x)
+            flux[cell * FW + GW(w)] = memory.ground[w].value() * (albedo / PI);
     }
 }
 
@@ -239,9 +230,9 @@ Transport<Record>::run() {
 #endif
 }
 
-// Entry point sos_fused, section 18.
+// Entry point sos_fused, section 20.
 //   Compiled when: LUT_ONLY undefined
-//   Its section uses names of sections: 1 3 4 7 11 12 16 17
+//   Its section uses names of sections: 1 3 4 5 8 13 14 18 19
 extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
     int cells, int nh, int nc, int nq, int nsh, int nsx, int first_arg, int phase_arg,
     int boundary_arg, const int64_t *cell_off, const float *starts, const float *targets,

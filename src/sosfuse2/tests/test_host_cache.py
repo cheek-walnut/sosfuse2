@@ -124,7 +124,7 @@ class CacheTests(unittest.TestCase):
         from types import SimpleNamespace
         from sosfuse2.jobs import run_state as runner
         from sosfuse2.outputs import radiance_table
-        from sosfuse2.jobs import pipeline_execution as pe
+        from sosfuse2.jobs import pipeline_tables
         from sosfuse2.solve.ray_geometry import normal_state
 
         cfg = runner.settings_for(SimpleNamespace(reduced=True, settings_json=None))
@@ -146,7 +146,7 @@ class CacheTests(unittest.TestCase):
                     if i
                     else contextlib.nullcontext()
                 ):
-                    got = pe.captured_queries(s, hs, list(range(len(hs))), ee, aa, dummy)
+                    got = pipeline_tables.captured_queries(s, hs, list(range(len(hs))), ee, aa, dummy)
                 self.assertEqual([len(r) for r in got], [len(r) for r in fresh])
                 for raws_a, raws_b in zip(fresh, got):
                     for x, y in zip(raws_a, raws_b):
@@ -251,6 +251,81 @@ class CacheTests(unittest.TestCase):
                     if isinstance(value, np.ndarray):
                         assert_equivalent(getattr(obj, name), value, rtol=1e-3)
                 assert_equivalent(obj.geo.sun.col, old.geo.sun.col, rtol=1e-3)
+
+
+def test_query_capture_distinguishes_mixed_axis_precision(tmp_path, monkeypatch):
+    """Stacking the angles can erase a dtype before the two degree conversions run."""
+    from types import SimpleNamespace
+    from sosfuse2.jobs.pipeline_tables import captured_queries
+    from sosfuse2.outputs import radiance_table
+    from sosfuse2.precompute import endpoint_identity
+    from sosfuse2.rays import shell_segments
+    from sosfuse2.solve.engine_core import observer_rays
+
+    monkeypatch.setenv('SOSFUSE2_HOST_CACHE', '1')
+    monkeypatch.setattr(endpoint_identity, 'identity', lambda s: ({}, 'geometry'))
+    sky = SimpleNamespace(OBS=0.1, old=SimpleNamespace(probe=shell_segments))
+    ctx = SimpleNamespace(b=SimpleNamespace(sh=sky, R=6371.0))
+    solver = SimpleNamespace(host_cache_root=tmp_path, geo=SimpleNamespace(), ctx=ctx)
+    el = np.array([1.25, 25.5], 'f4')
+    az = np.array([5.0, 36.0], 'f8')
+
+    def capture(s, h, ee, aa, dummy):
+        _, directions = observer_rays(s.ctx, h, ee, aa)
+        return [dict(d=directions, nq=24)]
+
+    monkeypatch.setattr(radiance_table, '_capture', capture)
+    for elevation in (el, el.astype('f8'), el):
+        [[pack]] = captured_queries(solver, [-3.0], [0], elevation, az, None)
+        expected = capture(solver, -3.0, elevation, az, None)[0]['d']
+        np.testing.assert_array_equal(pack['d'], expected)
+    assert len(list(tmp_path.rglob('*.hcache'))) == 2
+
+
+def test_query_capture_handles_uneven_packs_and_optional_cache_failures(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from sosfuse2.precompute import endpoint_identity, query_cache
+
+    monkeypatch.setenv('SOSFUSE2_HOST_CACHE', '1')
+    monkeypatch.setattr(endpoint_identity, 'identity', lambda s: ({}, 'geometry'))
+    grid = SimpleNamespace(sh=SimpleNamespace(OBS=0.1), R=6371.0)
+    solver = SimpleNamespace(host_cache_root=tmp_path, ctx=SimpleNamespace(b=grid), geo=SimpleNamespace())
+    axes = np.array([0.5, 7.0])
+    calls = []
+
+    def capture():
+        calls.append('capture')
+        return [
+            [dict(d=np.full((n, 3), index, dtype='f8'), nq=24) for n in counts]
+            for index, counts in enumerate(((2, 1), (3,)))
+        ]
+
+    def load(make=capture):
+        return query_cache.get_or_capture(solver, [-3.0, -6.0], axes, axes, make)
+
+    expected = load()
+    actual = load()
+    assert calls == ['capture']
+    for batch, reference in zip(actual, expected, strict=True):
+        for pack, original in zip(batch, reference, strict=True):
+            assert list(pack) == list(original) and pack['nq'] == original['nq']
+            np.testing.assert_array_equal(pack['d'], original['d'], strict=True)
+
+    def cannot_write(path, key, build):
+        build()
+        raise hc.CacheUnavailable('E_HOST_CACHE_UNWRITABLE')
+
+    with patch.object(hc, 'cached', cannot_write):
+        assert len(load()) == 2 and len(calls) == 2
+    # Keep the original packs if one shared array would promote any field.
+    expected[0][0]['d'] = expected[0][0]['d'].astype('f4')
+    solver.host_cache_root = tmp_path / 'mixed'
+    assert load(lambda: expected) is expected
+    assert not list(solver.host_cache_root.rglob('*.hcache'))
+
+    solver.observer_refraction = True
+    with patch.object(hc, 'cached', side_effect=AssertionError('curved rays must bypass the cache')):
+        assert len(load()) == 2 and len(calls) == 3
 
 
 def test_housekeeping_does_not_warn_for_fresh_other_key(tmp_path):

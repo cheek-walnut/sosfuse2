@@ -60,13 +60,12 @@ def test_basis_and_layout(L):
 @pytest.mark.parametrize('L', [16, 24, 32])
 def test_lower_source_syntax(tmp_path, L):
     testkit.require_tool('clang++')
-    from sosfuse2.tests.test_kernel_static import STUB, defines
-    from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+    from sosfuse2.tests.cuda_host import STUB, defines
     import json
 
     flags = json.loads(paths.CONFIGS.joinpath('C3.json').read_text())['kernel_flags'] + ['STRATO', 'PROFILE']
     stub = tmp_path / 'stub.h'
-    stub.write_text(STUB + SYNTAX_STUB_EXTRA)
+    stub.write_text(STUB)
     for combine in (False, True):
         code = tmp_path / 'lower.cpp'
         code.write_text(kernel_source(L, combine=combine))

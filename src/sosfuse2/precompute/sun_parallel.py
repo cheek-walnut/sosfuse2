@@ -1,6 +1,5 @@
 """Independent solar-table rows; preserve the accepted per-row arithmetic."""
 
-import json
 import multiprocessing
 import os
 import tempfile
@@ -9,8 +8,9 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
+from ..foundation.events import worker_phase
 from . import column_parallel as cp
-from .column_parallel import default_workers, event_fields, freeze, thaw
+from .column_parallel import default_workers, freeze, thaw
 
 ENV = 'SOSFUSE2_SUN_WORKERS'
 _STATE = {}
@@ -60,8 +60,7 @@ _DEFAULT_ROW = _row
 
 def _native_rows(old, h, x, radius, n, out, optics, method):
     """Integrate blocks of independent solar rays only for the built-in row calculation."""
-    from ..atmosphere import density
-    from ..atmosphere import slant_columns
+    from ..atmosphere import density, native_columns, slant_columns
     from ..rays import ray_columns, shell_segments
 
     if (_row is not _DEFAULT_ROW or method != 'gl' or not shell_segments._standard_numpy(np)
@@ -86,11 +85,11 @@ def _native_rows(old, h, x, radius, n, out, optics, method):
           or density.exact_profile_columns is not density._DEFAULT_EXACT_PROFILE_COLUMNS
           or type(optics.get('mask')) is not int or not optics['mask'] & 1 or optics['table'].dtype != np.float64):
         return False
-    lib = ray_columns._host_loops()
+    lib = native_columns.load()
     if lib is None:
         return False
     h, x = (np.require(v, dtype='f8', requirements=['C', 'A']) for v in (h, x))
-    density._host_buffer(x, (len(x),))
+    native_columns.buffer(x, (len(x),))
     # NumPy scalar power and vector multiplication can differ at the grazing boundary.
     grazing = np.array([-np.sqrt(max(0, 1 - (radius / (radius + height)) ** 2)) for height in h])
     # The probe can bind a domain independently of the extra-shell domain.
@@ -100,7 +99,7 @@ def _native_rows(old, h, x, radius, n, out, optics, method):
     boundary_domain = boundary_domain or shell_segments.Domain()
     probe_radius = shell_segments.R
     extra_r2 = np.array([(6371.0 + height)**2 for height in domain.extra_shells], 'f8')
-    density._host_buffer(extra_r2, (len(extra_r2),))
+    native_columns.buffer(extra_r2, (len(extra_r2),))
     # Bound the temporary ray, shell and column arrays independently of the height count.
     block = max(1, 16384 // len(x))
     for start in range(0, len(h), block):
@@ -109,11 +108,11 @@ def _native_rows(old, h, x, radius, n, out, optics, method):
         p, d = np.empty(shape), np.empty(shape)
         edge_shape = (shape[0], 5 + 2 * len(extra_r2))
         edges = np.empty(edge_shape)
-        lib.sun_rays_c(len(heights), density._host_buffer(heights, (len(heights),)), len(x), x, radius,
-                       density._host_buffer(grazing[start:start + len(heights)], heights.shape),
+        lib.sun_rays_c(len(heights), native_columns.buffer(heights, (len(heights),)), len(x), x, radius,
+                       native_columns.buffer(grazing[start:start + len(heights)], heights.shape),
                        probe_radius * probe_radius, (probe_radius + boundary_domain.top_km)**2, len(extra_r2), extra_r2,
-                       density._host_buffer(p, shape, writable=True), density._host_buffer(d, shape, writable=True),
-                       density._host_buffer(edges, edge_shape, writable=True))
+                       native_columns.buffer(p, shape, writable=True), native_columns.buffer(d, shape, writable=True),
+                       native_columns.buffer(edges, edge_shape, writable=True))
         base, corrected, _ = ray_columns.integrate(p, d, old, n, legacy=optics is None, optics=optics, edges=edges)
         target = out[start:start + len(heights)]
         if optics is not None:
@@ -164,20 +163,9 @@ def rows(old, h, x, radius, n, base=None, optics=None, method=None):
         except Exception as exc:  # noqa: BLE001 - Rebuild the table serially after any pool or worker failure.
             result = 'fallback'
             reason = str(exc).split(':')[0] if str(exc).startswith('E_') else type(exc).__name__
-        print(
-            json.dumps(
-                dict(
-                    event='PHASE',
-                    phase='sun_parallel',
-                    **event_fields(),
-                    kind='base' if optics is None else 'density',
-                    workers=count,
-                    result=result,
-                    reason=reason,
-                    seconds=time.monotonic() - started,
-                )
-            ),
-            flush=True,
+        worker_phase(
+            'sun_parallel', kind='base' if optics is None else 'density', workers=count,
+            result=result, reason=reason, seconds=time.monotonic() - started,
         )
         if result == 'parallel':
             return out

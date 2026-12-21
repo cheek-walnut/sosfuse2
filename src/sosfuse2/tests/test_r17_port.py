@@ -286,12 +286,9 @@ class KernelFlagsParse(unittest.TestCase):
         self.assertEqual(len(rows), 56)  # four physical sets x FW1/FW15 x six roles + ray-limit
         # Host C++ must declare every CUDA builtin visible during template
         # parsing, including methods discarded by a selected transport policy.
-        from sosfuse2.tests.test_kernel_static import STUB
-        from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+        from sosfuse2.tests.cuda_host import STUB
 
-        (stub / 'stub.h').write_text(
-            STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n'
-        )
+        (stub / 'stub.h').write_text(STUB)
         failures = []
         for label, base in cases():
             plain = subprocess.check_output(
@@ -380,6 +377,8 @@ class Stage1Wiring(unittest.TestCase):
         # Explicit 0 overrides the profile: exact options, the plain key, a separate memo entry.
         with patch.dict(os.environ, {'SOSFUSE2_FMAD': '0', 'SOSFUSE2_FASTMATH': '0'}, clear=True):
             raw_off = cuda.raw_kernel(15, 0, 0, 0)
+            self.assertEqual(cuda.attributes['15']['stage1'], [])
+            self.assertFalse(cuda.attributes['15']['implicit_fma'])
         self.assertEqual(raw_off.options, raw_split.options)
         self.assertEqual(set(cuda.raw), {(base(cuda), ('FMAD', 'FASTMATH')), base(cuda)})
         self.assertIsNot(cuda.raw[base(cuda)], cuda.raw[(base(cuda), ('FMAD', 'FASTMATH'))])
@@ -387,6 +386,7 @@ class Stage1Wiring(unittest.TestCase):
             count = len(FakeRawKernel.made)
             self.assertIs(cuda.raw_kernel(15, 0, 0, 0), raw_s2)
             self.assertEqual(len(FakeRawKernel.made), count)
+            self.assertIs(cuda.attributes['15'], attrs)
         # fl_project: the ray-range first-light key and exactly its options, for S2 and for the override.
         for env, stage1 in (({}, ('FMAD', 'FASTMATH')), ({'SOSFUSE2_FMAD': '0', 'SOSFUSE2_FASTMATH': '0'}, ())):
             with patch.dict(os.environ, env, clear=True):

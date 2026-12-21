@@ -44,6 +44,12 @@ def build_jobs(c, data, identity, lrt, smoke=False, shard=(1, 1)):
     geometries = len(c['state_ids']) * len(c['pixels']) * len(c['sza_deg'])
     if not 1 <= shard[0] <= shard[1] <= geometries:
         raise ValueError(f'E_SHARD_COUNT: require 1 <= K <= N <= {geometries} for this configuration')
+    cases = [(sid, p['i'], p['j'], f'{sza:g}') for sid in c['state_ids'] for p in c['pixels'] for sza in c['sza_deg']]
+    if len(set(cases)) != len(cases):
+        raise ValueError('E_DUPLICATE_CASE: a state, pixel and SZA may appear once')
+    streams = [s + step for s in c['seed_ids'] for step in (0, 1000)]  # each seed and its reserved retry
+    if len({s % 10000 for s in streams}) != len(streams):
+        raise ValueError('E_DUPLICATE_SEED: seed_ids and seed_ids + 1000 must all differ modulo 10000')
     jobs = []
     sm = c['smoke']
     row = 0

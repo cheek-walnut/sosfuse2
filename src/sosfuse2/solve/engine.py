@@ -1,10 +1,23 @@
 """CPU reference engine with an explicit context for each state."""
 
-import collections, ctypes, hashlib, json, os, resource, shutil, subprocess, sys, tempfile, types, warnings
-from pathlib import Path
+import collections
+import ctypes
+import hashlib
+import json
+import os
+import resource
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+import warnings
 from collections.abc import Mapping
 from functools import cache, partial
+from pathlib import Path
+
 import numpy as np
+
 from ..foundation import dependencies, paths
 from ..foundation.top import NORMALIZATION_TOP_KM, Domain
 from ..rays import (
@@ -231,6 +244,17 @@ class EngineContext(Mapping):
     R = R
     basis_at = staticmethod(engine_core.basis_at)
 
+    def attach_profiles(self, solver, state, *, refract_ground=False):
+        """Prepare ground radiance once, with the last profile that changes the optical depth."""
+        from ..atmosphere import density, stratosphere, tropo_profile
+
+        solver.fuse_state = state
+        tropo_profile.attach(solver)
+        # Defer only this solver's initial ground arrays, not subsequent solvers on this context.
+        self.prepare_ground = True
+        density.attach(solver, self, defer_ground=refract_ground or stratosphere.tau_of(state) > 0)
+        stratosphere.attach(solver, self, defer_ground=refract_ground)
+
     def prepare_cached_profile(self, solver, optics, method, defer_ground):
         """Install the cached solar and ground columns when host preparation succeeds."""
         from ..precompute import host_cache
@@ -383,46 +407,13 @@ class Geometry:
         return z
 
 
-def create(
-    state,
-    cache,
-    mode,
-    threads,
-    wavelength=550.0,
-    *,
-    observer_km=None,
-    kernel_factory=None,
-    grid=None,
-    spec=None,
-    sun_geometry=None,
-    prepare_ground=True,
-    aerosol=None,
-    domain=None,
-):
-    """Create a solver, its private context, and the selected settings.
-
-    Keyword-only hooks provide the state inputs used by the imported solver modules:
-      observer_km     observer height in km (module OBS when None); read by the column, sky and settings records.
-      kernel_factory  callable(threads, H, g) -> transport kernel; the native Kernel above when None.
-      grid            callable(mode, h, chi, nmu, nphi, path_n) -> same tuple, applied after the mode's grid is chosen and
-                      before Geometry captures it (production refines h/chi and takes the counts from its settings).
-      spec            the spectral table dict (assets/spectra.json when None). create() completes it in place (NO2 defaults),
-                      so pass a fresh dict per call.
-      sun_geometry    callable(old, cache, H) -> sun geometry; old.SunGeometry(1, cache) when None.
-      prepare_ground  False defers ground preparation for solvers created through this context. Set
-                      context.prepare_ground to True to prepare subsequent solvers, or call solver.prepare_ground().
-      aerosol         None (exponential profile) or a namespace with profile(h), column (aod normalisation), folder(cache)
-                      (sun-cache folder per profile) and vector (two-layer parameters for the native kernel): tropo_profile.engine_hooks."""
-    from sosfuse2.atmosphere import density, components, minor_absorbers
+def _medium(state, domain, obs, spec, aerosol):
+    """Bind the geometry routines and wavelength data to one atmospheric profile."""
+    from ..atmosphere import components, density, minor_absorbers
     from ..rays import ray_columns
 
-    if (kernel_factory is None or getattr(kernel_factory, 'native_cpu', False)) and density.layers(state) is not None:
-        raise ValueError('E_LAYERS_BACKEND: the native CPU kernel does not read homogeneous shells')
     params = state['parameters']
-    domain = domain or Domain(step_km=density.profile_step_km(state))
     H = params['scale_height_km']
-    gg = params['g']
-    obs = OBS if observer_km is None else observer_km
     spectral = json.loads(SPECTRA.read_text()) if spec is None else spec
     profile = ExponentialProfile(H, clamp=True) if aerosol is None else aerosol.profile
     descriptor = (
@@ -434,7 +425,7 @@ def create(
     probe = types.SimpleNamespace(
         gl=shell_segments.gl, frame=shell_segments.frame, boundaries=partial(shell_segments.boundaries, domain=domain)
     )
-    old = types.SimpleNamespace(
+    medium = types.SimpleNamespace(
         R=R,
         Z=domain.top_km,
         domain=domain,
@@ -453,27 +444,39 @@ def create(
     )
     # Associate the optional scalar integral with this particular geometry binding.
     # Serialized geometry-only workers and replacement providers need only the iterator.
-    old._strato_quadrature = (old.geometry_segments, ray_columns._strato_columns)
+    medium._strato_quadrature = (medium.geometry_segments, ray_columns._strato_columns)
     optical = density.build(state, domain)
     amounts = components.optics_state(state, optical)
     if not components.reference_active() and 'no2' not in spectral:
         spectral.update(minor_absorbers.representative(None, spectral['wavelength_nm'], o4=amounts['o4']))
     column = H * (-np.expm1(-NORMALIZATION_TOP_KM / H)) if aerosol is None else aerosol.column
-    old.NORMAL = dict(
+    medium.NORMAL = dict(
         aer=params['aod550'] / column,
         ssa=params['ssa'],
         ang=params['angstrom'],
-        g=gg,
+        g=params['g'],
         albedo=params['albedo'],
         ozone_DU=params['ozone_du'],
         **amounts,
         no2_H_f_km=optical['meta']['no2']['H_f_km'],
     )
+    return medium
+
+
+def _context(medium, aerosol, prepare_ground):
+    """Keep the CPU engine's nested bindings local to this state."""
+    domain = medium.domain
+    height = medium.AER_HEIGHT
     sh = types.SimpleNamespace(
-        old=old, NORMAL=old.NORMAL, OBS=obs, incoming=incoming_quadrature.incoming,
+        old=medium,
+        NORMAL=medium.NORMAL,
+        OBS=medium.OBS,
+        incoming=incoming_quadrature.incoming,
         spatial_lookup=partial(incoming_quadrature.spatial_lookup, top_km=domain.top_km)
     )
-    legacy = types.SimpleNamespace(ring_edges=incoming_rings.ring_edges, incoming=partial(incoming_rings.incoming, domain=domain))
+    legacy = types.SimpleNamespace(
+        ring_edges=incoming_rings.ring_edges, incoming=partial(incoming_rings.incoming, domain=domain)
+    )
     b = types.SimpleNamespace(
         sh=sh,
         R=R,
@@ -491,15 +494,62 @@ def create(
         HS=(2, -3, -6, -9, -12) + ((-15,) if domain.top_km > NORMALIZATION_TOP_KM else ()),
         HS_RECORD=(-18,) if domain.top_km > NORMALIZATION_TOP_KM else (),
     )
-    ctx = EngineContext(
-        b, H, gg, ExponentialProfile(H, clamp=False) if aerosol is None else aerosol.profile, prepare_ground, domain
-    )
+    # Cell heights sample the profile directly. Ray segments clamp heights below the surface.
+    profile = ExponentialProfile(height, clamp=False) if aerosol is None else aerosol.profile
+    return EngineContext(b, height, medium.NORMAL['g'], profile, prepare_ground, domain)
+
+
+def create(
+    state,
+    cache,
+    mode,
+    threads,
+    wavelength=550.0,
+    *,
+    observer_km=None,
+    kernel_factory=None,
+    grid=None,
+    spec=None,
+    sun_geometry=None,
+    prepare_ground=True,
+    aerosol=None,
+    domain=None,
+):
+    """Create a solver, its private context, and the selected settings.
+
+    wavelength accepts a scalar or one nonempty sequence in nm. Construct the entire
+    block together so that ground preparation sees only the requested wavelengths.
+
+    Keyword-only hooks provide the state inputs used by the imported solver modules:
+      observer_km     observer height in km (module OBS when None); read by the column, sky and settings records.
+      kernel_factory  callable(threads, H, g) -> transport kernel; the native Kernel above when None.
+      grid            callable(mode, h, chi, nmu, nphi, path_n) -> same tuple, applied after the mode's grid is chosen and
+                      before Geometry captures it (production refines h/chi and takes the counts from its settings).
+      spec            the spectral table dict (assets/spectra.json when None). create() completes it in place (NO2 defaults),
+                      so pass a fresh dict per call.
+      sun_geometry    callable(old, cache, H) -> sun geometry; old.SunGeometry(1, cache) when None.
+      prepare_ground  False defers ground preparation for solvers created through this context. Set
+                      context.prepare_ground to True to prepare subsequent solvers, or call solver.prepare_ground().
+      aerosol         None (exponential profile) or a namespace with profile(h), column (aod normalisation), folder(cache)
+                      (sun-cache folder per profile) and vector (two-layer parameters for the native kernel): tropo_profile.engine_hooks."""
+    from ..atmosphere import density
+
+    wavelengths = np.array(wavelength, dtype=float, ndmin=1, copy=True)
+    if wavelengths.ndim != 1 or not wavelengths.size:
+        raise ValueError('E_WAVELENGTHS: expected a scalar or a nonempty 1D wavelength block')
+    if (kernel_factory is None or getattr(kernel_factory, 'native_cpu', False)) and density.layers(state) is not None:
+        raise ValueError('E_LAYERS_BACKEND: the native CPU kernel does not read homogeneous shells')
+    domain = domain or Domain(step_km=density.profile_step_km(state))
+    obs = OBS if observer_km is None else observer_km
+    medium = _medium(state, domain, obs, spec, aerosol)
+    ctx = _context(medium, aerosol, prepare_ground)
+    H = ctx.AER_HEIGHT
     h, ch, nmu, nphi, path_n = preset_grid(mode)
     if grid is not None:
         h, ch, nmu, nphi, path_n = grid(mode, h, ch, nmu, nphi, path_n)
     sun_cache = cache if aerosol is None or aerosol.folder is None else aerosol.folder(cache)
 
-    kernel = (Kernel if kernel_factory is None else kernel_factory)(threads, H, gg)
+    kernel = (Kernel if kernel_factory is None else kernel_factory)(threads, H, ctx.AER_G)
     if getattr(kernel, 'native_cpu', False) and density.layers(state) is not None:  # a factory that returns the native kernel
         raise ValueError('E_LAYERS_BACKEND: the native CPU kernel does not read homogeneous shells')
     if (
@@ -507,9 +557,9 @@ def create(
     ):  # only the native kernel takes the vector; source_solver.Kernel reads the profile in setup()
         kernel.aerosol_vector = np.ascontiguousarray(aerosol.vector, 'f8')
     cache.mkdir(parents=True, exist_ok=True)
-    sun = old.SunGeometry(1, sun_cache) if sun_geometry is None else sun_geometry(old, sun_cache, H)
+    sun = medium.SunGeometry(1, sun_cache) if sun_geometry is None else sun_geometry(medium, sun_cache, H)
     geo = Geometry(ctx, state["id"], h, ch, cache, dict(nmu=nmu, nphi=nphi, path_n=path_n), sun, mode)
-    solver = ctx.Solver(geo, kernel, [wavelength], 1, 0.03)
+    solver = ctx.Solver(geo, kernel, wavelengths, 1, 0.03)
     solver.active[1::2] = 0
     return (
         solver,

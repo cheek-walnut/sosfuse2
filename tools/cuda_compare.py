@@ -42,7 +42,7 @@ def installed_wheel(path):
         if f'sosfuse2-{__version__}.dist-info/METADATA' not in archive.namelist():
             raise ValueError('E_WHEEL_VERSION')
         members = [p for p in archive.namelist() if p.startswith('sosfuse2/') and not p.endswith('/')]
-        if any(f'sosfuse2/{part}' not in members for part in dependencies.CUDA_PARTS):
+        if any(f'sosfuse2/{part}' not in members for part in dependencies.COMPILED_SOURCES):
             raise ValueError('E_WHEEL_CONTENTS')
         for name in members:
             if (PKG.parent / name).read_bytes() != archive.read(name):

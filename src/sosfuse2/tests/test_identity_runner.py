@@ -17,7 +17,7 @@ from sosfuse2.backends import device_profile
 from sosfuse2.foundation import host_limits, content_identity, paths
 from sosfuse2.checks import solver_diagnostics
 from sosfuse2.outputs import radiance_table
-from sosfuse2.jobs import tables_from_sources
+from sosfuse2.jobs import run_metadata, tables_from_sources
 from sosfuse2.jobs import run_state as runner
 from sosfuse2.atmosphere.components import canonical_state, optics_state, physics
 
@@ -31,8 +31,33 @@ def settings(state):
     return runner.resolve_settings(runner.settings_for(SimpleNamespace(reduced=True, settings_json=None)), state)
 
 
+@pytest.mark.parametrize('size', [1, 2, 15, 16, 30, 31, 46])
+def test_wavelength_chunks_keep_the_source_in_step(size):
+    from sosfuse2.solve.configuration import kernel_wavelengths, wavelength_chunks
+
+    waves = np.linspace(410, 680, size, dtype='f4')
+    full = np.stack([waves, waves * 2], axis=0)[None]
+    chunks = wavelength_chunks(waves)
+    assert list(map(len, chunks)) == [min(15, size - i) for i in range(0, size, 15)]
+    stitched = []
+    start = 0
+    for chunk in chunks:
+        padded = kernel_wavelengths(chunk, single_chunk=len(chunks) == 1)
+        assert len(padded) == (1 if size == 1 else 15)
+        field = radiance_table.source_field(full, start, len(chunk), len(padded))
+        np.testing.assert_array_equal(padded[:len(chunk)], chunk, strict=True)
+        np.testing.assert_array_equal(padded[len(chunk):], chunk[-1])
+        np.testing.assert_array_equal(field[0, 0], padded, strict=True)
+        query = radiance_table.interleaved_source(field)
+        np.testing.assert_array_equal(query[..., 1::2], 0.0)
+        stitched.append(query[..., :2 * len(chunk):2])
+        start += len(chunk)
+    np.testing.assert_array_equal(np.concatenate(stitched, axis=-1), full, strict=True)
+
+
 def test_shared_identity_and_comment_mutation(state, monkeypatch):
     assert runner.package_hashes is content_identity.package_hashes
+    assert runner.signed_record is run_metadata.signed_record
     assert runner.RECORD_FORMAT == 'v6'
     cfg = settings(state)
     baseline_hashes = runner.package_hashes()
@@ -110,6 +135,115 @@ def source(path, state, cfg, version):
              wavelength_nm=cfg['wavelengths_nm'], physics=json.dumps(physics()),
              optics_state=json.dumps(optics_state(state)), source_record=json.dumps(record))
     return solver
+
+
+@pytest.mark.parametrize('member,value,code', [
+    ('wavelength_nm', '550', 'E_SOURCE_WAVELENGTH'),
+    ('wavelength_nm', 550 + 0j, 'E_SOURCE_WAVELENGTH'),
+    ('chi', 0 + 0j, 'E_SOURCE_GRID'),
+    ('h', '0', 'E_SOURCE_GRID'),
+    ('source', '0', 'E_SOURCE_RECORD: source must be a real numeric array'),
+    ('source', 1 + 2j, 'E_SOURCE_RECORD: source must be a real numeric array'),
+])
+def test_invalid_saved_arrays(tmp_path, state, member, value, code):
+    cfg = settings(state)
+    path = tmp_path / 'source.npz'
+    solver = source(path, state, cfg, 'v5')
+    with np.load(path) as saved:
+        arrays = dict(saved)
+    values = np.full(arrays[member].shape, 0, dtype=np.asarray(value).dtype)
+    values.flat[values.size // 2] = value
+    np.savez(path, **dict(arrays, **{member: values}))
+
+    with pytest.raises(ValueError, match=code):
+        radiance_table.load_source(path, solver, [550.], settings=cfg, backend='numpy')
+    if member == 'wavelength_nm':
+        with pytest.raises(ValueError, match=code):
+            radiance_table.restored_settings(path, state, True, 'numpy')
+
+
+def test_source_header_reused_without_loading_field(tmp_path, state, monkeypatch):
+    from sosfuse2.outputs import source_records, stokes
+
+    path = tmp_path / 'source.npz'
+    cfg = settings(state)
+    source(path, state, cfg, 'v6')
+    reads = []
+    get = np.lib.npyio.NpzFile.__getitem__
+
+    def record(archive, name):
+        reads.append(name)
+        return get(archive, name)
+
+    monkeypatch.setattr(np.lib.npyio.NpzFile, '__getitem__', record)
+    with path.open('rb') as stream:
+        args = SimpleNamespace(reduced=True, backend='numpy')
+        info = tables_from_sources._BatchSource.read(stream, state, args)
+        assert info.header.settings == cfg
+    assert sorted(reads) == ['source_record', 'wavelength_nm']
+
+    reads.clear()
+    with path.open('rb') as stream:
+        snapshot = stokes._read_snapshot(stream, 'numpy')
+        assert snapshot.settings == cfg and stream.tell() == 0
+    assert sorted(reads) == ['physics', 'source_record', 'wavelength_nm']
+
+    # The old member can be present as well. Replay chooses the current one.
+    np.savez(path, source_contract='invalid', source_record=json.dumps(info.header.record), wavelength_nm=[550.])
+    assert source_records.read_source_header(path).settings == cfg
+
+
+@pytest.mark.parametrize('kind', ['empty', 'text', 'npy', 'truncated', 'bad_record', 'missing_record'])
+def test_unreadable_sources_report_the_operation_and_keep_the_cause(tmp_path, kind):
+    from sosfuse2.outputs import stokes
+
+    path = tmp_path / 'source.npz'
+    if kind == 'npy':
+        with path.open('wb') as stream:
+            np.save(stream, [550.])
+    elif kind in ('text', 'empty'):
+        path.write_bytes(b'not an archive' if kind == 'text' else b'')
+    else:
+        members = {} if kind == 'missing_record' else {'source_record': '{'}
+        np.savez(path, wavelength_nm=[550.], **members)
+        if kind == 'truncated':
+            path.write_bytes(path.read_bytes()[:48])
+    with pytest.raises(ValueError, match='^E_SOURCE_RECORD:') as table:
+        radiance_table.restored_settings(path, {}, True, 'numpy')
+    assert table.value.__cause__ is not None
+    with path.open('rb') as snapshot, pytest.raises(ValueError, match='^E_STOKES_SOURCE:') as spectra:
+        stokes._read_snapshot(snapshot, 'numpy')
+    assert type(spectra.value.__cause__) is type(table.value)
+    assert str(spectra.value.__cause__) == str(table.value)
+
+
+def test_table_query_pins_archive_across_solver_build(tmp_path, state, monkeypatch):
+    """A newly published file at the same path belongs to the next query."""
+    cfg = settings(state)
+    path = tmp_path / 'source.npz'
+    solver = source(path, state, cfg, 'v5')
+    states = tmp_path / 'states.json'
+    states.write_text(json.dumps(dict(states=[state])))
+    monkeypatch.setattr(sys, 'argv', [
+        'radiance_table', '--id', state['id'], '--states', str(states), '--source', str(path),
+        '--prepare', str(tmp_path / 'prepare'), '--out', str(tmp_path / 'table.npz'),
+        '--backend', 'numpy', '--reduced',
+    ])
+
+    class ReadComplete(Exception):
+        pass
+
+    def evaluate(snapshot, *args, **kwargs):
+        replacement = tmp_path / 'new.npz'
+        np.savez(replacement, replacement=True)
+        replacement.replace(path)
+        field = radiance_table.load_source(snapshot, solver, [550.], settings=cfg, backend='numpy')
+        np.testing.assert_array_equal(field, 1.)
+        raise ReadComplete
+
+    monkeypatch.setattr(radiance_table, 'evaluate_source', evaluate)
+    with pytest.raises(ReadComplete):
+        radiance_table.main()
 
 
 @pytest.mark.parametrize('version', ['v3', 'v4', 'v5'])
@@ -197,9 +331,10 @@ def test_cli_states_default_and_parent(tmp_path, state, monkeypatch, module):
     monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', parse_args)
     from sosfuse2.solve import configuration
 
-    owner = configuration if module is radiance_table else runner
-    monkeypatch.setattr(owner, 'read_states', read_states)
+    monkeypatch.setattr(configuration, 'read_states', read_states)
     if module is radiance_table:
+        np.savez(tmp_path / 'source.npz', wavelength_nm=[550.], source_record=json.dumps({'state': parent, 'settings': {}}))
+
         class ReadComplete(Exception):
             pass
 
@@ -218,7 +353,7 @@ def test_cli_states_default_and_parent(tmp_path, state, monkeypatch, module):
 @pytest.fixture
 def run_args(tmp_path, state, monkeypatch):
     monkeypatch.setattr(runner.shutil, 'which', lambda name: name)
-    monkeypatch.setattr(runner, 'package_hashes', lambda: {'module': 'current'})
+    monkeypatch.setattr(run_metadata, 'package_hashes', lambda: {'module': 'current'})
     states = tmp_path / 'states.json'
     states.write_text(json.dumps(dict(states=[dict(state, runnable=True)])))
     return SimpleNamespace(states=states, id=state['id'], out_name='target', source_out_name='source',
@@ -336,6 +471,36 @@ def test_timers_keep_device_events_across_numpy_kernel_creation(monkeypatch):
     assert host['backend'] == 'numpy' and host['cuda_event_seconds'] == {}
 
 
+@pytest.mark.parametrize('fail_at', ['sync', 'token', 'lease'])
+def test_run_ends_monitor_and_attempts_every_release(monkeypatch, fail_at, tmp_path):
+    from sosfuse2.jobs import pipeline_execution
+
+    seen = []
+
+    def release(step):
+        seen.append(step)
+        if fail_at == step:
+            raise RuntimeError(step)
+
+    job = SimpleNamespace(
+        s=object(), token=SimpleNamespace(release=lambda: release('token')),
+        leased=SimpleNamespace(cache=tmp_path), released=False,
+        geometry=None, stop=SimpleNamespace(set=lambda: release('stop')),
+    )
+    args = SimpleNamespace(geometry_cache=tmp_path, keep_geometry=False)
+    monkeypatch.setattr(pipeline_execution, 'release_device', lambda *args: release('sync'))
+
+    def end_lease(root, cache, success, keep):
+        assert not success
+        release('lease')
+
+    monkeypatch.setattr(runner, 'release_geometry', end_lease)
+    with pytest.raises(RuntimeError, match=fail_at):
+        runner._release_run_resources(job, args)
+    assert seen == ['sync', 'token', 'lease', 'stop']
+    assert job.token is None
+
+
 def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypatch):
     from sosfuse2.backends import compile_cache
     from sosfuse2.solve import ray_geometry_cpu, source_solver
@@ -424,7 +589,7 @@ def test_old_output_rejected_before_work(run_args, state, version, entry, monkey
     derived = runner.extra_record(cfg, run_args.extra_elevations, run_args.source_out_name) if entry is runner.run_extra else None
     current = runner.signed_record(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
     with monkeypatch.context() as patch:
-        patch.setattr(runner, 'RECORD_FORMAT', version)
+        patch.setattr(run_metadata, 'RECORD_FORMAT', version)
         old = runner.signed_record(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
     assert old != current  # Only the format version differs in these signed inputs.
     (out / 'meta.json').write_text(json.dumps(dict(contract=version, signature=old, optics_state=optics_state(state))))
@@ -559,7 +724,7 @@ def test_script_path_peak():
 
 def test_batch_tolerance(state, monkeypatch):
     captured = []
-    monkeypatch.setattr(runner, 'package_hashes', lambda: {})
+    monkeypatch.setattr(content_identity, 'package_hashes', lambda: {})
     original = tables_from_sources.json.dumps
 
     def dumps(value, **kw):
@@ -593,7 +758,7 @@ def test_persistent_disconnect_preserves_reason(tmp_path, monkeypatch):
 
 def test_query_cache_uses_source_identity(tmp_path, monkeypatch):
     from sosfuse2.precompute import endpoint_identity, host_cache
-    from sosfuse2.jobs import pipeline_execution
+    from sosfuse2.jobs import pipeline_tables
 
     monkeypatch.setattr(host_cache, 'enabled', lambda: True)
     monkeypatch.setattr(endpoint_identity, 'identity', lambda solver: ({}, 'geometry'))
@@ -610,10 +775,13 @@ def test_query_cache_uses_source_identity(tmp_path, monkeypatch):
 
     monkeypatch.setattr(host_cache, 'cached', cached)
     with pytest.raises(KeyCaptured):
-        pipeline_execution.captured_queries(solver, [-3.0], [0], np.array([1.0]), np.array([2.0]), None)
+        pipeline_tables.captured_queries(solver, [-3.0], [0], np.array([1.0]), np.array([2.0]), None)
     assert observed[0]['sources'] == {
         'sosfuse2/' + name: content_identity.file_sha(paths.PKG / name)
-        for name in ('outputs/radiance_table.py', 'solve/ray_geometry.py', 'jobs/pipeline_execution.py', 'solve/bundle_queries.py')
+        for name in (
+            'outputs/radiance_table.py', 'solve/ray_geometry.py', 'jobs/pipeline_tables.py',
+            'solve/bundle_queries.py', 'precompute/query_cache.py',
+        )
     }
 
 

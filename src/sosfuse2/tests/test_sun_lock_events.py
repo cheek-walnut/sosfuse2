@@ -1,8 +1,9 @@
 """PHASE event fields and serialization of concurrent solar table builds."""
 
 from concurrent.futures import ThreadPoolExecutor
-from sosfuse2.foundation import paths
-import re
+import ast
+import json
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,30 +11,49 @@ from unittest import mock
 
 import pytest
 
+from sosfuse2.foundation import events, paths
 from sosfuse2.precompute import host_cache, sun_parallel
 
 
-def test_every_phase_line_carries_trace_fields():
-    # Every PHASE event needs the fields used to identify and order it.
-    missing = []
-    for path in sorted(paths.production_files()):
-        text = path.read_text()
-        for m in re.finditer(r"event='PHASE'", text):
-            # the rest of the enclosing call: scan to the bracket that closes it (the dict spans several lines)
-            i, depth = m.end(), 0
-            while i < len(text):
-                c = text[i]
-                if c in '([{':
-                    depth += 1
-                elif c in ')]}':
-                    if depth == 0:
-                        break
-                    depth -= 1
-                i += 1
-            line = text[m.start() : i]
-            if 'event_fields()' not in line and 'timestamp_ns' not in line and 'id=identifier' not in line:
-                missing.append(f'{path.name}: {line[:80]}')
-    assert not missing, missing
+def test_every_phase_line_carries_trace_fields(monkeypatch, capsys):
+    # The controller also reads logs from external workers. In the package,
+    # keep the one emitter so a new producer cannot silently omit a field.
+    producers = []
+    for path in paths.production_files():
+        source = path.read_text()
+        if 'PHASE' not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.keyword) and node.arg == 'event':
+                if isinstance(node.value, ast.Constant) and node.value.value == 'PHASE':
+                    producers.append(path)
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values, strict=True):
+                    if (isinstance(key, ast.Constant) and key.value == 'event'
+                            and isinstance(value, ast.Constant) and value.value == 'PHASE'):
+                        producers.append(path)
+    assert producers == [paths.PKG / 'foundation/events.py']
+
+    monkeypatch.delenv('SOSFUSE2_STATE_ID', raising=False)
+    events.worker_phase('column_parallel', workers=2)
+    monkeypatch.setenv('SOSFUSE2_STATE_ID', 'worker')
+    events.worker_phase('geometry_parallel', result='serial')
+    events.emit_phase('resident', 'gpu_wait')
+    lines = capsys.readouterr().out.splitlines()
+    assert all(line.startswith('{"event": "PHASE"') for line in lines)
+    records = list(map(json.loads, lines))
+    assert [record['id'] for record in records] == ['COLUMN_CACHE', 'worker', 'resident']
+    assert [record['phase'] for record in records] == ['column_parallel', 'geometry_parallel', 'gpu_wait']
+    assert records[0]['workers'] == 2 and records[1]['result'] == 'serial'
+    for record in records:
+        assert record['pid'] == os.getpid()
+        assert record['timestamp_ns'] > 0 and record['monotonic_ns'] > 0
+
+
+def test_nonfinite_phase_value_emits_no_partial_record(capsys):
+    with pytest.raises(ValueError):
+        events.emit_phase('state', 'table_done', seconds=float('nan'))
+    assert not capsys.readouterr().out
 
 
 def test_concurrent_sun_builds_are_serialized(tmp_path):

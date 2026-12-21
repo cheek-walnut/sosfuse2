@@ -20,12 +20,13 @@ FETCH_FAILURE = []  # the E_IPRT_DOWNLOAD or E_IPRT_SHA256 message of the sessio
 
 # Test files that took 20 s or longer in a serial run on one machine; tests/test_tiers.py checks that each name exists.
 HEAVY_FILES = frozenset({
-    'test_b2_s2.py',
+    'test_minor_absorber_spectra.py',
     'test_bake_tolerance.py',
     'test_column_cache.py',
     'test_cpu_replay.py',
     'test_density_order.py',
     'test_extended_top.py',
+    'test_fused_host.py',
     'test_reference_checks.py',
     'test_host_cache.py',
     'test_layered_default.py',

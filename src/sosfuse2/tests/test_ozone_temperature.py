@@ -360,7 +360,7 @@ def test_03c_v4_fixed_provenance_lists(monkeypatch, tmp_path):
     h = V3.package_hashes()
     assert set(h) >= {f'sosfuse2/{n}.py' for n in paths.PRODUCTION_MODULES} | {
         f'sosfuse2/assets/{n}' for n in V3.DATA_ASSETS
-    } | {f'sosfuse2/{part}' for part in dependencies.CUDA_PARTS} | {'sosfuse2/backends/native/sh_cpu.cpp'}
+    } | {f'sosfuse2/{part}' for part in dependencies.COMPILED_SOURCES}
     assert 'sosfuse2/checks/testkit.py' not in h and not any('/test_' in k for k in h)
     # The metadata fields are outside the signed dictionary. The version literal contributes through code_hashes.
     st = json.loads((paths.ASSETS / 'states_v2.json').read_text())['states'][0]
@@ -538,10 +538,12 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
         captured.append((cfg, s))
         raise Stop
 
-    monkeypatch.setattr(V3, 'create_configured', capture)
     from sosfuse2.jobs import plan_queue
     from sosfuse2.checks import reference_checks
+    from sosfuse2.solve import build
 
+    monkeypatch.setattr(build, 'create_configured', capture)  # queue probe
+    monkeypatch.setattr(V3, 'create_configured', capture)  # reference worker
     snapshot = copy.deepcopy(loose)
     with pytest.raises(Stop):
         plan_queue.probe(st, loose, tmp_path / 'geo', tmp_path / 'probe')

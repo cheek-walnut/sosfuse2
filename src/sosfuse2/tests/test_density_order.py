@@ -13,59 +13,13 @@ from sosfuse2.atmosphere.density import interpolate32
 from sosfuse2.solve.ray_geometry import create, TransientGeometry, normal_state
 from sosfuse2.solve.source_solver import sh_aux
 from sosfuse2.asset_tools.strato_states import build
-from sosfuse2.tests.test_kernel_static import STUB
-from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+from sosfuse2.tests.cuda_host import STUB, compile_scalar_library, defines
 
 from sosfuse2.checks.numerical_checks import within_tol
 
 
 def compile_native(out):
-    kernel = testkit.write_kernel(out)
-    stub_text = STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n'
-    cpp = out / 'profile_host.cpp'
-    lib = out / 'profile_host.dylib'
-    cpp.write_text(
-        '#include <math.h>\n'
-        + stub_text
-        + '\nDim blockIdx{},threadIdx{},blockDim{};extern "C" { float4 shared_vectors[25000]; }\n'
-        + f'#include "{kernel}"\n'
-        + '''
-extern "C" float profile_c(float h,const float*t,int k){return profile_value(h,t,k);}
-extern "C" void sample_c(const double*p,const double*d,const float*B,const float*dl,
- double a,double b,int lower,double gu,double gw,const float*h,int nh,const float*chi,int nc,float height,
- const float*sun_h,int nsh,const float*sun_col,int nsx,const float*table,int mask,float air_surface,float*out){
- ProfileParams profile{height,sun_h+nsh,table,mask,air_surface};
- double r0=sqrt(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]);
- float origin[]={(float)p[0],(float)p[1],(float)p[2],(float)(r0-6371.),(float)r0};
- float dir[]={(float)d[0],(float)d[1],(float)d[2]};
- PathEdge edges[]={{(float)a,(float)(b-a)},{(float)b,0.f}};
- RayGeometry ray{(float)(p[0]*d[0]+p[1]*d[1]+p[2]*d[2]),0.f,0.f};
- Sample s{};point(s,origin,dir,B,dl,0.f,path_segment(origin,ray,edges,lower),gu,gw,h,nh,chi,nc,profile,sun_h,nsh,sun_col,nsx,false);
- out[0]=s.h;for(int k=0;k<3;k++)out[k+1]=s.prof[k];}
-'''
-    )
-    link = (
-        ['-dynamiclib'] if sys.platform == 'darwin' else ['-shared', '-fPIC', '-nostdinc++']
-    )  # glibc: libstdc++'s <math.h> pulls in int64_t=long, which clashes with kernel.cu's NVRTC typedef (long long); the C header does not
-    subprocess.run(
-        [
-            'clang++',
-            '-std=c++17',
-            '-O2',
-            '-ffp-contract=off',
-            '-DFW=15',
-            '-DPROFILE',
-            '-DK_FIRST=1',
-            '-DK_PHASE=2',
-            '-DK_BOUNDARY=1',
-            *link,
-            str(cpp),
-            '-o',
-            str(lib),
-        ],
-        check=True,
-    )
-    native = ctypes.CDLL(str(lib))
+    native = compile_scalar_library(out, 'density_order', *defines(15, ('PROFILE',)))
     P = ctypes.c_void_p
     I = ctypes.c_int
     D = ctypes.c_double
@@ -81,7 +35,7 @@ def run(out):
     kernel = testkit.write_kernel(out)
     testkit.require_tool('clang++')
     stub = out / 'stub.h'
-    stub.write_text(STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n')
+    stub.write_text(STUB)
     static = []
     for W, strato, flags in itertools.product(
         (1, 15), (False, True), ((), ('SH_AUX', 'LANE_GROUND', 'SPECIALIZE', 'LM_LUT', 'PHASE2_NOBARRIER'))

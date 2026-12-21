@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from sosfuse2.precompute import column_cache, endpoint_identity, host_cache, sun_parallel
 from sosfuse2.atmosphere import density, spectral
@@ -128,8 +129,6 @@ def test_scope_mapping_facade(tmp_path):
     import warnings
     from collections.abc import Mapping
 
-    import pytest
-
     s, ctx, _ = context_solver(tmp_path)
     assert s.ctx is ctx and isinstance(ctx, Mapping)
     with warnings.catch_warnings():
@@ -168,6 +167,35 @@ def test_scope_mapping_facade(tmp_path):
     assert other.ctx is ctx and other.W == 2
 
 
+@pytest.mark.parametrize('configured', [False, True])
+def test_block_prepares_only_the_corrected_ground(tmp_path, monkeypatch, configured):
+    from sosfuse2.solve import engine_core
+    from sosfuse2.solve.build import create_configured
+
+    monkeypatch.setenv('SOSFUSE2_HOST_CACHE', '0')
+    state = gm.normal_state()
+    state['parameters']['o4'] = False
+    wavelengths = np.linspace(400.0, 800.0, 29)[::2]
+    wavelengths.flags.writeable = False
+    solver = engine_core.Solver
+    with (
+        patch.object(engine_core, 'Solver', wraps=solver) as create,
+        patch.object(solver, 'prepare_ground', autospec=True, side_effect=solver.prepare_ground) as ground,
+    ):
+        if configured:
+            cfg = runner.settings_for(SimpleNamespace(reduced=True, settings_json=None))
+            s, ctx = create_configured(tmp_path, cfg, wavelengths, 'numpy', state, sun_scale=1)
+        else:
+            s, ctx, _ = gm.create(tmp_path, wavelengths=wavelengths, state=state)
+    create.assert_called_once()
+    ground.assert_called_once_with(s)
+    np.testing.assert_array_equal(s.wl, wavelengths)
+    np.testing.assert_array_equal(s.active.reshape(-1, 2), np.tile([1, 0], (15, 1)))
+    assert s.gm.shape == (s.geo.ns, 4, 15)
+    assert s.gval.shape == (s.goff[-1], 15)
+    assert ctx.prepare_ground
+
+
 def test_ground_deferred_until_context_enabled(tmp_path):
     first, ctx, _ = context_solver(tmp_path)
     second = ctx.Solver(first.geo, first.kernel, [450.0, 650.0], 1, 0.03)
@@ -182,8 +210,6 @@ def test_ground_deferred_until_context_enabled(tmp_path):
 
 
 def test_total_columns_replacement_is_late_only_outside_module(tmp_path, monkeypatch):
-    import pytest
-
     from sosfuse2.rays import shell_segments
 
     s, ctx, _ = context_solver(tmp_path)
@@ -210,8 +236,6 @@ def test_total_columns_replacement_is_late_only_outside_module(tmp_path, monkeyp
 
 
 def test_density_attach_restores_columns_on_ground_failure(tmp_path, monkeypatch):
-    import pytest
-
     s, ctx, _ = context_solver(tmp_path)
     s.fuse_state = gm.normal_state()
     s.fuse_state['parameters']['o4'] = False

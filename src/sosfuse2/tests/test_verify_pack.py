@@ -1,4 +1,4 @@
-"""jobs.run_state.verify_pack: a valid pack passes, a zstd failure keeps its exit code and stderr, an earlier reason wins.
+"""jobs.run_storage.verify_pack: a valid pack passes, a zstd failure keeps its exit code and stderr, an earlier reason wins.
 
 CPU only. A fake `zstd` on PATH (a small Python script) replays a plain tar so the test needs no zstd and can force the
 failure path deterministically; the real-zstd case runs only when zstd is installed.
@@ -14,13 +14,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from sosfuse2.jobs import run_state as V3
+from sosfuse2.jobs import run_storage
+from sosfuse2.solve import configuration
 from sosfuse2.checks import testkit
 
 MEMBERS = ('table.npz', 'meta.json', 'preview_m03.png', 'preview_m06.png')
 
 
 def plain_tar(path, signature, members=MEMBERS, **metadata):
+    if 'contract' not in metadata:
+        metadata.setdefault('record_format', configuration.RECORD_FORMAT)
     with tarfile.open(path, 'w') as t:
         for name in members:
             data = json.dumps(dict(complete=True, signature=signature, **metadata)).encode() if name == 'meta.json' else b'x' * 4096
@@ -48,13 +51,31 @@ def fake_zstd(tmp_path, monkeypatch, exit_code=0, stderr=''):
 @pytest.mark.parametrize('metadata', [{}, {'settings': None}])
 def test_valid_pack_passes(tmp_path, monkeypatch, metadata):
     fake_zstd(tmp_path, monkeypatch)
-    V3.verify_pack(plain_tar(tmp_path / 'p.tar', 'sig', **metadata), 'sig')
+    run_storage.verify_pack(plain_tar(tmp_path / 'p.tar', 'sig', **metadata), 'sig')
+
+
+@pytest.mark.parametrize('metadata, accepted', [
+    *[({'contract': version}, True) for version in ('v3', 'v4', 'v5')],  # the key of 1.0.0 to 1.16.1, which wrote v4 and v5
+    ({'record_format': 'v6'}, True),
+    ({'record_format': 'v6', 'contract': 'v2'}, True),  # the current key wins
+    ({'contract': 'v2'}, False),
+    ({'record_format': 'v7'}, False),
+    ({'record_format': None}, False),
+])
+def test_table_format_must_be_supported(tmp_path, monkeypatch, metadata, accepted):
+    fake_zstd(tmp_path, monkeypatch)
+    packed = plain_tar(tmp_path / 'p.tar', 'sig', **metadata)
+    if accepted:
+        run_storage.verify_pack(packed, 'sig')
+    else:
+        with pytest.raises(RuntimeError, match='E_PACK_VERIFY: unsupported table format'):
+            run_storage.verify_pack(packed, 'sig')
 
 
 def test_zstd_failure_reports_exit_code_and_stderr(tmp_path, monkeypatch):
     fake_zstd(tmp_path, monkeypatch, exit_code=3, stderr='corrupted block detected')
     with pytest.raises(RuntimeError, match=r'E_PACK_VERIFY: zstd decode failed \(exit 3: corrupted block detected\)'):
-        V3.verify_pack(plain_tar(tmp_path / 'p.tar', 'sig'), 'sig')
+        run_storage.verify_pack(plain_tar(tmp_path / 'p.tar', 'sig'), 'sig')
 
 
 def test_zstd_failure_before_tar_header_keeps_decoder_and_reader_errors(tmp_path, monkeypatch):
@@ -62,15 +83,35 @@ def test_zstd_failure_before_tar_header_keeps_decoder_and_reader_errors(tmp_path
     packed = tmp_path / 'p.tar.zst'
     packed.touch()
     with pytest.raises(RuntimeError, match=r'E_PACK_VERIFY: zstd decode failed \(exit 3: unsupported format\)') as caught:
-        V3.verify_pack(packed, 'sig')
+        run_storage.verify_pack(packed, 'sig')
     assert 'ReadError: empty file' in str(caught.value)
     assert isinstance(caught.value.__cause__, tarfile.ReadError)
+
+
+@pytest.mark.parametrize(
+    'members',
+    [MEMBERS[:-1], MEMBERS + ('other.png',), MEMBERS + ('table.npz',), MEMBERS + ('meta.json',)],
+    ids=['missing', 'extra', 'duplicate-table', 'duplicate-meta'],
+)
+def test_manifest_requires_each_product_once(tmp_path, monkeypatch, members):
+    fake_zstd(tmp_path, monkeypatch)
+    packed = plain_tar(tmp_path / 'p.tar', 'sig', members)
+    with pytest.raises(RuntimeError, match='E_PACK_VERIFY: members or identity'):
+        run_storage.verify_pack(packed, 'sig')
+
+
+def test_drain_record_padding_larger_than_the_decoder_pipe(tmp_path, monkeypatch):
+    fake_zstd(tmp_path, monkeypatch)
+    packed = plain_tar(tmp_path / 'p.tar', 'sig', tuple(reversed(MEMBERS)))
+    with packed.open('ab') as stream:
+        stream.write(bytes(2 * 1024 * 1024))
+    run_storage.verify_pack(packed, 'sig')
 
 
 def test_identity_error_is_not_masked_by_the_exit_code(tmp_path, monkeypatch):
     fake_zstd(tmp_path, monkeypatch, exit_code=3)
     with pytest.raises(RuntimeError, match='E_PACK_VERIFY: members or identity'):
-        V3.verify_pack(plain_tar(tmp_path / 'p.tar', 'sig'), 'other')
+        run_storage.verify_pack(plain_tar(tmp_path / 'p.tar', 'sig'), 'other')
 
 
 def test_real_zstd_round_trip(tmp_path):
@@ -80,7 +121,7 @@ def test_real_zstd_round_trip(tmp_path):
     tar = plain_tar(tmp_path / 'p.tar', 'sig')
     packed = tmp_path / 'p.tar.zst'
     subprocess.run(['zstd', '-q', '-f', str(tar), '-o', str(packed)], check=True)
-    V3.verify_pack(packed, 'sig')
+    run_storage.verify_pack(packed, 'sig')
 
 
 def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypatch, capsys):
@@ -100,7 +141,7 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     from types import SimpleNamespace
 
     raw = dict(export_first_order=True, view_shape=[1, 1])
-    cfg = V3.resolve_settings(V3.settings_for(SimpleNamespace(reduced=True,
+    cfg = configuration.resolve_settings(configuration.settings_for(SimpleNamespace(reduced=True,
         settings_json=SimpleNamespace(read_text=lambda: json.dumps(raw)))), state)
     record = dict(settings=cfg, anderson_tol=.001, state=canonical_state(state), backend='numpy', polarization_model='depolarizing')
     np.savez(source, wavelength_nm=cfg['wavelengths_nm'], source_record=json.dumps(record), source=np.ones((1, 1, 1)))
@@ -116,7 +157,7 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     first = rt.save_first_order(out, [data], *axes)
     table = out / 'first_order.npz'
     rt.save_table(out / 'table.npz', data, *axes)
-    meta = dict(complete=True, record_format=V3.RECORD_FORMAT, signature=signature, physics=physics(),
+    meta = dict(complete=True, record_format=configuration.RECORD_FORMAT, signature=signature, physics=physics(),
                 optics_state=optics_state(state), settings=cfg, anderson_tol=.001, id=state['id'],
                 parameters=state['parameters'], mode='reduced-validation', backend='numpy',
                 table_method=dict(runner='tables_from_sources'), source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(), **first)
@@ -125,8 +166,18 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     for name in ('preview_m03.png', 'preview_m06.png'):
         (out / name).write_bytes(b'preview')
     pack = tmp_path / 'pack/state.tar.zst'
+    with monkeypatch.context() as patch:
+        other = plain_tar(tmp_path / 'other.tar', signature, (*MEMBERS, 'first_order.npz'),
+                          settings=dict(export_first_order=True), first_order=dict(file='first_order.npz'))
+        patch.setattr(pack_state, 'pack_state', lambda *args, **kwargs: other)
+        assert batch.main() == 1
+        assert 'E_PACK_VERIFY: archived radiance table differs' in capsys.readouterr().out
     assert batch.main() == 0  # a missing pack is recoverable
     assert batch.output_complete(out, pack)
+    for version, accepted in (('v5', True), ('v7', False), (None, False)):
+        meta_file.write_text(json.dumps(dict(meta, record_format=version)))
+        assert batch.output_complete(out, pack) is accepted
+    meta_file.write_text(json.dumps(meta))
     archive_bytes = pack.read_bytes()
     original_source = source.read_bytes()
     np.savez(source, wavelength_nm=cfg['wavelengths_nm'], source_record=json.dumps(record), source=np.zeros((1, 1, 1)))
@@ -194,7 +245,7 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     rt.save_first_order(out, [data * 2], *axes)
     assert not batch.output_complete(out, pack)
     with monkeypatch.context() as patch:
-        patch.setattr(V3, 'verify_pack', Mock(side_effect=PermissionError('archive read denied')))
+        patch.setattr(run_storage, 'verify_pack', Mock(side_effect=PermissionError('archive read denied')))
         repack = Mock(wraps=pack_state.pack_state)
         patch.setattr(pack_state, 'pack_state', repack)
         assert batch.main() == 1
@@ -273,7 +324,7 @@ def test_pack_and_verify_reject_malformed_settings(tmp_path, monkeypatch, settin
     with pytest.raises(ValueError, match='E_FIRST_ORDER_SETTINGS'):
         pack_state(tmp_path, tmp_path / 'pack')
     with pytest.raises(ValueError, match='E_FIRST_ORDER_SETTINGS'):
-        V3.verify_pack(plain_tar(tmp_path / 'bad.tar', 'sig', settings=settings), 'sig')
+        run_storage.verify_pack(plain_tar(tmp_path / 'bad.tar', 'sig', settings=settings), 'sig')
 
 
 @pytest.mark.parametrize('axis,axis_name', [
@@ -307,7 +358,7 @@ def test_pack_strips_tar_owners_and_worker_machine_details(tmp_path, monkeypatch
     out.mkdir()
     worker = {'file': str(tmp_path / 'package' / '__init__.py'), 'pid': 427, 'version': '1.0', 'L': 16}
     data = json.dumps({
-        'complete': True, 'signature': 'sig', 'record_format': V3.RECORD_FORMAT,
+        'complete': True, 'signature': 'sig', 'record_format': configuration.RECORD_FORMAT,
         'gpu': 'device-id', 'timings': [{'solve_worker': worker}],
     })
     for name in MEMBERS:
@@ -345,3 +396,69 @@ def test_packing_an_earlier_output_keeps_its_format_key(tmp_path, monkeypatch):
     assert stored['complete'] is False
     for meta in (packed, stored):
         assert meta['contract'] == 'v5' and 'record_format' not in meta
+
+
+def test_published_pack_holds_the_tables_it_was_made_from(tmp_path, monkeypatch):
+    """pack_output passes the digests of the loose tables, so an archive with other bytes under the same metadata fails."""
+    from sosfuse2.jobs.run_storage import pack_output
+    from sosfuse2.outputs import pack_state
+
+    fake_zstd(tmp_path, monkeypatch)
+    out = tmp_path / 'state'
+    out.mkdir()
+    (out / 'table.npz').write_bytes(b'x' * 4096)
+    (out / 'meta.json').write_text('{}')
+    packed = plain_tar(tmp_path / 'p.tar', 'sig')
+    monkeypatch.setattr(pack_state, 'pack_state', lambda *args, **kwargs: packed)
+    assert pack_output(out, tmp_path, 0.0, 'sig', verify=run_storage.verify_pack) == packed
+    (out / 'table.npz').write_bytes(b'y' * 4096)
+    with pytest.raises(RuntimeError, match='E_PACK_VERIFY: archived radiance table differs'):
+        pack_output(out, tmp_path, 0.0, 'sig', verify=run_storage.verify_pack)
+    (out / 'table.npz').write_bytes(b'x' * 4096)
+    first = dict(settings=dict(export_first_order=True), first_order=dict(file='first_order.npz'))
+    packed = plain_tar(tmp_path / 'p.tar', 'sig', (*MEMBERS, 'first_order.npz'), **first)
+    (out / 'first_order.npz').write_bytes(b'x' * 4096)
+    (out / 'meta.json').write_text(json.dumps(first))
+    pack_output(out, tmp_path, 0.0, 'sig', verify=run_storage.verify_pack)
+    (out / 'first_order.npz').write_bytes(b'y' * 4096)
+    with pytest.raises(RuntimeError, match='E_PACK_VERIFY: first-order table differs'):
+        pack_output(out, tmp_path, 0.0, 'sig', verify=run_storage.verify_pack)
+    packed = plain_tar(tmp_path / 'p.tar', 'sig')  # neither the table nor its setting
+    with pytest.raises(RuntimeError, match='E_PACK_VERIFY: first-order setting differs'):
+        pack_output(out, tmp_path, 0.0, 'sig', verify=run_storage.verify_pack)
+
+
+@pytest.mark.parametrize('failure', ['member', 'compressor'])
+def test_pack_failure_reaps_compressor_and_preserves_previous_archive(tmp_path, monkeypatch, failure):
+    from sosfuse2.outputs import pack_state
+
+    fake_zstd(tmp_path, monkeypatch, exit_code=17 if failure == 'compressor' else 0)
+    out, pack = tmp_path / 'state', tmp_path / 'pack'
+    out.mkdir()
+    pack.mkdir()
+    for name in MEMBERS:
+        (out / name).write_bytes(b'stub')
+    (out / 'meta.json').write_text(json.dumps(dict(complete=True, signature='sig', contract='v5')))
+    original = {'state.tar.zst': b'earlier archive', 'state.tar.zst.tmp': b'unrelated'}
+    for name, data in original.items():
+        (pack / name).write_bytes(data)
+
+    children = []
+    start = pack_state.subprocess.Popen
+
+    def launch(*args, **kwargs):
+        child = start(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(pack_state.subprocess, 'Popen', launch)
+    if failure == 'member':
+        (out / 'preview_m06.png').unlink()
+        expected = pytest.raises(FileNotFoundError, match='preview_m06')
+    else:
+        expected = pytest.raises(RuntimeError, match='E_PACK_ZSTD_FAILED: exit 17')
+    with expected:
+        pack_state.pack_state(out, pack, 'zstd', reuse_previews=True)
+    child, = children
+    assert child.returncode is not None
+    assert {p.name: p.read_bytes() for p in pack.iterdir()} == original

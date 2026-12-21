@@ -10,36 +10,40 @@
 //  2 Scalar helpers, profile grid and phase tables: strato_lut_build
 //  3 Sample records and SH basis
 //  4 Profile evaluation and optical-depth integration
-//  5 Quadrature point geometry
-//  6 Query owner cells and ground direction tables: query_owners, hg_direction_table,
+//  5 Ray and segment traversal
+//  6 Quadrature point geometry
+//  7 Query owner cells and ground direction tables: query_owners, hg_direction_table,
 //      hg_bspline_prefilter, hg_strato_direction_table, hg_strato_bspline_prefilter
-//  7 Transport policy
-//  8 Quadrature nodes and corner SH contraction
-//  9 Ground phase sums
-// 10 Sample views
-// 11 Fused transport
-//      11.1 Ground sums of one sample
-//      11.2 Boundary light and query output
-//      11.3 Ray state, ray tracing and source start
-//      11.4 Corner shading
-//      11.5 Attenuation, accumulation and segment integration
-//      11.6 Cell selection and shared memory
-//      11.7 Ray order, cell projection and ray publication
-//      11.8 Fast first-light ray
-//      11.9 Cell loops and run
-// 12 Ray setup and record access
-// 13 Ground and boundary contributions
-// 14 Corner shading and cache reuse
-// 15 Segment integration and sample accumulation
-// 16 Cell storage, scheduling and projection
-// 17 Fast first-light integration
-// 18 Fused launch and cell loops: sos_fused
-// 19 Ray projection: fl_project
-// 20 Column-record aerosol producer: sos_vprod_y, sos_vprod
-// 21 Fast warm producers: sh_query_ray, vp_c0cp_chunk, sos_vprod_direct, sh_project,
-//      sh_direction_table
-// 22 Fast warm ray consumer: sos_fast_slim
-// 23 Chunk projection: sos_slim_proj
+//  8 Transport policy
+//  9 Quadrature nodes and corner SH contraction
+// 10 Ground phase sums
+// 11 Sample views
+// 12 Batched Simpson panels
+// 13 Fused transport
+//      13.1 Ground sums of one sample
+//      13.2 Boundary light and query output
+//      13.3 Ray state, ray tracing and source start
+//      13.4 Corner shading
+//      13.5 Attenuation, accumulation and segment integration
+//      13.6 Cell selection and shared memory
+//      13.7 Ray order, cell projection and ray publication
+//      13.8 Fast first-light ray
+//      13.9 Cell loops and run
+// 14 Ray setup and record access
+// 15 Ground and boundary contributions
+// 16 Corner shading and cache reuse
+// 17 Segment integration and sample accumulation
+// 18 Cell storage, scheduling and projection
+// 19 Fast first-light integration
+// 20 Fused launch and cell loops: sos_fused
+// 21 Ray projection: fl_project, sh_project
+// 22 Column-record aerosol producer: sos_vprod_y, sos_vprod
+// 23 Fast warm producers: sh_query_ray, vp_c0cp_chunk, sos_vprod_direct, sh_direction_table
+// 24 Fast warm profile and trace arithmetic
+// 25 Angular interpolation for warm rays
+// 26 Warm tensor interpolation
+// 27 Fast warm ray consumer: sos_fast_slim
+// 28 Chunk projection: sos_slim_proj
 
 // ---- Compile-time configuration ----
 // Read Kernel.transport_options in solve/source_solver.py for the host definitions.
@@ -231,7 +235,7 @@ typedef unsigned char uint8_t;
 #ifndef LUT_ONLY
 struct LMTable {
     unsigned char l[K], m[K];
-    constexpr LMTable() : l(), m() {
+    __device__ constexpr LMTable() : l(), m() {
         int k = 0;
         for (int a = 0; a <= SH_L; a++)
             for (int b = 0; b <= a; b++) {

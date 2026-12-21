@@ -8,7 +8,7 @@ import pytest
 
 from sosfuse2.backends import vram_trace as vt
 from sosfuse2.jobs import run_state
-from sosfuse2.jobs.pipeline_execution import promote_bundle
+from sosfuse2.jobs.pipeline_payload import promote_bundle
 
 MIB = 1024**2
 
@@ -84,9 +84,9 @@ def test_named_upload_peak_free_and_cached_blocks(monkeypatch):
     rows, emit = events()
     pool = Pool(4 * MIB)
     pool.xp.asarray = lambda a: pool.allocate(a.nbytes)
-    from sosfuse2.solve import ray_geometry
+    from sosfuse2.solve import ray_bundle
 
-    monkeypatch.setattr(ray_geometry, 'device_geometry', lambda host: {
+    monkeypatch.setattr(ray_bundle, 'device_geometry', lambda host: {
         'dirs': np.empty(MIB - 1, 'u1'), 'edges': np.empty(33, 'u1'),
     })
     with vt.session('sky', emit) as t:

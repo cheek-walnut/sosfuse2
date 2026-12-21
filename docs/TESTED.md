@@ -2,6 +2,20 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `reference_checks --all`, `--stage`, and `--gf`, named `gate` before 1.17.0. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.18.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Installed-package pytest | Full suite in two random orders, macOS arm64, Python 3.14, fresh caches, without the persistent-queue tests | Passed. | Candidate wheel. |
+| Installed-package pytest, CUDA | Full suite on CUDA, Linux x86_64, Python 3.12, `PERSISTENT_TEST_BACKEND=cupy`, `SOSFUSE2_OPTION_SMOKE_SLOW=1` | 2,171 passed, 334 skipped, 9 expected failures (the grazing cases of [Known failures](KNOWN_FAILURES.md)), 0 failed. Skips need MLX, research inputs, source-checkout tools or `clang++`. | Candidate wheel. |
+| CUDA regression | `reference_checks --all` | Passed, including G-T, G-H, and G-PS. | Candidate wheel. |
+| Full-grid CUDA comparison | `reference_checks --gf` vs fixed radiance table (`rtol = 1e-3`) | Maximum relative difference `7.944e-6`; 8, 7, and 7 source evaluations across the three chunks. | Identical cold and warm radiance and source arrays. |
+| Comparison with 1.17.0 | `clear_34`, full grid, both releases on one GPU, cold and warm | Identical radiance. | Candidate wheel. |
+| Persistent queue | `pipeline --persistent --ids clear_33,clear_34 --workers 2`, both releases | Identical tables for both states; the queue's `clear_34` equals the `run_state` table. Both queues took 154 s. | Candidate wheel. |
+| README full-grid command | `python -m sosfuse2 run_state --id clear_34 --backend cupy` on a 10 GB GPU, cold then warm twice | Cold 167 s, including compilation for the new cache keys (1.17.0: 126 s). Warm 89 s and 83 s; 1.17.0 took 81 s and 91 s in alternating order. | Candidate wheel. |
+| Offline CUDA compilation | `tools/check_cuda.py --arch sm_86 --resources` | 25 of 25 programs compiled; one of 143 entry points spills 4 bytes. | Candidate source. |
+| IPRT cases E1 and E2 | Not rerun | The last run is the one listed under release 1.16.0. | 1.16.0 release wheel and tools. |
+
 ## Release 1.17.0
 
 | Check | Case or reference | Result | Coverage |

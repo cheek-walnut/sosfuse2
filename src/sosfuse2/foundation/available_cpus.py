@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
-"""Cores this process may use. Unlike `nproc`, this reads scheduler affinity and cgroup quota without applying
-OMP_NUM_THREADS. Prints one integer, or every source read with --explain."""
+"""Print the CPU budget, ignoring OMP_NUM_THREADS. Add --explain to show each limit."""
 
-import math, os, subprocess, sys
+import os
+import subprocess
+import sys
+import warnings
+
+if __name__ == '__main__' and __spec__ is None:  # Direct invocation by filename.
+    from host_limits import cpu_limits
+else:
+    from .host_limits import cpu_limits
 
 
 def omp_threads():
@@ -13,26 +20,23 @@ def omp_threads():
 
 
 def cores():
-    seen = {}
-    try:
-        seen['affinity'] = len(os.sched_getaffinity(0))
-    except AttributeError:
-        seen['cpu_count'] = os.cpu_count() or 1
-    try:
-        quota, period = open('/sys/fs/cgroup/cpu.max').read().split()
-        if quota != 'max':
-            seen['cgroup'] = max(1, math.floor(int(quota) / int(period)))
-    except (OSError, ValueError):
-        pass
+    """Apply the optional nproc limit on top of the worker pool's OS limits."""
+    seen = cpu_limits()
     env = dict(os.environ)
-    env.pop('OMP_NUM_THREADS', None)
+    omp = env.pop('OMP_NUM_THREADS', None)
     try:
-        seen['nproc_without_omp'] = int(subprocess.check_output(['nproc'], env=env, text=True))
-    except (OSError, ValueError, subprocess.CalledProcessError):
+        count = int(subprocess.check_output(['nproc'], env=env, text=True, timeout=5))
+        if count < 1:
+            raise ValueError('nonpositive CPU count')
+        seen['nproc_without_omp'] = count
+    except FileNotFoundError:  # Optional, e.g. on macOS.
         pass
-    if 'OMP_NUM_THREADS' in os.environ:
-        seen['note_OMP_NUM_THREADS_set_to'] = os.environ['OMP_NUM_THREADS']
-    return min(v for k, v in seen.items() if not k.startswith('note')), seen
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        warnings.warn(f'W_CPU_PROBE: ignored nproc ({type(exc).__name__})', RuntimeWarning, stacklevel=2)
+    budget = min(seen.values())
+    if omp is not None:
+        seen['note_OMP_NUM_THREADS_set_to'] = omp
+    return budget, seen
 
 
 if __name__ == '__main__':

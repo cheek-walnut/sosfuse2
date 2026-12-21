@@ -111,8 +111,7 @@ def test_kernel_and_cpu_clip_and_interpolation(tmp_path):
         from sosfuse2.backends.arithmetic import split
         from sosfuse2.foundation import paths
         from sosfuse2.checks import testkit
-        from sosfuse2.tests.test_kernel_static import STUB
-        from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
+        from sosfuse2.tests.cuda_host import STUB
         from sosfuse2.tests.test_strato_precision import extract_function
         src = paths.kernel_bytes().decode('utf-8')
         clip = extract_function(src, 'clip') + '\n'
@@ -126,7 +125,7 @@ def test_kernel_and_cpu_clip_and_interpolation(tmp_path):
                        + 'extern "C" float ph(float h){PathSegment path{0,1,h,6371.f+h,{},true,h>80.f};return path.height(0);}\n')
         kernel = testkit.write_kernel(sys.argv[1])
         stub = Path(sys.argv[1]) / 'cuda_stub.h'
-        stub.write_text(STUB + SYNTAX_STUB_EXTRA + 'float __expf(float);float __sinf(float);float __cosf(float);\n')
+        stub.write_text(STUB)
         link = '-dynamiclib' if platform.system() == 'Darwin' else '-shared'
         for step in (.5, .25, .125):
             domain = top.Domain(96., step, (96.,), 'vacuum')

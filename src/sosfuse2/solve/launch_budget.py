@@ -19,9 +19,7 @@ import numpy as np
 
 
 def _budget_seconds(profile):
-    from .source_solver import Kernel  # read at call time, as before the split: source_solver imports this module
-
-    return Kernel.PREDICT_CAP * (profile['launch_budget_seconds'] or 30.0)
+    return LaunchBudgetMixin.PREDICT_CAP * (profile['launch_budget_seconds'] or 30.0)
 
 
 def _work_seconds(profile):
@@ -108,7 +106,7 @@ class LaunchBudgetMixin:
         text = os.environ.get('SOSFUSE2_LAUNCH_CELLS', '').strip()
         if not text:
             return 0
-        if not text.isdigit():
+        if not (text.isascii() and text.isdigit()):
             raise ValueError('E_LAUNCH_CELLS: SOSFUSE2_LAUNCH_CELLS must be a non-negative integer')
         return int(text)
 
@@ -259,11 +257,11 @@ class LaunchBudgetMixin:
 
     def layer_rays(self, bundle):
         """Widen the bundle's per-ray constants for homogeneous shells: [pd, shadow begin, shadow end] gain the
-        tangent gap, the shell code and the first length of ray_geometry.layer_paths, computed from the FP64 host
-        coordinates the upload kept (ray_geometry.upload_geometry), LAYER_CHUNK_RAYS rays at a time. Done once per
+        tangent gap, the shell code and the first length of ray_bundle.layer_paths, computed from the FP64 host
+        coordinates the upload kept (ray_bundle.upload_geometry), LAYER_CHUNK_RAYS rays at a time. Done once per
         bundle and set of boundaries; kernel.cu RayGeometry reads six floats per ray only under LAYERED_AIR, so
         transport_launch refuses a widened bundle for any other state."""
-        from .ray_geometry import layer_paths
+        from .ray_bundle import layer_paths
 
         key = np.asarray(self.layer_edges_km, 'f8').tobytes()
         xp, a = self.xp, bundle.arrays

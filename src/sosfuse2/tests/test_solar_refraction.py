@@ -16,6 +16,17 @@ from sosfuse2.solve.build import create_configured
 from sosfuse2.solve.configuration import settings_for
 
 
+@pytest.mark.parametrize('width', [1, 15])
+@pytest.mark.parametrize('first', [True, False])
+def test_refracted_ray_matches_constant_air_solution(tmp_path, width, first):
+    from sosfuse2.solve.refracted_transport import compile_options
+    from sosfuse2.solve.source_solver import Kernel
+    from sosfuse2.tests.cuda_host import run_host_kernel
+
+    kernel = Kernel(L=16, flags=('STRATO',) if width == 15 else ())
+    run_host_kernel(tmp_path, 'refracted_ray', kernel, compile_options(kernel, width, first))
+
+
 def molecular_solver(root):
     state = next(s for s in json.loads((ASSETS / 'states_v2.json').read_text())['states'] if s['id'] == 'clear_89')
     state.pop('stratosphere', None)
@@ -120,6 +131,35 @@ def _assert_own_knots(view, start, directions, beam):
         row = int(knots['first_row'][k])
         j = max(np.flatnonzero(~np.isin(path.h, beam.height)), default=0) + 1
         np.testing.assert_array_equal(path.h[j:], beam.height[row + j : row + count])
+
+
+def test_knot_table_bounds_its_work_arrays(molecular, monkeypatch):
+    """Directions of one start height are worked on in parts: the table stays, the host memory beside it is bounded."""
+    import tracemalloc
+
+    from sosfuse2.solve import refracted_transport
+
+    beam = molecular.solar_beams[0]
+    start = np.array([0., 0., 6371. + 2.635])
+    elevation = np.deg2rad(np.linspace(.5, 89.5, 300))
+    d = np.column_stack((np.cos(elevation), 0*elevation, np.sin(elevation)))
+    view = refracted_transport.view_tables(SimpleNamespace(xp=np), _view_bundle(start, d), dict(key='work'), [beam])
+    knots = view['knots']
+
+    def table():
+        tracemalloc.start()
+        try:
+            value = refracted_transport.knot_table(knots, [beam], 0, knots['classes'])
+            return value, tracemalloc.get_traced_memory()[1] - value.nbytes
+        finally:
+            tracemalloc.stop()
+
+    whole, _ = table()
+    limit = 16 * 8 * knots['width'] * 7  # 300 directions leave a last part of 6
+    monkeypatch.setattr(refracted_transport, 'KNOT_WORK_BYTES', limit)
+    parts, beside = table()
+    np.testing.assert_allclose(parts, whole, rtol=1e-6, atol=0)
+    assert beside < limit + (1 << 20)
 
 
 def test_view_classes_share_the_knots_of_each_ray(molecular):

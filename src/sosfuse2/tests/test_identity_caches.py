@@ -139,9 +139,10 @@ def test_geometry_legacy_source_uses_source_identity(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('version', [2, 3])
-def test_geometry_own_source(monkeypatch, version):
+@pytest.mark.parametrize('module', ['solve/ray_geometry', 'solve/ray_bundle', 'precompute/packed_cache'])
+def test_geometry_own_source(monkeypatch, version, module):
     monkeypatch.delenv('SOSFUSE2_SKY_SOS_ROOT', raising=False)
-    target = paths.PKG / 'solve/ray_geometry.py'
+    target = paths.PKG / f'{module}.py'
     baseline = ray_geometry.identity(solver(), version)[1]
     for suffix, different in ((b'\n# note\n', False), (b'\nIDENTITY_PROBE = 1\n', True)):
         with patch_source(target, lambda data: data + suffix):
@@ -170,7 +171,9 @@ def test_column_table_sources(monkeypatch, name):
         column_table.source_hash.cache_clear()
 
 
-@pytest.mark.parametrize('name', ['atmosphere/density.py', 'atmosphere/components.py'])
+@pytest.mark.parametrize('name', [
+    'atmosphere/density.py', 'atmosphere/density_options.py', 'atmosphere/profile_inputs.py', 'atmosphere/components.py',
+])
 def test_engine_fingerprint_and_cell_folder(tmp_path, name):
     target = paths.PKG / 'rays/shell_segments.py'
     baseline = engine.fingerprint()
@@ -196,7 +199,10 @@ def test_engine_fingerprint_native_source_and_asset():
         assert engine.fingerprint() != baseline
 
 
-@pytest.mark.parametrize('name', ['rays/shell_segments.py', 'atmosphere/slant_columns.py', 'rays/column_table.py'])
+@pytest.mark.parametrize('name', [
+    'rays/shell_segments.py', 'atmosphere/slant_columns.py', 'rays/column_table.py', 'atmosphere/components.py',
+    'atmosphere/density_options.py', 'atmosphere/profile_inputs.py', 'atmosphere/strato_options.py',
+])
 def test_worker_source_drift_uses_raw_bytes(name):
     """Detect a source change in ray geometry, the column implementation or its import alias."""
     target = paths.PKG / name
@@ -209,10 +215,16 @@ def test_worker_source_drift_uses_raw_bytes(name):
 
 @pytest.mark.parametrize('kind,name', [
     ('strato', 'atmosphere/stratosphere.py'),
+    ('strato', 'atmosphere/strato_options.py'),
     ('strato', 'rays/shell_segments.py'),
     ('strato', 'rays/ray_columns.py'),
     ('strato', 'solve/engine.py'),
     ('density', 'atmosphere/density.py'),
+    ('density', 'atmosphere/density_options.py'),
+    ('density', 'atmosphere/profile_inputs.py'),
+    ('density', 'atmosphere/components.py'),
+    ('density', 'precompute/column_parallel.py'),
+    ('strato', 'precompute/column_parallel.py'),
 ])
 def test_column_cache_sources(kind, name):
     s = solver()
@@ -246,11 +258,11 @@ def test_sun_source_and_host_geometry_keys(monkeypatch):
         with patch_source(target, lambda data: data + suffix):
             assert (shell_segments.SunGeometry.identity(1, 1.2, None) != baseline) is different
             assert (host_cache.aerosol_identity(s) != aerosol) is different
-    target = paths.PKG / 'precompute/ground_parallel.py'
     baseline = stratosphere._geometry_key(s, None, profile)
-    for suffix, different in ((b'\n# note\n', False), (b'\nIDENTITY_PROBE = 1\n', True)):
-        with patch_source(target, lambda data: data + suffix):
-            assert (stratosphere._geometry_key(s, None, profile) != baseline) is different
+    for name in ('precompute/ground_parallel.py', 'atmosphere/strato_options.py'):
+        for suffix, different in ((b'\n# note\n', False), (b'\nIDENTITY_PROBE = 1\n', True)):
+            with patch_source(paths.PKG / name, lambda data: data + suffix):
+                assert (stratosphere._geometry_key(s, None, profile) != baseline) is different
 
 
 def test_shared_sun_asset_uses_content_identity(tmp_path, monkeypatch):
@@ -318,9 +330,10 @@ def test_registered_source_order():
             'foundation/top.py rays/shell_segments.py rays/incoming_quadrature.py rays/incoming_rings.py '
             'rays/ray_columns.py solve/engine_core.py solve/ray_geometry_parallel.py atmosphere/density.py '
             'atmosphere/stratosphere.py precompute/column_parallel.py precompute/sun_parallel.py '
-            'precompute/ground_parallel.py atmosphere/slant_columns.py'
+            'precompute/ground_parallel.py atmosphere/slant_columns.py atmosphere/components.py'
         ),
-        'query': 'outputs/radiance_table.py solve/ray_geometry.py jobs/pipeline_execution.py',
+        'packed_geometry': 'solve/ray_geometry.py solve/ray_bundle.py',
+        'query': 'outputs/radiance_table.py solve/ray_geometry.py jobs/pipeline_tables.py',
         'check_exclude': 'checks/reference_checks.py checks/gate.py',
         'check_fixture': 'checks/reference_data/fixtures.json',
         'check_config': 'backends/configs/C3.json backends/configs/C3_nostrato.json backends/configs/devices.json',
@@ -367,7 +380,19 @@ def test_registered_source_order():
         assert slots == [
             ('0', first), ('1', 'rays/shell_segments.py'), ('2', 'rays/shell_segments.py'),
             ('3', 'rays/shell_segments.py'), ('joint_columns', 'rays/ray_columns.py'), ('engine', 'solve/engine.py'),
-        ]
+            ('chunks', 'precompute/column_parallel.py'),
+        ] + ([('components', 'atmosphere/components.py')] if density_mode else [])
+
+
+def test_compile_cache_tracks_exact_cuda_sources(monkeypatch):
+    from sosfuse2.backends.compile_cache import cache_key
+    from sosfuse2.foundation import dependencies
+
+    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', '')
+    baseline = cache_key('mock', {}, 128)
+    for name in dependencies.COMPILED_SOURCES:
+        with patch_source(paths.PKG / name, lambda data: data + b'\n// edited\n'):
+            assert (cache_key('mock', {}, 128) != baseline) == name.endswith('.cu'), name
 
 
 def test_cache_scope_matrix(tmp_path, monkeypatch):
@@ -401,16 +426,21 @@ def test_cache_scope_matrix(tmp_path, monkeypatch):
     baseline = keys()
     try:
         for name, changed in (
+            ('atmosphere/native_columns.py', set(baseline)),
+            ('atmosphere/native_columns.c', set(baseline)),
             ('jobs/run_state.py', {'endpoint', 'reference_checks'}),
+            ('jobs/run_options.py', {'endpoint', 'reference_checks'}),
             ('atmosphere/slant_columns.py', {'endpoint', 'integral', 'density_columns', 'strato_columns', 'sun', 'reference_checks'}),
             ('atmosphere/stratosphere.py', {'strato_columns', 'reference_checks'}),
+            ('atmosphere/strato_options.py', {'strato_columns', 'reference_checks'}),
             ('precompute/sun_parallel.py', {'sun', 'shared_sun', 'reference_checks'}),
             ('outputs/preview_functions.py', {'cell', 'reference_checks'}),
             ('outputs/pack_state.py', {'cell', 'reference_checks'}),
             ('foundation/version.py', {'reference_checks'}),
             ('checks/reference_checks.py', set()),
         ):
-            with patch_source(paths.PKG / name, lambda data: source_edit(data, 'code')):
+            probe = b'int identity_probe = 1;\n' if name.endswith('.c') else b'IDENTITY_PROBE = 1\n'
+            with patch_source(paths.PKG / name, lambda data: data + b'\n' + probe):
                 after = keys()
             assert {key for key in after if after[key] != baseline[key]} == changed, name
     finally:
@@ -454,6 +484,16 @@ def test_tropo_profile_rejects_zero_integrals(monkeypatch, basis):
         tropo_profile.parameters(tropo_profile.config(profile_state()))
 
 
+def test_cache_descriptors_keep_c_order_and_byte_order_for_views():
+    from sosfuse2.foundation.array_cache import array_hash
+
+    data = np.arange(36, dtype='>i4').reshape(6, 6)
+    for view in (data.T, data[::-2, 1::2], data[1:1], data[:, :0], data.astype('<f8')):
+        view.flags.writeable = False
+        expected = dict(shape=list(view.shape), dtype=view.dtype.str, sha256=hashlib.sha256(view.tobytes()).hexdigest())
+        assert array_hash(view) == host_cache.array_hash(view) == column_cache.array_hash(view) == expected
+
+
 def test_geometry_prepare_publishes_process_specific_temp(tmp_path, monkeypatch):
     instance = ray_geometry.TwoLayerGeometry.__new__(ray_geometry.TwoLayerGeometry)
     instance.bundle = None
@@ -481,6 +521,43 @@ def test_geometry_prepare_publishes_process_specific_temp(tmp_path, monkeypatch)
     assert moves == [(scratch, target), (scratch.with_suffix('.sha256.tmp'), marker)]
     assert marker.read_text().strip() == hashlib.sha256(target.read_bytes()).hexdigest()
     np.testing.assert_array_equal(np.fromfile(target, dtype='f4'), [2.0])
+
+
+@pytest.mark.parametrize('late', [False, True])
+def test_endpoint_preparation_reuses_checked_column_and_reports_waiters(tmp_path, monkeypatch, late):
+    """A concurrent writer may finish between the initial miss and the locked retry."""
+    target = tmp_path / 'aerosol' / 'column.f4'
+    target.parent.mkdir()
+    (tmp_path / 'packed').mkdir()
+    (tmp_path / 'packed/layout.json').write_text('{"rays": 1}')
+    (tmp_path / 'source_height.json').write_text('{"height": 1.2}')
+    geometry = SimpleNamespace(
+        stats={'signature': 'shared'}, s=solver(), cache=tmp_path,
+        packed=lambda: SimpleNamespace(complete=lambda: True), column_path=lambda height: target,
+    )
+    data = np.array([2.0], dtype='f4').tobytes()
+    target.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    marker = target.with_suffix('.f4.sha256')
+    marker.write_text('stale' if late else digest)
+
+    reads = []
+    read = ray_geometry_cpu.read_column
+
+    def read_once(path, rays):
+        result = read(path, rays)
+        reads.append(result is not None)
+        if late and len(reads) == 1:
+            marker.write_text(digest)
+        return result
+
+    monkeypatch.setattr(ray_geometry_cpu, 'build_cells', lambda _: None)
+    monkeypatch.setattr(ray_geometry_cpu, 'read_column', read_once)
+    status = ray_geometry_cpu.prepare_cache(geometry, tmp_path)
+    assert status.common == 'hit'
+    assert status.column == 'cached'
+    assert status.cache == ('miss' if late else 'hit')
+    assert reads == ([False, True] if late else [True])
 
 
 def test_geometry_cpu_import_does_not_change_bytecode_setting(monkeypatch):

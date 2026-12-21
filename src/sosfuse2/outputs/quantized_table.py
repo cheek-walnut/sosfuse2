@@ -13,9 +13,12 @@ constant slice, W > MAX_WIDTH, a header that disagrees with the arrays, and a
 round trip through the consumer reader that misses shape, coordinates or MAX_REL.
 """
 
-import io, json, math
+import json
+import math
 from pathlib import Path
 import numpy as np
+
+from ..foundation.atomic_io import atomic_output
 
 FORMAT = 'table_q/2'  # /2: log range per first-axis slice
 LEVELS = 65535
@@ -36,6 +39,20 @@ def slices(lo, ndim):
     return np.asarray(lo, 'f8').reshape((-1,) + (1,) * (ndim - 1))
 
 
+def pack_u16_planes(values, axis):
+    """Difference modulo 2**16 and store all high bytes before the low bytes."""
+    words = values.astype('<u2', copy=False)
+    delta = np.diff(words, axis=axis, prepend=np.uint16(0)).astype('<u2').ravel()
+    return np.ascontiguousarray(delta.view('u1').reshape(-1, 2)[:, ::-1].T)
+
+
+def unpack_u16_planes(planes, shape, axis):
+    """Undo the shared byte-plane encoding of radiance and Stokes archives."""
+    arr = np.asarray(planes, dtype='u1')
+    delta = ((arr[0].astype('<u2') << 8) | arr[1]).reshape(shape)
+    return np.cumsum(delta, axis=axis, dtype='<u2')
+
+
 def encode(radiance):
     """(log_lo[n0], log_hi[n0], planes uint8[2, n]) for a strictly positive finite radiance array of ndim >= 2."""
     r = np.asarray(radiance)
@@ -54,14 +71,11 @@ def encode(radiance):
         raise TableQError(f'E_TABLE_Q_RANGE: W {(hi - lo).max():.3f} > {MAX_WIDTH} at slice {int(np.argmax(hi - lo))}')
     L, H = slices(lo, r.ndim), slices(hi, r.ndim)
     q = np.rint((ln - L) / (H - L) * LEVELS).astype('<u2')
-    d = np.diff(q, axis=delta_axis(q.ndim), prepend=np.uint16(0)).astype('<u2').ravel()  # wraps mod 2^16
-    return lo, hi, np.ascontiguousarray(d.view('u1').reshape(-1, 2)[:, ::-1].T)
+    return lo, hi, pack_u16_planes(q, delta_axis(q.ndim))
 
 
 def decode(lo, hi, planes, shape):
-    planes = np.asarray(planes, 'u1')
-    d = ((planes[0].astype('<u2') << 8) | planes[1]).reshape(shape)
-    q = np.cumsum(d, axis=delta_axis(len(shape)), dtype='<u2')
+    q = unpack_u16_planes(planes, shape, delta_axis(len(shape)))
     L, H = slices(lo, len(shape)), slices(hi, len(shape))
     return np.exp(L + q.astype('f8') / LEVELS * (H - L))
 
@@ -97,6 +111,12 @@ def table_physics(table_npz):
     return identity(table_meta(table_npz).get('physics'))
 
 
+def check_coordinates(coords, shape):
+    """(solar, view, azimuth, wavelength) radiance against the one-dimensional coordinate arrays."""
+    if len(shape) == 4 and [coords[k].shape for k in COORDS[:4]] != [(shape[i],) for i in (3, 0, 1, 2)]:
+        raise TableQError('E_TABLE_Q_HEADER: coordinate lengths')
+
+
 def save(table_npz, out_path):
     """Write table_q.npz from a table.npz; returns its header dict (log range, width)."""
     from ..atmosphere.components import identity
@@ -108,6 +128,7 @@ def save(table_npz, out_path):
         extra = sorted(set(z.files) - set(COORDS) - {'radiance'})
     if extra:
         raise TableQError(f'E_TABLE_Q_MEMBERS: unexpected {extra}')
+    check_coordinates(coords, r.shape)
     lo, hi, planes = encode(r)
     header = dict(
         format=FORMAT,
@@ -122,20 +143,16 @@ def save(table_npz, out_path):
     )
     if 'optics_state' in meta:
         header['optics_state'] = meta['optics_state']
-    buf = io.BytesIO()
-    np.savez(
-        buf,
-        header=np.array(json.dumps(header)),
-        log_lo=lo.astype('f8'),
-        log_hi=hi.astype('f8'),
-        shape=np.array(r.shape, 'i8'),
-        q_planes=planes,
-        **coords,
-    )
-    out_path = Path(out_path)
-    tmp = out_path.with_suffix('.npz.tmp')
-    tmp.write_bytes(buf.getvalue())
-    tmp.replace(out_path)
+    with atomic_output(out_path) as stream:
+        np.savez(
+            stream,
+            header=np.array(json.dumps(header)),
+            log_lo=lo.astype('f8'),
+            log_hi=hi.astype('f8'),
+            shape=np.array(r.shape, 'i8'),
+            q_planes=planes,
+            **coords,
+        )
     return header
 
 
@@ -173,9 +190,7 @@ def load(path, dtype='f4'):
         if planes.dtype != np.uint8 or planes.shape != (2, math.prod(shape)):
             raise TableQError('E_TABLE_Q_HEADER: planes')
         out = {k: z[k] for k in COORDS}
-        # (solar, view, azimuth, wavelength) radiance against the coordinate vectors
-        if len(shape) == 4 and tuple(len(out[k]) for k in COORDS[:4]) != (shape[3], shape[0], shape[1], shape[2]):
-            raise TableQError('E_TABLE_Q_HEADER: coordinate lengths')
+        check_coordinates(out, shape)
         out['radiance'] = decode(lo, hi, planes, shape).astype(dtype)
     if not np.isfinite(out['radiance']).all() or (out['radiance'] <= 0).any():
         raise TableQError('E_TABLE_Q_DECODE: nonfinite or nonpositive')

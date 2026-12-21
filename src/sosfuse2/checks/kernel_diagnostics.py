@@ -13,9 +13,10 @@ import json
 import os
 from pathlib import Path
 import numpy as np
+from ..backends.flags import MOMENTS, QUERY, STAGE1_FLAGS
 from ..backends import numpy_reference
 from ..foundation import paths, content_identity
-from ..solve.source_solver import Solver, STAGE1_FLAGS
+from ..solve.source_solver import Solver
 from ..solve.ray_geometry import Bundle, TransientGeometry, create, normal_state
 from ..atmosphere.stratosphere import source_size
 from .validate import moment_comparison, reduced, relative
@@ -62,8 +63,8 @@ def evaluate(out, name, backend, approximate=False, check=False):
         for first in (True, False):
             ref, Y = numpy_reference.transport(g, c, host, first, return_basis=True)
             moment, flux = numpy_reference.project(g, ref, c, Y)
-            _, _, query = kernel.launch(bundle, s, field, first, phase=2)
-            gm, gf, _ = kernel.launch(bundle, s, field, first, phase=0)
+            _, _, query = kernel.launch(bundle, s, field, first, phase=QUERY)
+            gm, gf, _ = kernel.launch(bundle, s, field, first, phase=MOMENTS)
             m = kernel.host(gm)[0]
             ray = relative(kernel.host(query), ref)
             ferr = relative(kernel.host(gf)[0], flux)

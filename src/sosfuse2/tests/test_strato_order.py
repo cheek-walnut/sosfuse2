@@ -6,7 +6,10 @@ stubbed. No GPU transport is executed. Per-wave NumPy compares first, warm,
 SH_AUX and boundary operations including tensor/SH/ground projections.
 """
 
-import argparse, ctypes, json, subprocess, sys
+import argparse
+import ctypes
+import json
+import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -14,57 +17,19 @@ import numpy as np
 from sosfuse2.backends import numpy_reference
 from sosfuse2.atmosphere.stratosphere import source_size
 from sosfuse2.backends.flags import resolve_config
-from sosfuse2.checks import testkit
 from sosfuse2.solve.ray_geometry import create, TransientGeometry
 from sosfuse2.solve.source_solver import Solver, sh_aux
 from sosfuse2.asset_tools.strato_states import build
-from sosfuse2.tests.test_kernel_static import STUB, defines
+from sosfuse2.tests.cuda_host import build_phase_lut, compile_scalar_library, defines
 from sosfuse2.tests.test_strato_precision import numpy_lut
-from sosfuse2.tests.test_tropo_mie import SYNTAX_STUB_EXTRA
 
 from sosfuse2.checks.numerical_checks import within_tol
 
 
 def run(out):
-    testkit.require_tool(
-        'clang++'
-    )  # host build of the CUDA phase helper; SkipTest under pytest (D15), a readable stop in the CLI
     out.mkdir(parents=True, exist_ok=True)
-    kernel = testkit.write_kernel(out)
-    cpp = out / 'phase_host.cpp'
-    lib = out / ('phase_host.dylib' if sys.platform == 'darwin' else 'phase_host.so')
-    cpp.write_text(
-        STUB
-        + SYNTAX_STUB_EXTRA
-        + '\nDim blockIdx{},threadIdx{},blockDim{};extern "C" { float4 shared_vectors[25000]; }\n'
-        + f'#include "{kernel}"\n'
-        + 'extern "C" float phase_c(float mu,int w,const float*chi){return mie_phase(mu,w,chi);}\n'
-        + 'extern "C" int phase_bins(){return STRATO_LUT_BINS;}\n'
-        + '''extern "C" void build_phase_lut(float* chi) {
-    blockDim.x = 1;
-    for (blockIdx.x = 0; blockIdx.x < (STRATO_LUT_BINS + 1) * FW; ++blockIdx.x)
-        strato_lut_build(chi);
-}
-'''
-        + 'extern "C" int sample_size(){return sizeof(Sample);}\n'
-    )
-    cmd = [
-        'clang++',
-        '-std=c++17',
-        '-O2',
-        '-ffp-contract=off',
-        *defines(15, resolve_config(('STRATO',), W=15).defines, spec=(1, 0, 0)),
-        '-dynamiclib' if sys.platform == 'darwin' else '-shared',
-        '-fPIC',
-        str(cpp),
-        '-o',
-        str(lib),
-        '-lm',
-    ]
-    subprocess.run(cmd, check=True)
-    native = ctypes.CDLL(str(lib))
-    native.build_phase_lut.argtypes = [ctypes.c_void_p]
-    native.build_phase_lut.restype = None
+    flags = defines(15, resolve_config(('STRATO',), W=15).defines, spec=(1, 0, 0))
+    native = compile_scalar_library(out, 'strato_order', *flags)
     native.phase_c.argtypes = [ctypes.c_float, ctypes.c_int, ctypes.c_void_p]
     native.phase_c.restype = ctypes.c_float
     wl = 360 + (np.arange(15) + 0.5) * 470 / 15
@@ -76,9 +41,7 @@ def run(out):
     chi = c['strato_chi']
     mu = np.linspace(-1, 1, 133, dtype='f4')
     bins = native.phase_bins()
-    lut = np.empty((chi.shape[0] + bins + 1, 15), dtype='f4')
-    lut[: chi.shape[0]] = chi
-    native.build_phase_lut(lut.ctypes.data)
+    lut = build_phase_lut(native, chi)
     actual = np.array([[native.phase_c(float(v), w, lut.ctypes.data) for w in range(15)] for v in mu], 'f4')
     expected = numpy_lut(mu, chi, bins)
     rows = dict(
@@ -86,7 +49,7 @@ def run(out):
         phase_max_relative=float(np.max(abs(actual.astype('f8') - expected) / np.maximum(abs(expected), 1e-30))),
         phase_samples=actual.size,
         STRATO_sample_bytes=int(native.sample_size()),
-        expected_sample_bytes=304 + 40 * 15 + 8 + 16 * 15,
+        expected_sample_bytes=300 + 36 * 15 + 8 + 16 * 15,
     )
     # Seed every coefficient/component with distinct values: invalid traces
     # intentionally exercise linear interpolation fallback without changing rules.

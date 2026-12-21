@@ -83,6 +83,20 @@ def test_early_value_matches_the_parser(extra):
     assert run_state._thread_env_before_numpy(argv, {}) == (2 if parsed is None else parsed)
 
 
+def test_queue_and_runner_can_parse_options_before_numpy_loads():
+    probe = textwrap.dedent(
+        """
+        import sys
+        sys.modules['numpy'] = None
+        from sosfuse2.jobs import pipeline, run_options
+        pipeline.parser().parse_args(['--states', 'states.json'])
+        pipeline.main(['--column-cache-plan', '--ids', 'clear_34'])
+        run_options.build_parser(description='').parse_args([])
+        """
+    )
+    subprocess.run([sys.executable, '-B', '-c', probe], env=paths.child_env(), check=True)
+
+
 # Runs the module as a script and records the thread variables at the first import of numpy, which is when BLAS
 # libraries read them. --help stops main() after the module-level imports.
 PROBE = textwrap.dedent(

@@ -205,6 +205,12 @@ def test_b_rejections_have_stable_codes(subtests):
         normalize_type=(lambda: wp(normalize_ozone=1), 'E_PROFILE_NORMALIZE'),
         scale_zero=(lambda: wp(scale=0.0), 'E_PROFILE_SCALE'),
         scale_bool=(lambda: wp(scale=True), 'E_PROFILE_SCALE'),
+        scale_overflow=(lambda: wp(scale=10**500), 'E_PROFILE_SCALE'),
+        step_overflow=(lambda: density.profile_n(10**500), 'E_PROFILE_STEP'),
+        n0_overflow=(lambda: wp(air_surface_number_density_m3=10**500), 'E_O4_N0'),
+        scalar_axis=(lambda: density.profile_step_km(state(external_profile=dict(z_km=np.array(1)))), 'E_PROFILE_GRID'),
+        shell_scale=(lambda: density.with_layers({}, edges_km=[0, 80], air=[1], scale=10**500), 'E_PROFILE_SCALE'),
+        shell_axis=(lambda: density.with_layers({}, edges_km=[0, 1e40], air=[1]), 'E_LAYERS_AXIS'),
         explicit_step_conflict=(lambda: wp(base=state(profile_step_km=0.5)), 'E_PROFILE_STEP_CONFLICT'),
         payload_keys=(
             lambda: density.build(
@@ -345,6 +351,11 @@ def test_d_0125_state_round_trip(tmp_path, env):
     from sosfuse2.jobs import run_state as v3
 
     st = external(641, mask=2)
+    inactive = dict(st, stratosphere=dict(status='disabled'))
+    active = v3.effective_state(inactive, SimpleNamespace(stratosphere='on'))
+    assert active['stratosphere']['status'] == 'enabled'
+    assert inactive['stratosphere']['status'] == 'disabled'
+    assert active['density']['external_profile'] is not st['density']['external_profile']
     eff = v3.effective_state(st, SimpleNamespace())
     assert (
         eff['density']['profile_step_km'] == 0.125
@@ -612,7 +623,7 @@ def test_g_consumption_checks_without_setup():
 
 
 def test_g_promotion_payload_restore_carry_step():
-    from sosfuse2.jobs import pipeline_execution as pe
+    from sosfuse2.jobs import pipeline_payload as transfer
     from unittest import mock
 
     calls = []
@@ -639,10 +650,11 @@ def test_g_promotion_payload_restore_carry_step():
         s = SimpleNamespace(kernel=old, W=15, ext=0, rf=0, af=0, asca=0, geo=SimpleNamespace(ns=1, h=0, chi=0))
         geo = SimpleNamespace(s=None, bundle=None, ground_bundle=None)
         calls.clear()
-        with mock.patch.object(source_solver, 'Kernel', Recorder), mock.patch.object(pe, 'promote_bundle', lambda b, xp: b):
-            pe.promote_solver(s, geo, 'cupy', 256, 2)
-            payload = pe.device_payload(s, geo)
-            restored, _ = pe.restore_device_payload(payload, ({}, {}))
+        with mock.patch.object(source_solver, 'Kernel', Recorder), mock.patch.object(transfer, 'promote_bundle', lambda b, xp: b):
+            transfer.promote_solver(s, geo, 'cupy', 256, 2)
+            payload = transfer.device_payload(s, geo)
+            restored = payload['solver']
+            transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2))
         assert s.kernel.profile_step_km == payload['profile_step_km'] == restored.kernel.profile_step_km == step
         expected = dict(domain=top.Domain(step_km=step), **density.kernel_kwargs(step))
         assert calls == [expected, expected]
@@ -796,12 +808,22 @@ def test_h_outputs_independent_of_N(tmp_path, env):
         assert all(
             (within_tol(np.asarray(ga[k]), np.asarray(gb[k]))) for k in ('p', 'd', 'edges', 'weight', 'end_index')
         )
-    src = re.sub(
-        r'\s+', '', (HERE / 'jobs/run_storage.py').read_text()
-    )  # whitespace-free: the call may be formatted over lines
-    assert (
-        src.count("np.savez(prepare/'moment.npz',moment=np.concatenate(moments,axis=-1),h=h,chi=chi") == 1
-    )
+    from sosfuse2.jobs.run_storage import write_moments
+
+    # Exercise the writer with distinguishable cells, slots and wavelength chunks.
+    shape = a.geo.ns, 4 + a.kernel.K, 3
+    expected = np.arange(np.prod(shape), dtype='f4').reshape(shape)
+    waves = np.array([450., 550., 650.])
+    for step, (solver, _, _) in made.items():
+        folder = tmp_path / str(step)
+        write_moments(folder, [expected[..., :2], expected[..., 2:]],
+                      solver.geo.h, solver.geo.chi, waves, solver.kernel.L)
+        with np.load(folder / 'moment.npz') as saved:
+            np.testing.assert_array_equal(saved['moment'], expected, strict=True)
+            np.testing.assert_array_equal(saved['h'], a.geo.h, strict=True)
+            np.testing.assert_array_equal(saved['chi'], a.geo.chi, strict=True)
+            np.testing.assert_array_equal(saved['wavelength_nm'], waves, strict=True)
+            assert saved['L'] == a.kernel.L
     runner = re.sub(r'\s+', '', (HERE / 'jobs/run_state.py').read_text())
     assert 'h=job.s.geo.h,chi=job.s.geo.chi,fields=job.fields,moments=job.moments' in runner
 
@@ -818,7 +840,7 @@ def review_bad_optics():
 def test_r1_declared_step_mismatch_rejected_on_every_path(subtests):
     """Fix #1: cached setup (NumPy transport, geometry, radiance_table read it), numpy_reference.profile_at, profiles, identity,
     payload restore / persistent install: all refuse Kernel 161 + meta 0.5 + table 321x2 (no silent 0.25 reinterpretation)."""
-    from sosfuse2.jobs import pipeline_execution as pe
+    from sosfuse2.jobs import pipeline_payload as transfer
 
     bad = review_bad_optics()
     s = SimpleNamespace()
@@ -836,7 +858,7 @@ def test_r1_declared_step_mismatch_rejected_on_every_path(subtests):
         ).beta((np.array([20.0], 'f4'), np.zeros(1, 'f4'))),
         profiles=lambda: density.profiles(np.array([20.0]), bad),
         profile_identity=lambda: density.profile_identity(bad),
-        install=lambda: pe.install_constants(k, s, {4: dict(minimal_constants(bad['table']), density_optics=bad)}),
+        install=lambda: transfer.install_constants(k, s, {4: dict(minimal_constants(bad['table']), density_optics=bad)}),
         explicit_N_321_kernel=lambda: source_solver.Kernel(backend='numpy', profile_step_km=0.25).check_profile(bad, 'setup'),
     )
     for name, call in calls.items():
@@ -873,13 +895,13 @@ def test_r2_rebound_table_rejected_as_stale():
 
 def test_r5_numpy_service_event_records_consumed_profile():
     """Fix #5: a NumPy persistent service consumed the host table: mask, identity and N recorded, uploaded_n None."""
-    from sosfuse2.jobs import pipeline_execution as pe
+    from sosfuse2.jobs import pipeline_payload as transfer
 
     o = density.build(external(321, mask=2))
     s = SimpleNamespace()
     k = source_solver.Kernel(backend='numpy', profile_step_km=0.25)
-    pe.install_constants(k, s, {4: dict(minimal_constants(o['table']), density_optics=o)})
-    ev = pe.profile_service_event(k)
+    transfer.install_constants(k, s, {4: dict(minimal_constants(o['table']), density_optics=o)})
+    ev = transfer.profile_service_event(k)
     assert (ev['where'], ev['compiled_n'], ev['optics_n'], ev['uploaded_n'], ev['mask']) == (
         'service',
         321,
@@ -888,7 +910,7 @@ def test_r5_numpy_service_event_records_consumed_profile():
         2,
     )
     assert ev['profile_identity'] == density.profile_identity(o)['sha256'] and ev['origin'] == 'external'
-    none = pe.profile_service_event(source_solver.Kernel(backend='numpy'))
+    none = transfer.profile_service_event(source_solver.Kernel(backend='numpy'))
     assert (none['mask'], none['uploaded_n'], none['profile_identity']) == (0, None, None)
 
 

@@ -271,8 +271,7 @@ def python_sources():
 
 
 def c_sources():
-    return [*(paths.PKG / part for part in dependencies.CUDA_PARTS), paths.PKG / 'backends/native/sh_cpu.cpp',
-            paths.PKG / 'solve/layered_rayleigh.cu', paths.PKG / 'backends/refracted.cu']
+    return [paths.PKG / part for part in dependencies.COMPILED_SOURCES]
 
 
 def without_docstrings(tree):
@@ -454,10 +453,15 @@ def test_c_sources_comment_and_code_edits(tmp_path):
 
 
 def test_every_listed_source_is_accepted():
-    """No file that enters a signature, and no C or CUDA file of the package, is refused by its normalizer."""
+    """No file that enters a signature, and no C, CUDA or Metal file of the package, is refused by its normalizer."""
     assert len(content_identity.package_hashes()) == len(python_sources()) + len(c_sources()) + len(content_identity.DATA_ASSETS)
-    others = sorted(p for p in paths.PKG.rglob('*') if p.suffix in ('.cu', '.cpp', '.h'))
+    others = sorted(p for p in paths.PKG.rglob('*') if p.suffix in ('.c', '.cu', '.cpp', '.h', '.metal'))
     assert set(c_sources()) <= set(others)
+    device = {p.relative_to(paths.PKG).as_posix() for p in others if p.suffix in ('.cu', '.metal')}
+    # The two historical snapshots in assets are fixtures for static comparisons.
+    snapshots = {'assets/kernel_C2_strato_base.cu', 'assets/kernel_strato_off_baseline.cu'}
+    assert snapshots.isdisjoint(dependencies.DEVICE_SOURCES)
+    assert device == set(dependencies.DEVICE_SOURCES) | snapshots
     for path in others:
         assert content_identity.file_sha(path) != content_identity.raw_sha(path)
     for name in JSON_DROPPED:
@@ -476,13 +480,15 @@ def preprocessed(clang, source, flags, tmp_path, name):
 
 def test_c_text_preprocesses_like_the_source(tmp_path):
     """clang++ -E -P gives the same output for the identity text as for the source; every run must exit 0.
-    The kernel (three flag sets) and the native kernel are compared byte for byte, also against their copies with
+    The kernel (three flag sets) and both native sources are compared byte for byte, also against their copies with
     added comments. The fixed samples are compared as token sequences: clang prints a token on the line it came from,
     and the identity text has fewer lines where a comment or a continuation spanned several."""
     clang = testkit.require_tool('clang++')
     kernel = paths.kernel_bytes()
-    native = (paths.PKG / 'backends/native/sh_cpu.cpp').read_bytes()
-    for i, (raw, flags) in enumerate([*[(kernel, flags) for flags in KERNEL_FLAGS], (native, ())]):
+    programs = [(kernel, flags) for flags in KERNEL_FLAGS]
+    programs.append(((paths.PKG / dependencies.NATIVE_SOURCE).read_bytes(), ()))
+    programs.append(((paths.PKG / dependencies.COLUMN_SOURCE).read_bytes(), ('-x', 'c', '-std=c99')))
+    for i, (raw, flags) in enumerate(programs):
         source = preprocessed(clang, raw.decode(), flags, tmp_path, f'source_{i}.cpp')
         for name, text in (('identity', content_identity.c_text(raw)), ('commented', with_comments(raw).decode())):
             assert preprocessed(clang, text, flags, tmp_path, f'{name}_{i}.cpp') == source, (name, i, flags)
@@ -646,10 +652,11 @@ def test_state_labels_are_not_read():
     """Auxiliary check, not a proof: no hashed Python file subscripts or .get()s a state label key. It finds literal
     keys only; a key built at run time is outside its reach. The listed uses are not state dicts."""
     allowed = {
-        ('jobs/pipeline_execution.py', 'group', 'prepared'): 'the prepared launch bundle, not a state',
-        ('jobs/pipeline_execution.py', 'group', 'tables'): 'the table transport bundle, not a state',
-        ('jobs/plan_queue.py', 'role', 'r'): 'a plan row written by the planner',
-        ('jobs/plan_queue.py', 'role', 'by_id[i]'): 'a plan row written by the planner',
+        ('jobs/pipeline_tables.py', 'group', 'prepared'): 'the prepared launch bundle',
+        ('jobs/pipeline_payload.py', 'group', 'tables'): 'the table transport bundle',
+        ('jobs/plan_queue.py', 'role', 'row'): 'a plan row written by the planner',
+        ('jobs/queue_schedule.py', 'role', 'row'): 'a scheduling role assigned to a plan row',
+        ('jobs/queue_schedule.py', 'role', 'by_id[i]'): 'a plan row in the first wave of a GPU queue',
     }
     found = set()
     for path in python_sources():
@@ -684,7 +691,7 @@ def test_file_sha_kinds_and_memo(tmp_path):
     assert content_identity.file_sha(a, 'raw') == content_identity.raw_sha(a)
     a.write_text('x = 2  # c\n')  # same path, new content
     assert content_identity.file_sha(a) == sha('python', 'x = 2\n')
-    for name in ('k.cu', 'k.cpp', 'k.h'):
+    for name in ('k.c', 'k.cu', 'k.cpp', 'k.h', 'k.metal'):
         (tmp_path / name).write_text('int a; // c\n')
         assert content_identity.file_sha(tmp_path / name) == sha('c', 'int a;\n')
     assert sha('python', 'int a;\n') != sha('c', 'int a;\n')

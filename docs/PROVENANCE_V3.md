@@ -35,7 +35,10 @@ The `v4` through `v6` column lists keys written since release 1.4.0 (`v5`), whic
 | `<source>/<module>.py` (all `*.py`, including tests: 141 keys) | `sosfuse2/<layer>/<module>.py` for `paths.PRODUCTION_MODULES`, derived from `FILES` in `foundation/dependencies.py` | Tests and `checks/testkit.py` are not provenance inputs in v4 through v6 |
 | — (not hashed) | `sosfuse2/solve/__init__.py` and `sosfuse2/solve/engine.py` (`content_identity.ACCEPTED_SOURCES`, 2) | Engine module and package initialiser; central processing unit (CPU) solver modules (`rays/`, `atmosphere/extinction.py`, `solve/engine_core.py`, `outputs/preview_functions.py`) are in `PRODUCTION_MODULES` |
 | — | `sosfuse2/foundation/__init__.py`, `sosfuse2/foundation/available_cpus.py`, `sosfuse2/outputs/pack_state.py` (`content_identity.HOST_MODULES`), `sosfuse2/backends/native/sh_cpu.cpp` | Host helpers and native CPU kernel source |
+| C99 source in the density module | `sosfuse2/atmosphere/native_columns.c` | Native column integration has its own source key. The compiled library also depends on the C compiler flags. |
 | `<source>/kernel.cu` | `sosfuse2/backends/kernel.cu`; since 1.17.0 one key per file, `sosfuse2/backends/kernel/<part>.cu` | Parts in the order of `CUDA_PARTS` in `foundation/dependencies.py` |
+| Metal strings in the MLX Python modules | `sosfuse2/backends/metal/<name>.metal` | Each body and shared header in `METAL_SOURCES` has its own source key. The Python modules still identify the signatures and launch code. |
+| CUDA strings in Python | `sosfuse2/backends/visitor_plan.cu`, `sosfuse2/backends/source_metrics.cu` | The split visitor plan and the source residual reduction each have a separate source key. |
 | — | `sosfuse2/backends/refracted.cu` | CUDA source for refracted transport |
 | — | `sosfuse2/solve/layered_rayleigh.cu` | CUDA source of the opt-in homogeneous-shell solver (since 1.11.0) |
 | `<source>/assets/<data>` (when used by the block) | `sosfuse2/assets/<data>` for `DATA_ASSETS`, always | `v3` hashed fine spectral assets only when the spectral block used them |
@@ -58,7 +61,7 @@ The current `usstd76_profile.json` generator uses Python `decimal` (`libmpdec`),
 
 ## Signature inputs (v6)
 
-`jobs/run_state.py` (`signed_record`) signs a dictionary containing `record_format`, `physics`, `optics_state`, `state`, `backend`, `reduced`, `settings`, `polarization_model`, `tolerance`, `code_hashes`, and `grid` (plus `derived` when reusing a source) via:
+`jobs/run_metadata.py` (`signed_record`) signs a dictionary containing `record_format`, `physics`, `optics_state`, `state`, `backend`, `reduced`, `settings`, `polarization_model`, `tolerance`, `code_hashes`, and `grid` (plus `derived` when reusing a source) via:
 
 ```python
 hashlib.sha256(json.dumps(signed, sort_keys=True, allow_nan=False).encode()).hexdigest()
@@ -82,7 +85,7 @@ As regression evidence, production state `L19s3_tau0p01_aod0p15_g0p65` baked fro
 
 ## v4 to v5: identity rules
 
-Release 1.4.0 introduced content identity (`foundation/content_identity.py`, rule `sosfuse2-identity-2`): Python sources are hashed without comments or docstrings, C and CUDA sources without comments, JSON files without note keys, and numeric assets without per-asset description fields. Trailing whitespace and blank lines are ignored, whereas intra-line spacing and indentation remain significant. Comments inside f-string replacement fields remain in the identity, a comment line immediately after a line continuation (`\`) becomes a blank line, and an inline C block comment becomes a single space.
+Release 1.4.0 introduced content identity. The rule `sosfuse2-identity-2` lives in `foundation/content_identity.py`, which removes note keys from JSON and per-asset description fields from numeric assets. `foundation/source_text.py` removes comments and docstrings from Python and comments from C, C++, CUDA and Metal. Trailing whitespace and blank lines are ignored, whereas intra-line spacing and indentation remain significant. Comments inside f-string replacement fields remain in the identity, a comment line immediately after a line continuation (`\`) becomes a blank line, and an inline C block comment becomes a single space.
 
 State identity omits `description`, `note`, `notes`, `note_*`, `*_note`, `group`, `role`, `holdout`, `out_of_axis_range`, and `q2d_override`, while retaining `settings`, `parameters`, `stratosphere`, `density`, and all other top-level keys (including `REPORT`, `sampling`, and `supported_physics`). Numeric assets record a computation identity separate from raw file SHA-256 so spectral-block checks accept formatting or description edits while rejecting numerical changes. The density profile (`atmosphere/density.py`) and external source pins in `atmosphere/iprt.py` (compatibility name `asset_tools/iprt.py`), `atmosphere/minor_absorbers.py` (oxygen collision-induced absorption, O₄, `CIA_SHA`), and `asset_tools/generate_minor_absorbers.py` (nitrogen dioxide, NO₂, `BIRA_SHA`) retain byte pins, with earlier hashes registered for backward matching. `SOSFUSE2_POOL_LIMIT_GIB` and `SOSFUSE2_FIELD_RESERVE` do not enter any identity.
 
