@@ -20,6 +20,7 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
   `SOSFUSE2_COLUMN_METHOD=gl24` equal the ones computed without it (a few rays in a million differed in the last digits).
 - **Refraction and homogeneous shells** refuse only settings that are on. `SOSFUSE2_KSPLIT_VERIFY=2` or
   `SOSFUSE2_FL_PROJECT=x`, which switch nothing on, no longer stop the run.
+- **`precompile`** accepts the block sizes a run accepts, 128 and 256. It used to compile kernels for other values too.
 - **Persistent queue.** The service solves with the settings of each request. Before, it used its own environment
   for `SOSFUSE2_DETERMINISTIC`, `SOSFUSE2_GROUND_SH_L`, the `SOSFUSE2_KSPLIT` variables and `SOSFUSE2_ANDERSON_HISTORY`,
   while `meta.json` recorded the values of the request. A plain queue uses one environment and gives the same tables.
