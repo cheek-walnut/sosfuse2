@@ -10,6 +10,14 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
 - **Try a kernel edit.** `python tools/try_kernel.py` saves a baseline, and after an edit of a `.cu`
   file shows the time of each kernel before and after, and whether the output still agrees. On a
   10 GB card the first run took about a minute and later runs 15 to 25 seconds.
+- **Settings travel with the solve.** Transport, device, MLX and iteration settings are small
+  dataclasses with a `from_environment` constructor, and `Kernel` receives them as arguments; its `flags`
+  argument is gone. Variable names and defaults did not change.
+- **Persistent queue.** The service solves with the settings of each request. Before, it used its own environment
+  for `SOSFUSE2_DETERMINISTIC`, `SOSFUSE2_GROUND_SH_L`, the `SOSFUSE2_KSPLIT` variables and `SOSFUSE2_ANDERSON_HISTORY`,
+  while `meta.json` recorded the values of the request. A plain queue uses one environment and gives the same tables.
+- **Compile cache.** A single run, the queue and `precompile` now share one folder under
+  `SOSFUSE2_COMPILE_CACHE`. The folder name changes, so kernels are compiled once more.
 - **Modules by task.** No two Python modules import each other any more, and a test keeps it
   that way. The solver has three levels: `solve/kernel_context.py` holds device state and compiled
   programs, the launch stages work on it, and `Kernel` in `solve/source_solver.py` assembles them.
