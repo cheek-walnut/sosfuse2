@@ -9,7 +9,7 @@ Run the CUDA checks with <python> -B -m sosfuse2.checks.reference_checks --all -
 import argparse, hashlib, json, os, sys, traceback
 from pathlib import Path
 import numpy as np
-from ..backends.flags import deterministic
+from ..backends.flags import parse_deterministic
 from ..foundation import paths, content_identity, dependencies
 from . import reference_store
 
@@ -122,7 +122,7 @@ def inject(kind, runs, golden, F, anchors):
         raise RuntimeError('injected exception (negative control)')
 
 
-def dispatch(args, report):
+def dispatch(args, report, *, environ=None, deterministic=None):
     F = load_fixtures()
     names = selected(F, args)
     M = manifest()
@@ -130,29 +130,29 @@ def dispatch(args, report):
     if args.inject == 'raise':
         inject('raise', None, None, F, None)
     if args.bless_numpy:
-        return bless_numpy(F, args, report)
+        return bless_numpy(F, args, report, environ=environ)
     if args.bless:
         if args.inject or args.reuse:
             raise CheckError('E_CHECK_CONFIG', 'an injected or reused run cannot be blessed')
-        return bless(F, names, args, report)
+        return bless(F, names, args, report, environ=environ, deterministic=deterministic)
     if args.stage:
         if args.runs < 2:
             raise CheckError('E_CHECK_CONFIG', '--stage requires --runs >= 2')
-        return stage(F, names, args, report)
+        return stage(F, names, args, report, environ=environ, deterministic=deterministic)
     if args.gf:
-        return gf(args, F, report)
+        return gf(args, F, report, environ=environ, deterministic=deterministic)
     golden = golden_set(M, goldens(F, names))
     anchors = load_anchors()
-    runs = run_all(F, names, args.out, 'cupy', True, reuse=args.reuse)
+    runs = run_all(F, names, args.out, 'cupy', True, environ, reuse=args.reuse)
     if args.inject:
         inject(args.inject, runs, golden, F, anchors)
     ok = evaluate(F, runs, golden, M, anchors, args.atol, report)
     if args.all and not args.reuse:
         if not args.no_historical:
-            report['checks']['H'] = historical(args.out)
+            report['checks']['H'] = historical(args.out, environ=environ)
             ok &= report['checks']['H']['pass_']
         if not args.no_persistent:
-            report['checks']['PS'] = persistent(args.out)
+            report['checks']['PS'] = persistent(args.out, environ=environ)
             ok &= report['checks']['PS']['pass_']
     elif args.all:
         # H and PS run a solve of their own, so a reused output has nothing for them; the report says so.
@@ -202,25 +202,21 @@ def main(argv=None):
     args = p.parse_args(argv)
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
-    fallback = 'SOSFUSE2_KSPLIT_FALLBACK'
-    unset = fallback not in os.environ
+    environ = dict(os.environ)
+    environ.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
     with recording(None if (args.bless or args.bless_numpy or args.record_baselines) else args.out / 'records'):
-        try:
-            os.environ.setdefault(fallback, '0')
-            return run_main(p, args, argv)
-        finally:
-            if unset:
-                os.environ.pop(fallback, None)
+        return run_main(p, args, argv, environ=environ)
 
 
-def run_main(p, args, argv):
+def run_main(p, args, argv, environ=None):
+    environ = {} if environ is None else environ
     valid_atol = np.isfinite(args.atol) and args.atol >= 0
     if args.worker and valid_atol:
-        return worker(args.worker, args.fixture, args.out, args.backend)
+        return worker(args.worker, args.fixture, args.out, args.backend, environ=environ)
     report = dict(
         schema=2,
         utc=utc(),
-        commit=commit(),
+        commit=commit(environ),
         argv=sys.argv[1:] if argv is None else list(argv),
         injected=args.inject,
         reused=str(args.reuse) if args.reuse else None,
@@ -239,15 +235,16 @@ def run_main(p, args, argv):
                 ('source_iteration.py', 'solve/source_iteration.py'),
             )
         },
-        env={k: v for k, v in os.environ.items() if k.startswith(('SOSFUSE2_', 'CUDA_VISIBLE'))},
+        env={k: v for k, v in environ.items() if k.startswith(('SOSFUSE2_', 'CUDA_VISIBLE'))},
     )
     try:
         if not valid_atol:
             raise CheckError('E_CHECK_CONFIG', '--atol must be finite and nonnegative')
         try:
-            report['deterministic'] = deterministic()
+            mode = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
         except ValueError as e:
             raise CheckError('E_DETERMINISTIC', str(e)) from e
+        report['deterministic'] = mode
         if reference_store.RECORDS is None and not source_checkout():
             raise CheckError('E_CHECK_CONFIG', 'baseline updates require a source checkout')
         if (
@@ -257,7 +254,7 @@ def run_main(p, args, argv):
                 'E_CHECK_CONFIG',
                 f'package baselines not writable: {reference_store.REFERENCE_DATA / "baselines"} (use a writable checkout, or drop --bless/--bless-numpy/--record-baselines)',
             )
-        ok = dispatch(args, report)
+        ok = dispatch(args, report, environ=environ, deterministic=mode)
         report['code'] = report['code'] or first_code(report['checks'])
         rc = 0 if ok else 1
     except CheckError as e:

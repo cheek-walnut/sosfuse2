@@ -5,7 +5,6 @@ kernel select the former C3 domain from STRATO; its four FW15-only choices are
 inactive at FW1. No stratosphere-off expansion is implied.
 """
 
-import os
 import warnings
 from dataclasses import dataclass
 
@@ -38,11 +37,6 @@ def stage1_flags(profile, transport):
 
 def flag_names(text: str) -> tuple[str, ...]:
     return tuple(name for name in text.replace(' ', '').split(',') if name)
-
-
-def deterministic():
-    """Parse the optional deterministic accumulation setting."""
-    return parse_deterministic(os.environ.get('SOSFUSE2_DETERMINISTIC', '0'))
 
 
 def parse_deterministic(value: str) -> bool:

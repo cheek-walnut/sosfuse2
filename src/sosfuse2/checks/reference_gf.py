@@ -4,7 +4,7 @@ import copy, hashlib, importlib.util, json, shutil
 from pathlib import Path
 from types import SimpleNamespace as NS
 import numpy as np
-from ..backends.flags import deterministic
+from ..backends.flags import parse_deterministic
 from ..foundation import paths, content_identity
 from .reference_compare import differing_axes, elevation_stats, repeat_arrays, table_axes, tolerance
 from .reference_runs import child, child_reason, log_launch, numeric, solve_evaluations
@@ -30,7 +30,7 @@ def bake_template_path():
     return template
 
 
-def gf(args, F, report):
+def gf(args, F, report, *, environ=None, deterministic=None):
     """Product state on the full grid with bake common() arguments and one cache root: cold, then warm."""
     M = manifest()
     fixed = M.get('gf') or {}
@@ -60,7 +60,7 @@ def gf(args, F, report):
     sid = st['id']
     (P.plan / 'states.json').write_text(json.dumps(dict(states=[st])))
     (P.plan / 'settings.json').write_text('{}')
-    env = fixture_env(F, 'FX-C3')
+    env = fixture_env(F, 'FX-C3', environ)
     env.update(STRATO_ATTACH_CACHE=str(P.work / 'cache/attach'), SOSFUSE2_COMPILE_CACHE=str(root / 'cache_compile'))
     with np.load(reference) as z:
         ref_array = z['radiance']
@@ -120,7 +120,7 @@ def gf(args, F, report):
                 host_cache=sorted({f"{e.get('kind')}|{e.get('result')}" for e in ev if e.get('phase') == 'host_cache'}),
             )
     c, w = rows['cold'], rows['warm']
-    mode = deterministic()
+    mode = parse_deterministic((environ or {}).get('SOSFUSE2_DETERMINISTIC', '0')) if deterministic is None else deterministic
     comparisons = {}
     for filename, key in (('table.npz', 'radiance'), ('source.npz', 'source')):
         with np.load(root / 'cold' / filename) as a, np.load(root / 'warm' / filename) as b:
@@ -157,11 +157,11 @@ def gf(args, F, report):
                 state=sid,
                 radiance_sha256=ref,
                 reference=portable(reference),
-                commit=commit(),
+                commit=commit(environ),
                 decision=args.decision,
             )
         M.setdefault('records', {})['gf'] = dict(
-            outputs=c, comparison=report['checks']['F'], commit=commit()
+            outputs=c, comparison=report['checks']['F'], commit=commit(environ)
         )
         jdump(record('baselines/manifest.json'), M)
         log_line(f'gf run {sid} radiance {c["radiance"][:16]}; fixed {ref[:16]}; reason: {args.reason}')

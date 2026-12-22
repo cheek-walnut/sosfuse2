@@ -9,6 +9,7 @@ Without it, stage 2 uses the stricter atol=0 sufficient condition.
 
 import argparse
 import copy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -20,27 +21,26 @@ from ..solve.source_iteration import Solver
 from ..solve.ray_bundle import Bundle
 from ..solve.endpoint_cells import TransientGeometry
 from ..solve.ray_geometry import create, normal_state
+from ..solve.solver_settings import SolverSettings
 from ..atmosphere.stratosphere import source_size
 from .validate import moment_comparison, reduced, relative
 
 
-def controls(name, approximate=False):
-    flags = json.loads((paths.CONFIGS / f'{name}.json').read_text())['kernel_flags']
-    os.environ['SOSFUSE2_KERNEL_FLAGS'] = ','.join(flags)
-    for flag in STAGE1_FLAGS:
-        os.environ['SOSFUSE2_' + flag] = str(int(approximate and flag in ('FMAD', 'FASTMATH')))
-    os.environ['SOSFUSE2_STRATO_ASYNC'] = '0'
-    return flags
+def controls(name, approximate=False, settings=None):
+    flags = tuple(json.loads((paths.CONFIGS / f'{name}.json').read_text())['kernel_flags'])
+    base = SolverSettings() if settings is None else settings
+    transport = replace(base.transport, flags=flags, fmad=bool(approximate), fastmath=bool(approximate))
+    return replace(base, transport=transport)
 
 
-def evaluate(out, name, backend, approximate=False, check=False):
-    controls(name, approximate)
+def evaluate(out, name, backend, approximate=False, check=False, *, settings=None):
+    run_settings = controls(name, approximate, settings)
     state = copy.deepcopy(normal_state())
     if name == 'C3':
         state['stratosphere']['status'] = 'enabled'
         state['parameters']['stratosphere_tau550'] = 0.003
     wl = (360 + (np.arange(15) + 0.5) * 470 / 15).tolist()
-    s, scope, _ = create(out, 'selftest', wl, backend, 256, state)
+    s, scope, _ = create(out, 'selftest', wl, backend, 256, state, settings=run_settings)
     geometry = TransientGeometry(s, scope)
     solver = Solver(s, geometry)
     kernel = s.kernel
@@ -86,7 +86,7 @@ def evaluate(out, name, backend, approximate=False, check=False):
             )
     return radiance, dict(
         flags=list(kernel.flags),
-        stage1={f: os.environ['SOSFUSE2_' + f] for f in STAGE1_FLAGS},
+        stage1={f: str(int(bool(getattr(run_settings.transport, f.lower())))) for f in STAGE1_FLAGS},
         bootstrap=rows,
         bootstrap_pass=all(r['pass_'] for r in rows),
         scope='40 cells, 15 wavelengths, two fixed applies; bootstrap cell 12',
@@ -94,15 +94,16 @@ def evaluate(out, name, backend, approximate=False, check=False):
     )
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--display-atol', type=float)
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if args.display_atol is not None and (not np.isfinite(args.display_atol) or args.display_atol < 0):
         p.error('--display-atol must be finite and nonnegative')
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    environ = dict(os.environ)
     report = dict(
         schema=1,
         exact_tolerance=1e-6,
@@ -122,7 +123,8 @@ def main():
         approximate={},
     )
     try:
-        return finish(out, report, args)
+        settings = SolverSettings.from_environment(environ)
+        return finish(out, report, args, settings)
     except Exception as exc:  # noqa: BLE001 - the reason is kept in reference_checks.json
         report.update(code='E_CHECK_EXCEPTION', error=f'{type(exc).__name__}: {exc}', **{'pass': False})
         (out / 'reference_checks.json').write_text(json.dumps(report, indent=2, default=str) + '\n')
@@ -130,22 +132,21 @@ def main():
         return 2
 
 
-def finish(out, report, args):
+def finish(out, report, args, settings=None):
     # The historical fixture uses disabled stratosphere and one wavelength.
-    controls('C3_nostrato')
     fixture = out / 'fixture'
     fixture.mkdir(exist_ok=True)
-    report['historical_selftest'], _ = reduced(fixture, 'cupy', 256)
+    report['historical_selftest'], _ = reduced(fixture, 'cupy', 256, controls('C3_nostrato', settings=settings))
     for name in ('C3', 'C3_nostrato'):
         try:
-            actual, row = evaluate(out / (name + '_cuda'), name, 'cupy', check=True)
-            expected, _ = evaluate(out / (name + '_numpy'), name, 'numpy')
+            actual, row = evaluate(out / (name + '_cuda'), name, 'cupy', check=True, settings=settings)
+            expected, _ = evaluate(out / (name + '_numpy'), name, 'numpy', settings=settings)
             error = relative(actual, expected)
             row.update(selftest_max_relative=error, selftest_pass=bool(np.isfinite(error) and error <= 1e-5))
             row['pass'] = row['bootstrap_pass'] and row['selftest_pass'] and report['historical_selftest']['pass_']
             report['exact'][name] = row
             if name == 'C3':
-                fast, fastrow = evaluate(out / 'C3_S2', name, 'cupy', approximate=True)
+                fast, fastrow = evaluate(out / 'C3_S2', name, 'cupy', approximate=True, settings=settings)
                 delta = abs(fast - actual)
                 atol = args.display_atol or 0.0
                 bound = 0.001 * abs(actual) + atol

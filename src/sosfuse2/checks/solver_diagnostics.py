@@ -165,21 +165,27 @@ def _device_report(kernel, total):
     )
 
 
-def probe_state(args, output, wavelengths, state=None, cache=None):
-    if args.benchmark:
-        os.environ.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
+def probe_state(args, output, wavelengths, state=None, cache=None, *, settings=None):
+    from dataclasses import replace
     import numpy as np
     from sosfuse2.atmosphere.density import metadata, with_options
     from sosfuse2.atmosphere.stratosphere import computed_metadata
     from sosfuse2.foundation.timers import TIMERS
     from sosfuse2.solve.ray_geometry import ResidentGeometry, TwoLayerGeometry, create, normal_state
     from sosfuse2.solve.endpoint_cells import TransientGeometry
+    from sosfuse2.solve.solver_settings import SolverSettings
     from sosfuse2.solve.source_iteration import Solver
 
+    if settings is None:
+        settings = SolverSettings()
+        if args.benchmark:
+            settings = replace(settings, transport=replace(settings.transport, ksplit_fallback=False))
     TIMERS.reset()
     state = with_options(normal_state() if state is None else state, args)
     started = time.perf_counter()
-    s, scope, settings = create(output / 'prepare', args.grid, wavelengths, args.backend, args.block_size, state)
+    s, scope, grid_settings = create(
+        output / 'prepare', args.grid, wavelengths, args.backend, args.block_size, state, settings=settings
+    )
     xp = s.kernel.xp
     if xp is not np:
         from sosfuse2.backends.device_profile import apply_pool_limit
@@ -195,7 +201,7 @@ def probe_state(args, output, wavelengths, state=None, cache=None):
 
     report = dict(
         backend=args.backend,
-        settings=settings,
+        settings=grid_settings,
         state=s.fuse_state['id'],
         solve=stats,
         timings=solver.timings,
@@ -223,12 +229,12 @@ def probe_state(args, output, wavelengths, state=None, cache=None):
     return report
 
 
-def main():
+def main(argv=None):
     from ..foundation.host_limits import THREAD_ENV
 
     for key in THREAD_ENV:
         os.environ.setdefault(key, os.environ.get('OMP_NUM_THREADS', str(os.cpu_count() or 1)))
-    args = parser().parse_args()
+    args = parser().parse_args(argv)
     output = (args.work or paths.work_root() / 'run').resolve()
     # sosfuse2 public split: run folders live under the work root (SOSFUSE2_WORK_ROOT or the XDG cache), never inside the package
     roots = [paths.work_root()]
@@ -247,6 +253,9 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault('CUPY_CACHE_DIR', str(output / 'nvrtc_cache'))
     os.environ['CUDA_CACHE_PATH'] = str(output / 'cuda_driver_cache')
+    environ = dict(os.environ)
+    if args.benchmark:
+        environ.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
     stop = threading.Event()
     threading.Thread(target=monitor, args=(stop, args.rss_gb * 1e9), daemon=True).start()
     tt = time.perf_counter()
@@ -262,11 +271,19 @@ def main():
                     'run enabled density profiles through jobs/run_state.py or checks/reference_checks.py'
                 )
             from sosfuse2.checks.validate import validate
+            from sosfuse2.solve.solver_settings import SolverSettings
 
             if args.validate_mac and args.backend != 'numpy':
                 raise ValueError('E_MAC_BACKEND: Mac final checkpoint uses numpy')
+            solver_settings = SolverSettings.from_environment(environ)
             report = validate(
-                output, args.backend, full=args.validate_mac, block_size=args.block_size, full_source=args.full_source
+                output,
+                args.backend,
+                full=args.validate_mac,
+                block_size=args.block_size,
+                full_source=args.full_source,
+                settings=solver_settings,
+                environ=environ,
             )
             report.update(peak_rss_bytes=peak(), seconds=time.perf_counter() - tt)
             save(output / 'validation.json', report)
@@ -285,6 +302,9 @@ def main():
             raise ValueError(
                 'E_GEOMETRY_SELECTION: choose --geometry-mode endpoints only after reviewing the ~0.87 GB geometry budget'
             )
+        from sosfuse2.solve.solver_settings import SolverSettings
+
+        solver_settings = SolverSettings.from_environment(environ)
         if args.states:
             if args.grid != 'full' or args.wavelengths != '15':
                 raise ValueError('E_STATES_GRID: 40 states require full grid and 15 wavelengths')
@@ -293,7 +313,9 @@ def main():
             for state in states:
                 target = output / state['id']
                 target.mkdir(exist_ok=True)
-                report = probe_state(args, target, wavelengths, state, output / 'geometry_cache')
+                report = probe_state(
+                    args, target, wavelengths, state, output / 'geometry_cache', settings=solver_settings
+                )
                 reports.append(report)
                 save(output / 'states_progress.json', reports)
                 gc.collect()
@@ -303,7 +325,7 @@ def main():
             report = dict(states=reports, seconds=time.perf_counter() - tt, peak_rss_bytes=peak())
             save(output / 'states.json', report)
         else:
-            report = probe_state(args, output, wavelengths)
+            report = probe_state(args, output, wavelengths, settings=solver_settings)
         print(json.dumps(report, indent=2), flush=True)
     finally:
         stop.set()

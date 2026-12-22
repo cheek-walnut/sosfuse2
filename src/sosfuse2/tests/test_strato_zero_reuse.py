@@ -38,13 +38,13 @@ def run_check(tmp_path, monkeypatch, baseline, full=3.0, fail=None, extra=(), st
 
     calls = []
 
-    def full_queries(out, backend, block_size, full_source):
+    def full_queries(out, backend, block_size, full_source, settings=None):
         calls.append('full_35')
         if fail:
             raise RuntimeError(fail)
         np.savez(out / 'full_35_values.npz', single=[full])
 
-    def reduced(out, backend, block_size):
+    def reduced(out, backend, block_size, settings=None):
         calls.append('selftest')
         np.savez(out / 'selftest_values.npz', radiance=[1.0])
 
@@ -237,7 +237,7 @@ def test_explicit_full_source_content_is_part_of_reuse(tmp_path, monkeypatch):
     np.savez(new, source=[3.0])
     calls = []
 
-    def full_queries(out, backend, block_size, source):
+    def full_queries(out, backend, block_size, source, settings=None):
         calls.append(source.name)
         with np.load(source) as z:
             np.savez(out / 'full_35_values.npz', single=z['source'])
@@ -428,8 +428,8 @@ def test_full_measurement_records_the_hash_of_the_bytes_it_read(tmp_path, monkey
     monkeypatch.setattr(validate, 'create', lambda *args, **kwargs: (solver, None, {}))
     monkeypatch.setattr(validate, 'original_kernel', lambda *args: None)
 
-    def full_queries(out, backend, block_size, full_source):
-        values = validate.full_queries_values(out, backend, block_size, full_source)
+    def full_queries(out, backend, block_size, full_source, settings=None):
+        values = validate.full_queries_values(out, backend, block_size, full_source, settings)
         np.savez(out / 'full_35_values.npz', single=values['actual']['single'][0])
         return values
 

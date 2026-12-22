@@ -18,15 +18,14 @@ def test_mode_and_cache_key():
         Transport.from_environment({'SOSFUSE2_DETERMINISTIC': 'true'})
 
 
-def test_repeat_modes(monkeypatch):
+def test_repeat_modes():
     a = dict(radiance=np.ones((2, 3)), source=np.ones((2, 3)))
     b = {k: v * (1 + 5e-6) for k, v in a.items()}
-    monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '0')
-    r = reference_checks.repeat_run(a, b)
+    r = reference_checks.repeat_run(a, b, deterministic=False)
     assert r['pass_'] and 0 < r['repeat_max_rel'] < 1e-5
-    monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '1')
-    assert reference_checks.repeat_run(a, b)['pass_'] and not reference_checks.repeat_run(a, b)['outputs_equal']
-    assert reference_checks.repeat_run(a, a)['pass_']
+    r1 = reference_checks.repeat_run(a, b, deterministic=True)
+    assert r1['pass_'] and not r1['outputs_equal']
+    assert reference_checks.repeat_run(a, a, deterministic=True)['pass_']
 
 
 @pytest.mark.parametrize('value', [1e-4, np.nan, np.inf])
@@ -47,7 +46,7 @@ def test_repeat_rejects_empty_samples():
         assert result['comparisons']['source']['reason'].startswith('E_REPEAT_EMPTY')
 
 
-def test_solve_history_is_diagnostic_by_default(monkeypatch):
+def test_solve_history_is_diagnostic_by_default():
     a = dict(
         radiance=np.ones((2, 3)),
         source=np.ones((2, 3)),
@@ -56,9 +55,8 @@ def test_solve_history_is_diagnostic_by_default(monkeypatch):
         solve=dict(evaluations=4, source_solve_sha256='cold'),
     )
     b = dict(a, solve=dict(evaluations=5, source_solve_sha256='warm'))
-    monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '0')
-    r = reference_checks.repeat_run(a, b)
+    r = reference_checks.repeat_run(a, b, deterministic=False)
     assert r['pass_'] and r['evaluations_warning'] == 'W_REPEAT_EVALUATIONS_DIFFER'
     assert r['source_solve'] == ['cold', 'warm']
-    monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '1')
-    assert reference_checks.repeat_run(a, b)['pass_'] and not reference_checks.repeat_run(a, b)['outputs_equal']
+    r1 = reference_checks.repeat_run(a, b, deterministic=True)
+    assert r1['pass_'] and not r1['outputs_equal']

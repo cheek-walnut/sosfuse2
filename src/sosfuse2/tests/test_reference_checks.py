@@ -440,16 +440,9 @@ def test_log_blend_removes_one_ulp_sensitivity(tmp_path, monkeypatch, perturbati
 
     F = reference_checks.load_fixtures()
     env = reference_checks.fixture_env(F, 'FX-N')
-    for k in ('SOSFUSE2_KERNEL_FLAGS', 'SOSFUSE2_BLOCK_SIZE', 'SOSFUSE2_STRATO_ASYNC') + tuple(
-        'SOSFUSE2_' + f for f in reference_checks.STAGE1
-    ):
-        monkeypatch.setenv(k, env[k])
     for k in ('COLUMN', 'SUN', 'GROUND', 'GEOMETRY'):
-        monkeypatch.setenv(f'SOSFUSE2_{k}_WORKERS', '2')
-    monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)
-    # reference_checks.worker sets this default in its own process; setenv makes teardown remove it again.
-    monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', os.environ.get('SOSFUSE2_KSPLIT_FALLBACK', '0'))
-    reference_checks.worker('fixed', 'FX-N', tmp_path / 'base', 'numpy')
+        env[f'SOSFUSE2_{k}_WORKERS'] = '2'
+    reference_checks.worker('fixed', 'FX-N', tmp_path / 'base', 'numpy', environ=env)
 
     class Ulp:
         def __init__(self, mask=None):
@@ -482,7 +475,7 @@ def test_log_blend_removes_one_ulp_sensitivity(tmp_path, monkeypatch, perturbati
             return q
 
         monkeypatch.setattr(ref, 'sample', on_grid)
-    reference_checks.worker('fixed', 'FX-N', tmp_path / 'ulp', 'numpy')
+    reference_checks.worker('fixed', 'FX-N', tmp_path / 'ulp', 'numpy', environ=env)
     if perturbation == 'on-grid':
         assert changed > 0, 'no valid on-grid sample was perturbed'
     a, b = (np.load(tmp_path / d / 'fixed.npz')['radiance'] for d in ('ulp', 'base'))
@@ -619,13 +612,9 @@ def test_commit_and_portable_reference(monkeypatch, tmp_path):
     from sosfuse2.foundation import content_identity
 
     monkeypatch.setattr(content_identity, 'package_info', lambda: dict(package_version='9.9.9', package_commit='feedface'))
-    monkeypatch.delenv('GATE_SOURCE_COMMIT', raising=False)
-    monkeypatch.delenv('CHECK_SOURCE_COMMIT', raising=False)
-    assert reference_checks.commit() == 'feedface'
-    monkeypatch.setenv('GATE_SOURCE_COMMIT', 'abcd')
-    assert reference_checks.commit() == 'abcd'
-    monkeypatch.setenv('CHECK_SOURCE_COMMIT', 'cafe')
-    assert reference_checks.commit() == 'cafe'
+    assert reference_checks.commit({}) == 'feedface'
+    assert reference_checks.commit({'GATE_SOURCE_COMMIT': 'abcd'}) == 'abcd'
+    assert reference_checks.commit({'CHECK_SOURCE_COMMIT': 'cafe', 'GATE_SOURCE_COMMIT': 'abcd'}) == 'cafe'
     monkeypatch.setenv('HOME', str(tmp_path))
     assert reference_checks.portable(tmp_path / 'a/b.npz') == 'b.npz' and reference_checks.portable('~/a/b.npz') == 'b.npz'
     assert reference_checks.portable('/somewhere/else/table.npz') == 'table.npz'
@@ -826,7 +815,7 @@ def test_complete_anchor_measurement(home, monkeypatch, selection):
 @pytest.mark.parametrize('state', ['selected', 'missing', 'corrupt', 'mlx'])
 def test_selected_numpy_files(home, monkeypatch, state):
     F = reference_checks.load_fixtures()
-    monkeypatch.setenv('SOSFUSE2_MLX', '1')
+    environ = {'SOSFUSE2_MLX': '1'}
     seen = []
 
     def child(cmd, log, env):
@@ -854,10 +843,10 @@ def test_selected_numpy_files(home, monkeypatch, state):
         else:
             path.write_bytes(b'bad')
         with pytest.raises(reference_checks.CheckError) as error:
-            reference_checks.bless_numpy(F, args, report)
+            reference_checks.bless_numpy(F, args, report, environ=environ)
         assert error.value.code == ('E_CHECK_BASELINE_MISSING' if state == 'missing' else 'E_CHECK_MANIFEST_SHA')
     else:
-        assert reference_checks.bless_numpy(F, args, report)
+        assert reference_checks.bless_numpy(F, args, report, environ=environ)
         if state == 'mlx':
             assert all(value == '0' for _, value in seen)
         assert [fx for fx, _ in seen] == ['FX-N']

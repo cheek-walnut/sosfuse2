@@ -126,7 +126,7 @@ def _reusable(current, code):
     return keep, record
 
 
-def prepare_zero(current, baseline, full_source, regenerate=False, *, mlx, locked=False):
+def prepare_zero(current, baseline, full_source, regenerate=False, *, mlx, settings=None, environ=None, locked=False):
     """Compute the zero-layer measurements for comparison with the fixed pair, under `zero_lock(current)` (`locked`:
     the caller holds it, as `check_zero` does to compare under the same lock).
 
@@ -135,7 +135,9 @@ def prepare_zero(current, baseline, full_source, regenerate=False, *, mlx, locke
     computes both. A baseline that is the measurement folder or shares a file with it fails before any write."""
     if not locked:
         with zero_lock(current) as folder:
-            return prepare_zero(folder, baseline, full_source, regenerate, mlx=mlx, locked=True)
+            return prepare_zero(
+                folder, baseline, full_source, regenerate, mlx=mlx, settings=settings, environ=environ, locked=True
+            )
     reason = _aliased(current, baseline)
     if reason is not None:
         raise RuntimeError(reason)
@@ -148,7 +150,7 @@ def prepare_zero(current, baseline, full_source, regenerate=False, *, mlx, locke
     keep, record = (set(), {}) if regenerate else _reusable(current, code)
     source_sha = record.get('full_source_sha256') if FULL_VALUES in keep else None
     if FULL_VALUES in keep and full_source is not None:
-        if source_sha != validate.full_source_sha256(validate.full_source_path(full_source)):
+        if source_sha != validate.full_source_sha256(validate.full_source_path(full_source, environ)):
             keep.discard(FULL_VALUES)  # recorded for other content than the explicit full source
             source_sha = None
     missing = [name for name in names if name not in keep]
@@ -158,11 +160,12 @@ def prepare_zero(current, baseline, full_source, regenerate=False, *, mlx, locke
     with TemporaryDirectory(dir=current) as tmp:
         stage = Path(tmp)
         if FULL_VALUES in missing:
-            result = validate.full_queries(stage, 'numpy', 128, full_source)
+            source = full_source if full_source is not None else (environ or {}).get('SOSFUSE2_FULL_SOURCE')
+            result = validate.full_queries(stage, 'numpy', 128, source, settings)
             if isinstance(result, dict) and result.get('source_sha256'):
                 source_sha = result['source_sha256']  # the source it read, also from SOSFUSE2_FULL_SOURCE
         if SELFTEST_VALUES in missing:
-            validate.reduced(stage, 'numpy', 128)
+            validate.reduced(stage, 'numpy', 128, settings)
         for name in missing:
             (stage / name).replace(current / name)
     record = dict(code_identity=code, full_source_sha256=source_sha,
@@ -230,7 +233,7 @@ def zero_bytes(current, baseline, error=None):
     return dict(pass_=all(v['pass_'] for v in report.values()), files=report)
 
 
-def check_zero(current, baseline, full_source, regenerate=False, *, mlx):
+def check_zero(current, baseline, full_source, regenerate=False, *, mlx, settings=None, environ=None):
     """V1 under `zero_lock`: reuse or compute the measurements in `current`, then compare them with the fixed pair.
 
     The checks that need no lock come first: a baseline that is the measurement fails V1 and every file row with
@@ -245,7 +248,9 @@ def check_zero(current, baseline, full_source, regenerate=False, *, mlx):
         if not all((baseline / name).is_file() for name in (SELFTEST_VALUES, FULL_VALUES)):
             return zero_bytes(current, baseline)
         with zero_lock(current) as folder:
-            prepare_zero(folder, baseline, full_source, regenerate, mlx=mlx, locked=True)
+            prepare_zero(
+                folder, baseline, full_source, regenerate, mlx=mlx, settings=settings, environ=environ, locked=True
+            )
             return zero_bytes(folder, baseline)
     except RuntimeError as exc:
         error = str(exc)
@@ -299,11 +304,11 @@ def independent_first(g, optics, n=16001):
     return value
 
 
-def thin_case(out):
+def thin_case(out, settings=None):
     state = copy.deepcopy(normal_state())
     state.setdefault('stratosphere', {})['status'] = 'enabled'
     state['parameters'].update(aod550=0.0, stratosphere_tau550=1e-6, albedo=0.0, ozone_du=0.0)
-    s, scope, _ = create(out / 'v2_geometry', 'selftest', [550.0], state=state)
+    s, scope, _ = create(out / 'v2_geometry', 'selftest', [550.0], state=state, settings=settings)
     s.ext[:] = 0
     s.asca[:] = 0
     s.solar[:] = 1.0
@@ -441,13 +446,13 @@ def profile_grid(scope):
     )
 
 
-def timing(out, repeats=3):
+def timing(out, repeats=3, settings=None):
     rows = []
     for tau in (0.0, 0.003):
         st = copy.deepcopy(normal_state())
         st['stratosphere']['status'] = 'enabled'
         st['parameters']['stratosphere_tau550'] = tau
-        s, scope, _ = create(out / f'cost_{tau}', 'selftest', [550.0], state=st)
+        s, scope, _ = create(out / f'cost_{tau}', 'selftest', [550.0], state=st, settings=settings)
         geo = TransientGeometry(s, scope)
         sv = Solver(s, geo)
         field = np.zeros((s.geo.ns, 1132 if tau else 571, 1), 'f4')
@@ -475,7 +480,7 @@ def timing(out, repeats=3):
     )
 
 
-def main():
+def main(argv=None):
     if __name__ != '__main__':
         _configure_process()
     p = argparse.ArgumentParser()
@@ -495,21 +500,26 @@ def main():
     p.add_argument('--regenerate-zero', action='store_true',
                    help='compute the val_zero/ measurements again even when this code recorded them')
     p.add_argument('--skip-timing', action='store_true')
-    a = p.parse_args()
-    from ..backends.transport_settings import Mlx
+    a = p.parse_args(argv)
+    from ..solve.solver_settings import SolverSettings
 
-    mlx = Mlx.from_environment(dict(os.environ))
+    environ = dict(os.environ)
+    settings = SolverSettings.from_environment(environ)
     a.out.mkdir(parents=True, exist_ok=True)
     current = a.out / 'val_zero'
-    report = dict(V1=check_zero(current, a.baseline, a.full_source, a.regenerate_zero, mlx=mlx))
-    report['V2'], s, scope, g = thin_case(a.out)
+    report = dict(
+        V1=check_zero(
+            current, a.baseline, a.full_source, a.regenerate_zero, mlx=settings.mlx, settings=settings, environ=environ
+        )
+    )
+    report['V2'], s, scope, g = thin_case(a.out, settings)
     print('V2', json.dumps(report['V2']), flush=True)
     report['V3'] = energy()
     report['V4'] = additivity(s, scope, g)
     print('V4', json.dumps(report['V4']), flush=True)
     report['profile_grid'] = profile_grid(scope)
     if not a.skip_timing:
-        report['V6'] = timing(a.out)
+        report['V6'] = timing(a.out, settings=settings)
     with open(paths.ASSETS / 'strato_sulfate_rg0.08_sg1.6_n1.43.json') as f:
         report['Mie'] = json.load(f)['checks']
     from sosfuse2.foundation.host_limits import peak_rss_bytes

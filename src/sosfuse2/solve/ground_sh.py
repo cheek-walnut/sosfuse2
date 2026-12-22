@@ -6,17 +6,11 @@ need no extra factor of two. Orthonormal SH convolution eigenvalues are g**l
 for HG and 2*pi*integral(phase(u)*P_l(u),du) for a per-steradian LUT.
 """
 
-import os
 import numpy as np
 from ..backends.arithmetic import basis
-from ..backends.transport_settings import ground_order
 from ..foundation.harmonics import mode_indices
 
 GRID_INTERVALS = 32
-
-
-def configured_order():
-    return ground_order(os.environ.get('SOSFUSE2_GROUND_SH_L', '0'))
 
 
 def real_basis(directions, order):

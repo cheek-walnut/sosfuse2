@@ -78,32 +78,47 @@ def code_identity():
 # ---------------------------------------------------------------- worker (subprocess; only it imports sosfuse2.*)
 
 
-def worker(kind, fx, out, backend):
-    os.environ.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
+def _strato_async(env, kernel):
+    text = env.get('SOSFUSE2_STRATO_ASYNC', '').strip()
+    if text not in ('', '0', '1'):
+        raise ValueError('E_STRATO_CONTROL: invalid SOSFUSE2_STRATO_ASYNC (0 or 1)')
+    if text:
+        return text == '1'
+    profile = kernel.budget.device_profile()[1] if hasattr(kernel, 'budget') else {}
+    return bool(profile.get('strato_async'))
+
+
+def worker(kind, fx, out, backend, environ=None):
     from sosfuse2.jobs import run_state as v3
     from sosfuse2.backends.compile_cache import configure
+    from sosfuse2.solve.solver_settings import SolverSettings
 
+    env = dict(os.environ if environ is None else environ)
+    env.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
+    env.pop('STRATO_ATTACH_CACHE', None)  # cold attach inside every fixture run
+    solver_settings = SolverSettings.from_environment(env)
     F = load_fixtures()
     out.mkdir(parents=True, exist_ok=True)
-    os.environ.pop('STRATO_ATTACH_CACHE', None)  # cold attach inside every fixture run
-    block = int(os.environ['SOSFUSE2_BLOCK_SIZE'])
+    block = int(env['SOSFUSE2_BLOCK_SIZE'])
     if backend == 'cupy':
-        configure(out / 'nvrtc_cache', 'cupy', block)
+        configure(out / 'nvrtc_cache', 'cupy', block, device=solver_settings.device, transport=solver_settings.transport)
         os.environ['CUDA_CACHE_PATH'] = str(out / 'cuda_driver_cache')
     if kind == 'historical':
         from sosfuse2.checks.validate import reduced
 
-        report, _ = reduced(out, backend, block)
+        report, _ = reduced(out, backend, block, solver_settings)
         jdump(out / 'historical.json', report_json(report))
         return 0
     from sosfuse2.solve.source_iteration import Solver
     from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.atmosphere.stratosphere import source_size
-    from sosfuse2.solve.strato_sh_aux import async_enabled
 
     settings = fixture_settings(F, fx)
     (out / 'settings.json').write_text(json.dumps(settings))
-    cfg = v3.settings_for(NS(reduced=fixture_reduced(settings), settings_json=out / 'settings.json'))
+    cfg = v3.settings_for(
+        NS(reduced=fixture_reduced(settings), settings_json=out / 'settings.json'),
+        settings=solver_settings,
+    )
     state = v3.effective_state(fixture_state(F, fx), NS())
     cfg = v3.resolve_settings(cfg, state)  # A′ fixtures: FX-AP
     el, az = (np.asarray(F['directions'][n], float) for n in ('elevation_deg', 'azimuth_deg'))
@@ -133,6 +148,7 @@ def worker(kind, fx, out, backend):
             state,
             block,
             geometry_cache=out / 'geometry_cache',
+            settings=solver_settings,
         )  # host sidecars cold and private per run
         geometry = TransientGeometry(s, scope)
         solver = Solver(s, geometry)
@@ -193,7 +209,7 @@ def worker(kind, fx, out, backend):
             deterministic=k.deterministic,
             flags=sorted(k.flags),
             stage1=list(k.stage1_flags()) if backend == 'cupy' else [],
-            async_=async_enabled(k),
+            async_=_strato_async(env, k),
             L=k.L,
             block=k.block_size,
             profile_n=k.profile_n,
@@ -203,7 +219,7 @@ def worker(kind, fx, out, backend):
         spectral=cfg.get('spectral'),  # the resolved block (FX-AP: A′), check_config
         host_inputs_sha256=digest(host_inputs[0] if len(chunks) == 1 else host_inputs),
         launch=dict(max_seconds=launch_max, launches=launches[0] if len(chunks) == 1 else launches),
-        env={n: v for n, v in os.environ.items() if n.startswith('SOSFUSE2_')},
+        env={n: v for n, v in env.items() if n.startswith('SOSFUSE2_')},
     )
     np.savez(out / 'fixed.npz', radiance=np.stack(radiance), source=np.stack(sources))
     jdump(out / 'fixed.json', meta)
@@ -357,7 +373,7 @@ def run_all(F, names, out, backend, solve, base=None, reuse=None):
     return {fx: load_run(reuse or out, fx) for fx in names}
 
 
-def historical(out):
+def historical(out, environ=None):
     """G-H: cupy reduced selftest vs the record checks/fixtures/selftest_ref_simpson.npz (1e-5);
     the old CPU-engine fixture is only the informational historical_delta (validate.reduced)."""
     if not (paths.FIXTURES / 'selftest_ref_simpson.npz').is_file():
@@ -379,7 +395,7 @@ def historical(out):
             str(out / 'historical'),
         ],
         out / 'historical.log',
-        fixture_env(load_fixtures(), 'FX-N'),
+        fixture_env(load_fixtures(), 'FX-N', environ),
     )
     if rc:
         raise CheckError('E_CHECK_WORKER', f'historical rc={rc} last={child_reason(rc, code, tail)}')
@@ -394,8 +410,8 @@ def historical(out):
     )
 
 
-def persistent(out):
-    env = {k: v for k, v in os.environ.items() if k not in CONTROLS}
+def persistent(out, environ=None):
+    env = {k: v for k, v in (environ or {}).items() if k not in CONTROLS}
     env.update(PERSISTENT_TEST_BACKEND='cupy', PERSISTENT_TEST_DEADLINE='900', PYTHONDONTWRITEBYTECODE='1')
     runner = '''
 import sys

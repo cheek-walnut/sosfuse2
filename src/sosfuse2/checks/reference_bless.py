@@ -4,6 +4,7 @@ import json, os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import numpy as np
+from ..backends.flags import parse_deterministic
 from . import reference_store
 from .reference_compare import (
     ANCHOR_STOP,
@@ -33,12 +34,13 @@ from .reference_store import (
 )
 
 
-def stage(F, names, args, report):
+def stage(F, names, args, report, *, environ=None, deterministic=None):
     """Fresh runs for a later --bless --staged (no golden needed): complete solves, repeated at rtol 1e-5."""
+    det = parse_deterministic((environ or {}).get('SOSFUSE2_DETERMINISTIC', '0')) if deterministic is None else deterministic
     rs = []
     for i in range(1, args.runs + 1):
         label = f'run{i}'
-        group = run_all(F, names, args.out / label, 'cupy', True)
+        group = run_all(F, names, args.out / label, 'cupy', True, environ)
         for fx, r in group.items():
             solve = r.get('solve')
             if solve is None:
@@ -51,7 +53,7 @@ def stage(F, names, args, report):
                     raise CheckError('E_CHECK_SOLVE', f'{label}/{fx}: no {field} samples')
         rs.append(group)
     a = rs[0]
-    report['determinism'] = {fx: [repeat_run(a[fx], r[fx]) for r in rs[1:]] for fx in names}
+    report['determinism'] = {fx: [repeat_run(a[fx], r[fx], deterministic=det) for r in rs[1:]] for fx in names}
     report['repeat_max_rel'] = max(
         (v['repeat_max_rel'] for rows in report['determinism'].values() for v in rows), default=0.0
     )
@@ -73,19 +75,20 @@ def stage(F, names, args, report):
     if not ok:
         report['code'] = 'E_CHECK_DETERMINISM'
     if not args.no_historical:
-        report['checks']['H'] = historical(args.out)
+        report['checks']['H'] = historical(args.out, environ=environ)
         ok &= report['checks']['H']['pass_']
     if not args.no_persistent:
-        report['checks']['PS'] = persistent(args.out)
+        report['checks']['PS'] = persistent(args.out, environ=environ)
         ok &= report['checks']['PS']['pass_']
     return ok
 
 
-def bless(F, names, args, report):
+def bless(F, names, args, report, *, environ=None, deterministic=None):
     """Two repeat runs passing fixed numerical checks update execution records only."""
+    det = parse_deterministic((environ or {}).get('SOSFUSE2_DETERMINISTIC', '0')) if deterministic is None else deterministic
     base = args.staged or args.out
-    runs = run_all(F, names, base / 'run1', 'cupy', True, reuse=args.staged and base / 'run1')
-    again = run_all(F, names, base / 'run2', 'cupy', True, reuse=args.staged and base / 'run2')
+    runs = run_all(F, names, base / 'run1', 'cupy', True, environ, reuse=args.staged and base / 'run1')
+    again = run_all(F, names, base / 'run2', 'cupy', True, environ, reuse=args.staged and base / 'run2')
     if args.staged and any(
         r['meta'].get('code_identity') != code_identity() for r in (*runs.values(), *again.values())
     ):
@@ -103,7 +106,7 @@ def bless(F, names, args, report):
             if 'solve' not in r:
                 raise CheckError('E_CHECK_CONFIG', f'{label}/{fx} has no solve.json; --bless needs the solve of both runs')
     report['staged'] = str(args.staged) if args.staged else None
-    report['determinism'] = {fx: repeat_run(runs[fx], again[fx]) for fx in names}
+    report['determinism'] = {fx: repeat_run(runs[fx], again[fx], deterministic=det) for fx in names}
     report['repeat_max_rel'] = max((v['repeat_max_rel'] for v in report['determinism'].values()), default=0.0)
     if not all(v['pass_'] for v in report['determinism'].values()):
         report['code'] = 'E_CHECK_DETERMINISM'
@@ -152,7 +155,7 @@ def bless(F, names, args, report):
             toolkey=key,
             toolkey_fields=fields,
             outputs=out,
-            commit=commit(),
+            commit=commit(environ),
             pass_=True,
             comparisons={n: g.get(fx) for n, g in report['checks'].items() if n != 'T' and isinstance(g, dict)},
             ratchet={p: v for p, v in report['checks'].get('T', {}).get('pairs', {}).items() if p.startswith(fx + '|')},
@@ -167,11 +170,11 @@ def bless(F, names, args, report):
     jdump(record('baselines/manifest.json'), M)
     if doc:
         jdump(record('anchors.json'), doc)
-        log_line(f'anchors measured commit {commit()}; decision: {args.decision}')
+        log_line(f'anchors measured commit {commit(environ)}; decision: {args.decision}')
     return True
 
 
-def bless_numpy(F, args, report):
+def bless_numpy(F, args, report, *, environ=None):
     """Mac golden: E6 validate-mac PASS first; unchanged arrays keep their files."""
     try:
         e6 = json.loads(Path(args.e6).read_text()) if args.e6 else {}
@@ -185,7 +188,7 @@ def bless_numpy(F, args, report):
         if not isinstance(e6.get(key), dict) or e6[key].get('pass_') is not True:
             raise CheckError('E_CHECK_CONFIG', f'E6 {key}.pass_ must be true')
     names = goldens(F, report['selected'])
-    runs = run_all(F, names, args.out / 'numpy', 'numpy', False)
+    runs = run_all(F, names, args.out / 'numpy', 'numpy', False, environ)
     M = manifest()
     (reference_store.REFERENCE_DATA / 'baselines/numpy').mkdir(parents=True, exist_ok=True)
     report['golden'] = {}
@@ -221,7 +224,7 @@ def bless_numpy(F, args, report):
             file=f'numpy/{target.name}',
             sha256=digest,
             outputs=out,
-            commit=commit(),
+            commit=commit(environ),
             numpy=np.__version__,
             e6=dict(sha256=file_sha(args.e6), pass_=True),
             host_inputs=r['meta']['host_inputs_sha256'],

@@ -12,6 +12,7 @@
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -69,7 +70,7 @@ def main(out, source_npz, full_source=None):
     for grid, field in (('selftest', src), ('full', None)):
         s, scope, _ = create(work / f'boxes_{grid}', grid, [550.0], 'numpy', 128)
         if field is None:
-            with np.load(validate.full_source_path(full_source), allow_pickle=False) as z:
+            with np.load(validate.full_source_path(full_source, os.environ), allow_pickle=False) as z:
                 full = z['source']
             field = np.ascontiguousarray(full[..., ::2], 'f4')
         solver = Solver(s, TransientGeometry(s, scope), fixed_boxes=True)

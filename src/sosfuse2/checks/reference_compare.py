@@ -2,7 +2,6 @@
 
 import hashlib, json
 import numpy as np
-from ..backends.flags import deterministic
 from ..outputs.table_files import TABLE_AXES
 from .reference_store import STAGE1, CheckError, baseline_npz, config, fixture_settings, fixture_state, sha
 
@@ -150,8 +149,8 @@ def repeat_arrays(a, b, rtol=1e-5):
     return dict(pass_=bool(np.all(delta <= rtol * denom)), max_rel=float(np.max(rel, initial=0.0)))
 
 
-def repeat_run(a, b):
-    mode = deterministic()
+def repeat_run(a, b, *, deterministic=False):
+    mode = bool(deterministic)
     fields = ('radiance', 'source', 'table', 'solve_source')
     comparisons = {
         k: repeat_arrays(a[k], b[k]) if k in a and k in b else dict(pass_=False, max_rel=None, reason='missing')

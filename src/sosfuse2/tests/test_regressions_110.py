@@ -384,11 +384,11 @@ def test_strato_v3_affects_overall_verdict(tmp_path, monkeypatch, energy_ok, ful
     np.savez(baseline / 'full_35_values.npz', single=[2.0])
     source = tmp_path / 'source.npz'
 
-    def full_queries(out, backend, block_size, full_source):
+    def full_queries(out, backend, block_size, full_source, settings=None):
         assert (backend, full_source) == ('numpy', source)
         np.savez(out / 'full_35_values.npz', single=[2.0 if full_ok else 3.0])
 
-    def reduced(out, backend, block_size):
+    def reduced(out, backend, block_size, settings=None):
         np.savez(out / 'selftest_values.npz', radiance=[1.0])
 
     monkeypatch.setattr(v, '_configure_process', lambda: None)
@@ -417,13 +417,13 @@ def test_strato_v1_without_full_source_still_reports(tmp_path, monkeypatch):
     np.savez(baseline / 'selftest_values.npz', radiance=[1.0])
     np.savez(baseline / 'full_35_values.npz', single=[2.0])
 
-    def full_queries(out, backend, block_size, full_source):
+    def full_queries(out, backend, block_size, full_source, settings=None):
         raise RuntimeError('E_FULL_SOURCE_INPUT: set --full-source or SOSFUSE2_FULL_SOURCE')
 
     monkeypatch.delenv('SOSFUSE2_FULL_SOURCE', raising=False)
     monkeypatch.setattr(v, '_configure_process', lambda: None)
     monkeypatch.setattr(validate, 'full_queries', full_queries)
-    monkeypatch.setattr(validate, 'reduced', lambda out, backend, block_size: None)
+    monkeypatch.setattr(validate, 'reduced', lambda out, backend, block_size, settings=None: None)
     monkeypatch.setattr(v, 'thin_case', lambda *args: ({'pass_': True}, None, None, None))
     monkeypatch.setattr(v, 'energy', lambda: {'source_integral_pass_': True})
     monkeypatch.setattr(v, 'additivity', lambda *args: {'pass_': True})

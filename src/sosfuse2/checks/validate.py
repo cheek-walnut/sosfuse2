@@ -8,7 +8,6 @@ only (historical_delta, never in pass_): the old CPU-engine fixture LEGACY and t
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import time
 import zipfile
@@ -253,12 +252,13 @@ def legacy_selftest():
         )
 
 
-def reduced_values(output, backend, block_size):
+def reduced_values(output, backend, block_size, settings=None):
     """Reduced selftest values (two applies, legacy query directions); no comparison."""
     tt = time.perf_counter()
-    s, scope, settings = create(
+    s, scope, grid_settings = create(
         output / 'selftest_geometry', 'selftest', [550.0], backend, block_size,
         state=dict(normal_state(), density=dict(DENSITY_LEGACY)),
+        settings=settings,
     )
     geometry = TransientGeometry(s, scope)
     solver = Solver(s, geometry)
@@ -274,7 +274,7 @@ def reduced_values(output, backend, block_size):
     return dict(
         value=value,
         packed=packed,
-        settings=settings,
+        settings=grid_settings,
         legacy=L,
         seconds=time.perf_counter() - tt,
         apply_seconds=solver.timings['apply_seconds'],
@@ -301,9 +301,9 @@ def legacy_identity(settings):
     ], meta
 
 
-def reduced(output, backend, block_size):
+def reduced(output, backend, block_size, settings=None):
     tt = time.perf_counter()
-    m = reduced_values(output, backend, block_size)
+    m = reduced_values(output, backend, block_size, settings)
     value, L = m['value'], m['legacy']
     rec = load_record()
     expected = rec['arrays'].get('selftest_radiance')
@@ -347,8 +347,8 @@ def reduced(output, backend, block_size):
     return report, m['packed']
 
 
-def full_source_path(path=None):
-    selected = path if path is not None else os.environ.get('SOSFUSE2_FULL_SOURCE')
+def full_source_path(path=None, environ=None):
+    selected = path if path is not None else (environ or {}).get('SOSFUSE2_FULL_SOURCE')
     if not selected:
         raise RuntimeError('E_FULL_SOURCE_INPUT: set --full-source or SOSFUSE2_FULL_SOURCE')
     try:
@@ -401,14 +401,15 @@ def read_full_source(artifact):
     return arrays, sha256
 
 
-def full_queries_values(output, backend, block_size, full_source=None):
+def full_queries_values(output, backend, block_size, full_source=None, settings=None, environ=None):
     """35 queries on the accepted converged source: fused values and the original CPU transport (historical); no comparison."""
-    artifact = full_source_path(full_source)
+    artifact = full_source_path(full_source, environ)
     tt = time.perf_counter()
     arrays, source_sha256 = read_full_source(artifact)  # before the geometry is built
-    s, scope, settings = create(
+    s, scope, grid_settings = create(
         output / 'full_query_geometry', 'full', [550.0], backend, block_size,
         state=dict(normal_state(), density=dict(DENSITY_LEGACY)),
+        settings=settings,
     )
     from ..foundation.harmonics import source_size
 
@@ -442,7 +443,7 @@ def full_queries_values(output, backend, block_size, full_source=None):
     return dict(
         actual=actual,
         cpu=expected,
-        settings=settings,
+        settings=grid_settings,
         el=el,
         az=az,
         hs=np.array(hs, float),
@@ -451,9 +452,9 @@ def full_queries_values(output, backend, block_size, full_source=None):
     )
 
 
-def full_queries(output, backend, block_size, full_source=None):
+def full_queries(output, backend, block_size, full_source=None, settings=None, environ=None):
     tt = time.perf_counter()
-    m = full_queries_values(output, backend, block_size, full_source)
+    m = full_queries_values(output, backend, block_size, full_source, settings, environ)
     actual, cpu = m['actual'], m['cpu']
     rec = load_record()
     ident = record_identity(
@@ -497,12 +498,13 @@ def full_queries(output, backend, block_size, full_source=None):
     )
 
 
-def spectral_values(output, field, block_size):
+def spectral_values(output, field, block_size, settings=None):
     """The 15-lane log operator at an actual varying spectral optical depth: fused values and the original CPU transport."""
     wavelengths = SPECTRAL_WAVELENGTHS
-    s, scope, settings = create(
+    s, scope, grid_settings = create(
         output / 'spectral_geometry', 'selftest', wavelengths, 'numpy', block_size,
         state=dict(normal_state(), density=dict(DENSITY_LEGACY)),
+        settings=settings,
     )
     full = np.zeros((s.geo.ns, 571, 30), 'f4')
     full[..., ::2] = np.tile(field, (1, 1, 15))
@@ -520,12 +522,12 @@ def spectral_values(output, field, block_size):
         s.kernel = cpu
         s.geo.pack = lambda p, d, n: scope.pack(p, d, s.geo.h, s.geo.chi, s.geo.sun, n)
         expected[first] = s.query(-6, el, az, full, first)[..., 0]
-    return dict(actual=actual, cpu=expected, settings=settings, wavelength_nm=wavelengths, el=el, az=az, hs=-6.0)
+    return dict(actual=actual, cpu=expected, settings=grid_settings, wavelength_nm=wavelengths, el=el, az=az, hs=-6.0)
 
 
-def spectral(output, field, block_size):
+def spectral(output, field, block_size, settings=None):
     """The 15-lane log operator at an actual varying spectral optical depth."""
-    m = spectral_values(output, field, block_size)
+    m = spectral_values(output, field, block_size, settings)
     rec = load_record()
     reports = []
     ident = record_identity(
@@ -579,7 +581,7 @@ def spectral(output, field, block_size):
     return dict(pass_=ident['pass_'] and all(bool(r['pass_']) for r in reports), record=ident, cases=reports)
 
 
-def parity(output, block_size, field):
+def parity(output, block_size, field, settings=None):
     """CUDA hardware: actual CUDA vs same-operation NumPy, STRATO off/on, both 1 and 15 lanes."""
     reports = []
     for enabled, W in ((False, 1), (False, 15), (True, 1), (True, 15)):
@@ -592,7 +594,8 @@ def parity(output, block_size, field):
             state['stratosphere'].update(status='enabled')
             state['parameters']['stratosphere_tau550'] = 0.003
         s, scope, _ = create(
-            output / f'parity_{W}_strato{int(enabled)}', 'selftest', wavelengths, 'cupy', block_size, state=state
+            output / f'parity_{W}_strato{int(enabled)}', 'selftest', wavelengths, 'cupy', block_size,
+            state=state, settings=settings,
         )
         geometry = TransientGeometry(s, scope)
         g = geometry.cell(12)
@@ -631,26 +634,26 @@ def parity(output, block_size, field):
     return dict(pass_=all(r['pass_'] for r in reports), cases=reports)
 
 
-def validate(output, backend='numpy', full=True, block_size=128, *, full_source=None):
+def validate(output, backend='numpy', full=True, block_size=128, *, full_source=None, settings=None, environ=None):
     from .validation_evidence import capture, same
 
     load_record()  # E_SELFTEST_RECORD_MISSING before any work
-    source = full_source_path(full_source) if full else None
+    source = full_source_path(full_source, environ) if full else None
     before = capture(source, (LEGACY, LEGACY_META) if legacy_available() else ())
     report = dict(backend=backend, risk_class='D1', arithmetic_cases=cases())
     TIMERS.reset()
     timings = {}
-    report['selftest'], field = reduced(output, backend, block_size)
+    report['selftest'], field = reduced(output, backend, block_size, settings)
     timings['selftest'] = TIMERS.snapshot()
     if full:
-        report['full_35'] = full_queries(output, backend, block_size, source)
+        report['full_35'] = full_queries(output, backend, block_size, source, settings)
         timings['full_35'] = TIMERS.snapshot()
-        report['spectral_15'] = spectral(output, field, block_size)
+        report['spectral_15'] = spectral(output, field, block_size, settings)
         timings['spectral_15'] = TIMERS.snapshot()
     # The v2 checks record CUDA/NumPy parity for diagnosis. The G-P and G-T checks in
     # sosfuse2.checks.reference_checks determine whether the differences pass (atan2f ULP, accumulation order).
     if backend == 'cupy':
-        report['cuda_numpy_parity'] = dict(parity(output, block_size, field), blocking=False)
+        report['cuda_numpy_parity'] = dict(parity(output, block_size, field, settings), blocking=False)
         timings['parity'] = TIMERS.snapshot()
     # Stage timings go in a separate file and do not affect the validation result.
     (output / 'timings.json').write_text(json.dumps(timings, indent=2, sort_keys=True) + '\n')
