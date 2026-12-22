@@ -62,7 +62,7 @@ class GeometryParallelTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.tmp.name)
-        cls.s, cls.scope, _ = gm.create(cls.root / 'prepare', 'selftest', [550.0], 'numpy')
+        cls.s, cls.scope, _ = gm.create(cls.root / 'prepare', 'selftest', [550.0], 'numpy', settings=SolverSettings())
         cls.serial, cls.serial_events = cls.build('serial', 1)
 
     @classmethod

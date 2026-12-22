@@ -63,7 +63,7 @@ def test_record_is_pinned_with_decision_and_provenance():
     sources = meta['numerical_sha256']
     assert isinstance(sources, dict) and sources
     for name, sha in sources.items():
-        assert name.endswith(('.py', '.c', '.cu', '.cpp', '.h', '.metal', '.json')) and isinstance(sha, str), name
+        assert name.endswith(('.py', '.c', '.cu', '.cuh', '.cpp', '.h', '.metal', '.json')) and isinstance(sha, str), name
         assert len(sha) == 64 and set(sha) <= set('0123456789abcdef'), name
     assert set(meta['previous']) == {'sha256'}  # the earlier record is named by its SHA-256 only
     rec = v.load_record()

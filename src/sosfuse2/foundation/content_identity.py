@@ -50,7 +50,7 @@ NOTE_KEYS = ('description', 'note', 'notes')
 STATE_LABELS = ('group', 'role', 'holdout', 'out_of_axis_range', 'q2d_override')
 VERBATIM_KEYS = ('settings', 'parameters', 'stratosphere', 'density')
 
-SUFFIX_KINDS = {'.py': 'python', '.c': 'c', '.cu': 'c', '.cpp': 'c', '.h': 'c', '.metal': 'c'}
+SUFFIX_KINDS = {'.py': 'python', '.c': 'c', '.cu': 'c', '.cuh': 'c', '.cpp': 'c', '.h': 'c', '.metal': 'c'}
 
 
 def is_note(key):

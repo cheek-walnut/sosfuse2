@@ -455,9 +455,9 @@ def test_c_sources_comment_and_code_edits(tmp_path):
 def test_every_listed_source_is_accepted():
     """No file that enters a signature, and no C, CUDA or Metal file of the package, is refused by its normalizer."""
     assert len(content_identity.package_hashes()) == len(python_sources()) + len(c_sources()) + len(content_identity.DATA_ASSETS)
-    others = sorted(p for p in paths.PKG.rglob('*') if p.suffix in ('.c', '.cu', '.cpp', '.h', '.metal'))
+    others = sorted(p for p in paths.PKG.rglob('*') if p.suffix in ('.c', '.cu', '.cuh', '.cpp', '.h', '.metal'))
     assert set(c_sources()) <= set(others)
-    device = {p.relative_to(paths.PKG).as_posix() for p in others if p.suffix in ('.cu', '.metal')}
+    device = {p.relative_to(paths.PKG).as_posix() for p in others if p.suffix in ('.cu', '.cuh', '.metal')}
     # The two historical snapshots in assets are fixtures for static comparisons.
     snapshots = {'assets/kernel_C2_strato_base.cu', 'assets/kernel_strato_off_baseline.cu'}
     assert snapshots.isdisjoint(dependencies.DEVICE_SOURCES)
@@ -475,12 +475,13 @@ def preprocessed(clang, source, flags, tmp_path, name):
     run = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stderr[-2000:]
     assert run.stdout.strip()
-    return run.stdout
+    # A #line directive makes clang print empty lines that depend on the comments before it.
+    return ''.join(line for line in run.stdout.splitlines(keepends=True) if line.strip())
 
 
 def test_c_text_preprocesses_like_the_source(tmp_path):
     """clang++ -E -P gives the same output for the identity text as for the source; every run must exit 0.
-    The kernel (three flag sets) and both native sources are compared byte for byte, also against their copies with
+    The kernel (three flag sets) and both native sources are compared line by line, also against their copies with
     added comments. The fixed samples are compared as token sequences: clang prints a token on the line it came from,
     and the identity text has fewer lines where a comment or a continuation spanned several."""
     clang = testkit.require_tool('clang++')
@@ -691,7 +692,7 @@ def test_file_sha_kinds_and_memo(tmp_path):
     assert content_identity.file_sha(a, 'raw') == content_identity.raw_sha(a)
     a.write_text('x = 2  # c\n')  # same path, new content
     assert content_identity.file_sha(a) == sha('python', 'x = 2\n')
-    for name in ('k.c', 'k.cu', 'k.cpp', 'k.h', 'k.metal'):
+    for name in ('k.c', 'k.cu', 'k.cuh', 'k.cpp', 'k.h', 'k.metal'):
         (tmp_path / name).write_text('int a; // c\n')
         assert content_identity.file_sha(tmp_path / name) == sha('c', 'int a;\n')
     assert sha('python', 'int a;\n') != sha('c', 'int a;\n')
