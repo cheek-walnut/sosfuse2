@@ -546,7 +546,8 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
     monkeypatch.setattr(V3, 'create_configured', capture)  # reference worker
     snapshot = copy.deepcopy(loose)
     with pytest.raises(Stop):
-        plan_survey.probe(st, loose, tmp_path / 'geo', tmp_path / 'probe')
+        from sosfuse2.solve.solver_settings import SolverSettings
+        plan_survey.probe(st, loose, tmp_path / 'geo', tmp_path / 'probe', SolverSettings())
     cfg, _ = captured.pop()
     assert loose == snapshot and cfg['spectral'] == SP.resolve(loose['spectral'], st)
     # reference worker: the A′ fixture FX-AP (P2) is resolved for the fixture state; the other fixtures keep the fixed 233 K

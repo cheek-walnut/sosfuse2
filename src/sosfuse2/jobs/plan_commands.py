@@ -13,7 +13,7 @@ from .queue_inputs import QUEUE_OPTIONS
 from .queue_schedule import speedup
 
 
-def resources(a, n_states):
+def resources(a, n_states, environ, device):
     """States per GPU (W) and column workers per state (T) for the commands, each with its basis.
     The planner runs on the queue host, so the cores read here are the queue's."""
     budget = queue_capacity.cpu_budget()
@@ -28,7 +28,7 @@ def resources(a, n_states):
     if a.workers_per_gpu is not None:
         workers, wbasis = a.workers_per_gpu, '--workers-per-gpu'
     else:
-        auto = queue_capacity.auto_workers(per_gpu, 1, 'cupy', True)
+        auto = queue_capacity.auto_workers(per_gpu, 1, 'cupy', True, environ, device=device)
         workers = max(1, min(auto, (cores - queue_capacity.CORES_LEFT_FREE) // a.gpus)) if a.gpus > 1 else auto
         wbasis = 'pipeline.auto_workers(%d states, threads 1, cupy, persistent) = %d' % (per_gpu, auto) + (
             ''

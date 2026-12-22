@@ -12,7 +12,6 @@ SOSFUSE2_LAUNCH_CELLS (fixed cells per launch, disables the adaptive split) and 
 
 import json
 import math
-import os
 from collections.abc import Collection
 
 from ..foundation import paths
@@ -76,20 +75,11 @@ def parse_cells(text: str) -> int | None:
     return int(cells)
 
 
-def select(device_name=None, device=None):
+def select(device_name, device):
     """Return (name, profile dict with overrides applied, reason)."""
     table = profiles()
-    if device is None:
-        # Until callers pass settings.
-        env = os.environ
-        forced = parse_profile(env.get('SOSFUSE2_DEVICE_PROFILE', ''), table)
-        budget = launch_seconds('SOSFUSE2_LAUNCH_BUDGET_SECONDS', env.get('SOSFUSE2_LAUNCH_BUDGET_SECONDS'))
-        target = launch_seconds('SOSFUSE2_LAUNCH_TARGET_SECONDS', env.get('SOSFUSE2_LAUNCH_TARGET_SECONDS'))
-        pause = launch_pause(env.get('SOSFUSE2_LAUNCH_PAUSE_MS'))
-        cells = parse_cells(env.get('SOSFUSE2_LAUNCH_CELLS', ''))
-    else:
-        forced = device.profile
-        budget, target, pause, cells = device.budget_seconds, device.target_seconds, device.pause_ms, device.cells
+    forced = device.profile
+    budget, target, pause, cells = device.budget_seconds, device.target_seconds, device.pause_ms, device.cells
     if forced:
         name, reason = forced, 'env SOSFUSE2_DEVICE_PROFILE'
     elif device_name is None:
@@ -127,16 +117,12 @@ def cuda_device_name(xp):
     return name.decode() if isinstance(name, bytes) else str(name)
 
 
-def pool_limit_bytes(free, device=None):
+def pool_limit_bytes(free, device):
     """Cap for the CuPy default memory pool, in bytes: the free device memory minus 1 GiB, or SOSFUSE2_POOL_LIMIT_GIB
     (GiB, a positive number) when that is smaller. Up to 1.3.4 the cap was min(20 GiB, free - 1 GiB) at every site, which
     refused a state that needed more than 20 GiB on any card (E_PERSISTENT_VRAM_ADMISSION, for example, a 24 GB state despite sufficient free memory)."""
     room = int(free) - 1024**3
-    if device is None:
-        # Until callers pass settings.
-        gib = pool_limit_gib(os.environ.get('SOSFUSE2_POOL_LIMIT_GIB', ''))
-    else:
-        gib = device.pool_limit_gib
+    gib = device.pool_limit_gib
     if gib is None:
         return room
     if gib * 1024**3 >= room:  # float compare first: a huge value would overflow int()
@@ -174,11 +160,11 @@ def reserved_field_bytes(field_bytes, factor):
     return int(size)
 
 
-def smi_device_name():
+def smi_device_name(visible):
     """Visible GPU name from nvidia-smi without initializing CUDA (CPU-side workers); None if unavailable."""
     import subprocess
 
-    dev = (os.environ.get('CUDA_VISIBLE_DEVICES') or '0').split(',')[0]
+    dev = (visible or '0').split(',')[0]
     try:
         out = (
             subprocess.run(
@@ -210,7 +196,7 @@ def first_light_split_error(flags, strato, profile_name, profile):
     )
 
 
-def apply_pool_limit(xp, device=None):
+def apply_pool_limit(xp, device):
     """Apply the memory pool ceiling and return (limit, driver_free), in bytes."""
     pool = xp.get_default_memory_pool()
     driver_free, _ = xp.cuda.runtime.memGetInfo()

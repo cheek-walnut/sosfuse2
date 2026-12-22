@@ -68,15 +68,15 @@ def test_example_gives_the_environment_back(tmp_path, monkeypatch, fails):
     before = dict(os.environ)
     changed = []
 
-    def run(root):
-        os.environ.pop('SOSFUSE2_GROUND_WORKERS')
-        os.environ.update(SOSFUSE2_STATE_ID='example', SOSFUSE2_COLUMN_CACHE_JOB=str(root))
-        changed.append(dict(os.environ) != before)
+    def run(command, *, env, check):
+        assert env['SOSFUSE2_GROUND_WORKERS'] == '1' and 'SOSFUSE2_STATE_ID' not in env
+        env.update(SOSFUSE2_STATE_ID='example', SOSFUSE2_COLUMN_CACHE_JOB=str(tmp_path))
+        changed.append(env != before)
         if fails:
             raise RuntimeError('E_NOT_CONVERGED: injected')
-        return {}
+        command[-1].write_text('{}')
 
-    monkeypatch.setattr(walkthrough, '_run_example', run)
+    monkeypatch.setattr(walkthrough.subprocess, 'run', run)
     if fails:
         with pytest.raises(RuntimeError, match='E_NOT_CONVERGED'):
             walkthrough.run_example(tmp_path)

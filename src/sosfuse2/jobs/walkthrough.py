@@ -11,6 +11,7 @@ import copy
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -211,19 +212,23 @@ def example_environment(root, base=None):
 
 
 def run_example(root):
-    """Run the example in the empty folder `root`; return the observed record (JSON values) and save root/table.npz.
+    """Run with a private work root and set the BLAS variables before NumPy loads."""
+    root = Path(root).resolve()
+    env = paths.child_env(example_environment(root))
+    code = """from pathlib import Path
+import json, sys
+from sosfuse2.jobs.walkthrough import _run_example
 
-    The process environment is the example's during the run and the caller's again afterwards."""
-    before = dict(os.environ)
-    try:
-        return _run_example(Path(root).resolve())
-    finally:
-        for k in set(os.environ) - set(before):
-            del os.environ[k]
-        os.environ.update(before)
+record = _run_example(Path(sys.argv[1]))
+Path(sys.argv[2]).write_text(json.dumps(record))
+"""
+    with tempfile.TemporaryDirectory() as folder:
+        result = Path(folder) / 'record.json'
+        subprocess.run([sys.executable, '-B', '-c', code, root, result], env=env, check=True)
+        return json.loads(result.read_text())
 
 
-def _example_options(root):
+def _example_options(root, environ):
     """Read the runner's defaults with the same two changes as the reduced NumPy command."""
     from sosfuse2.jobs import run_state
 
@@ -240,7 +245,7 @@ def _example_options(root):
             '--keep-geometry',
         ]
     )
-    return run_options.prepare(args, parser)
+    return run_options.prepare(args, parser, environ)
 
 
 def _check_example_path(s):
@@ -257,11 +262,7 @@ def _check_example_path(s):
 
 
 def _run_example(root):
-    env = example_environment(root)
-    for key in set(os.environ) - set(env):
-        del os.environ[key]
-    os.environ.update(env)
-
+    from sosfuse2.solve.solver_settings import SolverSettings
     from sosfuse2.atmosphere.components import production_only
     from sosfuse2.jobs.geometry_lease import register_geometry, release_geometry
     from sosfuse2.jobs.run_inputs import create_configured
@@ -272,9 +273,11 @@ def _run_example(root):
     import numpy as np
 
     production_only()
-    args = _example_options(root)
+    args, environ = _example_options(root, dict(os.environ))
+    settings = SolverSettings.from_environment(environ)
+    os.environ['SOSFUSE2_STATE_ID'] = STATE_ID
     state = configuration.effective_state(example_state(), args)
-    cfg = configuration.resolve_settings(configuration.settings_for(args), state)
+    cfg = configuration.resolve_settings(configuration.settings_for(args, transport=settings.transport, environ=environ), state)
     wl, hs, el, az = restored_axes(cfg)
     seconds = {}
     start = time.monotonic()
@@ -286,6 +289,7 @@ def _run_example(root):
         state,
         args.block_size,
         geometry_cache=args.geometry_cache,
+        settings=settings,
     )
     seconds['create_configured'] = time.monotonic() - start
     _check_example_path(s)

@@ -14,7 +14,7 @@ import json
 import math
 import os
 from pathlib import Path
-from sosfuse2.backends.transport_settings import Device, Diagnostics, Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 import re
 import subprocess
 import sys
@@ -116,6 +116,8 @@ class FakeRaw:
 
 
 def launch_fixture(module=source_solver, W=15, cells=5, block=256, **settings):
+    if module is source_solver:
+        settings = dict(device=Device(), mlx=Mlx(), diagnostics=Diagnostics()) | settings
     kernel = module.Kernel(block_size=block, **settings)
     xp = FakeXP()
     kernel.xp = xp
@@ -265,8 +267,8 @@ class SummaryAdversarial(unittest.TestCase):
 
 class FlagAdversarial(unittest.TestCase):
     def test_explicit_environment_token_existing_grammar(self):
-        with patch.dict(os.environ, {'SOSFUSE2_KERNEL_FLAGS': ' SH_AUX, EXP_SECTION_CLOCKS,, '}):
-            kernel = source_solver.Kernel()
+        transport = Transport.from_environment({'SOSFUSE2_KERNEL_FLAGS': ' SH_AUX, EXP_SECTION_CLOCKS,, '})
+        kernel = source_solver.Kernel(transport=transport, device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
         self.assertEqual(kernel.flags, (FLAG,))
 
     def test_lookalikes_are_rejected_and_never_enabled(self):
@@ -278,12 +280,21 @@ class FlagAdversarial(unittest.TestCase):
         ):
             with self.subTest(token=token):
                 with self.assertRaisesRegex(ValueError, 'E_KERNEL_FLAG'):
-                    source_solver.Kernel(transport=Transport(flags=(token,)))
+                    source_solver.Kernel(
+                        transport=Transport(flags=(token,)),
+                        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+                    )
 
     def test_empty_explicit_flags_override_environment_and_duplicates_are_idempotent(self):
         with patch.dict(os.environ, {'SOSFUSE2_KERNEL_FLAGS': FLAG}):
-            self.assertEqual(source_solver.Kernel(transport=Transport()).flags, ())
-            self.assertEqual(source_solver.Kernel(transport=Transport(flags=(FLAG, FLAG))).flags, (FLAG,))
+            self.assertEqual(source_solver.Kernel(
+                transport=Transport(),
+                device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+            ).flags, ())
+            self.assertEqual(source_solver.Kernel(
+                transport=Transport(flags=(FLAG, FLAG)),
+                device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+            ).flags, (FLAG,))
 
     def test_compile_options_and_cache_isolate_clock_flag_and_tile_stage(self):
         compiled = []
@@ -303,7 +314,10 @@ class FlagAdversarial(unittest.TestCase):
             getDevice=lambda: 0, getDeviceProperties=lambda device: {'sharedMemPerBlock': 200000}
         )
         flags = A + ('LANE_ATTEN',)  # Current Simpson path; keep immutable baseline A/B unchanged.
-        kernel = source_solver.Kernel(transport=Transport(flags=flags))
+        kernel = source_solver.Kernel(
+            transport=Transport(flags=flags),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
         kernel.xp = xp
         with patch.object(source_solver, 'stage', lambda *a, **k: contextlib.nullcontext()):
             off_first = kernel.raw_kernel(15, first=1, phase=0)

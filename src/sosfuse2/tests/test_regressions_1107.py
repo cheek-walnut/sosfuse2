@@ -25,7 +25,7 @@ def test_mlx_switches_are_read_when_the_run_starts(monkeypatch, tmp_path, name, 
     monkeypatch.setattr(run_inputs, 'signed_record', lambda *args: pytest.fail('signed before the switches were read'))
     monkeypatch.setattr(run_state, '_prepare_run_grid', lambda *args: pytest.fail('grid prepared before the switches'))
     with mock.patch.dict(os.environ), pytest.raises(ValueError, match=code):
-        run_state.run(a)
+        run_state.run(a, {name: value})
     assert not (tmp_path / 'out').exists()
 
 

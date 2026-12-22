@@ -179,8 +179,7 @@ def _write_rows(a, inputs, source, started):
     )
 
 
-@trace_state
-def run_extra(a):
+def run_extra(a, environ):
     """Build rows at extra solar elevations from a stored source, without a new solve."""
     from ..atmosphere.components import production_only
 
@@ -190,10 +189,10 @@ def run_extra(a):
     run_options.set_thread_env(a.threads, os.environ)
     if a.polarization_model != 'depolarizing':
         raise RuntimeError('E_UNSUPPORTED_POL_MODEL')
-    inputs = resolve_inputs(a, os.environ, reuse_source=True, persistent=bool(os.environ.get('SOS_PERSISTENT_ROOT')))
+    inputs = resolve_inputs(a, environ, reuse_source=True)
     source = _source_job(a, inputs)
-    with locked_run(a, inputs) as held:
-        configure_compile_cache(a)
+    with trace_state(a, inputs), locked_run(a, inputs) as held:
+        configure_compile_cache(a, inputs.settings)
         os.environ['CUDA_CACHE_PATH'] = str(inputs.prepare / 'cuda_driver_cache')
         with storage.source_lock(source.out):
             _write_rows(a, inputs, source, held.started)

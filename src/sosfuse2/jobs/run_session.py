@@ -3,7 +3,6 @@
 import contextlib
 import threading
 import time
-from functools import wraps
 
 from ..backends import vram_trace
 from . import run_storage as storage
@@ -11,21 +10,16 @@ from .geometry_lease import release_geometry
 from .solve_worker import phase
 
 
-def trace_state(func):
-    @wraps(func)
-    def wrapped(a):
-        if not vram_trace.enabled(a.backend):
-            return func(a)
-        with vram_trace.session(a.out_name or a.id, phase):
-            return func(a)
-
-    return wrapped
+def trace_state(a, inputs):
+    if vram_trace.enabled(a.backend, inputs.settings.device):
+        return vram_trace.session(inputs.name, phase)
+    return contextlib.nullcontext()
 
 
-def configure_compile_cache(a):
+def configure_compile_cache(a, settings):
     from ..backends.compile_cache import configure, default_root
 
-    configure(default_root(a.work_root), a.backend, a.block_size)
+    configure(default_root(a.work_root), a.backend, a.block_size, device=settings.device, transport=settings.transport)
 
 
 class RunResources:

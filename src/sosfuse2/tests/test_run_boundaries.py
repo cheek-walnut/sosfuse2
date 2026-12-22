@@ -113,7 +113,7 @@ def test_modes_use_configuration_before_output(entry, monkeypatch):
     for key in run_options.THREAD_ENV:
         monkeypatch.setenv(key, '1')
     with pytest.raises(Selected):
-        getattr(run_state, entry)(a)
+        getattr(run_state, entry)(a, {})
 
 
 def test_prefetch_lock_is_released_while_exception_is_retained(tmp_path, monkeypatch):
@@ -130,12 +130,12 @@ def test_prefetch_lock_is_released_while_exception_is_retained(tmp_path, monkeyp
 
     monkeypatch.setattr(geometry_prefetch, '_prefetch_geometry', interrupted)
     with pytest.raises(RuntimeError, match='interrupted') as retained:
-        run_state.geometry_only(args)
+        run_state.geometry_only(args, {})
     path = tmp_path / 'prefetch' / args.id / '.geometry-only.lock'
     with path.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(RuntimeError, match='E_PREFETCH_BUSY'):
-            run_state.geometry_only(args)
+            run_state.geometry_only(args, {})
     assert retained.traceback
 
 
@@ -209,7 +209,7 @@ def test_state_and_settings_error_priority(entry, expected, tmp_path, monkeypatc
     for key in run_options.THREAD_ENV:
         monkeypatch.setenv(key, '1')
     with pytest.raises(ValueError, match=expected):
-        getattr(run_state, entry)(a)
+        getattr(run_state, entry)(a, {})
 
 
 def test_each_assembly_looks_up_the_engine_loader(tmp_path, monkeypatch):

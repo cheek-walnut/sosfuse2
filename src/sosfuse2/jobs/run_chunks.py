@@ -6,7 +6,6 @@ persistent service. Queued tables are replayed on the CPU after the last chunk, 
 """
 
 import contextlib
-import os
 import sys
 import time
 from collections import deque
@@ -153,11 +152,12 @@ def _query_plan(job, s):
     return prepare_tables(s, job.grid.hs, job.grid.el, job.grid.az, job.args.group, job.args.batch)
 
 
-def _apply_device_limit(xp):
+def _apply_device_limit(kernel):
+    xp = kernel.xp
     if xp is not np:
         from ..backends.device_profile import apply_pool_limit
 
-        apply_pool_limit(xp)
+        apply_pool_limit(xp, kernel.device_settings)
 
 
 def _ready_chunk(job, index, ahead, density, ksplit_decision):
@@ -190,7 +190,7 @@ def _ready_chunk(job, index, ahead, density, ksplit_decision):
         where='host',
         **profile_evidence(getattr(s, 'density_optics', None), s.kernel.profile_n),
     )
-    _apply_device_limit(s.kernel.xp)
+    _apply_device_limit(s.kernel)
     return chunk, density
 
 
@@ -323,6 +323,8 @@ def _solve_in_service(job, chunk, geometry, prepared, buffers, on_sent):
         chunk=chunk.index,
         on_sent=on_sent,
         anderson_history=job.inputs.settings.anderson_history,
+        root=job.inputs.service_root,
+        key=job.inputs.service_key,
     )
     trace = timings.pop('vram_trace', None)
     deferred = DeferredTable.capture(chunk.index, chunk.count, chunk.s, prepared, collected)
@@ -341,9 +343,9 @@ def _solve_with_token(job, chunk, geometry, prepared):
     a, s, held = job.args, chunk.s, job.held
     phase(job.name, 'cpu_prepare_done', chunk=chunk.index, cuda_imported='cupy' in sys.modules)
     held.take_gpu(GpuToken(a.gpu_lock, job.name, phase), s, geometry)
-    configure_compile_cache(a)
+    configure_compile_cache(a, job.inputs.settings)
     promote_solver(s, geometry, a.backend, a.block_size, a.threads)
-    _apply_device_limit(s.kernel.xp)
+    _apply_device_limit(s.kernel)
 
     source = _solve_source(job, chunk, geometry)
     if job.trace is not None:
@@ -368,7 +370,7 @@ def solve_wavelength_chunks(a, inputs, grid, held):
         grid=grid,
         waves=configuration.wavelength_chunks(grid.wl),
         held=held,
-        persistent=bool(os.environ.get('SOS_PERSISTENT_ROOT')),
+        persistent=inputs.service_root is not None,
         trace=vram_trace.current.get(),
     )
     phase(job.name, 'geometry_start')
@@ -378,7 +380,7 @@ def solve_wavelength_chunks(a, inputs, grid, held):
 
     share = job.persistent and a.backend == 'cupy' and not a.reduced and len(job.waves) > 1
     with contextlib.ExitStack() as stack:
-        buffers = stack.enter_context(geometry_buffers()) if share else None
+        buffers = stack.enter_context(geometry_buffers(inputs.service_root)) if share else None
         pool = ThreadPoolExecutor(max_workers=1) if share else None
         if pool is not None:
             stack.callback(pool.shutdown, wait=True, cancel_futures=True)

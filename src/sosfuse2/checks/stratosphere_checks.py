@@ -48,16 +48,15 @@ ZERO_RECORD = 'zero_identity.json'
 ZERO_LOCK_WAIT = 3600.0  # seconds a run waits for another run on the same measurements before E_ZERO_LOCK
 
 
-def zero_identity():
+def zero_identity(mlx):
     """Identify the implementation, selected transport and both sources of selftest arrays."""
-    from ..backends import mlx_backend
     from ..foundation.content_identity import package_hashes
     from . import validate
 
     legacy = validate.legacy_available()
     inputs = dict(
         code=sorted(package_hashes().items()),
-        transport='mlx' if mlx_backend.enabled() else 'numpy',
+        transport='mlx' if mlx.enabled else 'numpy',
         record=_file_sha(validate.RECORD),
         reference='legacy' if legacy else 'record',
         legacy=_file_sha(validate.LEGACY) if legacy else None,
@@ -127,7 +126,7 @@ def _reusable(current, code):
     return keep, record
 
 
-def prepare_zero(current, baseline, full_source, regenerate=False, *, locked=False):
+def prepare_zero(current, baseline, full_source, regenerate=False, *, mlx, locked=False):
     """Compute the zero-layer measurements for comparison with the fixed pair, under `zero_lock(current)` (`locked`:
     the caller holds it, as `check_zero` does to compare under the same lock).
 
@@ -136,7 +135,7 @@ def prepare_zero(current, baseline, full_source, regenerate=False, *, locked=Fal
     computes both. A baseline that is the measurement folder or shares a file with it fails before any write."""
     if not locked:
         with zero_lock(current) as folder:
-            return prepare_zero(folder, baseline, full_source, regenerate, locked=True)
+            return prepare_zero(folder, baseline, full_source, regenerate, mlx=mlx, locked=True)
     reason = _aliased(current, baseline)
     if reason is not None:
         raise RuntimeError(reason)
@@ -145,7 +144,7 @@ def prepare_zero(current, baseline, full_source, regenerate=False, *, locked=Fal
         return
     from . import validate
 
-    code = zero_identity()
+    code = zero_identity(mlx)
     keep, record = (set(), {}) if regenerate else _reusable(current, code)
     source_sha = record.get('full_source_sha256') if FULL_VALUES in keep else None
     if FULL_VALUES in keep and full_source is not None:
@@ -231,7 +230,7 @@ def zero_bytes(current, baseline, error=None):
     return dict(pass_=all(v['pass_'] for v in report.values()), files=report)
 
 
-def check_zero(current, baseline, full_source, regenerate=False):
+def check_zero(current, baseline, full_source, regenerate=False, *, mlx):
     """V1 under `zero_lock`: reuse or compute the measurements in `current`, then compare them with the fixed pair.
 
     The checks that need no lock come first: a baseline that is the measurement fails V1 and every file row with
@@ -246,7 +245,7 @@ def check_zero(current, baseline, full_source, regenerate=False):
         if not all((baseline / name).is_file() for name in (SELFTEST_VALUES, FULL_VALUES)):
             return zero_bytes(current, baseline)
         with zero_lock(current) as folder:
-            prepare_zero(folder, baseline, full_source, regenerate, locked=True)
+            prepare_zero(folder, baseline, full_source, regenerate, mlx=mlx, locked=True)
             return zero_bytes(folder, baseline)
     except RuntimeError as exc:
         error = str(exc)
@@ -497,9 +496,12 @@ def main():
                    help='compute the val_zero/ measurements again even when this code recorded them')
     p.add_argument('--skip-timing', action='store_true')
     a = p.parse_args()
+    from ..backends.transport_settings import Mlx
+
+    mlx = Mlx.from_environment(dict(os.environ))
     a.out.mkdir(parents=True, exist_ok=True)
     current = a.out / 'val_zero'
-    report = dict(V1=check_zero(current, a.baseline, a.full_source, a.regenerate_zero))
+    report = dict(V1=check_zero(current, a.baseline, a.full_source, a.regenerate_zero, mlx=mlx))
     report['V2'], s, scope, g = thin_case(a.out)
     print('V2', json.dumps(report['V2']), flush=True)
     report['V3'] = energy()

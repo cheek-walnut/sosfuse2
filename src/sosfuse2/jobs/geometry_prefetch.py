@@ -16,7 +16,7 @@ from .run_storage import atomic_json
 from .solve_worker import phase
 
 
-def geometry_only(a):
+def geometry_only(a, environ):
     # This entry point never selects a CUDA backend or constructs a fused Solver.
     run_options.set_thread_env(a.threads, os.environ)
 
@@ -26,8 +26,8 @@ def geometry_only(a):
         )
     if a.lease_pid is not None and (a.lease_pid < 1 or a.lease_pid == os.getpid() or not alive(str(a.lease_pid))):
         raise RuntimeError('E_PREFETCH_LEASE_PID')
-    settings = SolverSettings.from_environment(os.environ)
-    state, cfg = configuration.state_settings(a, geometry_only=True, settings=settings)
+    settings = SolverSettings.from_environment(environ)
+    state, cfg = configuration.state_settings(a, geometry_only=True, settings=settings, environ=environ)
     name = a.out_name or a.id
     output = a.work_root / 'prefetch' / name
     output.mkdir(parents=True, exist_ok=True)

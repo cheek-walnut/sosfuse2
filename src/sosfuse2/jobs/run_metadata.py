@@ -7,7 +7,6 @@ A derived table identifies the exact source snapshot and its anchor checks.
 
 import hashlib
 import json
-import os
 import time
 
 from ..atmosphere.components import canonical_state, optics_state, optics_table_hashes, physics
@@ -132,12 +131,12 @@ def table_method(runner, a):
     return dict(runner=runner, table='table_fast.make_table', group=a.group, batch=a.batch)
 
 
-def _execution(a, runner):
+def _execution(a, runner, gpu):
     return dict(
         threads=a.threads,
         peak_rss_bytes=peak_rss_bytes(),
         attempt=a.attempt,
-        gpu=os.environ.get('CUDA_VISIBLE_DEVICES'),
+        gpu=gpu,
         unsupported_parameters=[],
         units=UNITS,
         folding='mirror azimuth around solar plane',
@@ -177,7 +176,7 @@ def solved(inputs, a, job, tables, first_meta, started):
         elapsed_seconds=time.monotonic() - started,
         geometry=job.geometry.stats,
         timings=[source.timings for source in job.sources],
-        **_execution(a, 'run_gpu_state_v3'),
+        **_execution(a, 'run_gpu_state_v3', inputs.gpu),
         spectral_chunks=[source.count for source in job.sources],
         ksplit_effective=(job.ksplit_decision or {}).get('effective', 0),
         ksplit=job.ksplit_decision,
@@ -213,7 +212,7 @@ def derived(inputs, a, rows, first_meta, anchors, started):
         solver_create_seconds=rows.create_seconds,
         query_seconds=rows.query_seconds,
         elapsed_seconds=time.monotonic() - started,
-        **_execution(a, 'run_gpu_state_v3 --extra-elevations'),
+        **_execution(a, 'run_gpu_state_v3 --extra-elevations', inputs.gpu),
         geometry_cache_removed=False,
         reason='no_geometry',
         kernel=_kernel(rows.s, inputs.cfg),

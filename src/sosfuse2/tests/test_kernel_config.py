@@ -10,7 +10,7 @@ import pytest
 from sosfuse2.checks import testkit
 from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.backends.flags import resolve_config, stage1_flags
-from sosfuse2.backends.transport_settings import Device, Diagnostics, Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 
 
 def test_stage1_overrides_are_independent_and_in_compiler_order():
@@ -24,7 +24,10 @@ def test_stage1_overrides_are_independent_and_in_compiler_order():
 def test_section_clocks_force_unsplit_and_preserve_production():
     flags = json.loads(paths.CONFIGS.joinpath('C3.json').read_text())['kernel_flags']
     assert resolve_config(flags).flags == tuple(sorted(flags))
-    k = Kernel(L=16, transport=Transport(flags=tuple(flags + ['EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT']), ksplit=3))
+    k = Kernel(
+        L=16, transport=Transport(flags=tuple(flags + ['EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT']), ksplit=3),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     assert k.ksplit_mode == 0
     assert 'EXP_SECTION_CLOCKS' in k.flags
     assert not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(k.flags)
@@ -86,7 +89,7 @@ def test_precompile_resolves_one_settings_snapshot():
     args = SimpleNamespace(settings_json=settings, L=None, W=1, profile_step_km=None)
     # spectral_mode makes the full width explicit even without a wavelength list.
     with pytest.raises(ValueError, match='E_PRECOMPILE_CONFLICT: W'):
-        precompile.resolve_inputs(args)
+        precompile.resolve_inputs(args, Transport(), {})
     settings.read_text.assert_called_once_with()
 
 
@@ -133,7 +136,10 @@ def test_retired_sigma_invocation_and_fw1_preprocess():
 def test_transport_programs_reuse_only_matching_source_text():
     from sosfuse2.solve.transport_program import TransportProgram
 
-    kernel = Kernel(L=16, transport=Transport(flags=('STRATO',)))
+    kernel = Kernel(
+        L=16, transport=Transport(flags=('STRATO',)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
 
     def inputs(waves, **switches):
         return TransportProgram.select(kernel.compile_target(), waves, **switches).inputs()
@@ -150,7 +156,10 @@ def test_transport_programs_reuse_only_matching_source_text():
 
 def test_compile_settings_are_fixed_for_a_pass():
     """Late changes to a solver must not mix different options, keys and diagnostics."""
-    kernel = Kernel(L=16, transport=Transport(flags=('STRATO',)))
+    kernel = Kernel(
+        L=16, transport=Transport(flags=('STRATO',)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     kernel.stage1_flags = lambda: ()
     initial = kernel.transport_spec(15)
     key, label = initial.key(), initial.attribute_name()
@@ -168,7 +177,7 @@ def test_compile_settings_are_fixed_for_a_pass():
 
 
 def test_sinv_reserved_argument_removed():
-    k = Kernel()
+    k = Kernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     from sosfuse2.solve.transport_arguments import ksplit_pointer_args
     assert len(ksplit_pointer_args({}, k.split.ksplit_aero)) == 3
 
@@ -267,22 +276,28 @@ def test_ksplit_accepts_only_zero_to_three(value):
 
 
 @pytest.mark.parametrize('flags', [('STRATO',), ('STRATO', 'EXP_SECTION_CLOCKS')])
-def test_invalid_ksplit_rejected_by_planning_and_transport(monkeypatch, flags):
+def test_invalid_ksplit_rejected_by_planning_and_transport(flags):
     from sosfuse2.backends.flags import ksplit_setting
 
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', 'auto')
+    environ = {'SOSFUSE2_KSPLIT': 'auto'}
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
-        ksplit_setting('cupy', flags, 16)
-    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', ','.join(flags))
+        ksplit_setting('cupy', flags, 16, transport=Transport.from_environment(environ))
+    environ['SOSFUSE2_KERNEL_FLAGS'] = ','.join(flags)
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
-        Kernel(backend='numpy', L=16)
+        Kernel(
+            backend='numpy', L=16, transport=Transport.from_environment(environ),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
 
 
 def test_ksplit_zero_records_reason_without_fallback(capsys, recwarn):
     from sosfuse2.jobs.pipeline_payload import install_constants
     from sosfuse2.solve.source_iteration import Solver
 
-    kernel = Kernel(backend='numpy', L=16, transport=Transport())
+    kernel = Kernel(
+        backend='numpy', L=16, transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     kernel.split.ksplit_emit = lambda _: pytest.fail('unexpected fallback')
     state = SimpleNamespace(kernel=kernel, W=1, geo=SimpleNamespace(ns=1))
     install_constants(kernel, state, {1: dict(W=1)})
@@ -324,7 +339,7 @@ def test_precompile_covers_fixed_splits_and_the_ground_order(tmp_path, monkeypat
     for name in ('SOSFUSE2_KERNEL_FLAGS', 'SOSFUSE2_GROUND_SH_L', 'SOSFUSE2_FL_PROJECT', 'SOSFUSE2_LAUNCH_CELLS'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'cuda')
-    monkeypatch.setattr(device_profile, 'smi_device_name', lambda: None)
+    monkeypatch.setattr(device_profile, 'smi_device_name', lambda visible: None)
     monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path)])
 
     precompile.main()
@@ -353,7 +368,7 @@ def test_precompile_covers_fixed_splits_and_the_ground_order(tmp_path, monkeypat
 
     monkeypatch.setattr(source_solver, 'Kernel', Kernel)
     monkeypatch.setattr('sosfuse2.backends.compile_cache.configure', lambda *args, **kwargs: None)
-    precompile.one((('ground_sh', True), Transport(ground_sh=24), 128, str(tmp_path), 16, 15, 0.5))
+    precompile.one(next(job for job in scheduled_jobs if job.name == ('ground_sh', True)))
     assert calls == [
         ('raw', (15, 1, 0, 0), dict(ground_sh_l=24)),
         ('raw', (15, 1, 2, 0), dict(ground_sh_l=24)),

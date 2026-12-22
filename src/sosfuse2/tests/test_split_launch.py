@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends.vram_budget import aero_w, available_memory
 from sosfuse2.solve import transport_launch
 from sosfuse2.solve.source_solver import Kernel
@@ -29,7 +30,7 @@ def test_host_copy_has_private_visitor_plans(monkeypatch):
 
     monkeypatch.setattr(stratosphere, 'attach', lambda *args: None)
     monkeypatch.setattr(ray_geometry_cpu, 'geometry_class', lambda layers: lambda host, *a, **kw: host)
-    kernel = Kernel(L=16)
+    kernel = Kernel(L=16, transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     builds = []
     kernel.xp = SimpleNamespace(RawModule=lambda **kw: builds.append(kw) or object())
     split = kernel.split
@@ -81,7 +82,10 @@ def _record_fixture(monkeypatch, mode):
     # 4 points per cell, 8 in total. Limit mode 1's otherwise large allocation.
     from sosfuse2.backends.transport_settings import Transport
 
-    kernel = Kernel(transport=Transport(ksplit_aero_mb=8 * 4 * aero_w(15) * 4 / 2**20))
+    kernel = Kernel(
+        transport=Transport(ksplit_aero_mb=8 * 4 * aero_w(15) * 4 / 2**20),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     kernel.K, kernel.ksplit_mode, kernel.ksplit_verify = 153, mode, False
     kernel.host = np.asarray
     kernel.config = lambda: SimpleNamespace(c3_fw15=True)

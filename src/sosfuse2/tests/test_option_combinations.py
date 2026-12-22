@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.atmosphere import density
 from sosfuse2.foundation import available_cpus
 from sosfuse2.jobs import run_options, run_state as rs, solve_worker
@@ -27,7 +28,7 @@ from sosfuse2.solve.ray_geometry import normal_state
 from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.solve.source_iteration import Solver
 from sosfuse2.backends.flags import ksplit_setting
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.tests.solver_fixture import config, serial as serial, small_solver
 
 
@@ -115,7 +116,10 @@ def test_reject_settings(tmp_path, changes, reduced, code):
 @pytest.mark.parametrize('mode', ['2', '3'])
 def test_reject_explicit_split(mode):
     with pytest.raises(ValueError, match=r'^E_KSPLIT_FLAGS:'):
-        Kernel(backend='cupy', L=24, transport=Transport(flags=('STRATO',), ksplit=int(mode)))
+        Kernel(
+            backend='cupy', L=24, transport=Transport(flags=('STRATO',), ksplit=int(mode)),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
 
 
 @pytest.mark.parametrize('phase,strato,error', [
@@ -128,14 +132,13 @@ def test_ground_sh_phase_guard(monkeypatch, phase, strato, error):
     monkeypatch.setattr(np.polynomial.legendre, 'leggauss', stop_before_transport)
     state = dict(troposphere_phase=dict(status=phase, model='mie', optics_table='default'))
     solver = SimpleNamespace(ctx=None, fuse_state=state, wl=[550.], W=1, strato=strato)
-    kernel = Kernel(L=24, transport=Transport(ground_sh=24))
+    kernel = Kernel(L=24, transport=Transport(ground_sh=24), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     expected = pytest.raises(ValueError, match=f'^{error}:') if error else pytest.raises(BeforeTransport)
     with expected:
         kernel.setup(solver, 12)
 
 
 def test_reject_history():
-    from sosfuse2.solve.solver_settings import SolverSettings
 
     with pytest.raises(ValueError, match=r'^E_ANDERSON_HISTORY:'):
         SolverSettings.from_environment({'SOSFUSE2_ANDERSON_HISTORY': 'disk'})
@@ -150,8 +153,8 @@ def test_reject_ground_sh(tmp_path, monkeypatch):
 def test_unsplit_above_degree_16(tmp_path):
     cfg = config(tmp_path, EXTENDED | {'L': 24})
     assert cfg['L'] == 24
-    assert ksplit_setting('cupy', ('STRATO',), L=cfg['L'], W=15) == '0'
-    kernel = Kernel(L=cfg['L'])
+    assert ksplit_setting('cupy', ('STRATO',), L=cfg['L'], W=15, transport=Transport()) == '0'
+    kernel = Kernel(L=cfg['L'], transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     assert (kernel.L, kernel.ksplit) == (24, False)
     assert kernel.split.ksplit_preflight(SimpleNamespace(), [])['effective'] == 0
 
@@ -160,7 +163,7 @@ def option_table(path, backend):
     """Converged table of the small 200 km fixture with the stratospheric layer, ground albedo 0.3, L24, tol 2e-4 and
     the history and ground order set by the caller. CUDA applies the ground order; NumPy convolves the ground exactly."""
     s, scope = small_solver(path, T=200, upper_air='us76_neff', backend=backend, wavelengths=np.array([550.]), L=24,
-                            directions=(2, 4))
+                            directions=(2, 4), settings=SolverSettings(transport=Transport(ground_sh=24)))
     solver = Solver(s, TransientGeometry(s, scope), prepared=True, anderson_history='host')
     field, stats = solve_worker.solve_chunk(solver, 64, 2e-4)
     table = make_table(s, s.kernel.host(field), [-3., -6.], [67.5, 22.5], [45., 135.], log=lambda _: None)[0]
@@ -170,11 +173,10 @@ def option_table(path, backend):
     return table, solver
 
 
-def test_cuda_option_parity(tmp_path, monkeypatch):
+def test_cuda_option_parity(tmp_path):
     cupy = pytest.importorskip('cupy', reason='CuPy is unavailable')
     if not cupy.is_available():
         pytest.skip('CUDA device is unavailable')
-    monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '24')
     reference, reference_solver = option_table(tmp_path / 'numpy', 'numpy')
     actual, solver = option_table(tmp_path / 'cuda', 'cupy')
     assert reference_solver.timings['ground_sh_order'] == 0

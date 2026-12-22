@@ -2,7 +2,7 @@
 opt-in shell observer, the unchanged default product, and CUDA against NumPy when a device is present."""
 
 from sosfuse2.solve.solver_settings import SolverSettings, Preparation
-from sosfuse2.backends.transport_settings import Mlx, Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends import sh_layout
 from sosfuse2.solve import ray_bundle
 import json
@@ -125,7 +125,7 @@ def test_layered_flag_rejected_in_kernel_config(tmp_path, monkeypatch):
     (tmp_path / 'custom.json').write_text(json.dumps(dict(kernel_flags=['LAYERED_AIR'], block_size=256)))
     monkeypatch.setattr(flags_env, 'HERE', tmp_path)
     with pytest.raises(SystemExit, match='E_CONFIG_FLAGS.*LAYERED_AIR'):
-        flags_env.load('custom')
+        flags_env.load('custom', {})
 
 
 def test_queue_modes_rejected_before_preparation(tmp_path, monkeypatch):
@@ -137,10 +137,10 @@ def test_queue_modes_rejected_before_preparation(tmp_path, monkeypatch):
     settings_file.write_text(json.dumps(dict(spectral_mode='legacy', wavelengths=1, wavelengths_nm=[550.])))
     pipe_args = ['--states', str(state_file), '--ids', 'shells', '--backend', 'numpy', '--reduced', '--workers', '1']
     with pytest.raises(ValueError, match='E_LAYERS_BACKEND.*--legacy'):
-        pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args))
+        pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args), {})
     with pytest.raises(ValueError, match='E_LAYERS_BACKEND'):
-        pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--persistent']))
-    assert pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--legacy'])).legacy
+        pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--persistent']), {})
+    assert pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--legacy']), {}).legacy
     plan_args = ['--states', str(state_file), '--settings-json', str(settings_file), '--geometry-cache', str(tmp_path),
                  '--out', str(tmp_path / 'plan.json')]
     monkeypatch.setattr(plan_queue, 'collect', lambda *a: pytest.fail('preparation started'))
@@ -149,8 +149,8 @@ def test_queue_modes_rejected_before_preparation(tmp_path, monkeypatch):
     state_file.write_text(json.dumps(dict(states=[base_state()])))
     settings_file.write_text(json.dumps(dict(spectral_mode='legacy', solar_refraction=True)))
     with pytest.raises(ValueError, match='E_REFRACTION_BACKEND.*--persistent'):
-        pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--persistent', '--settings-json', str(settings_file)]))
-    assert not pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--settings-json', str(settings_file)])).persistent
+        pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--persistent', '--settings-json', str(settings_file)]), {})
+    assert not pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--settings-json', str(settings_file)]), {}).persistent
     with pytest.raises(ValueError, match='E_REFRACTION_BACKEND'):
         plan_queue.plan_queue(plan_queue.parser().parse_args(plan_args))
 
@@ -353,7 +353,10 @@ REFUSALS = [
     ('E_LAYERS_BACKEND', lambda f: configuration.check_layer_backend(
         settings(f), 'numpy', shells(), Transport(), Mlx(), persistent=True)),
     ('E_KERNEL_FLAGS', lambda f: settings(f), dict(SOSFUSE2_KERNEL_FLAGS='LAYERED_AIR')),
-    ('E_LAYERS_FLAG', lambda f: source_solver.Kernel(transport=Transport(flags=('LAYERED_AIR',))).setup(
+    ('E_LAYERS_FLAG', lambda f: source_solver.Kernel(
+        transport=Transport(flags=('LAYERED_AIR',)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    ).setup(
         solver(f, dict(base_state(), density=dict(density.LEGACY)))[0], 4)),
 ]
 
@@ -393,7 +396,7 @@ def test_default_product_and_identities_are_unchanged(tmp_path):
         assert density.profile_identity(legacy)['sha256'] == (
             '566d392243af8dbbe1a8996390832a725569472ab58715443384ab174b281793')
     assert 'query_n' not in settings(tmp_path, reduced=False) and 'LAYERED_AIR' in configuration.AUTO_FLAGS
-    k = source_solver.Kernel()
+    k = source_solver.Kernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     assert FastTransport.select(k.L, k.config(1), True, 0, False, True).role == 'first'
     assert not any('LAYER' in str(part) for part in k.kernel_key((), 1, 1, True, 0, False, ray_limit=True))
     # Shells enter the profile identity and the device tail, also when the sampled table is the same.
@@ -436,7 +439,10 @@ def test_default_profile_identity_fields_are_unchanged():
 
 
 def layered_roles():
-    k = source_solver.Kernel(L=16, transport=Transport(flags=('LAYERED_AIR',)))
+    k = source_solver.Kernel(
+        L=16, transport=Transport(flags=('LAYERED_AIR',)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     cfg = k.config(1)
     cases = ((True, 0, False, True), (True, 2, False, False), (False, 0, False, False), (False, 1, False, False),
              (False, 2, False, False))
@@ -470,7 +476,10 @@ def test_layered_kernel_roles_and_symbol_free_source(monkeypatch):
             result = syntax(direct)
             assert result.returncode == 0, result.stderr
     # The fast warm pass of a state with shells: direct only, ray rows as its whole scratch, no aerosol accepted.
-    k = source_solver.Kernel(L=16, transport=Transport(flags=('LAYERED_AIR',)))
+    k = source_solver.Kernel(
+        L=16, transport=Transport(flags=('LAYERED_AIR',)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     k.backend, k.layer_edges_km = 'cupy', EDGES
     monkeypatch.setattr(vram_budget, 'available_memory', lambda xp: 1 << 30)
     k.budget.device_profile = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
@@ -708,7 +717,10 @@ def test_device_walk_keeps_grazing_tangents_and_thin_shells(layered, walk_binary
     plain, cut = (len(device_walk(walk_binary, s, edges, np.ones(61), p, d, solar=flag)[0]['pieces']) for flag in (False, True))
     assert cut - plain == 60
     raw = ray_bundle.Bundle([s.geo.pack(p, d, 4)], np).arrays
-    counter = source_solver.Kernel(L=s.kernel.L, transport=Transport(flags=('LAYERED_AIR',)))
+    counter = source_solver.Kernel(
+        L=s.kernel.L, transport=Transport(flags=('LAYERED_AIR',)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     counter.layer_edges_km = edges
     crossings, with_solar = launch_budget.layer_pieces(NS(arrays=ray_bundle.device_geometry(raw), nq=4, host_coordinates=raw), counter.xp, counter.host, counter.layer_edges_km)
     assert np.float32(d[0, 2]) == 1 and int(with_solar[-1]) - int(crossings[-1]) == 60
@@ -825,7 +837,10 @@ def test_shell_bookkeeping_on_the_host(layered):
     column = NS(arrays=ray_bundle.device_geometry(ray_bundle.Bundle([s.geo.pack(*whole, 12)], np).arrays), nq=12)
     work, cells = [], []
     for count in (49, 128):
-        other = source_solver.Kernel(L=k.L, transport=Transport(flags=k.flags))
+        other = source_solver.Kernel(
+            L=k.L, transport=Transport(flags=k.flags),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
         other.layer_edges_km = np.r_[np.linspace(0, 70, count), 80.]
         assert int(launch_budget.layer_pieces(one, other.xp, other.host, other.layer_edges_km)[1][-1]) == 0
         work.append(launch_budget.layer_first_work(one, other.xp, other.host, other.layer_edges_km)[0][-1])
@@ -835,7 +850,10 @@ def test_shell_bookkeeping_on_the_host(layered):
     assert work == [12 * (1 + 49 / 16), 12 * (1 + 128 / 16)] and cells[1] - cells[0] == 128 - 49
     # Constants prepared by another kernel still carry the boundaries, and the upload record belongs to the array
     # that holds the shells: the same count with other air under an unchanged profile table is stale.
-    other = source_solver.Kernel(L=k.L, transport=Transport(flags=k.flags), domain=k.domain, **density.kernel_kwargs(k.profile_step_km))
+    other = source_solver.Kernel(
+        L=k.L, transport=Transport(flags=k.flags), domain=k.domain, **density.kernel_kwargs(k.profile_step_km),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     other.constants = k.constants
     c = other.setup(s, 8)
     assert np.array_equal(other.layer_edges_km, EDGES)

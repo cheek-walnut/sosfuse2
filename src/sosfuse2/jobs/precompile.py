@@ -29,9 +29,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends.flags import GROUND_FLUX, MOMENTS, QUERY, ksplit_request, resolve_config
 from sosfuse2.foundation import top
+from sosfuse2.solve.solver_settings import SolverSettings
 
 # (first, phase, boundary) launched by a state: first light, ground, warm with boundary, observer/table queries.
 SPECS = (
@@ -49,6 +50,9 @@ class CompileJob(NamedTuple):
 
     name: str | tuple
     transport: Transport
+    device: Device
+    mlx: Mlx
+    diagnostics: Diagnostics
     block_size: int
     cache: str
     L: int
@@ -97,14 +101,14 @@ def _compile(k, W, name):
             raise ValueError(f'E_PRECOMPILE: unknown specialization {name!r}')
 
 
-def one(job):
+def one(job: CompileJob):
     from sosfuse2.backends.compile_cache import configure
     from sosfuse2.solve.source_solver import Kernel
 
-    job = CompileJob(*job)
     configure(job.cache, 'cupy', job.block_size, honor_env=False, transport=job.transport)
     k = Kernel(
         1, backend='cupy', block_size=job.block_size, transport=job.transport, L=job.L, profile_step_km=job.step,
+        device=job.device, mlx=job.mlx, diagnostics=job.diagnostics,
         domain=job.domain or top.Domain(step_km=job.step),
     )
     started = time.perf_counter()
@@ -112,13 +116,13 @@ def one(job):
     return str(job.name), time.perf_counter() - started
 
 
-def resolve_inputs(a):
+def resolve_inputs(a, transport, environ):
     """Resolve settings with the runner; explicitly conflicting CLI values are errors."""
     from sosfuse2.atmosphere import spectral
     from sosfuse2.solve.configuration import SH_L, validate_settings
 
     raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
-    cfg = validate_settings(raw, reduced=False) if a.settings_json else {}
+    cfg = validate_settings(raw, reduced=False, transport=transport, environ=environ) if a.settings_json else {}
 
     def choose(name, cli, setting, explicit, default):
         if cli is not None and explicit and cli != setting:
@@ -136,8 +140,7 @@ def resolve_inputs(a):
 
 def parser():
     p = argparse.ArgumentParser(prog='python -m sosfuse2 precompile', description=__doc__.split('\n\n')[0])
-    p.add_argument('--cache', default=os.environ.get('SOSFUSE2_COMPILE_CACHE', '').strip(),
-                   help='NVRTC cache root (deployment)')
+    p.add_argument('--cache', help='NVRTC cache root (deployment)')
     p.add_argument(
         '--jobs',
         type=int,
@@ -173,19 +176,18 @@ def parser():
     return p
 
 
-def _ray_limit(option):
+def _ray_limit(option, settings, visible):
     if option != 'auto':
         return option == 'on'
     from sosfuse2.backends.device_profile import select, smi_device_name
 
-    _, profile, _ = select(smi_device_name())
+    _, profile, _ = select(smi_device_name(visible), settings.device)
     split = profile['launch_target_seconds'] or profile['launch_cells_fixed']
-    return bool(split) or os.environ.get('SOSFUSE2_FL_PROJECT', '').strip() == '1'
+    return bool(split) or settings.transport.fl_project
 
 
-def compile_specs(config, L, ray_limit):
+def compile_specs(config, L, ray_limit, transport):
     """List the specializations in dispatch order and reject invalid modes before spawning."""
-    from sosfuse2.solve.ground_sh import configured_order
 
     names = list(SPECS)
     if config.strato:
@@ -194,11 +196,11 @@ def compile_specs(config, L, ray_limit):
         names.append('fl_project')
     if ray_limit and config.split_warm:
         names.extend(('warm_rays', boundary) for boundary in (0, 1))
-    if configured_order() and config.ground_sh_supported:
+    if transport.ground_sh and config.ground_sh_supported:
         names.append(('ground_sh', ray_limit))
 
     # VPROD has an order limit even before setup. FW1 always runs unsplit.
-    mode, _ = ksplit_request('cupy', config, L)
+    mode, _ = ksplit_request('cupy', config, L, transport)
     if (mode in ('2', '3') and L > 16) or (mode != '0' and config.W == 15 and not config.ksplit_supported):
         raise ValueError(
             f'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT={mode} needs STRATO, no WARM_RAYSPLIT and, for 2 and 3, L<=16'
@@ -211,20 +213,27 @@ def compile_specs(config, L, ray_limit):
 def main():
     p = parser()
     a = p.parse_args()
+    environ = dict(os.environ)
+    if a.cache is not None:
+        environ['SOSFUSE2_COMPILE_CACHE'] = a.cache
+    else:
+        a.cache = environ.get('SOSFUSE2_COMPILE_CACHE', '').strip()
     if not a.cache:
         p.error('E_PRECOMPILE: --cache or SOSFUSE2_COMPILE_CACHE required')
-    transport = Transport.from_environment(os.environ)
-    L, W, step, domain = resolve_inputs(a)
+    settings = SolverSettings.from_environment(environ)
+    transport = settings.transport
+    L, W, step, domain = resolve_inputs(a, transport, environ)
     flags = set(transport.flags)
     if not a.no_strato:
         flags.add('STRATO')
     config = resolve_config(flags, W=W)
     transport = replace(transport, flags=config.flags)
-    block_size = int(os.environ.get('SOSFUSE2_BLOCK_SIZE', '').strip() or 128)
-    ray = _ray_limit(a.ray_limit)
+    block_size = int(environ.get('SOSFUSE2_BLOCK_SIZE', '').strip() or 128)
+    ray = _ray_limit(a.ray_limit, settings, environ.get('CUDA_VISIBLE_DEVICES'))
     jobs = [
-        CompileJob(name, transport, block_size, a.cache, L, W, step, domain)
-        for name in compile_specs(config, L, ray)
+        CompileJob(name, transport, settings.device, settings.mlx, settings.diagnostics,
+                   block_size, a.cache, L, W, step, domain)
+        for name in compile_specs(config, L, ray, transport)
     ]
     started = time.perf_counter()
     with ProcessPoolExecutor(max_workers=max(1, a.jobs), mp_context=mp.get_context('spawn')) as pool:

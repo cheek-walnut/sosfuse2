@@ -5,6 +5,8 @@ import subprocess
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Device, Transport
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.sh_layout import FastTransport, source_size
 from sosfuse2.checks.testkit import require_tool
 from sosfuse2.foundation import paths
@@ -79,13 +81,8 @@ def test_cuda_sparse_angular_parity(tmp_path, monkeypatch):
     cp = pytest.importorskip('cupy', reason='CuPy is unavailable')
     if not cp.is_available():
         pytest.skip('CUDA device is unavailable')
-    monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'cuda')
-    monkeypatch.delenv('SOSFUSE2_FMAD', raising=False)
-    monkeypatch.delenv('SOSFUSE2_FASTMATH', raising=False)
-    monkeypatch.delenv('SOSFUSE2_KERNEL_FLAGS', raising=False)
-    monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '0')
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
-    s, _ = small_solver(tmp_path, T=80, backend='cupy', wavelengths=np.linspace(450., 650., 15))
+    settings = SolverSettings(device=Device(profile='cuda'), transport=Transport(ksplit=0))
+    s, _ = small_solver(tmp_path, T=80, backend='cupy', wavelengths=np.linspace(450., 650., 15), settings=settings)
     k = s.kernel
     assert k.stage1_flags() == ('FMAD', 'FASTMATH')
 

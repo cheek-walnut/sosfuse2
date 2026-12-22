@@ -146,14 +146,14 @@ class _QueueRun:
         return summary
 
 
-def run_queue(a):
+def run_queue(a, environ):
     """Run an already validated queue, always retaining each child's outcome."""
     from ..atmosphere.components import production_only
 
     production_only()
     logs = a.work_root / 'logs' / str(time.time_ns())
     logs.mkdir(parents=True, exist_ok=False)
-    env, prep = queue_environment(a)
+    env, prep = queue_environment(a, environ)
     queue = _QueueRun(a, logs)
     queue.execute(env)
     summary = queue.summary(prep)
@@ -198,22 +198,20 @@ def main(argv=None):
         a = p.parse_args(argv)
     except (ValueError, OSError, KeyError, TypeError) as e:
         p.error(str(e))
-    from sosfuse2.backends.flags_env import run_options_environment
+    from sosfuse2.backends.flags_env import apply_run_options
 
-    # The option values are in the environment while the queue runs, so its children inherit them, and are taken out
-    # again when main returns or fails: a later call in the same process starts from the caller's environment.
-    with contextlib.ExitStack() as stack:
-        try:
-            stack.enter_context(run_options_environment(a, os.environ))
-            if a.plan is None and not a.ids:  # before the device is looked for
-                raise ValueError('E_PIPELINE_ARGUMENTS: --ids or --plan required')
-            if a.column_cache_plan:  # read from the states file alone: no backend, so no device is looked for
-                return column_cache_plan(resolve_plan(a))
-            a = resolve_plan(fill_backend(a))
-            a = validate(a)
-        except (ValueError, OSError, KeyError, TypeError) as e:
-            p.error(str(e))
-        return run_queue(a)
+    environ = dict(os.environ)
+    try:
+        apply_run_options(a, environ)
+        if a.plan is None and not a.ids:
+            raise ValueError('E_PIPELINE_ARGUMENTS: --ids or --plan required')
+        if a.column_cache_plan:
+            return column_cache_plan(resolve_plan(a))
+        a = resolve_plan(fill_backend(a, environ))
+        a = validate(a, environ)
+    except (ValueError, OSError, KeyError, TypeError) as e:
+        p.error(str(e))
+    return run_queue(a, environ)
 
 
 if __name__ == '__main__':

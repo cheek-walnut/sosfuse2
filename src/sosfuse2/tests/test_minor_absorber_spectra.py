@@ -1,6 +1,6 @@
 """Host physics and interface rules; no network, GPU, or redistributed CIA data."""
 
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 import copy
 import hashlib
@@ -502,7 +502,10 @@ def test_lut_launch_only(monkeypatch):
         def __call__(self, grid, block, args):
             calls.append(('launch', self.name, grid, block, args))
 
-    k = source_solver.Kernel(transport=Transport(flags=('STRATO',), ksplit=0, deterministic=True))
+    k = source_solver.Kernel(
+        transport=Transport(flags=('STRATO',), ksplit=0, deterministic=True),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     k.xp = SimpleNamespace(empty=np.empty, RawKernel=Raw)
     program = k.strato_lut_program(15)
     coeff = np.ones((33, 15), 'f4')
@@ -568,8 +571,8 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
     # service reuses its context but must install each state's fresh constants.
     with testkit.socket_root('s2-service-') as directory, (tmp_path / 'service.log').open('w') as log:
         root = Path(directory)
-        monkeypatch.setenv('SOS_PERSISTENT_ROOT', str(root))
-        monkeypatch.setenv('SOS_PERSISTENT_KEY', os.urandom(32).hex())
+        key = os.urandom(32).hex()
+        env = dict(paths.child_env(), SOS_PERSISTENT_ROOT=str(root), SOS_PERSISTENT_KEY=key)
         proc = subprocess.Popen(
             [
                 sys.executable,
@@ -582,7 +585,7 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
                 '1',
                 '6',
             ],
-            env=paths.child_env(),
+            env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
         )
@@ -597,7 +600,8 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
                 geom = endpoint_cells.TransientGeometry(s, scope)
                 pipeline_payload.prepare_geometry(s, geom, True)
                 result = pe.persistent_chunk(
-                    s, geom, dict(batches=[], group=32), args, f'ABA{i}', lambda *a, **kw: None, chunk=i, anderson_history=s.ctx.anderson_history
+                    s, geom, dict(batches=[], group=32), args, f'ABA{i}', lambda *a, **kw: None, chunk=i,
+                    anderson_history=s.ctx.anderson_history, root=root, key=key,
                 )
                 results.append(result[0])
             np.testing.assert_array_equal(results[0], results[2])

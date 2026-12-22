@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent round-3 bounded DELTA tests; no production writes or CUDA claim."""
 
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.foundation import paths
 import argparse
 import copy
@@ -323,7 +323,7 @@ class Delta(unittest.TestCase):
                 )
             ),
         )
-        k = Kernel()
+        k = Kernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
         k.xp = xp
         off = k.raw_kernel(1)
         k.transport_settings = Transport(flags=('STRATO',))

@@ -198,20 +198,25 @@ def _state_record(row):
 def plan_queue(a, environ: Mapping[str, str] | None = None):
     import numpy as np
 
-    if environ is None:
-        environ = dict(os.environ)
+    from ..solve.solver_settings import SolverSettings
+
+    environ = dict(os.environ if environ is None else environ)
     if a.gpus < 1 or (a.workers_per_gpu is not None and a.workers_per_gpu < 1):
         raise ValueError('E_PLAN_ARGUMENTS: positive --gpus and --workers-per-gpu required')
-    cfg, ids, states, files = planning_states(a)
+    if a.column_workers is not None:
+        if a.column_workers < 1:
+            raise ValueError('E_PLAN_ARGUMENTS: positive --column-workers required')
+        environ['SOSFUSE2_COLUMN_WORKERS'] = str(a.column_workers)
     columns, attach_root = _cache_roots(a, environ)
-    if a.column_workers is not None and a.column_workers < 1:
-        raise ValueError('E_PLAN_ARGUMENTS: positive --column-workers required')
-    res = resources(a, len(ids))
+    environ['SOSFUSE2_COLUMN_CACHE'] = str(columns)
+    environ['STRATO_ATTACH_CACHE'] = str(attach_root) if attach_root is not None else ''
+    settings = SolverSettings.from_environment(environ)
+    cfg, ids, states, files = planning_states(a, settings.transport, environ)
+    res = resources(a, len(ids), environ, settings.device)
     workers = res['workers']
     started = time.monotonic()
-    rows, items, probes, geometry, costs = collect(a, cfg, states, columns, attach_root)
-    preparation = next(iter(probes.values())).scope.preparation
-    inputs = _inputs(a, ids, files, columns, attach_root, preparation.host_cache)
+    rows, items, probes, geometry, costs = collect(a, cfg, states, columns, attach_root, settings)
+    inputs = _inputs(a, ids, files, columns, attach_root, settings.preparation.host_cache)
     lists = order(rows, items, costs, a.gpus, workers, res['column_speedup'])
     groups = _groups(rows, items)
     cold = cold_costs(items, res['column_speedup'])

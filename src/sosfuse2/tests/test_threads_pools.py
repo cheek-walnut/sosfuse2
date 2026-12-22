@@ -37,9 +37,9 @@ def call_main(monkeypatch, tmp_path, extra, entry, preset=None, fail=False, seen
     `seen['after']` holds the pool variables right after main() returns or raises, before the test's own restore."""
     seen = {} if seen is None else seen
 
-    def record(a):
+    def record(a, environ):
         seen['threads'] = a.threads
-        seen['pools'] = {name: os.environ.get(name) for name in run_options.POOL_WORKER_ENV}
+        seen['pools'] = {name: environ.get(name) for name in run_options.POOL_WORKER_ENV}
         if fail:
             raise RuntimeError('E_TEST_MODE_FAILED')
 
@@ -117,7 +117,7 @@ def test_direct_run_failing_early_leaves_pool_variables(monkeypatch):
         os.environ['SOSFUSE2_SUN_WORKERS'] = ''
         before = {name: os.environ.get(name) for name in run_options.POOL_WORKER_ENV}
         with pytest.raises(RuntimeError, match='E_UNSUPPORTED_POL_MODEL'):
-            run_state.run(a)
+            run_state.run(a, dict(os.environ))
         assert {name: os.environ.get(name) for name in run_options.POOL_WORKER_ENV} == before
 
 

@@ -3,7 +3,6 @@
 from dataclasses import replace
 import hashlib
 from functools import cached_property
-import os
 import warnings
 
 import numpy as np
@@ -72,22 +71,15 @@ class KernelContext:
         *,
         profile_step_km=0.5,
         domain=None,
-        transport: Transport | None = None,
-        device: Device | None = None,
-        mlx: Mlx | None = None,
-        diagnostics: Diagnostics | None = None,
+        transport: Transport,
+        device: Device,
+        mlx: Mlx,
+        diagnostics: Diagnostics,
     ):
         if backend not in ('numpy', 'cupy'):
             raise ValueError('E_BACKEND: select numpy or cupy explicitly')
         if block_size not in (32, 64, 128, 256):
             raise ValueError('E_BLOCK_SIZE: select 32,64,128,256')
-        if transport is None or device is None or mlx is None or diagnostics is None:
-            # Until callers pass settings.
-            environ = dict(os.environ)
-            transport = transport or Transport.from_environment(environ)
-            device = device or Device.from_environment(environ)
-            mlx = mlx or Mlx.from_environment(environ)
-            diagnostics = diagnostics or Diagnostics.from_environment(environ)
         self.device_settings = device
         self.mlx = mlx
         self.diagnostics = diagnostics

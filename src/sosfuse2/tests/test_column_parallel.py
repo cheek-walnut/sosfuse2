@@ -10,6 +10,7 @@ worker exception and compares the fallback result with a fresh serial build at t
 Run: python -B -m pytest -q --pyargs sosfuse2.tests.test_column_parallel
 """
 
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve import ray_bundle
 from sosfuse2.solve.bundle_columns import end_columns
@@ -60,8 +61,9 @@ class ColumnParallelTests(unittest.TestCase):
             # These ray bundles are the recorded nr20/nphi64 geometry, not the new V14 default.
             options.settings_json = Path(tmp) / 'settings.json'
             options.settings_json.write_text(json.dumps(dict(nr=20, h_refine='none', nphi=64)))
+            from sosfuse2.solve.solver_settings import SolverSettings
             cls.p = plan_survey.probe(
-                state, rv.settings_for(options), tp.DATA['geometry_cache'], Path(tmp)
+                state, rv.settings_for(options), tp.DATA['geometry_cache'], Path(tmp), SolverSettings()
             )
         host, _ = endpoint_cells.PackedCache(tp.DATA['geometry_cache'] / tp.geometry_signature() / 'packed', workers=None).open()
         cls.rays = rays = 404496
@@ -76,7 +78,10 @@ class ColumnParallelTests(unittest.TestCase):
             end_col=np.asarray(host['end_col'][:rays]),
         )
         cls.c = dict(strato_old=cls.p.old, strato_profile=profile_config(state), density_optics=cls.p.s.density_optics)
-        cls.kernel = Kernel(backend='numpy')
+        cls.kernel = Kernel(
+            backend='numpy', transport=Transport(),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
 
     def run_kind(self, kind, workers):
         """(array, column_parallel events) of one cold build through the production method."""

@@ -4,7 +4,7 @@ Radiance parity and timing require the A0/A3/B GPU benchmark; these checks do
 not emulate warp execution or claim GPU numerical coverage.
 """
 
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.foundation import paths
 import json
 import subprocess
@@ -30,8 +30,14 @@ def test_first_ground_syntax_and_scratch(tmp_path, L, W):
     assert workspace(L) >= 162  # Y rows must hold the phase/LUT-index scratch.
     for raysplit in (False, True):
         selected = flags + ([] if raysplit else ['EXP_SECTION_CLOCKS'])
-        fused = Kernel(transport=Transport(flags=tuple(selected)), L=L, block_size=256)
-        plain = Kernel(transport=Transport(flags=('STRATO',)), L=L, block_size=fused.bs(first=True))
+        fused = Kernel(
+            transport=Transport(flags=tuple(selected)), L=L, block_size=256,
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
+        plain = Kernel(
+            transport=Transport(flags=('STRATO',)), L=L, block_size=fused.bs(first=True),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
         # Instrumented queries use the ground scratch in the Y rows, as do
         # boundary queries. Uninstrumented wide queries share the batched first-light layout.
         assert fused.shared_bytes(W, 2, first=True) == plain.shared_bytes(W, 2, first=True, boundary=not raysplit)

@@ -67,15 +67,6 @@ def _check_run_options(a):
         )
     if not shutil.which('zstd'):
         raise RuntimeError('E_ZSTD_MISSING: install zstd (required by pack and verify)')
-    if (
-        os.environ.get('SOS_PERSISTENT_ROOT')
-        and getattr(a, 'gpu_lock', None)
-        and os.environ.get('SOSFUSE2_EXPORT_MOMENT') == '1'
-    ):
-        # persistent_chunk() never reaches the moment export further down: refuse instead of silently writing no moment.npz
-        raise RuntimeError(
-            'E_EXPORT_MOMENT_PERSISTENT: SOSFUSE2_EXPORT_MOMENT=1 is not supported by the persistent queue; run without --persistent'
-        )
 
 
 def _prepare_run_grid(a, inputs):
@@ -83,7 +74,7 @@ def _prepare_run_grid(a, inputs):
     from ..outputs.radiance_table import restored_axes
 
     if not getattr(a, 'gpu_lock', None):  # a queued run configures its cache once it holds the GPU
-        configure_compile_cache(a)
+        configure_compile_cache(a, inputs.settings)
     os.environ['CUDA_CACHE_PATH'] = str(inputs.prepare / 'cuda_driver_cache')
     return TableGrid(*restored_axes(inputs.cfg))
 
@@ -105,13 +96,12 @@ def _pack_verified_output(a, inputs, held, *, queued):
         phase(inputs.name, 'cpu_finalize_done')
 
 
-@trace_state
-def run(a):
+def run(a, environ):
     """Solve all chunks and publish the source and tables under one output lock."""
     _check_run_options(a)
     run_options.set_thread_env(a.threads, os.environ)
-    inputs = resolve_inputs(a, os.environ, persistent=bool(os.environ.get('SOS_PERSISTENT_ROOT')))
-    with locked_run(a, inputs) as held:
+    inputs = resolve_inputs(a, environ)
+    with trace_state(a, inputs), locked_run(a, inputs) as held:
         grid = _prepare_run_grid(a, inputs)
         job = solve_wavelength_chunks(a, inputs, grid, held)
         tables = finish_tables(inputs.name, job, export_first_order=bool(inputs.cfg.get('export_first_order')))
@@ -151,17 +141,19 @@ def build_parser():
 
 def main():
     parser = build_parser()
-    a = run_options.prepare(parser.parse_args(), parser)
-    a = run_options.validate(a, parser)
+    a, environ = run_options.prepare(parser.parse_args(), parser, dict(os.environ))
+    os.environ['SOSFUSE2_STATE_ID'] = environ['SOSFUSE2_STATE_ID']
+    a = run_options.validate(a, parser, environ)
+    run_options.set_thread_env(a.threads, environ)
     # An explicit limit holds in every mode (geometry only, extra elevations, solve) for this call only; without one the
     # pool variables are left as they are.
-    with run_options.pool_limit(a.threads, os.environ) if a.threads_explicit else contextlib.nullcontext():
+    with run_options.pool_limit(a.threads, environ) if a.threads_explicit else contextlib.nullcontext():
         if a.geometry_only:
-            geometry_only(a)
+            geometry_only(a, environ)
         elif a.extra_elevations:
-            run_extra(a)
+            run_extra(a, environ)
         else:
-            run(a)
+            run(a, environ)
 
 
 if __name__ == '__main__':

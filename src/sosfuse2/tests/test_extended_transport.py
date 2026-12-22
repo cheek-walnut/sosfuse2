@@ -1,5 +1,7 @@
 """Worker spawn, prepared payload and observer roles for extended domains."""
 
+from sosfuse2.solve.solver_settings import SolverSettings
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve import source_iteration
 import multiprocessing
@@ -37,7 +39,7 @@ def worker_values(column, sun, ground, geometry, geo, optics, sun_data):
 def test_spawn_and_payload(tmp_path, monkeypatch):
     from sosfuse2.jobs import pipeline_payload as transfer
 
-    s, ctx = small_solver(tmp_path)
+    s, ctx = small_solver(tmp_path, settings=SolverSettings())
     old, sun = ctx.b.sh.old, s.geo.sun
     d = s.kernel.domain
     optics = {k: v for k, v in s.density_optics.items() if k != 'old'}
@@ -95,7 +97,10 @@ def test_observer_stop_acceleration_and_record(monkeypatch):
     from sosfuse2.atmosphere.stratosphere import source_size
 
     for T, index, should_converge in ((80, 4, False), (120, 5, False), (120, 6, True)):
-        k = ss.Kernel(backend='numpy', L=16, domain=Domain(T, .5, (120.,) if T > 80 else (), 'vacuum' if T > 80 else None))
+        k = ss.Kernel(
+            backend='numpy', L=16, domain=Domain(T, .5, (120.,) if T > 80 else (), 'vacuum' if T > 80 else None), transport=Transport(),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
         s = NS(kernel=k, geo=NS(ns=1), W=1)
         wrap = source_iteration.Solver(s, None, prepared=True, anderson_history='device', export_moment=False)
         calls = iter(range(8))

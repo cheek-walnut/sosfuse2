@@ -128,7 +128,7 @@ def test_extra_source_file_is_work_root_relative(tmp_path, monkeypatch, absolute
     kernel = SimpleNamespace(deterministic=True, flags=(), block_size=128, profile_n=161)
     inputs = SimpleNamespace(
         name='extra', state=dict(parameters={}), cfg=dict(anderson_tol=0.001), optics={}, hashes={},
-        derived={}, numerical_environment={}, signature='derived-id',
+        derived={}, numerical_environment={}, signature='derived-id', gpu=None,
     )
     source = CheckedSource(
         work / 'tmp' / 'job' / 'source.npz', meta=dict(signature='source-id'), sha256='file-hash', optical_meta={}

@@ -210,7 +210,7 @@ def test_transport_buffers_die_before_releasing_the_pool(retain_pool, reuse_endp
         assert not any(ref() is not None for ref in references)
         events.append('free')
 
-    k = TransportKernel()
+    k = TransportKernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     k.xp = SimpleNamespace(get_default_memory_pool=lambda: SimpleNamespace(free_all_blocks=free))
     k.sync = lambda: events.append('sync')
     k.split.ksplit_aero = private_array()
@@ -263,11 +263,10 @@ def test_request_settings_and_independent_tracing(tmp_path, monkeypatch, tracing
     geometry = SimpleNamespace(bundle=state['bundle'], ground_bundle=state['ground_bundle'], groups={})
     chunk = SimpleNamespace(index=7, count=1, s=s)
     args = SimpleNamespace(backend='numpy', max_eval=4, block_size=128, threads=1)
-    inputs = SimpleNamespace(cfg={'anderson_tol': 1e-3}, settings=SolverSettings(anderson_history='host'))
+    inputs = SimpleNamespace(service_root=tmp_path, service_key='00', cfg={'anderson_tol': 1e-3}, settings=SolverSettings(anderson_history='host'))
     job = SimpleNamespace(args=args, name='S', inputs=inputs, trace=None)
     client, server = Pipe()
-    monkeypatch.setenv('SOS_PERSISTENT_ROOT', str(tmp_path))
-    monkeypatch.setattr(execution, '_persistent_connection', lambda root: client)
+    monkeypatch.setattr(execution, '_persistent_connection', lambda root, key: client)
 
     def observe(values):
         return np.broadcast_to(values, (5, 7, 1)).copy()

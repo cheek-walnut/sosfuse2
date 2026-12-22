@@ -40,11 +40,6 @@ def flag_names(text: str) -> tuple[str, ...]:
     return tuple(name for name in text.replace(' ', '').split(',') if name)
 
 
-def default_flags():
-    """Read the user flags. resolve_config applies role and wavelength rules."""
-    return flag_names(os.environ.get('SOSFUSE2_KERNEL_FLAGS', ''))
-
-
 def deterministic():
     """Parse the optional deterministic accumulation setting."""
     return parse_deterministic(os.environ.get('SOSFUSE2_DETERMINISTIC', '0'))
@@ -239,16 +234,12 @@ def parse_ksplit(value: str) -> str:
     return text
 
 
-def ksplit_request(backend, config, L, transport=None):
+def ksplit_request(backend, config, L, transport):
     """Return the requested mode and, for an unsplit pass, the reason for disabling it.
 
     Explicit orders and modes are validated by the caller once the kernel width is known.
     """
-    if transport is None:
-        # Until callers pass settings.
-        text = parse_ksplit(os.environ.get('SOSFUSE2_KSPLIT', ''))
-    else:
-        text = '' if transport.ksplit is None else str(transport.ksplit)
+    text = '' if transport.ksplit is None else str(transport.ksplit)
     if config.instrumented:
         return '0', 'instrumented'
     if text:
@@ -264,7 +255,7 @@ def ksplit_request(backend, config, L, transport=None):
     return KSPLIT_DEFAULT, None
 
 
-def ksplit_setting(backend, flags, L, W=15, *, transport=None):
+def ksplit_setting(backend, flags, L, W=15, *, transport):
     """Resolve KSPLIT for the given wavelength count.
     The default needs CuPy, W=15, STRATO, L<=16 and uninstrumented transport.
     """

@@ -8,7 +8,7 @@ import subprocess
 import numpy as np
 import pytest
 
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends import vram_budget as budget
 from sosfuse2.backends.arithmetic import basis
 from sosfuse2.backends.flags import KSPLIT_VARIANTS, resolve_config
@@ -25,7 +25,7 @@ from sosfuse2.tests.cuda_host import STUB
 @pytest.mark.parametrize('width', [1, 15])
 def test_compiled_layout(order, width):
     compiler = testkit.require_tool('clang++')
-    k = Kernel(L=order, block_size=256)
+    k = Kernel(L=order, block_size=256, transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     cfg = k.config(width)
     warm = FastTransport.select(order, cfg, False, 0)
     first = FastTransport.select(order, cfg, True, 0, False, True)
@@ -68,7 +68,10 @@ def test_compiled_layout(order, width):
 def test_strato_compiled_layout():
     compiler = testkit.require_tool('clang++')
     for order in (16, 24, 32):
-        k = Kernel(L=order, block_size=256, transport=Transport(flags=('STRATO',)))
+        k = Kernel(
+            L=order, block_size=256, transport=Transport(flags=('STRATO',)),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
         cfg = k.config(15)
         warm = FastTransport.select(order, cfg, False, 0)
         first = FastTransport.select(order, cfg, True, 0, False, True)
@@ -100,7 +103,10 @@ def test_strato_compiled_layout():
 @pytest.mark.parametrize('strato', [False, True])
 def test_query_kernel_variants(strato):
     compiler = testkit.require_tool('clang++')
-    k = Kernel(L=24, transport=Transport(flags=('STRATO',) if strato else ()))
+    k = Kernel(
+        L=24, transport=Transport(flags=('STRATO',) if strato else ()),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     cfg = k.config(15)
     first = FastTransport.select(k.L, cfg, True, 2)
     for spec in (first, replace(first, role='angular'), replace(first, role='direct'),
@@ -115,7 +121,10 @@ def test_query_kernel_variants(strato):
 @pytest.mark.parametrize('width,strato', [(1, False), (15, True)])
 def test_first_ray_matches_constant_air_solution(tmp_path, width, strato):
     """Direct and tabulated ground light, odd tails, two segments and more nodes than lanes."""
-    kernel = Kernel(L=16, transport=Transport(flags=('STRATO',) if strato else ()))
+    kernel = Kernel(
+        L=16, transport=Transport(flags=('STRATO',) if strato else ()),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     cfg = kernel.config(width)
     layout = FastTransport.select(kernel.L, cfg, True, 0, ray_limit=True)
     options = kernel.transport_options(layout, cfg.defines, (), True, 0, False)
@@ -129,7 +138,10 @@ def test_first_ray_matches_constant_air_solution(tmp_path, width, strato):
     ('angular', 15, 2, 4),
 ])
 def test_warm_ray_matches_radial_solution(tmp_path, role, width, phase, taps):
-    kernel = Kernel(L=16, transport=Transport(flags=('STRATO',) if width == 15 else ()))
+    kernel = Kernel(
+        L=16, transport=Transport(flags=('STRATO',) if width == 15 else ()),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     cfg = kernel.config(width)
     layout = FastTransport(kernel.L, width, role, strato=cfg.strato, sh_taps=taps)
     options = kernel.transport_options(layout, cfg.defines, (), False, phase, True)
@@ -149,7 +161,10 @@ def test_warm_ray_matches_radial_solution(tmp_path, role, width, phase, taps):
     (15, ('STRATO',), False, 0, 'slimray'),
 ])
 def test_dynamic_shared_layout(tmp_path, width, flags, first, phase, variant):
-    kernel = Kernel(L=32, block_size=256, transport=Transport(flags=tuple(flags)))
+    kernel = Kernel(
+        L=32, block_size=256, transport=Transport(flags=tuple(flags)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     cfg = kernel.config(width)
     limit = (first and phase == 0 and cfg.split_first) or variant == 'slimray'
     layout = FastTransport.select(kernel.L, cfg, first, phase, ray_limit=limit, split=bool(variant))
@@ -166,7 +181,10 @@ def test_dynamic_shared_layout(tmp_path, width, flags, first, phase, variant):
 
 def test_slim_device_approximations_require_fastmath():
     compiler = testkit.require_tool('clang++')
-    k = Kernel(L=24, block_size=256, transport=Transport(flags=('STRATO',)))
+    k = Kernel(
+        L=24, block_size=256, transport=Transport(flags=('STRATO',)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     cfg = k.config(15)
     layout = replace(FastTransport.select(24, cfg, False, 0), role='angular')
     for stage1 in ((), ('FASTMATH',)):
@@ -245,7 +263,10 @@ def test_independent_buffer_maxima_and_probe_limits():
 @pytest.mark.parametrize('taps', [3, 4])
 def test_spline_poles_seams_and_modes(order, taps):
     layout = FastTransport(order, 15, 'angular', sh_taps=taps)
-    polar, azimuth = Kernel(L=order).fast.sh_table_basis(layout)
+    polar, azimuth = Kernel(
+        L=order, transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    ).fast.sh_table_basis(layout)
     n = layout.bins
     # Include both adjacent FP32 values at every quadratic stencil switch.
     half = np.arange(n, dtype='f4') + np.float32(.5)
@@ -302,7 +323,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
             regs = 33 if '-DSH_SPLINE_TAPS=3' in self.options else 44
             return dict(shared_size_bytes=0, max_threads_per_block=256, num_regs=regs, local_size_bytes=0)
 
-    k = Kernel(L=24, transport=Transport())
+    k = Kernel(L=24, transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     props = dict(sharedMemPerBlock=1 << 16, regsPerBlock=65536, maxThreadsPerMultiProcessor=1536,
                  multiProcessorCount=1)
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda _: props),
@@ -337,7 +358,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
 
 
 def test_runtime_choices(monkeypatch):
-    k = Kernel(L=32)
+    k = Kernel(L=32, transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     k.backend = 'cupy'
     k.budget.device_profile = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
@@ -407,7 +428,7 @@ def test_runtime_choices(monkeypatch):
 @pytest.mark.parametrize('table_query', [False, True], ids=['monitor', 'table'])
 @pytest.mark.parametrize('nq', [FastTransport.BATCH - 1, FastTransport.BATCH])
 def test_query_policy_across_bundle_sizes(table_query, nq, monkeypatch):
-    k = Kernel(L=16, transport=Transport())
+    k = Kernel(L=16, transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     k.budget.device_profile = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     k.raw_kernel = lambda *args, **kwargs: None
@@ -434,7 +455,7 @@ def test_query_policy_across_bundle_sizes(table_query, nq, monkeypatch):
 def test_direct_packed_source_budget(monkeypatch):
     nh, nc, width = 71, 109, 15
     cells = nh * nc
-    k = Kernel(L=24, transport=Transport(flags=('STRATO',)))
+    k = Kernel(L=24, transport=Transport(flags=('STRATO',)), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     k.budget.device_profile = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     offsets = np.array([0, 1], 'i8')  # One destination still needs the full source grid.
     bundle = SimpleNamespace(_fast_vprod_meta=(offsets, offsets))
@@ -492,7 +513,7 @@ def test_compiled_resource_fallbacks_and_cached_capacity(monkeypatch):
         def compile(self):
             pass
 
-    k = Kernel(L=32, transport=Transport())
+    k = Kernel(L=32, transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda _: props),
                            driver=SimpleNamespace(occupancyMaxActiveBlocksPerMultiprocessor=lambda *_: occupancy[0]))
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=cuda)
@@ -533,7 +554,10 @@ def test_shared_program_can_compile_missing_sibling():
 
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0,
                                                    getDeviceProperties=lambda _: dict(sharedMemPerBlock=1 << 20)))
-    a, b = (Kernel(L=16, transport=Transport()) for _ in range(2))
+    a, b = (Kernel(
+        L=16, transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    ) for _ in range(2))
     a.xp = b.xp = SimpleNamespace(RawKernel=FakeRaw, cuda=cuda)
     b.raw, b.attributes = a.raw, a.attributes
     raw = a.raw_kernel(15, first=True, ray_limit=True)
@@ -542,7 +566,7 @@ def test_shared_program_can_compile_missing_sibling():
 
 
 def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
-    k = Kernel()
+    k = Kernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     rows = np.arange(4)
     # Inject a failure after writing a partial pass. Check the public return of launch().
     def prepare(kernel, *args, **kwargs):
@@ -581,7 +605,7 @@ def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
     (.7, True, None, False), (.7, False, np.zeros(1), False),
 ])
 def test_hg_dispatch_on_each_call(g, deterministic, boundary, expect):
-    k = Kernel(transport=Transport(), L=16)
+    k = Kernel(transport=Transport(), L=16, device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     k.deterministic = deterministic
     k.raw_kernel = lambda *args, **kw: None
     calls = []
@@ -594,7 +618,7 @@ def test_hg_dispatch_on_each_call(g, deterministic, boundary, expect):
 
 
 def test_fixed_table_ranges_and_indivisible_work():
-    k = Kernel()
+    k = Kernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     profile = dict(launch_budget_seconds=10, launch_target_seconds=1, launch_cells_fixed=2, launch_cells_initial=32)
     k.budget.device_profile = lambda: ('test', profile, '')
     assert list(k.budget.table_ranges('table', 1, 6, np.arange(7))) == [(1, 3), (3, 5), (5, 6)]
@@ -612,7 +636,7 @@ def test_fixed_table_ranges_and_indivisible_work():
 
 
 def test_zero_source_reduction_is_split_and_stops_early():
-    k = Kernel()
+    k = Kernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     profile = dict(launch_budget_seconds=30, launch_target_seconds=2.5, launch_cells_fixed=2, launch_cells_initial=32)
     k.xp = SimpleNamespace(zeros=np.zeros)
     k.budget.device_profile = lambda: ('test', profile, '')

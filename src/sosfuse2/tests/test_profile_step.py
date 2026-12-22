@@ -12,7 +12,7 @@ Eight groups:
 The independent references are test-local; column_table.linear_columns is never used as one. About 30 s without a GPU.
 """
 
-from sosfuse2.backends.transport_settings import Mlx, Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve.bundle_columns import end_columns
 from sosfuse2.foundation import paths, top
@@ -514,7 +514,10 @@ def capture_kernel(step, W=15):
         getDeviceProperties=lambda d: dict(sharedMemPerBlockOptin=1 << 30, sharedMemPerBlock=1 << 30),
     )
     transport = Transport(flags=resolve_config({'STRATO'}, W=W).flags, ksplit=0, fmad=False, fastmath=False)
-    k = source_solver.Kernel(transport=transport, backend='numpy', L=16, **density.kernel_kwargs(step))
+    k = source_solver.Kernel(
+        transport=transport, backend='numpy', L=16, **density.kernel_kwargs(step),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=SimpleNamespace(runtime=runtime))
     k.budget.device_profile = lambda: ('capture', {'stage1_defaults': ()}, 'test')
     return k
@@ -589,13 +592,19 @@ def test_g_consumption_checks_without_setup():
     """Fix #6: a restored/persistent kernel never runs setup(); upload and launch still check compiled == optics == table N."""
     s = SimpleNamespace()
     table = np.column_stack([np.ones(641), kink(density.grid(641)), density.no2_profile(density.grid(641))])
-    k = source_solver.Kernel(backend='numpy')
+    k = source_solver.Kernel(
+        backend='numpy', transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     k.constants[(id(s), 4)] = minimal_constants(table)
     with pytest.raises(RuntimeError, match='E_PROFILE_N_MISMATCH: setup'):  # constants_device reads setup() first
         k.constants_device(s, 4)
     with pytest.raises(RuntimeError, match='E_PROFILE_N_MISMATCH: upload'):
         k.check_profile(k.constants[(id(s), 4)]['density_optics'], 'upload', 641)
-    ok = source_solver.Kernel(backend='numpy', profile_step_km=0.125)
+    ok = source_solver.Kernel(
+        backend='numpy', profile_step_km=0.125, transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     ok.constants[(id(s), 4)] = minimal_constants(table)
     dc = ok.constants_device(s, 4)
     assert dc['profile_table'].shape == (641, 3) and ok.profile_consumed['uploaded_n'] == 641
@@ -854,10 +863,16 @@ def test_r1_declared_step_mismatch_rejected_on_every_path(subtests):
         profiles=lambda: density.profiles(np.array([20.0]), bad),
         profile_identity=lambda: density.profile_identity(bad),
         install=lambda: transfer.install_constants(k, s, {4: dict(minimal_constants(bad['table']), density_optics=bad)}),
-        explicit_N_321_kernel=lambda: source_solver.Kernel(backend='numpy', profile_step_km=0.25).check_profile(bad, 'setup'),
+        explicit_N_321_kernel=lambda: source_solver.Kernel(
+            backend='numpy', profile_step_km=0.25, transport=Transport(),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        ).check_profile(bad, 'setup'),
     )
     for name, call in calls.items():
-        k = source_solver.Kernel(backend='numpy')
+        k = source_solver.Kernel(
+            backend='numpy', transport=Transport(),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
         with subtests.test(path=name):
             with pytest.raises(RuntimeError, match='E_PROFILE_N_MISMATCH'):
                 call()
@@ -873,7 +888,10 @@ def test_r2_rebound_table_rejected_as_stale():
         )
     )
     optics = dict(a)  # attach-style: consumers hold this dict
-    k = source_solver.Kernel(backend='numpy')
+    k = source_solver.Kernel(
+        backend='numpy', transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     k.constants[(id(s), 4)] = dict(minimal_constants(a['table']), density_optics=optics)
     dc = k.constants_device(s, 4)
     assert k.constants_device(s, 4) is dc  # unchanged optics: the upload is reused
@@ -894,7 +912,10 @@ def test_r5_numpy_service_event_records_consumed_profile():
 
     o = density.build(external(321, mask=2))
     s = SimpleNamespace()
-    k = source_solver.Kernel(backend='numpy', profile_step_km=0.25)
+    k = source_solver.Kernel(
+        backend='numpy', profile_step_km=0.25, transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     transfer.install_constants(k, s, {4: dict(minimal_constants(o['table']), density_optics=o)})
     ev = transfer.profile_service_event(k)
     assert (ev['where'], ev['compiled_n'], ev['optics_n'], ev['uploaded_n'], ev['mask']) == (
@@ -905,7 +926,10 @@ def test_r5_numpy_service_event_records_consumed_profile():
         2,
     )
     assert ev['profile_identity'] == density.profile_identity(o)['sha256'] and ev['origin'] == 'external'
-    none = transfer.profile_service_event(source_solver.Kernel(backend='numpy'))
+    none = transfer.profile_service_event(source_solver.Kernel(
+        backend='numpy', transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    ))
     assert (none['mask'], none['uploaded_n'], none['profile_identity']) == (0, None, None)
 
 

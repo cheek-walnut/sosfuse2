@@ -5,6 +5,7 @@ from collections import defaultdict
 from contextlib import nullcontext, redirect_stdout
 from functools import partial
 import json
+import os
 from pathlib import Path
 from statistics import median
 import sys
@@ -26,7 +27,8 @@ from sosfuse2.jobs import run_options
 from sosfuse2.jobs.geometry_lease import register_geometry, release_geometry
 from sosfuse2.jobs.pipeline_tables import captured_queries
 from sosfuse2.outputs.radiance_table import view_axes
-from sosfuse2.precompute import attach_cache
+from sosfuse2.jobs.run_inputs import create_cached
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve import configuration
 from sosfuse2.solve.build import create_configured
 from sosfuse2.solve.bundle_queries import launch_query, state_bundle
@@ -47,8 +49,10 @@ def inputs(cp, root):
     parser = run_options.build_parser(description=__doc__)
     args = parser.parse_args(['--backend', 'cupy', '--id', 'clear_34', '--work-root', str(root),
                               '--column-cache', str(root / 'columns')])
-    args = run_options.prepare(args, parser)
-    state, cfg = configuration.state_settings(args)
+    args, environ = run_options.prepare(args, parser, dict(os.environ))
+    os.environ['SOSFUSE2_STATE_ID'] = environ['SOSFUSE2_STATE_ID']
+    options = SolverSettings.from_environment(environ)
+    state, cfg = configuration.state_settings(args, settings=options, environ=environ)
     waves = configuration.wavelength_chunks(cfg['wavelengths_nm'])[0]
     name = device_profile.cuda_device_name(cp)
     runtime = cp.cuda.runtime
@@ -57,9 +61,9 @@ def inputs(cp, root):
     driver = version.read_text().splitlines()[0] if version.is_file() else None
     settings = dict(GPU=name, driver=driver, driver_api=runtime.driverGetVersion(), runtime=runtime.runtimeGetVersion(),
                     optics=minor_absorbers.hashes(), nvrtc=cp.cuda.nvrtc.getVersion(),
-                    cupy=cp.__version__, profile=device_profile.select(name)[1], state=state, grid=cfg,
-                    wavelengths=waves, environment=configuration.numerical_environment('try_kernel'))
-    return args, json.loads(json.dumps(settings))
+                    cupy=cp.__version__, profile=device_profile.select(name, options.device)[1], state=state, grid=cfg,
+                    wavelengths=waves, environment=configuration.numerical_record('try_kernel', environ, options.columns))
+    return args, options, json.loads(json.dumps(settings))
 
 
 class Profile:
@@ -127,12 +131,12 @@ def measure(solver, query, baseline, repeat):
     return dict(sizing=observations, ranges=expected, samples=samples), outputs, field
 
 
-def run(cp, args, settings, baseline, repeat):
+def run(cp, args, options, settings, baseline, repeat):
     state, cfg, cache = settings['state'], settings['grid'], args.geometry_cache
-    device_profile.apply_pool_limit(cp)
+    device_profile.apply_pool_limit(cp, options.device)
     create = partial(create_configured, args.work_root / 'prepare', cfg, settings['wavelengths'],
                      'cupy', state, args.block_size, geometry_cache=cache)
-    s, scope = attach_cache.cached(state, create)
+    s, scope = create_cached(state, create, options)
     geometry = register_geometry(s, scope, cache, layers=2)
     try:
         prepare_cache(geometry, cache)
@@ -235,14 +239,14 @@ def main():
     print('Preparing clear_34 and warming up...', flush=True)
     saved = np.load(path) if path.exists() and not options.rebase else nullcontext()
     with saved as data, (root / 'run.log').open('w') as log, redirect_stdout(log):
-        args, settings = inputs(cp, root)
+        args, solver_settings, settings = inputs(cp, root)
         baseline = {}
         if data is not None:
             baseline = json.loads(str(data['metadata']))
             check_settings(baseline['settings'], settings)
             baseline['source'] = data['source']
         try:
-            current, outputs, field = run(cp, args, settings, baseline, options.repeat)
+            current, outputs, field = run(cp, args, solver_settings, settings, baseline, options.repeat)
         except cp.cuda.compiler.CompileException as error:
             # The note maps compiler line numbers back to the .cu files.
             raise SystemExit('\n'.join([error.get_message(), *getattr(error, '__notes__', ())])) from None

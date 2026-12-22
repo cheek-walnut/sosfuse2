@@ -168,12 +168,8 @@ def _cache_environment(a, environ):
         environ['STRATO_ATTACH_CACHE'] = str(a.geometry_cache / 'attach_cache')
 
 
-def prepare(a, parser):
-    """Resolve a parsed state command, including flags that affect settings and caches.
-
-    Returns new options: threads and block_size are numbers, work_root and geometry_cache are absolute, and
-    `threads_explicit` tells a typed --threads from the default.
-    """
+def prepare(a, parser, environ):
+    """Resolve a state command and return its options and environment."""
     from ..backends.flags_env import apply_run_options
     from ..solve.configuration import kernel_settings
 
@@ -188,22 +184,22 @@ def prepare(a, parser):
     a = argparse.Namespace(**{**vars(a), **resolved})
 
     try:
-        apply_run_options(a, os.environ)  # before the kernel settings, the profile and the caches are read below
+        apply_run_options(a, environ)
     except ValueError as e:
         parser.error(str(e))
-    _cache_environment(a, os.environ)
+    _cache_environment(a, environ)
     if any(not re.fullmatch('[A-Za-z0-9_-]+', s) for s in (a.id, a.out_name or a.id)):
         parser.error('unsafe state/output id')
     try:
-        kernel = kernel_settings(a.block_size)
+        kernel = kernel_settings(a.block_size, environ=environ)
     except ValueError as e:
         parser.error(str(e))
-    if a.block_size is not None:
-        return a
-    return argparse.Namespace(**{**vars(a), 'block_size': (kernel or {}).get('block_size', 128)})
+    if a.block_size is None:
+        a.block_size = (kernel or {}).get('block_size', 128)
+    return a, environ
 
 
-def _resolve_backend(a, parser):
+def _resolve_backend(a, parser, environ):
     """The backend and grid that will run, and whether the backend rather than the command chose the reduced grid."""
     from ..backends.flags_env import resolve_backend
 
@@ -211,7 +207,7 @@ def _resolve_backend(a, parser):
         parser.error('E_PIPELINE_MODE: gpu-lock requires ordinary state mode')
     try:
         backend, reduced, notes = resolve_backend(
-            'numpy' if a.geometry_only else a.backend, a.reduced, full_numpy=a.geometry_only
+            'numpy' if a.geometry_only else a.backend, a.reduced, environ, full_numpy=a.geometry_only
         )
     except ValueError as e:
         parser.error(str(e))
@@ -224,13 +220,13 @@ def _resolve_backend(a, parser):
     return dict(backend=backend, reduced=reduced, reduced_by_backend=reduced and not a.reduced)
 
 
-def validate(a, parser):
+def validate(a, parser, environ):
     """Resolve the device, then check host limits and mutually dependent modes.
 
     Returns new options with the backend, reduced grid and memory limit that the run will use, and
     `reduced_by_backend` for its record.
     """
-    a = argparse.Namespace(**{**vars(a), **_resolve_backend(a, parser)})
+    a = argparse.Namespace(**{**vars(a), **_resolve_backend(a, parser, environ)})
     from sosfuse2.foundation.host_limits import default_rss_gb, rss_cap_gb
 
     rss_gb = default_rss_gb(1) if a.rss_gb is None else a.rss_gb  # one state process

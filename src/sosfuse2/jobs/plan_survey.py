@@ -86,7 +86,7 @@ def probe_class(state):
     return json.dumps(key, sort_keys=True, default=str)
 
 
-def probe(state, cfg, geometry_cache, folder):
+def probe(state, cfg, geometry_cache, folder, settings):
     import numpy as np
     from ..solve.build import create_configured
     from ..solve.configuration import kernel_wavelengths, resolve_settings, wavelength_chunks
@@ -101,12 +101,13 @@ def probe(state, cfg, geometry_cache, folder):
     records = []
     with recording(records):
         s, scope = create_configured(
-            folder, cfg, chunk, 'numpy', geo_state, 128, geometry_cache=geometry_cache, share_sun_geometry=False
+            folder, cfg, chunk, 'numpy', geo_state, 128, geometry_cache=geometry_cache, share_sun_geometry=False,
+            settings=settings,
         )
     return SimpleNamespace(s=s, scope=scope, records=records, old=scope.b.sh.old)
 
 
-def geometry_layer(s, root, layers, kernel):
+def geometry_layer(s, root, layers):
     """Endpoint folder of this grid and, if its packed cache is complete, the calculator's main and ground bundles."""
     from ..solve import ray_geometry as gm
     from ..solve.ray_geometry_cpu import geometry_class
@@ -121,7 +122,7 @@ def geometry_layer(s, root, layers, kernel):
     host, records = packed.open()
     if len(records) != s.geo.ns:
         return out
-    state = SimpleNamespace(kernel=kernel, geo=s.geo, ctx=s.ctx)
+    state = SimpleNamespace(kernel=s.kernel, geo=s.geo, ctx=s.ctx)
     main, ground, _ = packed_bundles(state, host)
     out.update(complete=True, host=host, bundles=dict(main=main, ground=ground))
     return out
@@ -165,15 +166,13 @@ def _density_record(solver):
 class _WorkItems:
     """Probe once per optical class. Several states can depend on one cache item."""
 
-    def __init__(self, a, cfg, columns, attach_root):
-        from ..solve.source_solver import Kernel
-
+    def __init__(self, a, cfg, columns, attach_root, settings):
         self.args = a
         self.cfg = cfg
         self.columns = columns
         self.attach_root = attach_root
         self.costs = cost_profile(a)
-        self.kernel = Kernel(backend='numpy')
+        self.settings = settings
         self.items = {}
         self.probes = {}
         self.geometry = {}
@@ -197,13 +196,13 @@ class _WorkItems:
 
         index = len(self.probes)
         a = self.args
-        p = probe(state, self.cfg, a.geometry_cache, scratch / f'probe_{index}')
-        g = geometry_layer(p.s, a.geometry_cache, a.geometry_layers, self.kernel)
+        p = probe(state, self.cfg, a.geometry_cache, scratch / f'probe_{index}', self.settings)
+        g = geometry_layer(p.s, a.geometry_cache, a.geometry_layers)
         seconds = time.monotonic() - started
         records = list(p.records)
         if (
             getattr(p.s, 'density_optics', None) is not None
-            and p.scope.preparation.host_cache
+            and self.settings.preparation.host_cache
             and a.geometry_layers == 2
             and g['complete']
         ):
@@ -244,7 +243,7 @@ class _WorkItems:
             row['strato'] = {k: profile[k] for k in ('center', 'sigma', 'norm')}
             self._columns(row, p, profile)
             self._attach(row, p, state, profile)
-        if row['density'] is not None and p.scope.preparation.host_cache:
+        if row['density'] is not None and self.settings.preparation.host_cache:
             self._host_items(row, p)
         if self.args.geometry_layers == 2 and g['complete']:
             self._aerosol(row, state, p.s.kernel.height, g)
@@ -372,9 +371,9 @@ class _WorkItems:
         )
 
 
-def collect(a, cfg, states, columns, attach_root):
+def collect(a, cfg, states, columns, attach_root, settings):
     """Per-state dependencies, keyed cache items, probes, geometry and unit costs."""
-    work = _WorkItems(a, cfg, columns, attach_root)
+    work = _WorkItems(a, cfg, columns, attach_root, settings)
     with contextlib.ExitStack() as stack:
         scratch = a.scratch
         if scratch is None:

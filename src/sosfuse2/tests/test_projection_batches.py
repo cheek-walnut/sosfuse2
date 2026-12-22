@@ -10,7 +10,7 @@ import unittest
 import numpy as np
 import pytest
 
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends.arithmetic import basis, cosine, norm_constants
 from sosfuse2.backends.sh_layout import FastTransport, count
 from sosfuse2.checks.reference_checks import repeat_arrays
@@ -137,7 +137,10 @@ def test_projection_batches_on_host(tmp_path, L, W):
 ])
 def test_cell_projection_on_host(tmp_path, L, W, flags, first, phase):
     """Exercise Transport::run through publication using a known boundary-only source."""
-    kernel = Kernel(L=L, block_size=32, transport=Transport(flags=tuple(flags)))
+    kernel = Kernel(
+        L=L, block_size=32, transport=Transport(flags=tuple(flags)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     cfg = kernel.config(W)
     layout = FastTransport.select(L, cfg, first, phase, boundary=True)
     source, options = kernel.transport_program(layout, cfg.defines, (), first, phase, True)

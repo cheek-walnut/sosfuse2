@@ -379,7 +379,9 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
             def __init__(self, code, symbol, options, **kw): self.options, self.attributes = options, {}
             def compile(self): pass
         runtime = SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda _: dict(sharedMemPerBlock=1 << 30))
-        kernel = source_solver.Kernel(backend='numpy', L=16, profile_step_km=.25, domain=top.Domain(96., .25, (96.,), 'vacuum'))
+        from sosfuse2.backends.transport_settings import Transport, Device, Diagnostics, Mlx
+        kernel = source_solver.Kernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+                                      backend='numpy', L=16, profile_step_km=.25, domain=top.Domain(96., .25, (96.,), 'vacuum'))
         kernel.xp = SimpleNamespace(RawKernel=Raw, cuda=SimpleNamespace(runtime=runtime))
         kernel.budget.device_profile = lambda: ('capture', {'stage1_defaults': ()}, 'test')
         raw = kernel.raw_kernel(15)
@@ -393,7 +395,9 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
     key_code = '''
         import json
         from sosfuse2.solve.source_solver import Kernel
-        k = Kernel(backend='numpy', L=16, profile_step_km=STEP,
+        from sosfuse2.backends.transport_settings import Transport, Device, Diagnostics, Mlx
+        k = Kernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+                   backend='numpy', L=16, profile_step_km=STEP,
                    domain=top.Domain(domain.top_km, STEP, domain.upper_heights_km, domain.upper_air))
         print(json.dumps([k.profile_n, k.kernel_key((), 15, 15, 0, 0, 0), k.attribute_suffix()]))
     '''

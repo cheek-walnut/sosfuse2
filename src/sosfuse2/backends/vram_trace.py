@@ -1,6 +1,5 @@
 """Opt-in CuPy pool accounting. The ledger stores allocation metadata, never arrays."""
 
-import os
 import sys
 from collections import Counter
 from contextlib import contextmanager, nullcontext
@@ -13,10 +12,7 @@ _NO_SCOPE = nullcontext()
 EVENT_MIN_BYTES = 1024**2
 
 
-def enabled(backend, device=None):
-    if device is None:
-        # Until callers pass settings.
-        return backend == 'cupy' and os.environ.get('SOSFUSE2_VRAM_TRACE') == '1'
+def enabled(backend, device):
     return backend == 'cupy' and device.vram_trace
 
 

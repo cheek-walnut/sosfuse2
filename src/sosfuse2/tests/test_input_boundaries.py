@@ -26,7 +26,7 @@ def test_pipeline_zero_threads(tmp_path):
         '--work-root', str(tmp_path), '--threads', '0', '--backend', 'numpy',
     ])
     with pytest.raises(ValueError, match='E_PIPELINE_CPU_BUDGET'):
-        pipeline_options.validate(args)
+        pipeline_options.validate(args, {})
 
 
 def test_table_nonpositive_batch(monkeypatch, tmp_path, capsys):

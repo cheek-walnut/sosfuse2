@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends import device_profile
 from sosfuse2.foundation import host_limits, content_identity, paths
 from sosfuse2.checks import solver_diagnostics
@@ -234,7 +235,7 @@ def test_rss_units(monkeypatch, platform, scale):
     [(3, 0, 1, '5', None), (4, 0, 0, '5', 3), (8, 0, 0, '5', 5), (2, 2, 1, '', 4)],
 )
 def test_apply_pool_limit(monkeypatch, driver_gib, cached_gib, used_gib, cap_gib, limit_gib):
-    monkeypatch.setenv('SOSFUSE2_POOL_LIMIT_GIB', cap_gib)
+    device = Device.from_environment({'SOSFUSE2_POOL_LIMIT_GIB': cap_gib})
     gib = 1024**3
     limits = []
     driver_free = driver_gib * gib
@@ -246,11 +247,11 @@ def test_apply_pool_limit(monkeypatch, driver_gib, cached_gib, used_gib, cap_gib
     xp = SimpleNamespace(cuda=SimpleNamespace(runtime=runtime), get_default_memory_pool=lambda: pool)
     if limit_gib is None:
         with pytest.raises(RuntimeError, match=rf'E_VRAM_FREE: .*free_bytes={3 * gib}, required_bytes={4 * gib}'):
-            device_profile.apply_pool_limit(xp)
+            device_profile.apply_pool_limit(xp, device)
         assert limits == []
     else:
         limit = limit_gib * gib
-        assert device_profile.apply_pool_limit(xp) == (limit, driver_free)
+        assert device_profile.apply_pool_limit(xp, device) == (limit, driver_free)
         assert limits == [limit]
 
 
@@ -331,6 +332,32 @@ def _small_numpy_run(root, states, config, name, block_size):
         return dict(table), solve['evaluations']
 
 
+def test_run_options_stay_in_one_run(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from sosfuse2.jobs.walkthrough import example_state
+
+    state = example_state()
+    state['parameters'].update(aod550=0.02, ssa=0.05, albedo=0.01)
+    states = tmp_path / 'states.json'
+    states.write_text(json.dumps(dict(states=[state])))
+    config = tmp_path / 'settings.json'
+    config.write_text(json.dumps(dict(nphi=1, path_n=1, view_shape=[2, 2], wavelengths_nm=[800.], anderson_tol=0.01)))
+    monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
+    monkeypatch.setattr(sys, 'argv', [
+        'run_state', '--states', str(states), '--settings-json', str(config), '--id', state['id'],
+        '--work-root', str(tmp_path), '--threads', '1', '--backend', 'numpy', '--reduced',
+        '--ground-sh', '0', '--config', 'C3', '--device-profile', 'mac', '--attach-cache', 'off',
+        '--column-cache', str(tmp_path / 'columns'), '--compile-cache', str(tmp_path / 'compile'),
+    ])
+    allowed = {*run_options.THREAD_ENV, 'CUDA_CACHE_PATH', 'CUPY_CACHE_DIR', 'CUDA_VISIBLE_DEVICES', 'SOSFUSE2_STATE_ID'}
+    before = dict(os.environ)
+    with patch.dict(os.environ):
+        runner.main()
+        assert {k: v for k, v in os.environ.items() if k not in allowed} == {
+            k: v for k, v in before.items() if k not in allowed
+        }
+
+
 def test_interleaved_runner_kernels(tmp_path, monkeypatch):
     """Compare a real A/device/B sequence with a cold B solve in a fresh interpreter."""
     import multiprocessing
@@ -400,12 +427,16 @@ def test_timers_keep_device_events_across_numpy_kernel_creation(monkeypatch):
     from sosfuse2.solve import kernel_context
     monkeypatch.setattr(kernel_context, 'TIMERS', timers)
     monkeypatch.setitem(sys.modules, 'cupy', device)
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
-
-    gpu = source_solver.Kernel(backend='cupy', L=16)
+    gpu = source_solver.Kernel(
+        backend='cupy', L=16, transport=Transport(ksplit=0),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     with timers.stage('transfer', device=True):
         pass
-    cpu = source_solver.Kernel(backend='numpy', L=16)
+    cpu = source_solver.Kernel(
+        backend='numpy', L=16, transport=Transport(ksplit=0),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     assert timers.report()['cuda_event_seconds'] == {'transfer': 0.002}
     with timers.stage('host_copy', device=cpu.xp is not np):
         pass
@@ -492,7 +523,7 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
                          get_default_memory_pool=lambda: pool)
 
     def create(_path, _cfg, wavelengths, *_args, **_kwargs):
-        kernel = SimpleNamespace(xp=xp, profile_n=161, sync=lambda: None, host=np.asarray, constants={},
+        kernel = SimpleNamespace(xp=xp, device_settings=Device(profile="split"), profile_n=161, sync=lambda: None, host=np.asarray, constants={},
                                  device_constants={}, split=SimpleNamespace(ksplit_aero=object()), ground_sh_tables={'temp': object()})
         return SimpleNamespace(kernel=kernel, W=len(wavelengths)), SimpleNamespace()
 
@@ -515,19 +546,14 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
     monkeypatch.setattr(ray_geometry_cpu, 'build_cells', lambda _: None)
     monkeypatch.setattr(ray_geometry_cpu, 'cache_complete', lambda _: False)
     monkeypatch.setattr(ray_geometry_cpu, 'ensure_column', lambda _: 'mock')
-    monkeypatch.setattr(device_profile, 'smi_device_name', lambda: None)
-    monkeypatch.setattr(compile_cache, 'configure', lambda *_: None)
+    monkeypatch.setattr(device_profile, 'smi_device_name', lambda visible: None)
+    monkeypatch.setattr(compile_cache, 'configure', lambda *_, **kw: None)
     monkeypatch.setattr(source_iteration, 'Solver', lambda *a, **kw: SimpleNamespace(export_moment=False, timings={'solve_worker': {}}))
     monkeypatch.setattr(run_chunks, 'solve_chunk', lambda *_: (np.zeros((1, 1, 15)), {'evaluations': 1}))
     monkeypatch.setattr(run_chunks, 'chunk_summary', lambda *_: {})
     monkeypatch.setattr(radiance_table, 'make_table', lambda *_: (np.zeros((1, 1, 1, 15)), None))
-    monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'split')
-    monkeypatch.setenv('SOSFUSE2_POOL_LIMIT_GIB', '')
-    monkeypatch.setenv('STRATO_ATTACH_CACHE', '')
-    monkeypatch.setenv('SOSFUSE2_VRAM_TRACE', '0')
-    monkeypatch.delenv('SOSFUSE2_EXPORT_MOMENT', raising=False)
     with pytest.raises(SecondChunkStarted):
-        runner.run(run_args)
+        runner.run(run_args, {'SOSFUSE2_DEVICE_PROFILE': 'split', 'SOSFUSE2_POOL_LIMIT_GIB': ''})
     assert events == ['admit', 'table_done', 'free', 'admit']
 
 
@@ -546,7 +572,7 @@ def test_old_output_rejected_before_work(run_args, state, version, entry, monkey
     assert old != current  # Only the format version differs in these signed inputs.
     (out / 'meta.json').write_text(json.dumps(dict(contract=version, signature=old, optics_state=optics_state(state))))
     with pytest.raises(RuntimeError, match='E_OUTPUT_IDENTITY') as caught:
-        entry(run_args)
+        entry(run_args, {})
     assert f"E_OUTPUT_IDENTITY: {out}: signature differs (stored format='{version}')." in str(caught.value)
     assert 'rerun with a new --work-root or --out-name.' in str(caught.value)
     assert not (out / 'table.npz').exists()
@@ -557,7 +583,7 @@ def test_old_extra_source_rejected_with_reason(run_args, state, monkeypatch, ver
     from sosfuse2.backends import compile_cache
     from sosfuse2.atmosphere import density
 
-    monkeypatch.setattr(compile_cache, 'configure', lambda *args: None)
+    monkeypatch.setattr(compile_cache, 'configure', lambda *args, **kw: None)
     monkeypatch.setattr(run_session.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))
     out = run_args.work_root / 'out' / 'source'
     out.mkdir(parents=True)
@@ -569,14 +595,14 @@ def test_old_extra_source_rejected_with_reason(run_args, state, monkeypatch, ver
                 mode='reduced-validation', code_hashes={'module': 'old'}, density=density.build(state)['meta'])
     (out / 'meta.json').write_text(json.dumps(meta))
     with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: source meta differs: record_format,code_hashes'):
-        runner.run_extra(run_args)
+        runner.run_extra(run_args, {})
 
 
 def stale_source(run_args, state, monkeypatch):
     """A finished source job without a density record, so run_extra stops at the first comparison after reading it."""
     from sosfuse2.backends import compile_cache
 
-    monkeypatch.setattr(compile_cache, 'configure', lambda *args: None)
+    monkeypatch.setattr(compile_cache, 'configure', lambda *args, **kw: None)
     monkeypatch.setattr(run_session.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))
     for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS',
                  'NUMEXPR_NUM_THREADS', 'BLIS_NUM_THREADS', 'CUDA_CACHE_PATH'):
@@ -602,7 +628,7 @@ def test_extra_elevations_stop_while_a_worker_writes_the_source(run_args, state,
     with lock.open('a') as writer:  # run() holds this lock while it rewrites source.npz, table.npz and meta.json
         fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(RuntimeError, match=r'E_EXTRA_SOURCE: source job is owned by a running worker'):
-            runner.run_extra(run_args)
+            runner.run_extra(run_args, {})
     opened = []
     real_open = type(lock).open
 
@@ -616,7 +642,7 @@ def test_extra_elevations_stop_while_a_worker_writes_the_source(run_args, state,
         fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         monkeypatch.setattr(type(lock), 'open', refuse_append)
         with pytest.raises(RuntimeError, match=r'E_EXTRA_SOURCE: source job is owned by a running worker'):
-            runner.run_extra(run_args)
+            runner.run_extra(run_args, {})
     assert ('.worker.lock', 'r') in opened  # the shared hold was taken on a file opened for reading
 
 
@@ -624,7 +650,7 @@ def test_extra_elevations_output_must_differ_from_the_source(run_args, state, mo
     stale_source(run_args, state, monkeypatch)
     run_args.out_name = run_args.source_out_name
     with pytest.raises(ValueError, match='E_EXTRA_SOURCE: output must differ from source'):
-        runner.run_extra(run_args)
+        runner.run_extra(run_args, {})
     assert sorted(p.name for p in (run_args.work_root / 'out' / 'source').iterdir()) == ['meta.json']  # left as it was
 
 
@@ -632,7 +658,7 @@ def test_extra_elevations_need_the_source_arrays_beside_the_record(run_args, sta
     stale_source(run_args, state, monkeypatch)
     (run_args.work_root / 'tmp' / 'source' / 'source.npz').unlink()
     with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: source.npz missing'):
-        runner.run_extra(run_args)
+        runner.run_extra(run_args, {})
 
 
 def test_extra_elevations_hold_the_source_against_a_rerun(run_args, state, monkeypatch):
@@ -657,11 +683,11 @@ def test_extra_elevations_hold_the_source_against_a_rerun(run_args, state, monke
     with lock.open('a') as reader:  # another derived job already holds the source
         fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
         with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: density profile missing'):  # the first stop after the read
-            runner.run_extra(run_args)
+            runner.run_extra(run_args, {})
         assert seen == {'rerun': 'refused'}
     seen.clear()
     with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: density profile missing'):
-        runner.run_extra(run_args)  # alone: only this job's own hold can refuse the rerun
+        runner.run_extra(run_args, {})  # alone: only this job's own hold can refuse the rerun
     assert seen == {'rerun': 'refused'}
     with lock.open('a') as rerun:  # released when the derived job ends, also when it ends with an error
         fcntl.flock(rerun, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -694,9 +720,6 @@ def test_persistent_disconnect_preserves_reason(tmp_path, monkeypatch):
     from sosfuse2.jobs import pipeline_execution
 
     closed = []
-    monkeypatch.setenv('SOS_PERSISTENT_ROOT', str(tmp_path))
-    monkeypatch.setenv('SOS_PERSISTENT_KEY', '00')
-    monkeypatch.delenv('SOS_PERSISTENT_TEST_PREP_FAIL', raising=False)
     monkeypatch.setattr(connection, 'Client', lambda *a, **kw: SimpleNamespace(close=lambda: closed.append(True)))
 
     def disconnected(*args, **kwargs):
@@ -704,7 +727,7 @@ def test_persistent_disconnect_preserves_reason(tmp_path, monkeypatch):
 
     monkeypatch.setattr(source_iteration, 'Solver', disconnected)
     with pytest.raises(RuntimeError, match='E_PERSISTENT_SERVICE_LOST: ConnectionResetError: connection reset'):
-        pipeline_execution.persistent_chunk(None, None, None, SimpleNamespace(), 'one', lambda *a, **kw: None, chunk=0, anderson_history='device')
+        pipeline_execution.persistent_chunk(None, None, None, SimpleNamespace(), 'one', lambda *a, **kw: None, chunk=0, anderson_history='device', root=tmp_path, key='00')
     assert closed == [True]
 
 
@@ -741,7 +764,7 @@ def test_extra_source_without_density_is_rejected(run_args, state, monkeypatch):
     from sosfuse2.backends import compile_cache
     from sosfuse2.atmosphere import density
 
-    monkeypatch.setattr(compile_cache, 'configure', lambda *args: None)
+    monkeypatch.setattr(compile_cache, 'configure', lambda *args, **kw: None)
     monkeypatch.setattr(run_session.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))
     monkeypatch.setattr(extra_elevations, 'create_configured', lambda *args, **kw: (
         SimpleNamespace(fuse_state=state, density_optics=density.build(state)), {}))
@@ -756,7 +779,7 @@ def test_extra_source_without_density_is_rejected(run_args, state, monkeypatch):
                 mode='reduced-validation', code_hashes={'module': 'current'})
     (out / 'meta.json').write_text(json.dumps(meta))
     with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: density profile missing'):
-        runner.run_extra(run_args)
+        runner.run_extra(run_args, {})
 
 
 def test_reduced_legacy_view_shape(tmp_path, state):

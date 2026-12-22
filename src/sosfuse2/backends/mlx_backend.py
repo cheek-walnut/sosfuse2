@@ -14,8 +14,6 @@ set of one call grows with the tile bound, not with the number of samples in the
 than the bound is one tile by itself.
 """
 
-import os
-
 from .flags import GROUND_FLUX, MOMENTS
 from .mlx_inputs import DEFAULT_TILE_SAMPLES, TILE_ENV, tile_samples  # noqa: F401
 from .transport_settings import Mlx
@@ -24,10 +22,7 @@ ENV = 'SOSFUSE2_MLX'
 coverage = {}
 
 
-def enabled(mlx: Mlx | None = None) -> bool:
-    if mlx is None:
-        # Until callers pass settings.
-        mlx = Mlx.from_environment(os.environ)
+def enabled(mlx: Mlx) -> bool:
     return mlx.enabled
 
 

@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 import numpy as np
 import pytest
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve.source_iteration import Solver
 
 
@@ -216,7 +216,10 @@ def test_numpy_solve_records_no_ground_table():
     from sosfuse2.backends.sh_layout import source_size
     from sosfuse2.solve.source_solver import Kernel
 
-    kernel = Kernel(backend='numpy', L=16, transport=Transport(ground_sh=24))
+    kernel = Kernel(
+        backend='numpy', L=16, transport=Transport(ground_sh=24),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     assert kernel.ground_sh_l == 24
     s = SimpleNamespace(W=1, geo=SimpleNamespace(ns=1), kernel=kernel)
     solver = Solver(s, None, prepared=True, anderson_history='device', export_moment=False)

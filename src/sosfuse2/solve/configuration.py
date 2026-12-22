@@ -63,25 +63,31 @@ def numerical_record(scope, environ, columns):
                 overrides={key: environ[key] for key in keys if key in environ})
 
 
-def kernel_settings(block_size=None, *, transport=None):
+def kernel_settings(block_size=None, *, transport=None, environ=None):
     """Resolve the kernel variant and block size. None selects default transport with block 128."""
-    from sosfuse2.backends.flags import KERNEL_FLAGS, default_flags, resolve_config
+    from sosfuse2.backends.flags import KERNEL_FLAGS, parse_kernel_flags, resolve_config
+    from sosfuse2.backends.transport_settings import ground_order as parse_ground_order
+    from sosfuse2.solve.ground_sh import GRID_INTERVALS
 
-    flags = list(resolve_config(default_flags() if transport is None else transport.flags).flags)
+    if environ is None:
+        # Python callers can ask for the current kernel without running a command.
+        environ = dict(os.environ) if transport is None or block_size is None else {}
+    if transport is None:
+        flags = list(parse_kernel_flags(environ.get('SOSFUSE2_KERNEL_FLAGS', '')))
+    else:
+        flags = list(resolve_config(transport.flags).flags)
     allowed = [f for f in KERNEL_FLAGS if f not in AUTO_FLAGS]
     if set(flags) - set(allowed):
         raise ValueError(
             'E_KERNEL_FLAGS: SOSFUSE2_KERNEL_FLAGS from ' + ','.join(allowed) + ' (physical selectors are automatic)'
         )
-    text = os.environ.get('SOSFUSE2_BLOCK_SIZE', '').strip()
+    text = environ.get('SOSFUSE2_BLOCK_SIZE', '').strip()
     if text not in ('', '128', '256'):
         raise ValueError('E_KERNEL_BLOCK_SIZE: SOSFUSE2_BLOCK_SIZE must be 128 or 256')
     if text and block_size is not None and block_size != int(text):
         raise ValueError('E_KERNEL_BLOCK_SIZE: --block-size disagrees with SOSFUSE2_BLOCK_SIZE')
     block = int(text or 128) if block_size is None else block_size
-    from sosfuse2.solve.ground_sh import configured_order, GRID_INTERVALS
-
-    ground_order = configured_order() if transport is None else transport.ground_sh
+    ground_order = parse_ground_order(environ.get('SOSFUSE2_GROUND_SH_L', '0')) if transport is None else transport.ground_sh
     if not flags and block == 128 and not ground_order:
         return None
     settings = dict(flags=flags, block_size=block, source='env SOSFUSE2_KERNEL_FLAGS/SOSFUSE2_BLOCK_SIZE')
@@ -297,9 +303,9 @@ def _read_json(path):
     return json.loads(path.read_text())
 
 
-def settings_for(a, *, read_json=_read_json, transport=None):
+def settings_for(a, *, read_json=_read_json, transport=None, environ=None):
     raw = read_json(a.settings_json) if a.settings_json else {}
-    return validate_settings(raw, reduced=a.reduced, block_size=getattr(a, 'block_size', None), transport=transport)
+    return validate_settings(raw, reduced=a.reduced, block_size=getattr(a, 'block_size', None), transport=transport, environ=environ)
 
 
 def default_table_settings(reduced):
@@ -314,7 +320,7 @@ def default_table_settings(reduced):
     )
 
 
-def validate_settings(raw, *, reduced, block_size=None, transport=None):
+def validate_settings(raw, *, reduced, block_size=None, transport=None, environ=None):
     """Apply grid defaults and execution options to a single decoded settings document."""
     from sosfuse2.atmosphere import spectral
 
@@ -354,7 +360,7 @@ def validate_settings(raw, *, reduced, block_size=None, transport=None):
     _resolve_grid_counts(cfg, raw, reduced, domain, day_step)
     _validate_observer(cfg, domain)
     # After the settings_json key check, so a settings file can never set or override it.
-    kernel = kernel_settings(block_size, transport=transport)
+    kernel = kernel_settings(block_size, transport=transport, environ=environ)
     if kernel is not None:
         cfg['kernel'] = kernel
     block = spectral.block(spectral_raw, wl, 'wavelengths_nm' in raw)
@@ -656,11 +662,11 @@ def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, se
     elif not geometry_only and environ is None:
         raise TypeError("state_settings requires environ with explicit settings")
     if geometry_only:
-        cfg = settings_for(a, transport=settings.transport)
+        cfg = settings_for(a, transport=settings.transport, environ=environ)
         state = effective_state(found[0], a)
     else:
         state = effective_state(found[0], a)
-        cfg = settings_for(a, transport=settings.transport)
+        cfg = settings_for(a, transport=settings.transport, environ=environ)
         backend = getattr(a, 'backend', 'numpy')
         transport = backend_checks(settings.transport, environ)
         check_refraction_backend(cfg, backend, transport, settings.mlx, persistent=persistent)

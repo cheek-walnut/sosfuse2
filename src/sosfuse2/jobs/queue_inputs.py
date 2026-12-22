@@ -93,7 +93,7 @@ def profile_options(args):
     return {key: getattr(args, key) for key in QUEUE_OPTIONS}
 
 
-def planning_states(args):
+def planning_states(args, transport, environ):
     """Return solver settings, ordered IDs, effective states and the input hashes for a full-grid plan."""
     options = SimpleNamespace(reduced=False, settings_json=args.settings_json, **profile_options(args))
     settings_sha = None
@@ -104,7 +104,7 @@ def planning_states(args):
         settings_sha = hashlib.sha256(raw).hexdigest()
         return json.loads(raw)
 
-    cfg = configuration.settings_for(options, read_json=read_settings)
+    cfg = configuration.settings_for(options, read_json=read_settings, transport=transport, environ=environ)
     runnable, files = _state_files(args.states)
     files['settings_sha256'] = settings_sha
     ids = args.ids.split(',') if args.ids else list(runnable)

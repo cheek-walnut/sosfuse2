@@ -4,6 +4,8 @@ Each path runs two chunks, so the second chunk must account for its
 absolute offset. The fast paths include a partial block with idle warps.
 """
 
+from sosfuse2.backends.transport_settings import Device, Transport
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve import bundle_queries
 from sosfuse2.solve import endpoint_cells
 import subprocess
@@ -157,7 +159,9 @@ def _check(folder, case):
     waves = None if first else np.linspace(450., 650., 15)
     dense = case.path == 'angular' and phase == 0
     directions = (2, 4) if dense else (1, 2)
-    state, context = small_solver(folder / 'geo', T=80, wavelengths=waves, directions=directions)
+    profile = 'split' if case.path != 'fused' else 'mac'
+    settings = SolverSettings(device=Device(profile=profile, cells=2), transport=Transport(ksplit=0))
+    state, context = small_solver(folder / 'geo', T=80, wavelengths=waves, directions=directions, settings=settings)
     kernel = state.kernel
     kernel.block_size = case.threads
     geometry = endpoint_cells.TransientGeometry(state, context)
@@ -207,14 +211,8 @@ def _check(folder, case):
 
 
 @pytest.mark.parametrize('case', CASES)
-def test_fused_cells(tmp_path, monkeypatch, case):
+def test_fused_cells(tmp_path, case):
     testkit.require_tool('clang++')
-    for name in ('KERNEL_FLAGS', 'KSPLIT_VERIFY', 'FASTMATH', 'FMAD', 'DETERMINISTIC', 'GROUND_SH_L'):
-        monkeypatch.delenv('SOSFUSE2_' + name, raising=False)
-    monkeypatch.setenv('SOSFUSE2_LAUNCH_CELLS', '2')
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
-    # The split profile's first probe spans both cells even without timing data.
-    monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'split' if CASES[case].path != 'fused' else 'mac')
     # Keep a bad pointer or a divergent barrier in the bounded child process.
     result = subprocess.run(
         paths.module_command('tests.test_fused_host', tmp_path, case), env=paths.child_env(),

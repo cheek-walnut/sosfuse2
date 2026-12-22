@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.foundation import content_identity, paths
 
 
@@ -134,8 +135,10 @@ def test_warm_ray_range_projection_uses_the_warm_kernel(monkeypatch):
     """WARM_RAYSPLIT with a projected single launch: fl_project comes from the kernel compiled for the warm pass."""
     from sosfuse2.solve.source_solver import Kernel
 
-    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', 'STRATO,WARM_RAYSPLIT')
-    k = Kernel(backend='numpy')
+    k = Kernel(
+        backend='numpy', transport=Transport(flags=('STRATO', 'WARM_RAYSPLIT')),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     runtime = types.SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda d: {'sharedMemPerBlock': 1 << 30})
     k.xp = types.SimpleNamespace(RawKernel=FakeRaw, cuda=types.SimpleNamespace(runtime=runtime))
     assert k.config().split_warm

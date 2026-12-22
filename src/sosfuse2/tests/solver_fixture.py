@@ -1,6 +1,5 @@
 """Small full-domain solvers and serial execution for numerical tests."""
 
-from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve import endpoint_cells
 import copy
 import json
@@ -35,7 +34,8 @@ def serial(monkeypatch):
     monkeypatch.setenv('OMP_NUM_THREADS', '1')
 
 
-def small_solver(path, T=120, upper_air='vacuum', backend='numpy', step=.5, wavelengths=None, L=16, directions=(1, 2)):
+def small_solver(path, T=120, upper_air='vacuum', backend='numpy', step=.5, wavelengths=None, L=16,
+                 directions=(1, 2), *, settings):
     """Small full-domain fixture; no production reduced-grid setting is overridden.
 
     `directions` is the (zenith, azimuth) count of each cell's incoming rays. The default serves fixed apply
@@ -50,9 +50,13 @@ def small_solver(path, T=120, upper_air='vacuum', backend='numpy', step=.5, wave
     if wavelengths is not None:
         inputs['stratosphere'] = dict(status='enabled')
         inputs['parameters']['stratosphere_tau550'] = .01
-    s, ctx, _ = engine.create(inputs, path, 'full', 1, domain=d, grid=grid,
-                              settings=SolverSettings(), kernel_factory=lambda *a: source_solver.Kernel(1, a[1], a[2], backend, L=L, domain=d),
-                              prepare_ground=False)
+    s, ctx, _ = engine.create(
+        inputs, path, 'full', 1, domain=d, grid=grid, settings=settings, prepare_ground=False,
+        kernel_factory=lambda *a: source_solver.Kernel(
+            1, a[1], a[2], backend, L=L, domain=d, transport=settings.transport,
+            device=settings.device, mlx=settings.mlx, diagnostics=settings.diagnostics,
+        ),
+    )
     if wavelengths is not None:
         s = ctx.Solver(s.geo, s.kernel, wavelengths, 1, .03)
         s.active[1::2] = 0

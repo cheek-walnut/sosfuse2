@@ -1,5 +1,7 @@
 """Per-execution upper boundary: CPU settings and independent support integrals."""
 
+from sosfuse2.solve.solver_settings import SolverSettings
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve import ray_bundle
 from sosfuse2.solve import source_iteration
@@ -69,10 +71,12 @@ def test_domains_and_cache_identity(tmp_path):
     keys, columns, suns, endpoints, folders, tools = [], [], [], [], [], []
     for T in (120, 80, 120):
         d = domain(T)
-        k = source_solver.Kernel(backend='numpy', L=16, domain=d)
+        k = source_solver.Kernel(
+            backend='numpy', L=16, domain=d, transport=Transport(),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
         keys.append(k.kernel_key((), 1, 1, 0, 0, 0))
         assert f'-DTOP_KM={T}.0f' in d.defines()
-        from sosfuse2.solve.solver_settings import SolverSettings
         settings = SolverSettings()
         ctx = engine.EngineContext(NS(sh=NS(old=NS(columns=settings.columns))), 1.2, .8, None, False, d,
                                    preparation=settings.preparation, threads=1,
@@ -90,7 +94,8 @@ def test_domains_and_cache_identity(tmp_path):
         assert seq[0] == seq[2] and seq[0] != seq[1]
     a, b = top.Domain(80., .25), domain(160, .5)
     assert a.n == b.n and a.defines() != b.defines()
-    assert source_solver.Kernel(domain=a).kernel_key((), 1, 1, 0, 0, 0) != source_solver.Kernel(domain=b).kernel_key((), 1, 1, 0, 0, 0)
+    create = partial(source_solver.Kernel, transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
+    assert create(domain=a).kernel_key((), 1, 1, 0, 0, 0) != create(domain=b).kernel_key((), 1, 1, 0, 0, 0)
 
 
 @pytest.mark.parametrize('air', ['vacuum', 'us76_neff'])
@@ -216,17 +221,17 @@ def test_precompile_settings_conflict(tmp_path):
     p = tmp_path / 'settings.json'
     p.write_text(json.dumps(dict(top_km=120, upper_air='vacuum', L=24, wavelengths=1, spectral_mode='legacy')))
     args = NS(settings_json=p, L=None, W=None, profile_step_km=.25)
-    L, W, step, dom = resolve_inputs(args)
+    L, W, step, dom = resolve_inputs(args, Transport(), {})
     assert (L, W, step, dom.top_km) == (24, 1, .25, 120)
     args.L = 16
     with pytest.raises(ValueError, match='E_PRECOMPILE_CONFLICT: L'):
-        resolve_inputs(args)
+        resolve_inputs(args, Transport(), {})
     p.write_text(json.dumps(dict(top_km=80.125, upper_heights_km=[80.125])))
     args.L = args.profile_step_km = None
     with pytest.raises(ValueError, match='E_SETTINGS_TOP'):
-        resolve_inputs(args)
+        resolve_inputs(args, Transport(), {})
     args.profile_step_km = .125
-    assert resolve_inputs(args)[3].top_km == 80.125
+    assert resolve_inputs(args, Transport(), {})[3].top_km == 80.125
 
 
 def test_worker_bindings_roundtrip(monkeypatch):
@@ -270,7 +275,7 @@ def test_small_vacuum_and_first_order(tmp_path, monkeypatch, fixed_grid):
 
     all_values = []
     for T in (80, 120):
-        s, ctx = small_solver(tmp_path / str(T), T)
+        s, ctx = small_solver(tmp_path / str(T), T, settings=SolverSettings())
         geo = endpoint_cells.TransientGeometry(s, ctx)
         wrapper = source_iteration.Solver(s, geo, prepared=True)
         x = np.zeros((s.geo.ns, source_size(s), s.W), 'f4')
@@ -379,7 +384,9 @@ def test_precompile_uses_resolved_cache_over_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(source_solver, 'Kernel', lambda *a, **kw: NS(raw_kernel=lambda *a: None))
     monkeypatch.setenv('CUPY_CACHE_DIR', '')
     monkeypatch.delenv('CUPY_CACHE_DIR', raising=False)
-    precompile.one(((1, 0, 0), precompile.Transport(), 128, str(cli_cache), 16, 1, 0.5))
+    precompile.one(precompile.CompileJob(
+        (1, 0, 0), Transport(), Device(compile_cache=env_cache), Mlx(), Diagnostics(), 128, str(cli_cache), 16, 1, 0.5
+    ))
     assert cli_cache.is_dir()
     assert not env_cache.exists()
 

@@ -1,5 +1,7 @@
 """Upper air asset, coefficient continuity and a CUDA reference comparison."""
 
+from sosfuse2.solve.solver_settings import SolverSettings
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve import source_iteration
 import hashlib
@@ -38,7 +40,7 @@ def test_upper_connection_and_lower_columns(tmp_path, step):
     from sosfuse2.backends import numpy_reference as nr
 
     d = top.resolve(dict(top_km=120), step)
-    s, ctx = small_solver(tmp_path, upper_air='us76_neff', step=step)
+    s, ctx = small_solver(tmp_path, upper_air='us76_neff', step=step, settings=SolverSettings())
     opt = s.density_optics
     base = density.build(state(step))
     nlower = len(base['table'])
@@ -78,12 +80,18 @@ def test_upper_connection_and_lower_columns(tmp_path, step):
     from unittest.mock import patch
     from sosfuse2.solve.source_solver import Kernel
     definitions = d.defines()
-    compile_key = Kernel(domain=d).kernel_key((), 1, 1, 0, 0, 0)
+    compile_key = Kernel(
+        domain=d, transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    ).kernel_key((), 1, 1, 0, 0, 0)
     profile_key = density.profile_identity(opt)['sha256']
     with patch.object(top, 'UPPER_AIR_ASSET_SHA256', 'different-asset'):
         assert d.identity()['upper_asset_sha256'] != m['asset_sha256']
         assert d.defines() == definitions
-        assert Kernel(domain=d).kernel_key((), 1, 1, 0, 0, 0) == compile_key
+        assert Kernel(
+            domain=d, transport=Transport(),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        ).kernel_key((), 1, 1, 0, 0, 0) == compile_key
         assert density.profile_identity(opt)['sha256'] != profile_key
     (tmp_path / 'connection.json').write_text(json.dumps(m, indent=2))
 
@@ -94,7 +102,7 @@ def reference_tables(path, backend='numpy', width=1):
     from sosfuse2.outputs import radiance_table
 
     wavelengths = np.linspace(450., 650., width) if width > 1 else None
-    s, ctx = small_solver(path, upper_air='us76_neff', backend=backend, wavelengths=wavelengths)
+    s, ctx = small_solver(path, upper_air='us76_neff', backend=backend, wavelengths=wavelengths, settings=SolverSettings())
     wrapper = source_iteration.Solver(s, endpoint_cells.TransientGeometry(s, ctx), prepared=True)
     x = s.kernel.xp.zeros((s.geo.ns, source_size(s), s.W), 'f4')
     values = []
@@ -127,12 +135,14 @@ def default_transport(monkeypatch):
 
 
 def test_upper_reference_default_split(monkeypatch, request):
-    from sosfuse2.backends.flags import default_flags, ksplit_setting
+    from sosfuse2.backends.flags import ksplit_setting
 
     monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', 'WARM_RAYSPLIT')
     monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
     request.getfixturevalue('default_transport')
-    assert ksplit_setting('cupy', (*default_flags(), 'STRATO'), L=16, W=15) == '3'
+    import os
+    transport = Transport.from_environment(os.environ)
+    assert ksplit_setting('cupy', (*transport.flags, 'STRATO'), L=16, W=15, transport=transport) == '3'
 
 
 @pytest.mark.parametrize('width', [1, 15])

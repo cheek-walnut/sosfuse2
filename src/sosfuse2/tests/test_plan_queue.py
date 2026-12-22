@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 import unittest
 
+from sosfuse2.backends.transport_settings import Device
 from sosfuse2.foundation import paths
 from sosfuse2.jobs import (
     pipeline_options, plan_commands, plan_queue, plan_report, plan_survey, queue_capacity, queue_inputs, queue_schedule,
@@ -368,7 +369,7 @@ def test_missing_geometry_cache_is_reported(tmp_path, monkeypatch):
 
     # Historical fixtures above intentionally use nr20/nphi64 cached endpoints. This separate
     # test keeps real empty-cache detection/planning, replacing only expensive optical preparation.
-    def probe(state, cfg, geometry_cache, folder):
+    def probe(state, cfg, geometry_cache, folder, settings):
         assert cfg['nr'] == 44
         geo = SimpleNamespace(
             h=np.arange(cfg['nr'], dtype=float),
@@ -399,7 +400,7 @@ def test_resources_counts_every_gpu_against_the_cpu_budget(monkeypatch):
     monkeypatch.setattr(queue_capacity, 'cpu_budget', lambda: 8)
 
     def resources(gpus, workers, threads):
-        return plan_commands.resources(SimpleNamespace(gpus=gpus, workers_per_gpu=workers, column_workers=threads), 8)
+        return plan_commands.resources(SimpleNamespace(gpus=gpus, workers_per_gpu=workers, column_workers=threads), 8, {}, Device())
 
     with pytest.raises(ValueError, match=r'E_PLAN_CPU_BUDGET: 2 GPUs x 4 workers x 2 column workers = 16 exceeds .* 8'):
         resources(2, 4, 2)
@@ -407,7 +408,7 @@ def test_resources_counts_every_gpu_against_the_cpu_budget(monkeypatch):
     assert resources(1, 4, 2)['workers'] == 4
     with pytest.raises(ValueError, match='E_PLAN_CPU_BUDGET'):
         resources(1, 5, 2)  # one GPU: the check is the old one
-    auto = plan_commands.resources(SimpleNamespace(gpus=2, workers_per_gpu=None, column_workers=None), 8)
+    auto = plan_commands.resources(SimpleNamespace(gpus=2, workers_per_gpu=None, column_workers=None), 8, {}, Device())
     assert 2 * auto['workers'] * auto['column_workers'] <= 8  # the automatic choice never trips its own check
 
 
@@ -423,7 +424,7 @@ def test_resources_warns_and_uses_the_pipeline_budget_when_the_cpu_probe_fails(m
 
     monkeypatch.setattr(available_cpus, 'cores', failing)
     with pytest.warns(RuntimeWarning, match=r'^W_PLAN_CPU_PROBE: OSError$'):
-        found = plan_commands.resources(SimpleNamespace(gpus=1, workers_per_gpu=None, column_workers=None), 4)
+        found = plan_commands.resources(SimpleNamespace(gpus=1, workers_per_gpu=None, column_workers=None), 4, {}, Device())
     assert found['cores'] == 8  # the pipeline budget itself, not a smaller stand-in
     assert found['workers'] * found['column_workers'] <= 8
 
@@ -451,7 +452,7 @@ def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path, monkey
     single = [dict(gpu=0, ids=['a'])]
     plan_commands.commands(a, single, None, None, tmp_path / 'plan.json', res, {})
     assert '--gpu-lock' not in single[0]['command'] and 'CUDA_VISIBLE_DEVICES' not in single[0]['command']
-    assert locks[0] == str(pipeline_options.default_gpu_lock())
+    assert locks[0] == str(pipeline_options.default_gpu_lock(''))
     assert '--keep-geometry' in single[0]['command']
 
 
@@ -490,14 +491,14 @@ def test_visible_device_mapping(tmp_path, monkeypatch):
     res = dict(workers=1, column_workers=1)
     for first, second in [('2', '3'), ('GPU-1234', 'GPU-5678')]:
         environ = {'CUDA_VISIBLE_DEVICES': f'{first},{second}'}
-        monkeypatch.setenv('CUDA_VISIBLE_DEVICES', f'{first},{second}')
         rows = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
         plan_commands.commands(a, rows, None, None, a.out, res, environ)
         for row, device in zip(rows, (first, second)):
             args = shlex.split(row['command'])
             assert f'CUDA_VISIBLE_DEVICES={device}' in args
             assert args[args.index('--gpu-lock') + 1] == str(pipeline_options.default_gpu_lock(device))
-        assert pipeline_options.default_gpu_lock() == pipeline_options.default_gpu_lock(first)
+        options = pipeline_options.parser().parse_args([])
+        assert pipeline_options._queue_paths(options, environ).gpu_lock == pipeline_options.default_gpu_lock(first).resolve()
         single = [dict(gpu=0, ids=['a'])]
         plan_commands.commands(a, single, None, None, a.out, res, environ)
         assert f'CUDA_VISIBLE_DEVICES={first}' in shlex.split(single[0]['command'])
@@ -571,7 +572,7 @@ def test_ground_aerosol_record_has_unknown_cost_without_packed_geometry(tmp_path
     optics = density.build(dict(density=dict(density_profile='usstd76', ozone_profile='usstd76', rayleigh_column='keep')))
     token = 'a' * 64
 
-    def probe(state, cfg, geometry_cache, folder):
+    def probe(state, cfg, geometry_cache, folder, settings):
         geo = SimpleNamespace(
             h=np.arange(cfg['nr'], dtype=float),
             chi=np.linspace(0, np.pi, cfg['nchi']),
@@ -798,7 +799,7 @@ def test_plan_binds_the_inputs_used_before_a_probe(tmp_path, monkeypatch):
     settings.write_text('{}')
     original = {path: path.read_bytes() for path in (states, parent, settings)}
 
-    def probe(state, cfg, cache, folder):
+    def probe(state, cfg, cache, folder, solver_settings):
         for path, raw in original.items():
             path.write_bytes(raw + b'\n')
         return SimpleNamespace(s=SimpleNamespace(kernel=SimpleNamespace(height=1.2)), scope=probe_context(), records=[])

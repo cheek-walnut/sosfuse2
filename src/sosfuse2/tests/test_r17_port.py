@@ -11,7 +11,7 @@ Run: python -B -m sosfuse2.tests.test_r17_port
 7 stage1 wiring: cuda S2 NVRTC options/keys, env 0 override, separate memo, fl_project options.
 """
 
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve.bundle_columns import end_columns
 from sosfuse2.foundation import paths
@@ -335,12 +335,11 @@ class Stage1Wiring(unittest.TestCase):
     separate memo entries, identical fl_project options. Fake RawKernel; no CUDA."""
 
     def kernel(self, profile_name, **overrides):
-        from sosfuse2.backends.transport_settings import Device
-
         flags = sorted(set(json.loads((HERE / 'backends/configs/C3.json').read_text())['kernel_flags']) | {'STRATO'})
         k = source_solver.Kernel(
             1, backend='numpy', block_size=256, device=Device(profile=profile_name),
             transport=Transport(flags=tuple(flags), **overrides),
+            mlx=Mlx(), diagnostics=Diagnostics(),
         )
         props = dict(sharedMemPerBlockOptin=1 << 20, sharedMemPerBlock=49152, multiProcessorCount=68)
         k.xp = SimpleNamespace(
@@ -410,11 +409,11 @@ RECORDER = '''import json, os, sys
 from pathlib import Path
 sys.path.insert(0, {src!r})
 from sosfuse2.jobs import run_state as rv
-def record(a):
+def record(a, environ):
     keys = ('SOSFUSE2_COLUMN_CACHE', 'SOSFUSE2_COLUMN_CACHE_JOB', 'SOSFUSE2_STATE_ID', 'SOSFUSE2_FMAD',
             'SOSFUSE2_STRATO_HOST_COMPONENT_RADIUS', 'SOSFUSE2_STRATO_ASYNC', 'SOSFUSE2_COLUMN_WORKERS')
     doc = dict(argv=sys.argv[1:], work_root=str(a.work_root), geometry_cache=str(a.geometry_cache),
-               keep_geometry=a.keep_geometry, column_cache=str(a.column_cache), env={{k: os.environ.get(k) for k in keys}},
+               keep_geometry=a.keep_geometry, column_cache=str(a.column_cache), env={{k: environ.get(k) for k in keys}},
                persistent=bool(os.environ.get('SOS_PERSISTENT_ROOT')), persistent_key=bool(os.environ.get('SOS_PERSISTENT_KEY')))
     (Path(os.environ['R17_SEAM_OUT'])/(a.id+'.json')).write_text(json.dumps(doc))
 rv.run = record

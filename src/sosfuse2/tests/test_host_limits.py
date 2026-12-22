@@ -224,5 +224,5 @@ def test_auto_workers_respects_cgroup_ram(cgroup, monkeypatch, ram, expected):
     monkeypatch.setenv(hl.RSS_ENV, '24')
     assert queue_capacity.auto_workers(64, 1) == expected
     if ram == 6:
-        monkeypatch.setattr(queue_capacity, 'slot_workers', lambda states, persistent: 2)
+        monkeypatch.setattr(queue_capacity, 'slot_workers', lambda states, persistent, environ, device: 2)
         assert queue_capacity.auto_workers(64, 1, backend='cupy') == 1

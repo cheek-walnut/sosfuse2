@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 
+from ..backends.transport_settings import Device
 from ..backends.vram_budget import KSPLIT_STATE_VRAM_GB
 from ..foundation.host_limits import PREP_WORKER_ENV, default_workers, small_host, usable_ram_gb
 
@@ -29,9 +30,9 @@ def cpu_budget():
         return os.cpu_count() or 1
 
 
-def gpu_memory():
+def gpu_memory(environ):
     """(name, free GB) of the visible GPU from nvidia-smi; the controller never initializes CUDA itself."""
-    dev = (os.environ.get('CUDA_VISIBLE_DEVICES') or '0').split(',')[0]
+    dev = (environ.get('CUDA_VISIBLE_DEVICES') or '0').split(',')[0]
     try:
         out = (
             subprocess.run(
@@ -50,15 +51,15 @@ def gpu_memory():
         return None, None
 
 
-def slot_workers(states, persistent):
+def slot_workers(states, persistent, environ, device):
     """Worker count from the slot memory budget, or None when no slot budget is set.
 
     A persistent queue budgets for one service and one worker per state. A separate runner uses a full process per state.
     """
     from ..backends.device_profile import select
 
-    name, _ = gpu_memory()
-    _, p, _ = select(name)
+    name, _ = gpu_memory(environ)
+    _, p, _ = select(name, device)
     slot = p.get('slot_pss_gb')
     if not slot:
         return None
@@ -69,7 +70,7 @@ def slot_workers(states, persistent):
     return max(1, min(states, n))
 
 
-def auto_workers(states, threads, backend='numpy', persistent=False):
+def auto_workers(states, threads, backend='numpy', persistent=False, environ=None, *, device=None):
     """States prepared at once when --workers is not given: as many as the cores read right now allow with
     [CORES_LEFT_FREE] kept back, never more than the states or than [RAM_SHARE] of usable Linux RAM holds (minimum
     one worker). State preparation is single-threaded. Non-Linux hosts and hosts under 48 GB usable RAM
@@ -77,7 +78,12 @@ def auto_workers(states, threads, backend='numpy', persistent=False):
     ram = usable_ram_gb() if sys.platform == 'linux' else None
     by_ram = max(1, int(ram * RAM_SHARE // WORKER_RSS_GB)) if ram is not None else math.inf
     if backend == 'cupy':
-        slot = slot_workers(states, persistent)
+        if environ is None:
+            # External schedulers can size a queue without running pipeline.
+            environ = dict(os.environ)
+        if device is None:
+            device = Device.from_environment(environ)
+        slot = slot_workers(states, persistent, environ, device)
         if slot is not None:
             return max(1, min(slot, by_ram, cpu_budget() // threads))
     if small_host():  # non-Linux hosts and Linux hosts under 48 GB keep 2
@@ -86,7 +92,7 @@ def auto_workers(states, threads, backend='numpy', persistent=False):
     return max(1, min(states, by_cores, by_ram))
 
 
-def auto_gpu_active(workers, backend):
+def auto_gpu_active(workers, backend, environ=None, *, device=None):
     """Persistent-service states resident on the GPU at once when --gpu-active is not given: as many as [VRAM_SHARE]
     of the free GPU memory holds at the device profile's per-state cost, capped by workers. The cost includes
     [KSPLIT_STATE_VRAM_GB] unless SOSFUSE2_KSPLIT=0. The NumPy path defaults to 2."""
@@ -94,12 +100,15 @@ def auto_gpu_active(workers, backend):
         return max(1, min(workers, 2))
     from ..backends.device_profile import select
 
-    name, free = gpu_memory()
-    _, profile, _ = select(name)
+    if environ is None:
+        # External schedulers can size the service without running pipeline.
+        environ = dict(os.environ)
+    if device is None:
+        device = Device.from_environment(environ)
+    name, free = gpu_memory(environ)
+    _, profile, _ = select(name, device)
     per = profile.get('state_vram_gb') or 3.7
-    if (
-        os.environ.get('SOSFUSE2_KSPLIT', '').strip() != '0'
-    ):  # KSPLIT is the CuPy default (source_solver.ksplit_setting)
+    if environ.get('SOSFUSE2_KSPLIT', '').strip() != '0':
         per += KSPLIT_STATE_VRAM_GB
     if free is None:
         return 1

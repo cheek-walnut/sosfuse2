@@ -2,6 +2,7 @@
 Run with a NumPy/Pillow Python: python -B -m sosfuse2.tests.test_pipeline_persistent
 """
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.foundation import paths
 import copy
 import json
@@ -46,12 +47,14 @@ def interleave_env():
     """Allow multiple states to run for the scheduler interleaving check when GPU memory is limited."""
     from sosfuse2.backends import device_profile
 
-    device = device_profile.smi_device_name() if BACKEND == 'cupy' else None
+    from sosfuse2.backends.transport_settings import Device
+
+    device = device_profile.smi_device_name(os.environ.get('CUDA_VISIBLE_DEVICES')) if BACKEND == 'cupy' else None
     if device is None and BACKEND == 'cupy':
         import cupy
 
         device = device_profile.cuda_device_name(cupy)
-    name = device_profile.select(device)[0]
+    name = device_profile.select(device, Device.from_environment(os.environ))[0]
     return {'SOSFUSE2_KSPLIT': '0'} if name == 'split' else {}
 
 
@@ -89,13 +92,14 @@ def test_cuda_single_ray_and_service_bundle(tmp_path):
     from sosfuse2.solve.source_solver import Kernel
     from sosfuse2.tests.solver_fixture import small_solver
 
-    s, _ = small_solver(tmp_path, wavelengths=np.linspace(450., 650., 15))
+    s, _ = small_solver(tmp_path, wavelengths=np.linspace(450., 650., 15), settings=SolverSettings())
     # One direction per solar elevation makes batch=1 a sequence of single-ray launches.
     hs = np.linspace(-6., 2., len(s.goff))
     el, az = [32.], [47.]
     prepared = pipeline_tables.prepare_tables(s, hs, el, az, group=32, batch=len(hs))
     host = s.kernel
-    s.kernel = Kernel(1, host.height, host.g, 'cupy', transport=host.transport_settings, L=host.L, domain=host.domain)
+    s.kernel = Kernel(1, host.height, host.g, 'cupy', transport=host.transport_settings, L=host.L, domain=host.domain,
+                      device=host.device_settings, mlx=host.mlx, diagnostics=host.diagnostics)
     pipeline_payload.install_constants(s.kernel, s, {nq: c for (_, nq), c in host.constants.items()})
     source = np.zeros((s.geo.ns, source_size(s), s.W), 'f4')
     source[:, :3] = .01
@@ -208,12 +212,35 @@ class PersistentTests(unittest.TestCase):
         return cls.events(logs[-1]) if logs else []
 
     @classmethod
-    def run_queue(cls, label, count, persistent=True, extra=None, *, kill=False, expect_failure=False):
+    def run_queue(cls, label, count, persistent=True, extra=None, *, kill=False, expect_failure=False,
+                  delay=0, fail=None):
+        command = cls.command(label, count, persistent)
+        if delay or fail:
+            runner = cls.root / f'{label}.py'
+            runner.write_text(f'''import time
+from sosfuse2.jobs import pipeline_execution, run_state
+
+prepare = pipeline_execution._prepare_observer
+
+def prepare_observer(s, geometry, options):
+    if options.id == {fail!r}:
+        raise RuntimeError('E_PERSISTENT_PREPARE_INJECTED')
+    prepared, observe = prepare(s, geometry, options)
+    def replay(values):
+        time.sleep({float(delay)!r})
+        return observe(values)
+    return prepared, replay
+
+pipeline_execution._prepare_observer = prepare_observer
+if __name__ == '__main__':
+    run_state.main()
+''')
+            command.extend(['--runner', str(runner)])
         env = dict(child_environment(), **(extra or {}))
         start = time.monotonic()
         with (cls.root / (label + '.log')).open('w') as log:
             proc = subprocess.Popen(
-                cls.command(label, count, persistent),
+                command,
                 env=env,
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -305,7 +332,7 @@ class PersistentTests(unittest.TestCase):
 
     def test_3_prepare_failure(self):
         code, summary = self.run_queue(
-            'prepare-failure', 2, extra={'SOS_PERSISTENT_TEST_PREP_FAIL': 'P0'}, expect_failure=True
+            'prepare-failure', 2, fail='P0', expect_failure=True
         )
         self.assertNotEqual(code, 0)
         rows = {r['id']: r for r in summary['states']}
@@ -315,7 +342,7 @@ class PersistentTests(unittest.TestCase):
 
     def test_4_service_death(self):
         code, summary = self.run_queue(
-            'death', 4, kill=True, extra={'SOS_PERSISTENT_TEST_OBSERVER_DELAY': '0.1'}, expect_failure=True
+            'death', 4, kill=True, delay=0.1, expect_failure=True
         )
         self.assertNotEqual(code, 0)
         self.assertTrue(all(r['status'] == 'failed' and r['reason'].startswith('E_') for r in summary['states']))
@@ -331,10 +358,8 @@ class PersistentTests(unittest.TestCase):
         self.run_queue(
             'interleaved',
             4,
-            extra={
-                'SOS_PERSISTENT_TEST_OBSERVER_DELAY': os.environ.get('PERSISTENT_TEST_OBSERVER_DELAY', '0.02'),
-                **kernel,
-            },
+            delay=os.environ.get('PERSISTENT_TEST_OBSERVER_DELAY', '0.02'),
+            extra=kernel,
         )
         for i in range(4):
             self.equal_state('interleaved', i, base)

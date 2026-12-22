@@ -5,6 +5,7 @@ import multiprocessing as mp
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.jobs.pipeline_ipc import geometry_buffers, receive_result, wire_recv, wire_send
 
 
@@ -20,7 +21,10 @@ def test_only_the_active_solver_contributes_quadrature_constants(tmp_path, refer
     from sosfuse2.jobs import pipeline_payload as transfer
     from sosfuse2.solve.source_solver import Kernel
 
-    kernel = Kernel(backend='numpy', L=16)
+    kernel = Kernel(
+        backend='numpy', L=16, transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     state = SimpleNamespace(
         kernel=kernel,
         W=1,
@@ -91,7 +95,6 @@ def test_service_error_replaces_control_or_buffer_descriptor(prefix):
 def test_state_geometry_views_and_dynamic_columns(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    monkeypatch.setenv('SOS_PERSISTENT_ROOT', str(tmp_path))
     packed = tmp_path / 'packed.bin'
     np.arange(16, dtype='u4').tofile(packed)
     mapped = np.asarray(np.memmap(packed, 'u4', mode='r', offset=4))[2:9]
@@ -104,7 +107,7 @@ def test_state_geometry_views_and_dynamic_columns(tmp_path, monkeypatch):
         events.append((phase, fields['bytes']))
 
     a, b = mp.Pipe()
-    with geometry_buffers() as shared:
+    with geometry_buffers(tmp_path) as shared:
         for value in (2, 3):
             column[:] = value
             shared.select(bundle)
@@ -246,14 +249,13 @@ def test_one_chunk_ahead_joins_worker_and_consumes_previous_decision(tmp_path, m
     from sosfuse2.jobs import run_chunks
     from sosfuse2.atmosphere import density
 
-    monkeypatch.setenv('SOS_PERSISTENT_ROOT', str(tmp_path))
     monkeypatch.setattr(run_chunks, 'phase', lambda *args, **kw: None)
     monkeypatch.setattr(density, 'chunk_metadata', lambda *args: {})
     monkeypatch.setattr(density, 'evidence', lambda *args: {})
     started, release, finished = Event(), Event(), Event()
     seen = []
     grid = SimpleNamespace(wl=np.arange(31))
-    inputs = SimpleNamespace(name='state')
+    inputs = SimpleNamespace(name='state', service_root=tmp_path)
     args = SimpleNamespace(backend='cupy', reduced=False, gpu_lock=tmp_path / 'gpu.lock')
 
     def build(job, index, *, prepare_table=False):

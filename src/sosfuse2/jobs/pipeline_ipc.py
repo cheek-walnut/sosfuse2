@@ -6,7 +6,6 @@ Leased geometry can reuse read-only files across this state's wavelength chunks.
 """
 
 import contextlib
-import os
 from pathlib import Path
 import tempfile
 import time
@@ -52,8 +51,8 @@ class GeometryBuffers:
 
 
 @contextlib.contextmanager
-def geometry_buffers():
-    with tempfile.NamedTemporaryFile(dir=os.environ['SOS_PERSISTENT_ROOT']) as file:
+def geometry_buffers(root):
+    with tempfile.NamedTemporaryFile(dir=root) as file:
         buffers = GeometryBuffers(file)
         try:
             yield buffers

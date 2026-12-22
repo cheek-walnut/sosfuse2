@@ -3,7 +3,7 @@
 from sosfuse2.foundation import paths
 import numpy as np
 import pytest
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve.ground_sh import lut_eigenvalues, project, real_basis
 
 from sosfuse2.checks.numerical_checks import assert_equivalent
@@ -144,7 +144,10 @@ def test_angular_cache_shared_across_quadratures_but_not_states(monkeypatch):
     from sosfuse2.solve.source_solver import Kernel
 
     flags = json.loads(paths.CONFIGS.joinpath('C3.json').read_text())['kernel_flags']
-    kernel = Kernel(backend='numpy', L=16, transport=Transport(flags=tuple(flags + ['STRATO']), ground_sh=16))
+    kernel = Kernel(
+        backend='numpy', L=16, transport=Transport(flags=tuple(flags + ['STRATO']), ground_sh=16),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     c = {
         name: np.ones(1, 'f4')
         for name in (

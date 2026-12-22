@@ -4,6 +4,7 @@
 Run: python -B -m sosfuse2.tests.test_strato_adversarial --out <dir>
 """
 
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.foundation import paths
 import argparse
 import copy
@@ -716,7 +717,10 @@ class ColorChecks(unittest.TestCase):
         from sosfuse2.solve.source_solver import Kernel
 
         value = np.trace(np.eye(2))
-        self.assertEqual(float(Kernel(backend='numpy').host(value)), 2.0)
+        self.assertEqual(float(Kernel(
+            backend='numpy', transport=Transport(),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        ).host(value)), 2.0)
 
     def test_A22_zero_white_purple_and_raw_preservation(self):
         color = _strato_colors(self)

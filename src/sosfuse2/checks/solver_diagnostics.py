@@ -184,7 +184,7 @@ def probe_state(args, output, wavelengths, state=None, cache=None):
     if xp is not np:
         from sosfuse2.backends.device_profile import apply_pool_limit
 
-        apply_pool_limit(xp)
+        apply_pool_limit(xp, s.kernel.device_settings)
         _, total = xp.cuda.runtime.memGetInfo()
     resident = TwoLayerGeometry if args.geometry_mode == 'endpoints-2layer' else ResidentGeometry
     geometry = resident(s, scope, cache or output / 'geometry') if args.grid == 'full' else TransientGeometry(s, scope)

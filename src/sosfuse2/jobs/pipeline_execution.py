@@ -89,7 +89,7 @@ def release_device(s, geometry, retain_pool=False, *, reuse_endpoints=False):
 
 
 @contextlib.contextmanager
-def _persistent_connection(root):
+def _persistent_connection(root, key):
     from multiprocessing.connection import Client
 
     # macOS refuses a Unix-socket connect at once when the accept backlog is full (Linux blocks), which
@@ -98,7 +98,7 @@ def _persistent_connection(root):
     deadline = time.monotonic() + 30
     while True:
         try:
-            conn = Client(str(root / 'socket'), authkey=bytes.fromhex(os.environ['SOS_PERSISTENT_KEY']))
+            conn = Client(str(root / 'socket'), authkey=bytes.fromhex(key))
             break
         except ConnectionRefusedError:
             if time.monotonic() > deadline:
@@ -131,9 +131,6 @@ def _prepare_observer(s, geometry, options):
     def observe(values):
         observer.box_evaluate = lambda *_: values
         try:
-            delay = float(os.environ.get('SOS_PERSISTENT_TEST_OBSERVER_DELAY', '0'))
-            if delay:
-                time.sleep(delay)
             return observer.boxes_fixed(np.empty(0, 'f4'))
         finally:
             # The mapped ray rows are needed for this replay only.
@@ -143,15 +140,12 @@ def _prepare_observer(s, geometry, options):
 
 
 def persistent_chunk(
-    s, geometry, tables, a, name, emit, *, tol=None, shared=None, on_sent=None, chunk, anderson_history
+    s, geometry, tables, a, name, emit, *, root, key, tol=None, shared=None, on_sent=None, chunk, anderson_history
 ):
     """The CPU worker owns preparation and replays the observer between evaluations."""
     import sys
 
-    root = Path(os.environ['SOS_PERSISTENT_ROOT'])
-    with _persistent_connection(root) as conn:
-        if os.environ.get('SOS_PERSISTENT_TEST_PREP_FAIL') == name:
-            raise RuntimeError('E_PERSISTENT_PREPARE_INJECTED')
+    with _persistent_connection(root, key) as conn:
         prepared, observe = _prepare_observer(s, geometry, a)
         payload = persistent_payload(
             s, geometry, tables, prepared, a.backend, shared, chunk=chunk, anderson_history=anderson_history
@@ -671,8 +665,9 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
         configure=configure,
         solve_chunk=solve_chunk,
     )
-    service = ResidentService(root, backend, lock, active_limit, lib, Device.from_environment(os.environ))
-    listener = Listener(str(root / 'socket'), backlog=64, authkey=bytes.fromhex(os.environ['SOS_PERSISTENT_KEY']))
+    environ = dict(os.environ)
+    service = ResidentService(root, backend, lock, active_limit, lib, Device.from_environment(environ))
+    listener = Listener(str(root / 'socket'), backlog=64, authkey=bytes.fromhex(environ['SOS_PERSISTENT_KEY']))
     (root / 'ready').write_text(str(os.getpid()))
     service.emit('GPU_SERVICE', 'gpu_service_ready')
     while True:

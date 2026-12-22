@@ -5,6 +5,7 @@ import json
 
 import numpy as np
 import pytest
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.checks.testkit import sun_scope
 
 from sosfuse2.rays import column_table as ct
@@ -80,7 +81,10 @@ def test_fixed_component_and_kernel_layout():
     assert 'prof[NCOMP]' in cu and 'sc[NCOMP]' in cu and 'st_prof,st_sc' in cu
     assert 'end_col[NCOMP*ray+k]' in cu
     assert TRAIL['end_col'] == (5,) and PACKED_LAYOUT_VERSION == 3 and HEIGHT_DEPENDENT_END_COLUMNS == (1,)
-    assert Kernel(backend='numpy').shared_bytes(15, 0) > 0
+    assert Kernel(
+        backend='numpy', transport=Transport(),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    ).shared_bytes(15, 0) > 0
 
 
 @pytest.mark.parametrize('step', [0.5, 0.25, 0.125])

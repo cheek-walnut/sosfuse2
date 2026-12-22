@@ -42,7 +42,6 @@ def parser():
     p.add_argument(
         '--column-cache',
         type=Path,
-        default=os.environ.get('SOSFUSE2_COLUMN_CACHE'),
         help="column-array cache folder, or 'off'; default SOSFUSE2_COLUMN_CACHE, else column_cache in the geometry "
         'cache folder on the full grid and none on the reduced grid',
     )
@@ -128,7 +127,7 @@ def parser():
     return p
 
 
-def fill_backend(a):
+def fill_backend(a, environ):
     """Resolve --backend auto and the reduced grid of the numpy backend (flags_env.resolve_backend), with a line for
     each value that was filled in. The returned options also hold `requested_reduced`, the typed --reduced. Options
     that already went through here come back as they are."""
@@ -136,21 +135,19 @@ def fill_backend(a):
 
     if hasattr(a, 'requested_reduced'):
         return a
-    backend, reduced, notes = resolve_backend(a.backend, a.reduced)
+    backend, reduced, notes = resolve_backend(a.backend, a.reduced, environ)
     for note in notes:
         print('pipeline: ' + note, file=sys.stderr, flush=True)
     return argparse.Namespace(**{**vars(a), 'backend': backend, 'reduced': reduced, 'requested_reduced': a.reduced})
 
 
-def default_gpu_lock(gpu=None):
+def default_gpu_lock(gpu):
     """Lock file shared by one user's pipelines on this host: the temporary folder with the user id in the name.
 
     The first visible device selects the lock. Device numbers and UUIDs are separate identifiers
     even when they refer to the same device.
     """
     user = f'-{os.getuid()}' if hasattr(os, 'getuid') else ''
-    if gpu is None:
-        gpu = os.environ.get('CUDA_VISIBLE_DEVICES', '').split(',')[0].strip()
     device = '' if str(gpu) in ('', '0') else '-gpu' + str(gpu).replace('/', '_')
     return Path(tempfile.gettempdir()) / f'sosfuse2_gpu{user}{device}.lock'
 
@@ -164,10 +161,13 @@ class Budgets:
     gpu_active: int
 
 
-def _budgets(a, n_states):
+def _budgets(a, n_states, environ, device):
     if not 1 <= a.threads <= (os.cpu_count() or 1):
         raise ValueError('E_PIPELINE_CPU_BUDGET: invalid per-child threads')
-    workers = queue_capacity.auto_workers(n_states, a.threads, a.backend, a.persistent) if a.workers == 'auto' else int(a.workers)
+    workers = (
+        queue_capacity.auto_workers(n_states, a.threads, a.backend, a.persistent, environ, device=device)
+        if a.workers == 'auto' else int(a.workers)
+    )
     if workers < 1 or workers * a.threads > queue_capacity.cpu_budget():
         raise ValueError(
             'E_PIPELINE_CPU_BUDGET: workers*threads exceeds available CPU budget or invalid per-child threads'
@@ -178,7 +178,10 @@ def _budgets(a, n_states):
         raise ValueError('E_PIPELINE_RSS_BUDGET: finite 0 < rss-gb <= %g required on this host' % cap)
     if a.max_eval < 2 or a.group < 1 or a.batch < 1 or a.attempt < 1:
         raise ValueError('E_PIPELINE_BUDGET: invalid runner budget')
-    gpu_active = queue_capacity.auto_gpu_active(workers, a.backend) if a.gpu_active == 'auto' else int(a.gpu_active)
+    gpu_active = (
+        queue_capacity.auto_gpu_active(workers, a.backend, environ, device=device)
+        if a.gpu_active == 'auto' else int(a.gpu_active)
+    )
     return Budgets(workers, rss_gb, gpu_active)
 
 
@@ -193,13 +196,12 @@ def _check_mode(a, budgets):
         raise ValueError('E_PIPELINE_MODE: Mac requires numpy + reduced')
 
 
-def _validate_first_light(a, states):
+def _validate_first_light(a, states, settings, visible):
     # Same first-light split rule as the runner, for every state before any process starts (split profile: C2 8.6 s launches).
     from ..backends.device_profile import first_light_split_error, select, smi_device_name
-    from ..backends.flags import default_flags
 
-    pname, profile, _ = select(smi_device_name())
-    flags = default_flags()
+    pname, profile, _ = select(smi_device_name(visible), settings.device)
+    flags = settings.transport.flags
     for state in states:
         tau = strato_options.tau_of(state, force_on=a.stratosphere == 'on')
         err = first_light_split_error(flags, tau > 0, pname, profile)
@@ -238,16 +240,19 @@ class QueuePaths:
     gpu_lock: Path | None
 
 
-def _queue_paths(a):
+def _queue_paths(a, environ):
     work_root = a.work_root.resolve()
     geometry_cache = (a.geometry_cache or work_root / 'geometry_cache').resolve()
     # Column cache is on by default for full-grid runs; '--column-cache off' disables it.
     column_cache = a.column_cache
+    if column_cache is None and 'SOSFUSE2_COLUMN_CACHE' in environ:
+        column_cache = Path(environ['SOSFUSE2_COLUMN_CACHE'])
     if column_cache is not None and str(column_cache) == 'off':
         column_cache = None
     elif column_cache is None and not a.reduced:
         column_cache = geometry_cache / 'column_cache'
-    gpu_lock = default_gpu_lock() if not a.legacy and a.gpu_lock is None else a.gpu_lock
+    gpu = environ.get('CUDA_VISIBLE_DEVICES', '').split(',')[0].strip()
+    gpu_lock = default_gpu_lock(gpu) if not a.legacy and a.gpu_lock is None else a.gpu_lock
     return QueuePaths(
         states=a.states.resolve(),
         work_root=work_root,
@@ -259,20 +264,23 @@ def _queue_paths(a):
     )
 
 
-def validate(a):
+def validate(a, environ):
     """Complete read-only preflight before starting any state process.
 
     Returns new options for run_queue: `ids` is the list of states, and the fields of Budgets and QueuePaths replace
     the typed ones.
     """
-    a = fill_backend(a)
+    from ..solve.solver_settings import SolverSettings
+
+    a = fill_backend(a, environ)
     if a.work_root is None:
         raise ValueError('E_PIPELINE_ARGUMENTS: --work-root required')
     ids = queue_ids(a.ids)
-    budgets = _budgets(a, len(ids))
+    settings = SolverSettings.from_environment(environ)
+    budgets = _budgets(a, len(ids), environ, settings.device)
     _check_mode(a, budgets)
     states = queue_states(a.states, ids)
     if a.backend == 'cupy':
-        _validate_first_light(a, states)
+        _validate_first_light(a, states, settings, environ.get('CUDA_VISIBLE_DEVICES'))
     _validate_queue_inputs(a, states)
-    return argparse.Namespace(**{**vars(a), 'ids': ids, **vars(budgets), **vars(_queue_paths(a))})
+    return argparse.Namespace(**{**vars(a), 'ids': ids, **vars(budgets), **vars(_queue_paths(a, environ))})

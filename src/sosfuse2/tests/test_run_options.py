@@ -39,7 +39,7 @@ def test_no_option_leaves_the_environment_unchanged():
 
 @pytest.mark.parametrize('name', ['C3', 'C3_nostrato'])
 def test_config_sets_flags_and_block_size_like_the_export_line(name):
-    config = flags_env.load(name)
+    config = flags_env.load(name, {})
     environ = {'SOSFUSE2_KERNEL_FLAGS': 'OLD', 'SOSFUSE2_BLOCK_SIZE': '128'}
     flags_env.apply_run_options(parse('--config', name), environ)
     assert environ['SOSFUSE2_KERNEL_FLAGS'] == ','.join(sorted(config['kernel_flags']))
@@ -49,7 +49,7 @@ def test_config_sets_flags_and_block_size_like_the_export_line(name):
 def test_unknown_config_and_block_size_conflict_are_errors():
     with pytest.raises(ValueError, match='E_CONFIG_UNKNOWN'):
         flags_env.apply_run_options(parse('--config', 'no_such_config'), {})
-    other = 128 if flags_env.load('C3')['block_size'] == 256 else 256
+    other = 128 if flags_env.load('C3', {})['block_size'] == 256 else 256
     environ = {}
     with pytest.raises(ValueError, match='E_KERNEL_BLOCK_SIZE'):
         flags_env.apply_run_options(parse('--config', 'C3', '--block-size', str(other)), environ)
@@ -91,7 +91,7 @@ def test_kernel_settings_from_options_equal_those_from_variables(monkeypatch):
 
     for name in NAMES:
         monkeypatch.delenv(name, raising=False)
-    config = flags_env.load('C3')
+    config = flags_env.load('C3', {})
     monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', ','.join(config['kernel_flags']))
     monkeypatch.setenv('SOSFUSE2_BLOCK_SIZE', str(config['block_size']))
     monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '24')
@@ -172,11 +172,11 @@ def test_pipeline_main_leaves_the_environment_as_it_was(tmp_path, monkeypatch, c
     assert {name: os.environ.get(name) for name in flags_env.RUN_OPTION_VARIABLES} == before
 
 
-def no_cuda():
+def no_cuda(*_):
     return False
 
 
-def never():
+def never(*_):
     raise AssertionError('a typed backend must not look for a device')
 
 
@@ -195,7 +195,7 @@ def never():
     ],
 )
 def test_resolve_backend_fills_only_what_was_not_typed(typed, cuda, full_numpy, expected, note_count):
-    backend, reduced, notes = flags_env.resolve_backend(*typed, full_numpy=full_numpy, cuda=cuda)
+    backend, reduced, notes = flags_env.resolve_backend(*typed, {}, full_numpy=full_numpy, cuda=cuda)
     assert (backend, reduced) == expected
     assert len(notes) == note_count
 
@@ -205,34 +205,34 @@ def test_cuda_device_present(monkeypatch):
 
     cupy_installed = [False]
     monkeypatch.setattr(flags_env.importlib.util, 'find_spec', lambda name: object() if cupy_installed[0] else None)
-    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+    environ = {}
     monkeypatch.setattr(flags_env.sys, 'platform', 'linux')
     monkeypatch.setattr(flags_env.shutil, 'which', lambda name: None)
     monkeypatch.setattr(device_profile, 'smi_device_name', never)
-    assert flags_env.cuda_device_present() is False
+    assert flags_env.cuda_device_present(environ) is False
     # CuPy without nvidia-smi: a CUDA machine is possible, so no silent choice of the reduced NumPy table
     cupy_installed[0] = True
     with pytest.raises(ValueError, match='E_BACKEND_AUTO: CuPy is installed'):
-        flags_env.cuda_device_present()
+        flags_env.cuda_device_present(environ)
     monkeypatch.setattr(flags_env.shutil, 'which', lambda name: '/usr/bin/' + name)
-    monkeypatch.setattr(device_profile, 'smi_device_name', lambda: 'some device')
-    assert flags_env.cuda_device_present() is True
+    monkeypatch.setattr(device_profile, 'smi_device_name', lambda visible: 'some device')
+    assert flags_env.cuda_device_present(environ) is True
     # a device without CuPy (the package installed without the gpu extra): cupy would fail at its import
     cupy_installed[0] = False
     with pytest.raises(ValueError, match=r'E_BACKEND_AUTO: nvidia-smi names a CUDA device but CuPy is not installed'):
-        flags_env.cuda_device_present()
+        flags_env.cuda_device_present(environ)
     cupy_installed[0] = True
-    monkeypatch.setattr(device_profile, 'smi_device_name', lambda: None)
+    monkeypatch.setattr(device_profile, 'smi_device_name', lambda visible: None)
     with pytest.raises(ValueError, match='E_BACKEND_AUTO: nvidia-smi is installed'):
-        flags_env.cuda_device_present()
+        flags_env.cuda_device_present(environ)
     # every device hidden: nvidia-smi would still answer for device 0
     monkeypatch.setattr(device_profile, 'smi_device_name', never)
     for blank in ('', '  '):
-        monkeypatch.setenv('CUDA_VISIBLE_DEVICES', blank)
-        assert flags_env.cuda_device_present() is False
-    monkeypatch.delenv('CUDA_VISIBLE_DEVICES')
+        environ['CUDA_VISIBLE_DEVICES'] = blank
+        assert flags_env.cuda_device_present(environ) is False
+    del environ['CUDA_VISIBLE_DEVICES']
     monkeypatch.setattr(flags_env.sys, 'platform', 'darwin')
-    assert flags_env.cuda_device_present() is False
+    assert flags_env.cuda_device_present(environ) is False
 
 
 def test_pipeline_asks_for_ids_before_it_looks_for_a_device(monkeypatch, capsys):
@@ -336,10 +336,9 @@ def resolved_run_state(monkeypatch, tmp_path, *argv):
     seen = {}
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(flags_env, 'cuda_device_present', no_cuda)
-    monkeypatch.setattr(run_state, 'run', lambda a: seen.update(vars(a)))
+    monkeypatch.setattr(run_state, 'run', lambda a, environ: seen.update(vars(a)))
     monkeypatch.setattr(sys, 'argv', ['run_state', *argv])
-    for name in ('SOSFUSE2_COLUMN_CACHE_JOB', 'SOSFUSE2_STATE_ID', 'STRATO_ATTACH_CACHE'):
-        monkeypatch.setenv(name, '')  # main writes these; monkeypatch restores them
+    monkeypatch.setenv('SOSFUSE2_STATE_ID', '')
     run_state.main()
     return seen
 
@@ -389,9 +388,9 @@ def test_pipeline_defaults(monkeypatch, capsys):
     a = pipeline_options.parser().parse_args([])
     assert a.states == paths.ASSETS / 'states_v2.json' and a.states.is_file()
     assert (str(a.work_root), a.backend, a.reduced, a.ids) == ('work', 'auto', False, None)
-    a = pipeline_options.fill_backend(a)
+    a = pipeline_options.fill_backend(a, {})
     assert (a.backend, a.reduced) == ('numpy', True)
-    assert pipeline_options.fill_backend(a) is a and (a.backend, a.reduced) == ('numpy', True)
+    assert pipeline_options.fill_backend(a, {}) is a and (a.backend, a.reduced) == ('numpy', True)
     # the queue itself is not defaulted: without --ids or --plan nothing starts
     with pytest.raises(SystemExit):
         pipeline.main([])
@@ -403,7 +402,7 @@ def test_pipeline_validate_with_only_ids(monkeypatch, tmp_path):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(flags_env, 'cuda_device_present', no_cuda)
-    a = pipeline_options.validate(pipeline_options.parser().parse_args(['--ids', 'clear_34', '--workers', '1']))
+    a = pipeline_options.validate(pipeline_options.parser().parse_args(['--ids', 'clear_34', '--workers', '1']), {})
     assert (a.ids, a.backend, a.reduced) == (['clear_34'], 'numpy', True)
     assert a.work_root == (tmp_path / 'work').resolve()
 
@@ -419,7 +418,7 @@ def test_pipeline_default_gpu_lock_is_per_user_and_host_local(tmp_path, monkeypa
 
     def locks():
         return [
-            pipeline_options.validate(parser.parse_args([*options, '--work-root', str(tmp_path / run)])).gpu_lock
+            pipeline_options.validate(parser.parse_args([*options, '--work-root', str(tmp_path / run)]), {}).gpu_lock
             for run in ('first', 'second')
         ]
 
@@ -459,7 +458,7 @@ def test_pipeline_reduced_origin(monkeypatch, tmp_path):
         argv = ['--ids', 'clear_34', '--backend', 'numpy', '--workers', '1']
         if explicit:
             argv.append('--reduced')
-        a = pipeline_options.validate(pipeline_options.fill_backend(pipeline_options.parser().parse_args(argv)))
+        a = pipeline_options.validate(pipeline_options.fill_backend(pipeline_options.parser().parse_args(argv), {}), {})
         cmd = pipeline_children.child_command(a, 'clear_34')
         result = resolved_run_state(monkeypatch, tmp_path, *cmd[cmd.index('--id'):])
         assert result['reduced'] and result['reduced_by_backend'] is (not explicit)

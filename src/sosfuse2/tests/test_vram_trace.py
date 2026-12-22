@@ -1,6 +1,8 @@
 """Pool lifecycle, partial uploads, and state reports without requiring a CUDA device."""
 
 import json
+import os
+from sosfuse2.backends.transport_settings import Device
 from types import SimpleNamespace
 
 import numpy as np
@@ -86,7 +88,7 @@ def test_named_upload_peak_free_and_cached_blocks(monkeypatch):
     pool.xp.asarray = lambda a: pool.allocate(a.nbytes)
     from sosfuse2.solve import ray_bundle
 
-    monkeypatch.setattr(ray_bundle, 'device_geometry', lambda host: {
+    monkeypatch.setattr(ray_bundle, 'device_geometry', lambda host, geometry_workers: {
         'dirs': np.empty(MIB - 1, 'u1'), 'edges': np.empty(33, 'u1'),
     })
     with vt.session('sky', emit) as t:
@@ -94,7 +96,8 @@ def test_named_upload_peak_free_and_cached_blocks(monkeypatch):
         t.bind(pool.xp)
         t.chunk, t.stage, t.piece = 2, 'table_transport', 5
         with vt.item('query.table_geometry'):
-            bundle = promote_bundle(SimpleNamespace(arrays=dict.fromkeys(('starts', 'targets', 'dirs', 'cell_off'))), pool.xp)
+            arrays = dict.fromkeys(('starts', 'targets', 'dirs', 'cell_off'))
+            bundle = promote_bundle(SimpleNamespace(arrays=arrays, geometry_workers=1), pool.xp)
         alias = bundle.arrays['dirs']
         del bundle
         assert pool.used == MIB
@@ -181,21 +184,17 @@ def test_late_free_is_charged_to_original_state():
     ('backend', 'flag', 'active'), [('numpy', '1', False), ('cupy', '0', False), ('cupy', '1', True)]
 )
 def test_runner_opt_in(monkeypatch, backend, flag, active):
-    monkeypatch.setenv('SOSFUSE2_VRAM_TRACE', flag)
-
-    @run_session.trace_state
-    def execute(_):
+    settings = SimpleNamespace(device=Device.from_environment({'SOSFUSE2_VRAM_TRACE': flag}))
+    inputs = SimpleNamespace(name='sky', settings=settings)
+    with pytest.raises(ValueError, match='original'), run_session.trace_state(SimpleNamespace(backend=backend), inputs):
         assert (vt.current.get() is not None) == active
         assert bool(vt.metadata()) == active
         raise ValueError('original')
-
-    with pytest.raises(ValueError, match='original'):
-        execute(SimpleNamespace(backend=backend, out_name='sky', id='sky'))
     assert vt.current.get() is None
 
 
 def test_installed_cupy_pool():
-    if not vt.enabled('cupy'):
+    if not vt.enabled('cupy', Device.from_environment(os.environ)):
         pytest.skip('enable tracing to run the installed CUDA pool probe')
     cp = pytest.importorskip('cupy')
     rows, emit = events()

@@ -85,15 +85,15 @@ class PrepWorkers(unittest.TestCase):
                 str(tmp / 'gpu.lock'),
             ]
         )
-        clean = {k: v for k, v in os.environ.items() if k not in NAMES}
+        environ = {k: v for k, v in os.environ.items() if k not in NAMES}
+        environ['SOSFUSE2_GEOMETRY_WORKERS'] = '5'
         with (
-            mock.patch.dict(os.environ, dict(clean, SOSFUSE2_GEOMETRY_WORKERS='5'), clear=True),
             mock.patch.object(pipeline_children, 'default_workers', return_value=12),
             mock.patch.object(queue_capacity, 'cpu_budget', return_value=12),
             mock.patch.object(pipeline_children.subprocess, 'Popen', FakeChild),
             mock.patch.object(pipeline_children, 'linux_sample', return_value=None),
         ):
-            code = pl.run_queue(pipeline_options.validate(a))
+            code = pl.run_queue(pipeline_options.validate(a, environ), environ)
         self.assertEqual(code, 0)
         expected = dict(
             SOSFUSE2_COLUMN_WORKERS='6',
@@ -135,7 +135,8 @@ def test_pipeline_reports_ksplit_decision_per_state(tmp_path, capsys):
     )
     args = ['--states', str(states), '--ids', 'off,fallback', '--work-root', str(tmp_path)]
     a = pipeline_options.parser().parse_args(args + ['--workers', '1', '--backend', 'numpy', '--reduced', '--runner', str(runner)])
-    assert pl.run_queue(pipeline_options.validate(a)) == 0
+    environ = dict(os.environ)
+    assert pl.run_queue(pipeline_options.validate(a, environ), environ) == 0
     off, fallback = json.loads((tmp_path / 'pipeline_summary.json').read_text())['states']
     assert off['ksplit'] == dict(requested=0, effective=0, reason='sh_order_gt_16')
     assert 'ksplit_fallback' not in off
@@ -213,10 +214,11 @@ def test_controller_failure_keeps_the_summary_and_restores_signal_handlers(tmp_p
     states = tmp_path / 'states.json'
     states.write_text(json.dumps(dict(states=[dict(id='S0', runnable=True)])))
     args = ['--states', str(states), '--ids', 'S0', '--work-root', str(tmp_path), '--backend', 'numpy', '--workers', '1']
-    queue = pipeline_options.validate(pipeline_options.parser().parse_args(args))
+    environ = dict(os.environ)
+    queue = pipeline_options.validate(pipeline_options.parser().parse_args(args), environ)
     original = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     with mock.patch.object(pipeline_children.Children, 'launch', side_effect=OSError('failed launching child')):
-        assert pl.run_queue(queue) == 1
+        assert pl.run_queue(queue, environ) == 1
     assert all(signal.getsignal(sig) == handler for sig, handler in original.items())
     summary = json.loads((tmp_path / 'pipeline_summary.json').read_text())
     assert summary['reason'] == 'E_PIPELINE_CONTROLLER'
@@ -343,7 +345,9 @@ def persistent_queue(tmp_path, monkeypatch, mode):
         monkeypatch.setenv('TEST_STATE_SUCCEEDS', '1')
     args = ['--states', str(states), '--ids', 'S0', '--work-root', str(tmp_path / 'work'), '--workers', '1',
             '--backend', 'numpy', '--reduced', '--runner', str(runner), '--persistent']
-    code = pl.run_queue(pipeline_options.validate(pipeline_options.parser().parse_args(args)))
+    environ = dict(os.environ)
+    queue = pipeline_options.validate(pipeline_options.parser().parse_args(args), environ)
+    code = pl.run_queue(queue, environ)
     summary = json.loads((tmp_path / 'work' / 'pipeline_summary.json').read_text())
     # the summary is written beside its place and moved over it; nothing of that stays behind
     assert [p.name for p in (tmp_path / 'work').iterdir() if 'pipeline_summary' in p.name] == ['pipeline_summary.json']
@@ -414,7 +418,9 @@ def test_service_exit_while_the_last_state_is_collected_is_kept(tmp_path, monkey
     monkeypatch.setattr(pipeline_children.Children, 'poll', collect)
     args = ['--states', str(states), '--ids', 'S0', '--work-root', str(tmp_path / 'work'), '--workers', '1',
             '--backend', 'numpy', '--reduced', '--runner', str(runner), '--persistent']
-    assert pl.run_queue(pipeline_options.validate(pipeline_options.parser().parse_args(args))) == 1
+    environ = dict(os.environ)
+    queue = pipeline_options.validate(pipeline_options.parser().parse_args(args), environ)
+    assert pl.run_queue(queue, environ) == 1
     summary = json.loads((tmp_path / 'work' / 'pipeline_summary.json').read_text())
     assert summary['states'][0]['reason'] == 'E_PERSISTENT_SERVICE_LOST'
     assert summary['service_failure'] == dict(stage='run', cause='exit', exit_code=3, reason='E_TEST_SERVICE_OOM')
@@ -510,7 +516,7 @@ def test_service_log_name_reserved():
         for mode in ([], ['--persistent']):
             a = pipeline_options.parser().parse_args(['--ids', name, '--backend', 'numpy', *mode])
             with pytest.raises(ValueError, match='E_PIPELINE_IDS'):
-                pipeline_options.validate(a)
+                pipeline_options.validate(a, dict(os.environ))
 
 
 def test_summary_permissions(tmp_path):

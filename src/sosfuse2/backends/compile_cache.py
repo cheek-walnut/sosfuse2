@@ -41,7 +41,7 @@ def configure(root, backend='cupy', block_size=None, *, honor_env=True, device=N
     if backend != 'cupy':
         return None
     if (honor_env and device is None) or transport is None or not block_size:
-        # Until callers pass settings.
+        # Python callers may give only a cache root.
         environ = dict(os.environ)
         if honor_env and device is None:
             device = Device.from_environment(environ)

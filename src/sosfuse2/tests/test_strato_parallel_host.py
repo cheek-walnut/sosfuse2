@@ -7,7 +7,7 @@ import json
 import math
 from pathlib import Path
 import numpy as np
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.tests.test_support_strato import C, C2, BYTE, NEW
 from sosfuse2.solve.strato_sh_aux import strato_sh_aux
@@ -28,20 +28,29 @@ def assert_raises(call, text):
 def check_flags():
     bad = [(('STRATO_MIE_LUT_TYPO',), 'E_KERNEL_FLAG')]
     for flags, error in bad:
-        assert_raises(lambda: Kernel(transport=Transport(flags=tuple(flags))), error)
+        assert_raises(lambda: Kernel(
+            transport=Transport(flags=tuple(flags)),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        ), error)
     count = 0
     for bits in itertools.product((False, True), repeat=len(NEW)):
         extra = tuple(f for f, bit in zip(NEW, bits) if bit)
-        k = Kernel(transport=Transport(flags=C2 + extra))
+        k = Kernel(transport=Transport(flags=C2 + extra), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
         assert k.flags == ()  # retired optimization lists all select default transport
         count += 1
     for W, first, phase, boundary in itertools.product((1, 15), (0, 1), (0, 1, 2), (0, 1)):
         # No new specialization key is introduced by the patch.
-        assert Kernel(transport=Transport(flags=C2)).tile_width(W, first, phase) == W
+        assert Kernel(
+            transport=Transport(flags=C2),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        ).tile_width(W, first, phase) == W
     # Enabling or resizing a LUT on an already populated Kernel cache must
     # reject stale coefficient-only storage rather than read beyond its end.
     dummy = object()
-    k = Kernel(transport=Transport(flags=C2 + ('STRATO', 'STRATO_MIE_LUT')))
+    k = Kernel(
+        transport=Transport(flags=C2 + ('STRATO', 'STRATO_MIE_LUT')),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    )
     key = (id(dummy), 12)
     k.constants[key] = {'W': 15}
     k.device_constants[key] = {'strato_chi': np.zeros(33 * 15, 'f4')}
@@ -192,13 +201,22 @@ def occupancy_tests():
         (1, 15), (32, 64, 128, 256), (0, 1, 2), (False, True), (C, C2), extras
     ):
         flags = base + ('STRATO',) * st
-        k = Kernel(block_size=block, transport=Transport(flags=flags + extra))
-        old = Kernel(block_size=block, transport=Transport(flags=tuple(flags)))
+        k = Kernel(
+            block_size=block, transport=Transport(flags=flags + extra),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
+        old = Kernel(
+            block_size=block, transport=Transport(flags=tuple(flags)),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
         assert k.shared_bytes(W, phase) == old.shared_bytes(W, phase)
         assert k.shared_bytes(W, phase) <= 101376
         checks += 1
     for name, flags in [('C2', C2), ('C2_STRATO', C2 + ('STRATO',))]:
-        k = Kernel(block_size=256, transport=Transport(flags=tuple(flags)))
+        k = Kernel(
+            block_size=256, transport=Transport(flags=tuple(flags)),
+            device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+        )
         for phase in (0, 1, 2):
             shared = k.shared_bytes(15, phase)
             # Resource model assumptions made explicit, never measured occupancy.
@@ -216,8 +234,14 @@ def occupancy_tests():
                         warps_upper_bound=8 * predicted,
                     )
                 )
-    assert Kernel(block_size=256, transport=Transport(flags=C2 + ('STRATO',))).shared_bytes(15, 0) == 40440
-    assert Kernel(block_size=256, transport=Transport(flags=C2 + ('STRATO',))).shared_bytes(15, 1) == 40440
+    assert Kernel(
+        block_size=256, transport=Transport(flags=C2 + ('STRATO',)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    ).shared_bytes(15, 0) == 40440
+    assert Kernel(
+        block_size=256, transport=Transport(flags=C2 + ('STRATO',)),
+        device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+    ).shared_bytes(15, 1) == 40440
     return dict(
         pass_=True,
         shared_comparisons=checks,

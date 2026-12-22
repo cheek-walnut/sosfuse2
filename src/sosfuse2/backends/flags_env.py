@@ -39,7 +39,7 @@ def _kernel_config(path):
     return data if isinstance(data, dict) and 'kernel_flags' in data and 'block_size' in data else None
 
 
-def load(name, environ=None):
+def load(name, environ):
     from sosfuse2.backends.flags import RETIRED_FLAGS, resolve_config
 
     if '/' in name or '\\' in name:
@@ -61,9 +61,6 @@ def load(name, environ=None):
         raise SystemExit(f'E_CONFIG_FLAGS: {name}: {bad or "duplicates"}')
     if bs not in (128, 256):
         raise SystemExit(f'E_CONFIG_BLOCK: {name}: {bs}')
-    if environ is None:
-        # Until callers pass settings.
-        environ = os.environ
     if c.get('single_launch') and environ.get('SOSFUSE2_LAUNCH_CELLS', '').strip() not in ('', '0'):
         raise SystemExit(f'E_CONFIG_LAUNCH_CELLS: {name} needs one launch per cell grid; unset SOSFUSE2_LAUNCH_CELLS')
     c['kernel_flags'] = list(resolved.flags)
@@ -121,7 +118,7 @@ def apply_run_options(args, environ):
         environ['STRATO_ATTACH_CACHE'] = 'off' if text.lower() == 'off' else str(Path(text).resolve()) if text else ''
 
 
-def cuda_device_present():
+def cuda_device_present(environ):
     """Whether --backend auto has a CUDA device to use, without initializing CUDA. False on a Mac, when
     CUDA_VISIBLE_DEVICES is set and blank (every device hidden), and when the machine has neither nvidia-smi nor CuPy.
     True when nvidia-smi names the visible device and CuPy is installed. The cases in between are E_BACKEND_AUTO, so
@@ -130,7 +127,7 @@ def cuda_device_present():
     --observer-backend auto runs the same check for an unrefracted source solved on CUDA and stops in the same cases."""
     if sys.platform == 'darwin':
         return False
-    visible = os.environ.get('CUDA_VISIBLE_DEVICES')
+    visible = environ.get('CUDA_VISIBLE_DEVICES')
     if visible is not None and not visible.strip():
         return False
     if shutil.which('nvidia-smi') is None:
@@ -141,7 +138,7 @@ def cuda_device_present():
         )
     from sosfuse2.backends.device_profile import smi_device_name
 
-    if smi_device_name() is None:
+    if smi_device_name(visible) is None:
         raise ValueError(
             'E_BACKEND_AUTO: nvidia-smi is installed but names no visible device; pass --backend cupy or --backend numpy'
         )
@@ -153,14 +150,15 @@ def cuda_device_present():
     return True
 
 
-def resolve_backend(backend, reduced, *, full_numpy=False, cuda=None):
+def resolve_backend(backend, reduced, environ, *, full_numpy=False, cuda=None):
     """(backend, reduced, notes) for the typed --backend and --reduced. 'auto' becomes cupy when `cuda()` (default
     cuda_device_present) is true and numpy otherwise. NumPy solves only the reduced grid, so numpy turns `reduced` on unless `full_numpy` (a phase that
     runs on NumPy at full resolution, such as --geometry-only). Typed values are kept. `notes` are the lines to show
     the person for each value that was filled in."""
     notes = []
     if backend == 'auto':
-        backend = 'cupy' if (cuda or cuda_device_present)() else 'numpy'
+        available = cuda() if cuda else cuda_device_present(environ)
+        backend = 'cupy' if available else 'numpy'
         notes.append(f'--backend auto: {backend} ' + ('(CUDA device found)' if backend == 'cupy' else '(no CUDA device)'))
     if backend == 'numpy' and not reduced and not full_numpy:
         reduced = True
@@ -196,5 +194,5 @@ def run_options_environment(args, environ):
 
 
 if __name__ == '__main__':
-    c = load(sys.argv[1] if len(sys.argv) > 1 else 'C3')
+    c = load(sys.argv[1] if len(sys.argv) > 1 else 'C3', dict(os.environ))
     print(f"export SOSFUSE2_BLOCK_SIZE={c['block_size']} SOSFUSE2_KERNEL_FLAGS={','.join(sorted(c['kernel_flags']))}")

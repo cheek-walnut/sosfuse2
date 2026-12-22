@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends import vram_budget as vram
 from sosfuse2.foundation.host_limits import ksplit_fallback_warning
 from sosfuse2.solve.source_solver import Kernel
@@ -13,9 +14,7 @@ from sosfuse2.solve.source_solver import Kernel
 
 @pytest.mark.parametrize('mode', [0, 1, 2, 3])
 def test_decision_items(mode, monkeypatch):
-    from sosfuse2.backends.transport_settings import Transport
-
-    k = Kernel(transport=Transport())
+    k = Kernel(transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     k.K, k.ksplit_mode, k.ksplit_verify = 153, mode, False
     k.host = np.asarray
     k.config = lambda: SimpleNamespace(c3_fw15=True)

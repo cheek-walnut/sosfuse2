@@ -11,7 +11,7 @@ if __name__ != '__main__':
     pytest.skip(
         'GPU occupancy CLI harness (python -m sosfuse2.tests.test_driver_occupancy --out <report.json>)', allow_module_level=True
     )
-from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve.source_solver import Kernel
 import cupy as cp
 
@@ -28,7 +28,10 @@ rows = []
 for label, flags in [('A', A), ('C', C)]:
     for W in (1, 15):
         for first, phase, boundary in [(1, 0, 0), (0, 0, 1), (0, 1, 0), (1, 2, 0), (0, 2, 0), (0, 2, 1)]:
-            kernel = Kernel(backend='cupy', block_size=256, transport=Transport(flags=tuple(flags.split(',') + ['PROFILE'])))
+            kernel = Kernel(
+                backend='cupy', block_size=256, transport=Transport(flags=tuple(flags.split(',') + ['PROFILE'])),
+                device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
+            )
             raw = kernel.raw_kernel(W, first, phase, boundary)
             dyn = kernel.shared_bytes(W, phase, first)
             blocks = ctypes.c_int()

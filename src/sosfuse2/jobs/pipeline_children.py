@@ -84,9 +84,9 @@ def kill_group(pid, signum):
     return True
 
 
-def queue_environment(a):
+def queue_environment(a, environ):
     """Return the environment shared by the queue's children and the record of its preparation workers."""
-    env = paths.child_env(dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))  # children import sosfuse2 in-tree too
+    env = paths.child_env(dict(environ, PYTHONDONTWRITEBYTECODE='1'))  # children import sosfuse2 in-tree too
     env.update({key: str(a.threads) for key in THREAD_ENV})
     # Each state's preparation pools share the host's usable CPUs with the other states prepared at once (bytes
     # unchanged by construction); --workers 1 gives every pool all of them, the children's own default.

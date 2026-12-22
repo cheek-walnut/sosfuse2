@@ -144,4 +144,4 @@ def test_launch_budget_zero_is_off_in_every_spelling():
 
     for text in ('0', '0.0', '0e0', 'off'):
         device = Device.from_environment({'SOSFUSE2_DEVICE_PROFILE': 'split', 'SOSFUSE2_LAUNCH_BUDGET_SECONDS': text})
-        assert device_profile.select(device=device)[1]['launch_budget_seconds'] is None
+        assert device_profile.select(None, device)[1]['launch_budget_seconds'] is None
