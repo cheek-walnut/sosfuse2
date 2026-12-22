@@ -216,7 +216,7 @@ def settings_example_table(work):
     assert meta['parameters']['albedo'] == .05
     launch = meta['kernel']['launch']
     assert launch['launches'] > 0
-    # Per-kind records exist only under a launch budget (Kernel.timed_launch); ksplit_effective above is the record.
+    # Per-kind records exist only under a launch budget (LaunchBudget.timed_launch); ksplit_effective above is the record.
     if launch['by_kind']:
         assert not any('_split' in kind or '_record' in kind for kind in launch['by_kind'])
     with np.load(out / 'table.npz') as result:

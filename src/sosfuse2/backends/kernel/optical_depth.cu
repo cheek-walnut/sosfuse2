@@ -221,7 +221,7 @@ struct LayerWalk {
 struct RayGeometry {
     float pd, shadow_begin, shadow_end;
 #ifdef LAYERED_AIR
-    // Host FP64 (launch_budget.LaunchBudgetMixin.layer_rays): the first boundary above the tangent height minus
+    // Host FP64 (launch_budget.layer_rays): the first boundary above the tangent height minus
     // that height, 256 * start shell + the index of that boundary, and the length of the first piece.
     float tangent_gap, shells, first_piece;
 #endif
