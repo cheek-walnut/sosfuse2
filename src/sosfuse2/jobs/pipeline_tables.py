@@ -41,7 +41,7 @@ def prepare_tables(s, hs, el, az, group, batch):
         captured = captured_queries(s, hs, part, ee, aa, dummy)
         flat = [g for raws in captured for g in raws]
         bundle = query_bundle(flat, group, np)
-        prepare_bundle(s.kernel, s, bundle)
+        prepare_bundle(s.kernel, s.kernel.setup(s, bundle.nq), bundle)
         prepared.append(dict(part=part, captured=captured, flat=flat, bundle=bundle))
     return dict(
         batches=prepared,

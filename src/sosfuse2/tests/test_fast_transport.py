@@ -312,7 +312,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
     k.fast.source_is_zero = lambda src: False
     k.budget.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     bundle = SimpleNamespace(nq=24, _fast_vprod_meta=(np.array([0, 10000]), np.array([0, 1000000])))
-    launch = _test_launch(ks=False, mode='fixed', W=15, table_query=True, nr=10000, flux_only=False,
+    launch = _test_launch(executor=k.fast, ks=False, mode='fixed', W=15, table_query=True, nr=10000, flux_only=False,
                              src=np.ones((1, 4, 15), 'f4'), c=dict(h=[0], chi=[0]))
     bases = {}
     programs = []
@@ -343,7 +343,7 @@ def test_runtime_choices(monkeypatch):
     bins = FastTransport(32, 15, 'angular', sh_taps=3).bins
     co, pc = np.arange(5, dtype='i8') * bins, np.arange(5, dtype='i8') * 5000
     bundle = SimpleNamespace(_fast_vprod_meta=(co, pc), nq=24)
-    launch = _test_launch(c=dict(h=np.arange(2), chi=np.arange(2)), W=15, nr=int(co[-1]), mode='fixed',
+    launch = _test_launch(executor=k.fast, c=dict(h=np.arange(2), chi=np.arange(2)), W=15, nr=int(co[-1]), mode='fixed',
                              table_query=False, step=1, flux_only=False, xp=np, src=np.ones((4, 4, 15), 'f4'))
     for w in (1, 15):
         assert transport_launch._use_fast_vprod(k, False, 0, w, False)
@@ -418,7 +418,7 @@ def test_query_policy_across_bundle_sizes(table_query, nq, monkeypatch):
     for nr in (1, len(c['goff']) - 1, len(c['goff']), threshold - 1, threshold):
         offsets = np.arange(nr + 1, dtype='i8')
         bundle = SimpleNamespace(nq=nq, _fast_vprod_meta=(offsets, offsets * nq))
-        launch = _test_launch(first=True, phase=2, c=c, W=15, nr=nr, ncell=nr, table_query=table_query,
+        launch = _test_launch(executor=k.fast, first=True, phase=2, c=c, W=15, nr=nr, ncell=nr, table_query=table_query,
                                  src=np.ones((4, 4, 15), 'f4'), mode='single', flux_only=False,
                                  ks=False, fast=None, ground_sh_l=0)
         fast = transport_launch._prepare_fast_transport(k, launch, bundle, 2, True)
@@ -437,7 +437,7 @@ def test_direct_packed_source_budget(monkeypatch):
     k.budget.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     offsets = np.array([0, 1], 'i8')  # One destination still needs the full source grid.
     bundle = SimpleNamespace(_fast_vprod_meta=(offsets, offsets))
-    launch = _test_launch(c=dict(h=np.arange(nh), chi=np.arange(nc)), W=width,
+    launch = _test_launch(executor=k.fast, c=dict(h=np.arange(nh), chi=np.arange(nc)), W=width,
                              src=np.ones((cells, 4, width), 'f4'), nr=1, mode='fixed',
                              step=1, flux_only=False, ks=False)
     packed = cells * 4 * 16 * 4
@@ -545,6 +545,7 @@ def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
     rows = np.arange(4)
     # Inject a failure after writing a partial pass. Check the public return of launch().
     def prepare(kernel, launch, *args):
+        launch.ks = False
         launch.flux = np.empty(4)
         launch.moments = launch.query = None
         launch.section_buffer = None
@@ -552,7 +553,7 @@ def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
     for name in ('_allocate_transport_outputs', 'assemble_transport_arguments', '_record_transport_clocks',
                  '_select_transport_kernels'):
         monkeypatch.setattr(transport_launch, name, lambda *args: None)
-    monkeypatch.setattr(transport_launch, '_prepare_transport_constants', prepare)
+    monkeypatch.setattr(Kernel, '_prepare_transport_constants', prepare)
     passes = []
     def order(kernel, launch, bundle, fast, table):
         passes.append((fast, table))
@@ -587,7 +588,7 @@ def test_hg_dispatch_on_each_call(g, deterministic, boundary, expect):
     k.raw_kernel = lambda *args, **kw: None
     calls = []
     k.fast.prepare_hg_table = lambda launch, layout, entry, bundle, edges: calls.append(layout.W)
-    launch = _test_launch(first=True, has_boundary=boundary is not None,
+    launch = _test_launch(executor=k.fast, first=True, has_boundary=boundary is not None,
                           ks=False, mode='fixed', xp=np, ncell=3, nr=3, W=1, args={},
                              fast=None, ground_sh_l=0, c={'g': g})
     transport_launch._select_transport_kernels(k, launch, None)
@@ -650,7 +651,7 @@ def test_partial_spectral_chunk_keeps_last_lane_and_uses_same_layout(physical, g
     created = []
     def create(path, cfg, wavelengths, *args, **kw):
         created.append(wavelengths)
-        return SimpleNamespace(kernel=SimpleNamespace(xp=np, profile_n=161)), None
+        return SimpleNamespace(kernel=SimpleNamespace(xp=np, profile_n=161, split=SimpleNamespace())), None
 
     monkeypatch.setattr(run_state, 'create_configured', create)
     monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)

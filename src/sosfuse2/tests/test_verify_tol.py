@@ -83,7 +83,8 @@ def test_projection_failure_propagates_and_global_scale(capsys):
     from sosfuse2.solve.source_solver import Kernel
 
     k = object.__new__(Kernel)
-    k._verify_tolerances = (1e-5, 1e-7)
+    k.visitor_plans = None
+    k.split._verify_tolerances = (1e-5, 1e-7)
     ref = np.array([[[1.0]], [[1e-8]]])
     actual = ref.copy()
     actual[1] = 0.0
@@ -91,31 +92,33 @@ def test_projection_failure_propagates_and_global_scale(capsys):
     def chunks(a):
         return [(i, i + 1, a[i : i + 1], np.ones((1, 1)), ref[i : i + 1], np.ones((1, 1))) for i in range(2)]
 
-    k.slim2_verify_proj(chunks(actual), {})
+    k.split.slim2_verify_proj(chunks(actual), {})
     actual[1] = 1e-3
     with pytest.raises(RuntimeError, match='E_KSPLIT_VERIFY'):
-        k.slim2_verify_proj(chunks(actual), {})
+        k.split.slim2_verify_proj(chunks(actual), {})
 
 
 def test_ray_missing_slot_fails():
     from sosfuse2.solve.source_solver import Kernel
 
     k = object.__new__(Kernel)
+    k.visitor_plans = None
     k.host = np.asarray
-    k._verify_tolerances = (1e-5, 1e-7)
+    k.split._verify_tolerances = (1e-5, 1e-7)
     a = np.ones(8, 'f4')
     b = a.copy()
     a[4] = np.nan
     with pytest.raises(RuntimeError, match='E_KSPLIT_VERIFY'):
-        k.slim2_verify_rays(a, b, 8, 1, {'first_ray': 20})
+        k.split.slim2_verify_rays(a, b, 8, 1, {'first_ray': 20})
 
 
 def test_aero_groups_use_whole_target_cell_and_metadata(capsys):
     from sosfuse2.solve.source_solver import Kernel
 
     k = object.__new__(Kernel)
+    k.visitor_plans = None
     k.host = np.asarray
-    k._verify_tolerances = (1e-5, 1e-7)
+    k.split._verify_tolerances = (1e-5, 1e-7)
     pc = np.array([0, 2, 3])
     mask = np.array([True, False, True])
     b = np.ones((3, 4, 2), 'f4')
@@ -123,14 +126,14 @@ def test_aero_groups_use_whole_target_cell_and_metadata(capsys):
     b[0, 0, 0] = 1e-8
     a = b.copy()
     a[0, 0, 0] = 0.0
-    k.ksplit_aero = b.ravel()
-    k._vprod_snap = a.ravel()
-    k.vprod_verify(0, 24, 2, {'window': [0, 2], 'base': 0}, mask, pc, aw=2)
+    k.split.ksplit_aero = b.ravel()
+    k.split._vprod_snap = a.ravel()
+    k.split.vprod_verify(0, 24, 2, {'window': [0, 2], 'base': 0}, mask, pc, aw=2)
     # The same target cell can be in a smaller window, without changing its scale.
-    k.vprod_verify(0, 16, 2, {'window': [0, 1], 'base': 0}, mask, pc, aw=2)
+    k.split.vprod_verify(0, 16, 2, {'window': [0, 1], 'base': 0}, mask, pc, aw=2)
     a[2, 0, 0] = np.nan
     with pytest.raises(RuntimeError, match='E_KSPLIT_VERIFY'):
-        k.vprod_verify(0, 24, 2, {'window': [0, 2], 'base': 0}, mask, pc, aw=2)
+        k.split.vprod_verify(0, 24, 2, {'window': [0, 2], 'base': 0}, mask, pc, aw=2)
 
 
 def test_aero_window_log_is_bounded_and_vectorized(capsys, monkeypatch):
@@ -138,13 +141,14 @@ def test_aero_window_log_is_bounded_and_vectorized(capsys, monkeypatch):
     from sosfuse2.solve import source_solver, ksplit
 
     k = object.__new__(source_solver.Kernel)
+    k.visitor_plans = None
     k.host = np.asarray
-    k._verify_tolerances = (1e-5, 1e-7)
+    k.split._verify_tolerances = (1e-5, 1e-7)
     n, W = 2000, 15
     ref = np.ones((n, 4, W), 'f4')
     actual = ref.copy()
-    k.ksplit_aero = ref.ravel()
-    k._vprod_snap = actual.ravel()
+    k.split.ksplit_aero = ref.ravel()
+    k.split._vprod_snap = actual.ravel()
     calls = []
     original = ksplit.compare_tol
 
@@ -157,7 +161,7 @@ def test_aero_window_log_is_bounded_and_vectorized(capsys, monkeypatch):
         if fail:
             actual[17, 2, 3] += 1e-3
         try:
-            k.vprod_verify(0, ref.size, W, dict(window=[0, n], base=0), np.ones(n, bool), np.arange(n + 1), aw=W)
+            k.split.vprod_verify(0, ref.size, W, dict(window=[0, n], base=0), np.ones(n, bool), np.arange(n + 1), aw=W)
         except RuntimeError:
             assert fail
         lines = capsys.readouterr().out.splitlines()
@@ -226,14 +230,15 @@ def test_aero_host_peak_below_three_windows(points, monkeypatch, capsys):
     monkeypatch.setattr(ksplit, 'VPROD_VERIFY_WINDOW', device.nbytes)
     monkeypatch.setattr(ksplit, 'VPROD_VERIFY_STAGE', 4093)
     k = object.__new__(source_solver.Kernel)
+    k.visitor_plans = None
     k.host = lambda x: x.copy()  # include real D2H allocation, not np.asarray
-    k.ksplit_aero = device.ravel()
-    k._verify_tolerances = (1e-5, 1e-7)
+    k.split.ksplit_aero = device.ravel()
+    k.split._verify_tolerances = (1e-5, 1e-7)
     np.ma  # Load the lazy module before measuring allocations.
     tracemalloc.start()
     try:
-        k._vprod_snap = device.ravel().copy()  # include the retained pinned snapshot
-        k.vprod_verify(0, device.size, W, dict(window=[0, len(pc) - 1], base=0), valid, pc, aw=W)
+        k.split._vprod_snap = device.ravel().copy()  # include the retained pinned snapshot
+        k.split.vprod_verify(0, device.size, W, dict(window=[0, len(pc) - 1], base=0), valid, pc, aw=W)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -250,7 +255,8 @@ def test_projection_snapshots_no_concatenation_peak(capsys, monkeypatch):
     flux = np.ones((8192, 15), 'f8')
     side_bytes = device.nbytes + flux.nbytes
     k = object.__new__(Kernel)
-    k._verify_tolerances = (1e-5, 1e-7)
+    k.visitor_plans = None
+    k.split._verify_tolerances = (1e-5, 1e-7)
     # Account for all retained host chunks, as well as the comparison scratch.
     from sosfuse2.solve import ksplit
 
@@ -262,7 +268,7 @@ def test_projection_snapshots_no_concatenation_peak(capsys, monkeypatch):
             a = device[i : i + 1024].copy()
             b = a.copy()
             chunks.append((i, i + 1024, a, flux[i : i + 1024].copy(), b, flux[i : i + 1024].copy()))
-        k.slim2_verify_proj(chunks, {})
+        k.split.slim2_verify_proj(chunks, {})
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -285,19 +291,20 @@ def test_aero_stage_boundaries_with_offset_and_empty_cells(monkeypatch):
     valid = np.ones(22, bool)
     valid[8] = False
     k = object.__new__(source_solver.Kernel)
+    k.visitor_plans = None
     k.host = np.asarray
-    k._verify_tolerances = (1e-5, 1e-7)
-    k.ksplit_aero = ref.ravel()
-    k._vprod_snap = actual.ravel()
+    k.split._verify_tolerances = (1e-5, 1e-7)
+    k.split.ksplit_aero = ref.ravel()
+    k.split._vprod_snap = actual.ravel()
     results = []
-    k.verify_result = lambda event, result, info: results.append((result, info))
+    k.split.verify_result = lambda event, result, info: results.append((result, info))
     cells = np.repeat(np.arange(wa, wb), np.diff(pc[wa : wb + 1]))
     expected = compare_tol(
         actual, ref[:16], valid[:16, None, None], cells[:, None, None] * W + np.arange(W), details=False
     )
     for size in (1, 17, 61, 10000):
         monkeypatch.setattr(ksplit, 'VPROD_VERIFY_STAGE', size)
-        k.vprod_verify(0, actual.size, W, dict(window=[wa, wb], base=base), valid, pc, aw=W)
+        k.split.vprod_verify(0, actual.size, W, dict(window=[wa, wb], base=base), valid, pc, aw=W)
         out, info = results[-1]
         assert out == expected
         assert (info['cell'], info['point'], info['corner'], info['wavelength']) == (3, 14, 2, 0)
@@ -324,17 +331,18 @@ def test_aero_pad_lanes_are_ignored():
     AW = source_solver.aero_w(W)
     assert AW == 4
     k = object.__new__(source_solver.Kernel)
+    k.visitor_plans = None
     k.host = np.asarray
-    k._verify_tolerances = (1e-5, 1e-7)
+    k.split._verify_tolerances = (1e-5, 1e-7)
     pc = np.array([0, 2, 5])
     valid = np.ones(5, bool)
     ref = np.ones((5, 4, AW), 'f4')
     ref[:, :, W:] = np.nan  # PROD never writes the pad lane
     actual = ref.copy()
     actual[:, :, W:] = 0.0  # VPROD stores 0 there
-    k.ksplit_aero = ref.ravel()
-    k._vprod_snap = actual.ravel()
-    k.vprod_verify(0, actual.size, W, dict(window=[0, 2], base=0), valid, pc)
+    k.split.ksplit_aero = ref.ravel()
+    k.split._vprod_snap = actual.ravel()
+    k.split.vprod_verify(0, actual.size, W, dict(window=[0, 2], base=0), valid, pc)
     actual[3, 1, 2] += 1e-3
     with pytest.raises(RuntimeError, match='E_KSPLIT_VERIFY'):
-        k.vprod_verify(0, actual.size, W, dict(window=[0, 2], base=0), valid, pc)
+        k.split.vprod_verify(0, actual.size, W, dict(window=[0, 2], base=0), valid, pc)

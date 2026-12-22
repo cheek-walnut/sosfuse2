@@ -179,7 +179,7 @@ def test_angular_cache_shared_across_quadratures_but_not_states(monkeypatch):
     kernel.setup = lambda state, nq: c
     # Replace only the CUDA LUT builder; the real projection/synthesis run on
     # NumPy. A constant per-steradian phase isolates cache ownership from optics.
-    kernel.strato_lut_device = lambda chi, waves: np.full(33 + 16385, 1 / (4 * np.pi), 'f4')
+    monkeypatch.setattr('sosfuse2.solve.transport_constants.strato_lut_device', lambda ctx, chi, waves: np.full(33 + 16385, 1 / (4 * np.pi), 'f4'))
     state, other = SimpleNamespace(), SimpleNamespace()
     one = kernel.constants_device(state, 2)['ground_sh']
     two = kernel.constants_device(state, 3)['ground_sh']

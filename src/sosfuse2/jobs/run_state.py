@@ -457,7 +457,7 @@ def _prepare_wavelength_chunk(job, a, inputs=None):
         phase(name, 'KSPLIT_FALLBACK', **decision)
         print(ksplit_fallback_warning(decision, name), file=sys.stderr, flush=True)
 
-    job.s.kernel.ksplit_emit = ksplit_fallback
+    job.s.kernel.split.ksplit_emit = ksplit_fallback
 
     phase(
         job.name,

@@ -55,7 +55,7 @@ def prepare(monkeypatch, width, flags, first, phase, split=False):
     kernel, _, _, state, bundle, _ = launch_fixture(module=module, flags=flags, W=width, cells=4)
     kernel.xp = np
     kernel.ksplit = split
-    kernel.ksplit_columns = lambda *a: dict(
+    kernel.split.ksplit_columns = lambda *a: dict(
         buf=np.zeros(1, 'f4'), hdr32=np.zeros(1, 'i4'), co=bundle.arrays['cell_off']
     )
     constants = kernel.setup()
@@ -67,12 +67,12 @@ def prepare(monkeypatch, width, flags, first, phase, split=False):
         dc.update({name: np.ones(2, 'f4') for name in fields})
         constants.update({name: dc[name] for name in fields}, ha=np.ones(2), hr=np.ones(2), chi=np.ones(2),
                          strato_profile=dict(center=20., sigma=2., norm=1.))
-        kernel.strato_end_columns = lambda *a: np.full(4, .25, 'f4')
+        bundle.strato_columns = {(20., 2., 1.): np.full(4, .25, 'f4')}
     field = np.ones((4, rows, width), 'f4')
     boundary = np.full((2, width), 2., 'f4')
     monkeypatch.setattr(transport_launch, '_section_clock_directory', lambda k: 'clocks' if k.config(width).instrumented else None)
-    launch = transport_launch.prepare(
-        kernel, bundle, state, field, first=first, phase=phase, boundary=boundary, record=None,
+    launch = kernel._prepare_launch(
+        bundle, state, field, first=first, phase=phase, boundary=boundary, record=None,
         table_query=False, direct_sun=True,
     )
     transport_launch._prepare_launch_order(kernel, launch, bundle)
@@ -94,7 +94,7 @@ def prepare(monkeypatch, width, flags, first, phase, split=False):
 def test_fused_parameters(monkeypatch, width, flags, first, phase, variant):
     k, launch, bundle = prepare(monkeypatch, width, flags, first, phase, bool(variant))
     slim = variant == 'slimray'
-    args = cell_arguments(k.ksplit_pointer_args, launch, 1, 3, slim_rays=slim)
+    args = cell_arguments(launch, 1, 3, slim_rays=slim)
     if slim:
         args.update(ray_rads=np.empty(8 * width, 'f4'), ray_sync=np.zeros(4, 'i4'))
     params = list(signature(k, width, first, phase, variant, launch.ray_mode or slim))
@@ -142,7 +142,7 @@ def test_cell_order_sorts_only_the_launched_cells(monkeypatch, width, parts):
     launch.args['edge_off'] = np.array([0, 3, 5, 9, 13, 18], 'u4')
     assert not sizes
     for start, expected in ((0, [1, 0]), (2, [0, 1])):
-        bound = cell_arguments(kernel.ksplit_pointer_args, launch, start, start + 2)
+        bound = cell_arguments(launch, start, start + 2)
         want = np.array([cell * parts + p for cell in expected for p in range(parts)], 'i4')
         np.testing.assert_array_equal(bound['cell_order'], want, strict=True)
     assert sizes == [2, 2]
@@ -150,21 +150,21 @@ def test_cell_order_sorts_only_the_launched_cells(monkeypatch, width, parts):
 
 def test_slim_rays_bind_the_latest_buffers_and_omit_cell_scheduling(monkeypatch):
     kernel, launch, _ = prepare(monkeypatch, 15, ('STRATO',), False, 0, split=True)
-    assert 'cell_order' in cell_arguments(kernel.ksplit_pointer_args, launch, 1, 3)
-    kernel.ksplit_aero = np.zeros(12, 'f4')
+    assert 'cell_order' in cell_arguments(launch, 1, 3)
+    kernel.split.ksplit_aero = np.zeros(12, 'f4')
     launch.kb.update(c0cp_ptr=np.uint64(8192), dump=np.empty(9, 'f4'))
     launch.report = dict(gpu_seconds=0., max_seconds=0.)
     calls = []
     kernel.budget.timed_launch = lambda kind, raw, grid, block, args, *rest: calls.append(args) or .25
     rays = np.empty(120, 'f4')
-    kernel.slim_rays(launch, True, 1, 3, rays, None)
+    kernel.split.slim_rays(launch, True, 1, 3, rays, None)
     names = [name for name, _ in signature(kernel, 15, False, 0, 'slimray', True)]
     args = dict(zip(names, calls[0], strict=True))
     assert args['cells'] == 2 and args['ray_rads'] is rays
     np.testing.assert_array_equal(args['ray_sync'], [0, 0, 0, 2])
-    assert args['slim_aero'] is kernel.ksplit_aero
+    assert args['slim_aero'] is kernel.split.ksplit_aero
     assert args['vp_records'] == 8192 and args['slim_dump'] is launch.kb['dump']
-    assert 'cell_order' not in args and 'cell_order' in cell_arguments(kernel.ksplit_pointer_args, launch, 1, 3)
+    assert 'cell_order' not in args and 'cell_order' in cell_arguments(launch, 1, 3)
     assert launch.args['slim_dump'] == 0
 
 
@@ -220,7 +220,7 @@ def test_first_ray_spans_keep_queue_local_and_projection_absolute(monkeypatch, m
     queue = ray_launch.RayQueue(launch, bundle, kernel.budget, kernel.K)
     for span in launch.ray_spans:
         launch.ray_rads.fill(np.nan)
-        ray_launch._launch_ray_ranges(queue, kernel.host, kernel.ksplit_pointer_args, cell_span=span)
+        ray_launch._launch_ray_ranges(queue, kernel.host, cell_span=span)
         ray_launch._project_ray_ranges(queue, kernel.host, kernel.fl_project_kernel, cell_span=span)
     assert rays == list(range(11, 18)) and cells == list(range(4))
     assert len(copies) == 1 and copies[0] is offsets

@@ -260,7 +260,7 @@ def test_one_chunk_ahead_joins_worker_and_consumes_previous_decision(tmp_path, m
     def build(job, a, index, chunk, *, prepare_table=False):
         np.testing.assert_array_equal(chunk, job.wl[15 * index : 15 * (index + 1)])
         assert prepare_table == (index > 0)
-        solver = SimpleNamespace(kernel=SimpleNamespace(xp=np, profile_n=161))
+        solver = SimpleNamespace(kernel=SimpleNamespace(xp=np, profile_n=161, split=SimpleNamespace()))
         if index == 1:
             started.set()
             assert release.wait(5)

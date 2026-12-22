@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import launch_budget
+from . import launch_budget, bundle_columns
 from ..backends.flags import MOMENTS, QUERY
 from ..backends import vram_trace
 from ..backends.arithmetic import F
@@ -39,29 +39,41 @@ class CellSpan:
         return self.stop - self.start
 
 
-def _source_sidecar(kernel, launch, s, phase):
+def ksplit_pointer_args(kb, aero):
+    """SINV_PARAM order. Resolve at launch time: aero can be resized by another bundle,
+    while VERIFY and G/L allocate their buffers after the base argument list was built.
+    The c0cp address is passed as a CUDA int2* (including mapped pinned host storage);
+    its owning allocation remains in kb until the bundle is released. Zero means unused.
+    """
+    return dict(
+        slim_aero=aero if aero is not None else np.uint64(0),
+        vp_records=kb.get('c0cp_ptr', np.uint64(0)),
+        slim_dump=kb.get('dump', np.uint64(0)),
+    )
+
+def _source_sidecar(context, launch, s, phase):
     """Pack SH coefficients for the consumer selected for this pass."""
-    cfg = kernel.config(launch.W)
-    layout = FastTransport.select(kernel.L, cfg, False, phase, split=launch.ks)
+    cfg = context.config(launch.W)
+    layout = FastTransport.select(context.L, cfg, False, phase, split=launch.ks)
     src, xp = launch.src, launch.xp
     if 'strato_ext' not in launch.c or not cfg.strato:
         if layout.role == 'warm':
             return sh_aux_waves(src, layout, xp)
-        return sh_aux_pair(src, xp, kernel.L)
+        return sh_aux_pair(src, xp, context.L)
 
-    if src.shape != (len(s.geo.h) * len(s.geo.chi), 10 + 2 * kernel.K, launch.W):
-        raise ValueError(f'E_STRATO_SH_SOURCE: expected [nh*nc,{10 + 2 * kernel.K},W]')
+    if src.shape != (len(s.geo.h) * len(s.geo.chi), 10 + 2 * context.K, launch.W):
+        raise ValueError(f'E_STRATO_SH_SOURCE: expected [nh*nc,{10 + 2 * context.K},W]')
     if cfg.c3_fw15:
         if layout.role == 'warm':
             return combined_aux_waves(src, launch.c, layout, xp, skip_thin=True)
-        return combined_aux(src, launch.c, kernel.L, xp, skip_thin=True)
+        return combined_aux(src, launch.c, context.L, xp, skip_thin=True)
 
     from .strato_sh_aux import strato_sh_aux
 
-    return strato_sh_aux(src, xp, pair=True, L=kernel.L)
+    return strato_sh_aux(src, xp, pair=True, L=context.L)
 
 
-def _strato_arguments(kernel, launch, bundle):
+def _strato_arguments(launch, columns):
     # Legacy and common endpoint files have no persisted optical sidecar.
     dc = launch.dc
     profile = launch.c['strato_profile']
@@ -71,17 +83,17 @@ def _strato_arguments(kernel, launch, bundle):
         st_chi=dc['strato_chi'],
         st_density=dc['strato_density'],
         st_sun_col=dc['strato_sun_col'],
-        st_end_col=kernel.strato_end_columns(bundle, launch.c),
+        st_end_col=columns,
         st_center=F(profile['center']),
         st_sigma=F(profile['sigma']),
         st_norm=F(profile['norm']),
     )
 
 
-def assemble_transport_arguments(kernel, launch, bundle, s):
+def assemble_transport_arguments(context, launch, bundle, s):
     """Bind the common parameters through ray_geometry. Scheduling appends the optional tail."""
-    if kernel.config(launch.W).layered:
-        launch_budget.layer_rays(bundle, kernel.xp, kernel.host, kernel.layer_edges_km)
+    if context.config(launch.W).layered:
+        launch_budget.layer_rays(bundle, context.xp, context.host, context.layer_edges_km)
     elif bundle.arrays['ray_geometry'].shape[1] != 3:
         raise RuntimeError(
             'E_LAYERS_BUNDLE: these ray constants were widened for homogeneous shells; build a new bundle'
@@ -90,7 +102,7 @@ def assemble_transport_arguments(kernel, launch, bundle, s):
     c, dc, rays = launch.c, launch.dc, bundle.arrays
     # The SH specialization reads a synthesized convolution table in the gval slot.
     first, phase = launch.first, launch.phase
-    launch.ground_sh_l = kernel.ground_sh_l if first and phase in (MOMENTS, QUERY) and 'ground_sh' in dc else 0
+    launch.ground_sh_l = context.ground_sh_l if first and phase in (MOMENTS, QUERY) and 'ground_sh' in dc else 0
     args = dict(
         cells=np.int32(launch.ncell),
         nh=np.int32(len(s.geo.h)),
@@ -111,7 +123,7 @@ def assemble_transport_arguments(kernel, launch, bundle, s):
         lower=rays['lower'],
         end_j=rays['end_j'],
         end_f=rays['end_f'],
-        end_col=kernel.density_end_columns(bundle, c) if 'density_optics' in c else rays['end_col'],
+        end_col=bundle_columns.end_columns(context, bundle, c, 'density') if 'density_optics' in c else rays['end_col'],
         hits=rays['hits'],
         gu=dc['u'],
         gw=dc['wu'],
@@ -141,15 +153,16 @@ def assemble_transport_arguments(kernel, launch, bundle, s):
         query=launch.query,
     )
     if launch.ks:
-        args.update(kernel.ksplit_pointer_args(launch.kb))
+        args.update(ksplit_pointer_args(launch.kb, launch.split.ksplit_aero))
     if first:
         args['src_sh'] = launch.xp.empty(1, 'f4')
     else:
         with stage('sh_aux_build', device=True), vram_trace.item('sh.sidecar'):
-            args['src_sh'] = _source_sidecar(kernel, launch, s, phase)
+            args['src_sh'] = _source_sidecar(context, launch, s, phase)
     if 'strato_ext' in c:
-        args.update(_strato_arguments(kernel, launch, bundle))
-    kernel.check_upload(c, dc, 'launch')
+        columns = bundle_columns.end_columns(context, bundle, c, 'strato')
+        args.update(_strato_arguments(launch, columns))
+    context.check_upload(c, dc, 'launch')
     optics = c.get('density_optics', {})
     args.update(
         profile_table=dc.get('profile_table', np.uint64(0)),
@@ -174,7 +187,7 @@ def _cell_order(xp, offsets, edges, parts):
     return xp.ascontiguousarray(order)
 
 
-def cell_arguments(pointer_args, launch, start, stop, *, slim_rays=False):
+def cell_arguments(launch, start, stop, *, slim_rays=False):
     """Rebase a cell span. Rays, edge numbers, source cells and scratch indices stay absolute or chunk-local.
 
     The first cell offset gives the absolute ray base. Only cell-indexed inputs and destinations
@@ -189,7 +202,7 @@ def cell_arguments(pointer_args, launch, start, stop, *, slim_rays=False):
     args['flux'] = args['flux'][start:stop]
     if launch.ks:
         # The aerosol buffer can grow and the verification dump is allocated per chunk.
-        args.update(pointer_args(launch.kb))
+        args.update(ksplit_pointer_args(launch.kb, launch.split.ksplit_aero))
 
     # Bind the optional tail in sos_fused declaration order. Sorting here
     # avoids a speculative whole-grid sort before the chunk ranges are known.

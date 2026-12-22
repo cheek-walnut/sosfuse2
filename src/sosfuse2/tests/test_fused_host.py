@@ -167,7 +167,7 @@ def _check(folder, case):
         index = np.linspace(0, len(cell['d']) - 1, 55, dtype=int) if dense else [0, 1, -1]
         groups.append(ray_geometry.subset(cell, index))
     bundle = ray_bundle.Bundle(groups)
-    bundle_columns.prepare_bundle(kernel, state, bundle)
+    bundle_columns.prepare_bundle(kernel, kernel.setup(state, bundle.nq), bundle)
     bundle.host_coordinates = bundle.arrays
     bundle.arrays = ray_bundle.device_geometry(bundle.arrays)
 
@@ -176,13 +176,13 @@ def _check(folder, case):
         native = cuda_host.compile_scalar_library(folder, 'strato_order', *flags)
         return cuda_host.build_phase_lut(native, coefficients.reshape(-1, width))
 
-    kernel.strato_lut_device = phase_table
     launches = _host_launches(folder, kernel, case, state.geo.ns)
     rng = np.random.default_rng(42)
     field = rng.normal(0., 1e-4, (state.geo.ns, source_size(state), state.W)).astype('f4')
     field[:, :3] += np.float32(.05)
     boundary = (rng.random((len(state.geo.chi), state.W)) * .01).astype('f4')
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr('sosfuse2.solve.transport_constants.strato_lut_device', lambda ctx, coeff, w: phase_table(coeff, w))
         if case.path != 'fused':
             patch.setattr('sosfuse2.backends.vram_budget.available_memory', lambda xp: 512 << 20)
         moments, flux, query = kernel.launch(bundle, state, field, first, phase, boundary, table_query=case.path == 'angular')

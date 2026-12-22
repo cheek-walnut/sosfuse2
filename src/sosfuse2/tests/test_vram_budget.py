@@ -8,23 +8,23 @@ import pytest
 
 from sosfuse2.backends import vram_budget as vram
 from sosfuse2.foundation.host_limits import ksplit_fallback_warning
-from sosfuse2.solve.ksplit import KsplitMixin
+from sosfuse2.solve.source_solver import Kernel
 
 
 @pytest.mark.parametrize('mode', [0, 1, 2, 3])
 def test_decision_items(mode, monkeypatch):
     monkeypatch.delenv('SOSFUSE2_KSPLIT_AERO_MB', raising=False)
-    k = KsplitMixin()
+    k = Kernel()
     k.K, k.ksplit_mode, k.ksplit_verify = 153, mode, False
     k.host = np.asarray
     k.config = lambda: SimpleNamespace(c3_fw15=True)
     k.xp = np
     monkeypatch.setattr(vram, 'available_memory', lambda xp: 2 << 30)
-    k.ksplit_other_bytes = lambda: 1 << 30
+    k.split.ksplit_other_bytes = lambda: 1 << 30
     state = SimpleNamespace(W=15, geo=SimpleNamespace(h=range(2), chi=range(3)))
     offsets = dict(cell_off=np.array([0, 1, 2]), edge_off=np.array([0, 4, 6]))
     bundles = [(SimpleNamespace(nq=4, cells=2, arrays=offsets), phase) for phase in (1, 0)]
-    decision = k.ksplit_preflight(state, bundles)
+    decision = k.split.ksplit_preflight(state, bundles)
     assert decision is state.ksplit_decision
     items = json.loads(json.dumps(decision))['items']
     if mode == 0:
@@ -35,7 +35,7 @@ def test_decision_items(mode, monkeypatch):
     assert sum(items['reserve'].values()) + decision['budget'] == decision['solo_free'] == 3 << 30
     assert items['peak']['column_records'] == 2 * (16 + 6 * 16) * 4
     if mode >= 2:
-        assert sum(items['planned_peak'].values()) == decision['planned_peak'] == k.ksplit_planned_bytes
+        assert sum(items['planned_peak'].values()) == decision['planned_peak'] == k.split.ksplit_planned_bytes
         assert items['planned_peak']['vprod_store'] == 2 * 16 * 28
 
 

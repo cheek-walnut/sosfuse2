@@ -150,7 +150,7 @@ def test_unsplit_above_degree_16(tmp_path):
     assert ksplit_setting('cupy', ('STRATO',), L=cfg['L'], W=15) == '0'
     kernel = Kernel(L=cfg['L'])
     assert (kernel.L, kernel.ksplit) == (24, False)
-    assert kernel.ksplit_preflight(SimpleNamespace(), [])['effective'] == 0
+    assert kernel.split.ksplit_preflight(SimpleNamespace(), [])['effective'] == 0
 
 
 def option_table(path, backend):

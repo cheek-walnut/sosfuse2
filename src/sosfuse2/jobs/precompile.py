@@ -60,11 +60,11 @@ def _compile_split(k, W, mode, phase, boundary):
     if mode == '1':
         k.raw_kernel(W, 0, phase, boundary, variant='prod')
     else:
-        k.vprod_kernels(W, phase, boundary)
+        k.split.vprod_kernels(W, phase, boundary)
         k.visitor_plans.module().get_function('vp_blocks')
     if mode == '3' and phase == MOMENTS:
         k.raw_kernel(W, 0, MOMENTS, boundary, ray_limit=True, variant='slimray')
-        k.slim_proj_kernel(W, boundary)
+        k.split.slim_proj_kernel(W, boundary)
     else:
         k.raw_kernel(W, 0, phase, boundary, variant='slim')
 

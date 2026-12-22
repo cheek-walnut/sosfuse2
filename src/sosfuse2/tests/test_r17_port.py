@@ -11,6 +11,7 @@ Run: python -B -m sosfuse2.tests.test_r17_port
 7 stage1 wiring: cuda S2 NVRTC options/keys, env 0 override, separate memo, fl_project options.
 """
 
+from sosfuse2.solve.bundle_columns import end_columns
 from sosfuse2.foundation import paths
 import contextlib
 import copy
@@ -87,7 +88,7 @@ class ColumnCacheFirstUse(unittest.TestCase):
             warnings.catch_warnings(record=True) as caught,
         ):
             warnings.simplefilter('always')
-            out = source_solver.Kernel.strato_end_columns(SimpleNamespace(host=np.asarray, xp=np), bundle, self.c)
+            out = end_columns(SimpleNamespace(host=np.asarray, xp=np), bundle, self.c, 'strato')
         os.environ.pop('SOSFUSE2_COLUMN_CACHE', None)
         os.environ.pop('SOSFUSE2_COLUMN_CACHE_JOB', None)
         events = phase_events(stdout.getvalue())

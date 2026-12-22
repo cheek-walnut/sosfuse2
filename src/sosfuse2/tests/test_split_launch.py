@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 from sosfuse2.backends.vram_budget import aero_w, available_memory
-from sosfuse2.solve import ksplit
+from sosfuse2.solve import transport_launch
+from sosfuse2.solve.source_solver import Kernel
+from sosfuse2.solve.transport_arguments import ksplit_pointer_args
 from sosfuse2.solve.ksplit_plan import VisitorPlans
 from sosfuse2.solve.ksplit_execution import verification_windows
 from sosfuse2.tests.test_transport_arguments import prepare, signature
@@ -30,6 +32,7 @@ def test_host_copy_has_private_visitor_plans(monkeypatch):
     kernel = Kernel(L=16)
     builds = []
     kernel.xp = SimpleNamespace(RawModule=lambda **kw: builds.append(kw) or object())
+    split = kernel.split
     fast = kernel.fast
     budget = kernel.budget
     budget.launch_log = dict(launches=1)
@@ -38,6 +41,7 @@ def test_host_copy_has_private_visitor_plans(monkeypatch):
     module = plans.module()
     host = ray_geometry_cpu.host_geometry(SimpleNamespace(kernel=kernel), None, None)
     assert 'visitor_plans' not in vars(host.kernel)
+    assert host.kernel.split is not split and host.kernel.split.context.xp is np
     assert host.kernel.fast is not fast and host.kernel.fast.xp is np
     assert host.kernel.budget.xp is np
     assert not hasattr(host.kernel.budget, 'launch_log')
@@ -76,7 +80,7 @@ class _PointerArray(DeviceArray):
 def _record_fixture(monkeypatch, mode):
     # 4 points per cell, 8 in total. Limit mode 1's otherwise large allocation.
     monkeypatch.setenv('SOSFUSE2_KSPLIT_AERO_MB', str(8 * 4 * aero_w(15) * 4 / 2**20))
-    kernel = ksplit.KsplitMixin()
+    kernel = Kernel()
     kernel.K, kernel.ksplit_mode, kernel.ksplit_verify = 153, mode, False
     kernel.host = np.asarray
     kernel.config = lambda: SimpleNamespace(c3_fw15=True)
@@ -104,8 +108,8 @@ def test_record_then_reuse_and_repartition(monkeypatch, mode, resident):
     kernel, state, bundle = _record_fixture(monkeypatch, mode)
     assert available_memory(kernel.xp) == 2 << 30
     holds = []
-    kernel.ksplit_hold, kernel.ksplit_room = holds.append, lambda: None
-    kernel.ksplit_preflight(state, [(bundle, 0)])
+    kernel.split.ksplit_hold, kernel.split.ksplit_room = holds.append, lambda: None
+    kernel.split.ksplit_preflight(state, [(bundle, 0)])
     if resident == 'host':
         # Force the pin-and-stage option without allocating a large device field.
         bundle._ksplit_plan[1]['resident'] = 'host'
@@ -117,7 +121,7 @@ def test_record_then_reuse_and_repartition(monkeypatch, mode, resident):
         calls.append((_ksplit, phase))
         if resident is not None:
             records = kb['c0cp_host'] if resident == 'host' else kb['c0cp_dev']
-            assert kernel.ksplit_pointer_args(kb)['vp_records'] == records.ctypes.data
+            assert ksplit_pointer_args(kb, kernel.split.ksplit_aero)['vp_records'] == records.ctypes.data
             np.testing.assert_array_equal(records, -1)
             records[:] = np.arange(16)
 
@@ -128,36 +132,36 @@ def test_record_then_reuse_and_repartition(monkeypatch, mode, resident):
 
     kernel.launch = record
     kernel.visitor_plans.build_plan = plan
-    kb = kernel.ksplit_columns(bundle, state, None, 0, False)
-    assert kernel.ksplit_columns(bundle, state, None, 0, False) is kb
+    kb = kernel.split.ksplit_columns(kernel.launch, bundle, state, None, 0, False)
+    assert kernel.split.ksplit_columns(kernel.launch, bundle, state, None, 0, False) is kb
     assert calls == [('record', 0)]
-    assert kernel.ksplit_aero.size == 8 * 4 * aero_w(15)
+    assert kernel.split.ksplit_aero.size == 8 * 4 * aero_w(15)
     if resident is not None:
         assert kb['store'] and kb['stored_bytes'] == 100 and len(kb['plans']) == 1
-        assert holds[-1] == kb['buf'].nbytes + 8 * 8 + 100 + kernel.ksplit_aero.nbytes
+        assert holds[-1] == kb['buf'].nbytes + 8 * 8 + 100 + kernel.split.ksplit_aero.nbytes
         # The two smaller plans together would exceed the original reservation.
-        kernel.vprod_fit(kb, bundle, 4, 0, 2, 3)
+        kernel.split.vprod_fit(kb, bundle, 4, 0, 2, 3)
         assert kb['chunks'] == [(0, 1), (1, 2)]
         assert not kb['store'] and kb['stored_bytes'] == 0 and not kb['plans']
         with pytest.raises(MemoryError, match='E_KSPLIT_MEMORY: cell 0 has 4 points'):
-            kernel.vprod_fit(kb, bundle, 3, 0, 2, 3)
+            kernel.split.vprod_fit(kb, bundle, 3, 0, 2, 3)
 
 
 @pytest.mark.parametrize('mode', [1, 2])
 def test_failed_record_pass_is_not_reused(monkeypatch, mode):
     kernel, state, bundle = _record_fixture(monkeypatch, mode)
-    kernel.ksplit_preflight(state, [(bundle, 0)])
+    kernel.split.ksplit_preflight(state, [(bundle, 0)])
 
     def fail(*args, **kwargs):
         raise RuntimeError('record failed')
 
     kernel.launch = fail
     with pytest.raises(RuntimeError, match='record failed'):
-        kernel.ksplit_columns(bundle, state, None, 0, False)
+        kernel.split.ksplit_columns(kernel.launch, bundle, state, None, 0, False)
     assert bundle.ksplit is None
     kernel.launch = lambda *args, **kwargs: None
     kernel.visitor_plans.build_plan = lambda *args: dict(bytes=1000)
-    kb = kernel.ksplit_columns(bundle, state, None, 0, False)
+    kb = kernel.split.ksplit_columns(kernel.launch, bundle, state, None, 0, False)
     assert bundle.ksplit is kb
     if mode == 2:
         assert not kb['store'] and not kb['plans'] and kb['stored_bytes'] == 0
@@ -172,14 +176,14 @@ def test_snapshot_windows_keep_cells_whole():
 def split_fixture(monkeypatch, mode, verify, phase, fail=False):
     kernel, launch, bundle = prepare(monkeypatch, 15, ('STRATO',), False, phase, split=True)
     words = 4 * aero_w(launch.W)
-    monkeypatch.setattr(ksplit, 'VPROD_VERIFY_WINDOW', words * 4)
+    monkeypatch.setattr(transport_launch, 'VPROD_VERIFY_WINDOW', words * 4)
     for name in ('WF_DUMP', 'VPROD_DUMP', 'KSPLIT_VERIFY_RTOL', 'KSPLIT_VERIFY_ATOL', 'P2MIN_NVTX'):
         monkeypatch.delenv('SOSFUSE2_' + name, raising=False)
     slim_params = [name for name, _ in signature(kernel, 15, False, phase, 'slim', False)]
     kernel.ksplit_mode = mode
     kernel.ksplit_verify = verify
-    kernel.ksplit_aero = np.empty(2 * words, 'f4').view(DeviceArray)
-    kernel._vprod_snap = np.empty(words, 'f4')
+    kernel.split.ksplit_aero = np.empty(2 * words, 'f4').view(DeviceArray)
+    kernel.split._vprod_snap = np.empty(words, 'f4')
     kernel.host = np.copy
     kernel.xp = SimpleNamespace(
         empty=np.empty, empty_like=np.empty_like, zeros=np.zeros, uint32=np.uint32,
@@ -197,13 +201,13 @@ def split_fixture(monkeypatch, mode, verify, phase, fail=False):
     launch.report = dict(chunks=0, gpu_seconds=0., max_seconds=0., max_cells=0)
     launch.raws = [('_prod', 'prod'), ('_slim', 'slim')]
     launch.block, launch.grid_y, launch.shared, launch.cum = (128,), 1, 0, np.arange(5)
-    kernel.vprod_kernels = lambda *args: (lambda *args: None, 'vprod')
+    kernel.split.vprod_kernels = lambda *args: (lambda *args: None, 'vprod')
     kernel.visitor_plans.c0cp = lambda kb, start, count: np.zeros((count, 2), 'i4')
     kernel.visitor_plans.plan = lambda *args: (dict(
         nblk=1, nray=2, nrec=2, nvis=2, blk=[0], bcum=np.arange(2), vis_rbeg=[0], vis_ray=[0], slot=[0],
     ), False)
     kernel.raw_kernel = lambda *args, variant, **kw: variant
-    kernel.slim_proj_kernel = lambda *args: 'project'
+    kernel.split.slim_proj_kernel = lambda *args: 'project'
     bundle.ray_work_cum = np.arange(5)
     kernel.budget.budget_end = lambda kind, start, limit, *args, **kw: limit
     events = []
@@ -216,9 +220,9 @@ def split_fixture(monkeypatch, mode, verify, phase, fail=False):
         elif raw == 'prod':
             # Simulate a tolerated one-ULP difference. The consumer must get the production value back.
             i = start - int(launch.kb['hdr64'][2])
-            kernel.ksplit_aero[i * words:(i + 1) * words].fill(1.)
+            kernel.split.ksplit_aero[i * words:(i + 1) * words].fill(1.)
         else:
-            np.testing.assert_array_equal(kernel.ksplit_aero, value)
+            np.testing.assert_array_equal(kernel.split.ksplit_aero, value)
             if raw in ('slim', 'slimdump'):
                 inputs = dict(zip(slim_params, args, strict=True))
                 inputs['moments'].fill(2.)
@@ -241,7 +245,7 @@ def split_fixture(monkeypatch, mode, verify, phase, fail=False):
 @pytest.mark.parametrize(('mode', 'phase', 'verify'), [(2, 0, False), (2, 0, True), (3, 0, True), (3, 1, False)])
 def test_visitor_pass_replays_then_restores(monkeypatch, capsys, mode, phase, verify):
     kernel, launch, bundle, events = split_fixture(monkeypatch, mode, verify, phase)
-    kernel.vprod_launch(launch, bundle, True)
+    transport_launch.VisitorPass(kernel.split, launch, bundle, True).run(transport_launch.VPROD_VERIFY_WINDOW)
     stages = ['vprod'] + (['prod', 'prod'] if verify else [])
     split_rays = mode == 3 and phase == 0
     stages += ['slimdump', 'slimray', 'project'] if split_rays else ['slim']
@@ -260,5 +264,5 @@ def test_visitor_pass_replays_then_restores(monkeypatch, capsys, mode, phase, ve
 def test_bad_ray_stops_projection_and_releases_dump(monkeypatch):
     kernel, launch, bundle, events = split_fixture(monkeypatch, 3, True, 0, fail=True)
     with pytest.raises(RuntimeError, match='E_KSPLIT_VERIFY: verify_rays'):
-        kernel.vprod_launch(launch, bundle, True)
+        transport_launch.VisitorPass(kernel.split, launch, bundle, True).run(transport_launch.VPROD_VERIFY_WINDOW)
     assert events[-1] == 'slimray' and 'dump' not in launch.kb

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from sosfuse2.solve import refracted_transport as rt
+from sosfuse2.solve import refracted_transport as rt, source_solver
 from sosfuse2.tests.test_section_clocks_adversarial import launch_fixture
 from sosfuse2.tests.test_transport_arguments import parameters, preprocess
 
@@ -46,7 +46,7 @@ def fixture(monkeypatch, width, first, curved, *, cells=7):
 @pytest.mark.parametrize('first,curved', [(True, False), (True, True), (False, True)])
 def test_refracted_arguments(monkeypatch, width, first, curved):
     kernel, bundle, state, field, source = fixture(monkeypatch, width, first, curved)
-    rays = rt._Rays(kernel, bundle, state, field, first, curved, not curved)
+    rays = rt._Rays(kernel, kernel.setup(), kernel.constants_device(), bundle, state, field, first, curved, not curved)
     table = np.empty(15, 'f4')
     group = (1, 1, table) if curved else None
     out = np.empty((3, width, 4), 'f4')
@@ -101,8 +101,8 @@ def test_knot_groups_and_ray_windows_write_disjoint_rows(monkeypatch):
 
     kernel.budget.timed_launch = launch
     monkeypatch.setattr(rt, 'knot_table', knots)
-    values = rt.launch(kernel, bundle, state, field, True, 2, None)[2]
-    crossings = rt.limb_crossings(kernel, bundle, state)
+    values = source_solver.launch_refracted(kernel, kernel.launch, bundle, state, field, True, 2, None)[2]
+    crossings = source_solver.limb_crossings(kernel, bundle, state)
     assert builds == [(0, 1), (1, 1)] * 2
     assert ranges == [(group, lo, n) for group in range(2) for lo, n in ((0, 3), (3, 3), (6, 1))] * 2
     rows = np.arange(bundle.rays)
@@ -139,7 +139,7 @@ def test_direct_beam_adds_to_existing_light(monkeypatch, phase):
     f = np.full((bundle.cells, 1), 20., 'f4')
     q = np.full((bundle.rays, 1, 4), 30., 'f4')
     kernel.launch = lambda *args, **kwargs: (m, f, q)
-    rt.launch(kernel, bundle, state, field, True, phase, None)
+    source_solver.launch_refracted(kernel, kernel.launch, bundle, state, field, True, phase, None)
     assert batches == ([] if phase == 2 else [(0, 32), (32, 1), (33, 32), (65, 1), (66, 5)])
     rows = np.arange(bundle.cells)
     np.testing.assert_array_equal(m[:, 0, 0], 10 + rows * (phase == 0))

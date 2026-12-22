@@ -104,12 +104,12 @@ def _layer_ray_end(work, offsets, start, end, profile):
     return end
 
 
-def _launch_ray_ranges(queue, to_host, pointer_args, *, cell_span=None):
+def _launch_ray_ranges(queue, to_host, *, cell_span=None):
     launch, bundle, budget = queue.launch, queue.bundle, queue.budget
     if cell_span is None:
         nrays = len(launch.cum) - 1
         span_ncell = launch.ncell
-        span_args = tuple(cell_arguments(pointer_args, launch, 0, launch.ncell).values())
+        span_args = tuple(cell_arguments(launch, 0, launch.ncell).values())
         ray_base = 0
         cum = launch.cum
     else:
@@ -119,7 +119,7 @@ def _launch_ray_ranges(queue, to_host, pointer_args, *, cell_span=None):
         ray_base = int(offsets[s0] - offsets[0])
         nrays = int(offsets[s1] - offsets[s0])
         cum = launch.cum[ray_base : ray_base + nrays + 1] - launch.cum[ray_base]
-        span_args = tuple(cell_arguments(pointer_args, launch, s0, s1).values())
+        span_args = tuple(cell_arguments(launch, s0, s1).values())
 
     profile = budget.device()[1]
     # Adaptive launches start with half the estimated rays in the initial cells.

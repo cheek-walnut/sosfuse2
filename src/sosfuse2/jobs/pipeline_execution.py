@@ -81,7 +81,7 @@ def release_device(s, geometry, retain_pool=False, *, reuse_endpoints=False):
                     bundle.ksplit = None
         else:
             geometry.bundle = geometry.ground_bundle = None
-    clear_transport_buffers(kernel)
+    clear_transport_buffers(kernel, kernel.split)
     kernel.sync()
     if not retain_pool:
         kernel.xp.get_default_memory_pool().free_all_blocks()
@@ -120,7 +120,7 @@ def _prepare_observer(s, geometry, options):
 
     def capture(_s, raws, _field, _first, _group, _bundle):
         bundle = query_bundle(raws, 32 if options.fixed_boxes else 64, np)
-        prepare_bundle(s.kernel, s, bundle)
+        prepare_bundle(s.kernel, s.kernel.setup(s, bundle.nq), bundle)
         prepared.update(raws=raws, bundle=bundle)
         return [np.zeros((len(g['d']), s.W, 4), 'f4') for g in raws]
 
@@ -363,11 +363,11 @@ class ResidentService:
         """
         import weakref
 
-        kernel.ksplit_other_bytes = lambda: sum(v for k, v in self.allocations.items() if k != name)
-        kernel.ksplit_emit = lambda decision: self.emit(name, 'KSPLIT_FALLBACK', **decision)
+        kernel.split.ksplit_other_bytes = lambda: sum(v for k, v in self.allocations.items() if k != name)
+        kernel.split.ksplit_emit = lambda decision: self.emit(name, 'KSPLIT_FALLBACK', **decision)
         if not ksplit:
             return
-        # The callbacks become attributes of the kernel. A strong reference from them would keep the kernel and the
+        # The callbacks become attributes of the split executor. A strong reference from them would keep the kernel and the
         # device buffers it owns alive until the cyclic collector runs.
         kernel_ref = weakref.ref(kernel)
 
@@ -381,7 +381,7 @@ class ResidentService:
         def ksplit_hold(held):
             kernel = kernel_ref()
             self.reservations[name] = base + (
-                max(int(held), floor, getattr(kernel, 'ksplit_planned_bytes', 0)) if kernel.ksplit else 0
+                max(int(held), floor, getattr(kernel.split, 'ksplit_planned_bytes', 0)) if kernel.ksplit else 0
             )
             self.emit(name, 'ksplit_reserved', reserved_bytes=self.reservations[name], ksplit_bytes=int(held))
 
@@ -399,7 +399,7 @@ class ResidentService:
                 self.ksplit_waiting.discard(name)
             return True
 
-        kernel.ksplit_room, kernel.ksplit_hold, kernel.ksplit_wait = ksplit_room, ksplit_hold, ksplit_wait
+        kernel.split.ksplit_room, kernel.split.ksplit_hold, kernel.split.ksplit_wait = ksplit_room, ksplit_hold, ksplit_wait
 
     def handle(self, conn):
         if self.ledger is None:

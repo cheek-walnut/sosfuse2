@@ -2,13 +2,14 @@
 
 ksplit_budget chooses a policy before allocating buffers. ksplit_plan builds
 visitor plans, and ksplit_execution consumes them one chunk at a time. The
-Kernel inherits the launch methods here and supplies device state and timing.
+split executor borrows device state and timing through a weak reference.
 """
 
 import json
 import os
 import sys
 import time
+import weakref
 
 import numpy as np
 
@@ -16,10 +17,11 @@ from ..backends.flags import MOMENTS
 from ..atmosphere.components import allocate_column_records, column_record_bytes, column_record_chunk
 from ..backends import vram_budget
 from ..backends.vram_budget import aero_w, VPROD_STORE_BPP  # noqa: F401 (source_solver re-exports both names)
+from .kernel_context import KSPLIT_BLOCK
 from .transport_program import compile_entry
 from .ksplit_budget import (
     StateBudget,
-    VisitorBudget,
+    vprod_budget,
     VPROD_VERIFY_STAGE,
     aerosol_limit,
     bundle_cost,
@@ -28,7 +30,6 @@ from .ksplit_budget import (
     source_bytes,
 )
 from .transport_arguments import cell_arguments, slim_projection_arguments
-from .ksplit_execution import VisitorPass, VPROD_SENTINEL, VPROD_THREADS, VPROD_VERIFY_WINDOW  # noqa: F401 (re-exports)
 from .ksplit_tolerance import compare_chunks, compare_tol, log_summary
 from .ksplit_plan import (  # noqa: F401 (re-exported: the visitor plan, ksplit_plan.py)
     VPROD_VISITORS,
@@ -38,13 +39,18 @@ from .ksplit_plan import (  # noqa: F401 (re-exported: the visitor plan, ksplit_
     VPROD_PLAN_SRC,
 )
 
+VPROD_THREADS = 128
+VPROD_SENTINEL = 0xFFFFFFFF  # unwritten aerosol words before each producer
+VPROD_VERIFY_WINDOW = 512 << 20  # target bytes per pinned snapshot, rounded to whole cells
+
+
 SLIM_PROJ_THREADS = 128  # two wavelength groups per moment
 SLIM_PROJ_MOMENTS = 64  # includes the final flux row
-KSPLIT_BLOCK = 128  # split kernels only (168 registers: 12 warps/SM at 128 vs 8 at 256)
 
 
-def _emit_fallback(kernel, state, decision):
-    emit = getattr(kernel, 'ksplit_emit', None)
+
+def _emit_fallback(split, state, decision):
+    emit = getattr(split, 'ksplit_emit', None)
     if emit is not None:
         emit(decision)  # the pipeline controller prints the warning
         return
@@ -82,21 +88,13 @@ def _corner_storage(xp, kb, points):
     kb['c0cp_ptr'] = np.uint64(address)  # kb owns the device or pinned allocation
 
 
-class KsplitMixin:
-    """KSPLIT methods of source_solver.Kernel (see the module docstring)."""
+class SplitExecutor:
+    """Own split buffers and service reservations independently of compiled programs."""
 
-    def ksplit_pointer_args(self, kb):
-        """SINV_PARAM order. Resolve at launch time: aero can be resized by another bundle,
-        while VERIFY and G/L allocate their buffers after the base argument list was built.
-        The c0cp address is passed as a CUDA int2* (including mapped pinned host storage);
-        its owning allocation remains in kb until the bundle is released. Zero means unused.
-        """
-        aero = getattr(self, 'ksplit_aero', None)
-        return dict(
-            slim_aero=aero if aero is not None else np.uint64(0),
-            vp_records=kb.get('c0cp_ptr', np.uint64(0)),
-            slim_dump=kb.get('dump', np.uint64(0)),
-        )
+    def __init__(self, context, visitor_plans):
+        self.context = weakref.proxy(context)
+        self.visitor_plans = visitor_plans
+        self.ksplit_aero = None
 
     def ksplit_preflight(self, s, bundles):
         """One decision before any split allocation, over all phase-0/1 bundles.
@@ -113,16 +111,16 @@ class KsplitMixin:
                 bundle.ksplit = None
         previous = getattr(s, 'ksplit_decision', None)
         if previous is not None:
-            self.ksplit_mode = previous['effective']
-            self.ksplit = bool(self.ksplit_mode)
-            if not self.ksplit or getattr(self, '_ksplit_preflight_state', None) == id(s):
+            self.context.ksplit_mode = previous['effective']
+            self.context.ksplit = bool(self.context.ksplit_mode)
+            if not self.context.ksplit or getattr(self, '_ksplit_preflight_state', None) == id(s):
                 return previous
-        requested = self.ksplit_mode
+        requested = self.context.ksplit_mode
         if not requested:
             s.ksplit_decision = dict(
                 requested=0,
                 effective=0,
-                reason=getattr(self, '_ksplit_zero_reason', None),
+                reason=getattr(self.context, '_ksplit_zero_reason', None),
                 items=dict(peak={}, reserve={}),
             )
             return s.ksplit_decision
@@ -130,9 +128,9 @@ class KsplitMixin:
         if flag not in ('0', '1'):
             raise ValueError('E_KSPLIT_FALLBACK: expected 0 or 1')
 
-        sizing = StateBudget(self, s, bundles)
+        sizing = StateBudget(self.context, s, bundles)
         while True:
-            live = vram_budget.available_memory(self.xp)
+            live = vram_budget.available_memory(self.context.xp)
             others = int(getattr(self, 'ksplit_other_bytes', lambda: 0)())
             result = sizing.evaluate(live, others)
             if result is not None:
@@ -150,8 +148,8 @@ class KsplitMixin:
                 if previous is None:
                     message += '; set SOSFUSE2_KSPLIT_FALLBACK=1 to allow mode 0'
                 raise MemoryError(message)
-            self.ksplit_mode = 0
-            self.ksplit = False
+            self.context.ksplit_mode = 0
+            self.context.ksplit = False
             if hold is not None:
                 hold(0)
         else:
@@ -168,7 +166,7 @@ class KsplitMixin:
             _emit_fallback(self, s, decision)
         return decision
 
-    def _record_columns(self, bundle, s, field, phase, boundary, kb, free, **details):
+    def _record_columns(self, record_launch, bundle, s, field, phase, boundary, kb, free, **details):
         """Use the regular transport launch to fill this state's immutable columns once."""
         _log(
             'columns',
@@ -186,23 +184,23 @@ class KsplitMixin:
         started = time.perf_counter()
         bundle.ksplit = kb  # the record pass reads its output pointers from the bundle
         try:
-            self.launch(bundle, s, field, False, phase, boundary, _ksplit='record')
-            self.sync()
+            record_launch(bundle, s, field, False, phase, boundary, _ksplit='record')
+            self.context.sync()
         finally:
             bundle.ksplit = None  # publish only after all buffers and plans are ready
         _log('recorded', phase, seconds=time.perf_counter() - started)
 
-    def ksplit_columns(self, bundle, s, field, phase, boundary):
+    def ksplit_columns(self, record_launch, bundle, s, field, phase, boundary):
         """Reuse this state's records, or size its columns and shared aerosol buffer."""
         kb = getattr(bundle, 'ksplit', None)
         if kb is not None and kb['state'] == id(s):
             return kb
-        if self.ksplit_mode >= 2:
-            return self.vprod_columns(bundle, s, field, phase, boundary)
+        if self.context.ksplit_mode >= 2:
+            return self.vprod_columns(record_launch, bundle, s, field, phase, boundary)
         bundle.ksplit = None
-        xp = self.xp
+        xp = self.context.xp
         W = s.W
-        _, pcum = point_offsets(self, bundle)
+        _, pcum = point_offsets(self.context, bundle)
         points = int(pcum[-1])
         cap_points = aerosol_limit(W) or vram_budget.aerosol_cap(1024, W)
         words = cap_points * 4 * aero_w(W)
@@ -220,6 +218,7 @@ class KsplitMixin:
             self.ksplit_aero = aero = xp.empty(words, 'f4')
         kb = _column_storage(xp, s, pcum, cap_points)
         self._record_columns(
+            record_launch,
             bundle,
             s,
             field,
@@ -241,7 +240,7 @@ class KsplitMixin:
         while True:
             aero = self.__dict__.get('ksplit_aero')
             held = int(aero.nbytes) if aero is not None else 0
-            free = vram_budget.pool_headroom(self.xp)
+            free = vram_budget.pool_headroom(self.context.xp)
             room = self.ksplit_room() if getattr(self, 'ksplit_hold', None) is not None else None
             if room is not None:
                 free = min(free, int(room) - sum(others.values()) - held)
@@ -249,7 +248,8 @@ class KsplitMixin:
             if planned is not None and planned[0] == id(s):
                 return dict(planned[1]), free
 
-            budget = self.vprod_budget(
+            budget = vprod_budget(
+                self.context,
                 row['co'],
                 row['pcum'],
                 points,
@@ -288,14 +288,14 @@ class KsplitMixin:
             kb['stored_bytes'] = measured
         return measured
 
-    def vprod_columns(self, bundle, s, field, phase, boundary):
+    def vprod_columns(self, record_launch, bundle, s, field, phase, boundary):
         """Allocate columns and corner records, build any stored plans, then allocate aerosol.
 
         The shared aerosol buffer is resized for this bundle. Other bundles
         repartition on their next launch if needed (vprod_fit).
         """
         bundle.ksplit = None
-        row = bundle_cost(self, s, bundle, phase)
+        row = bundle_cost(self.context, s, bundle, phase)
         points = row['points']
         env_cap = aerosol_limit(s.W)
         others = self.__dict__.setdefault('_ksplit_held', {})
@@ -303,7 +303,7 @@ class KsplitMixin:
         budget, free = self._visitor_budget(s, row, phase, env_cap, others)
         self.ksplit_aero = None
 
-        kb = _column_storage(self.xp, s, row['pcum'], budget['cap'])
+        kb = _column_storage(self.context.xp, s, row['pcum'], budget['cap'])
         kb.update(
             co=row['co'],
             chunks=budget['chunks'],
@@ -315,8 +315,9 @@ class KsplitMixin:
             iteration=0,
             c0cp_dev=None,
         )
-        _corner_storage(self.xp, kb, points)
+        _corner_storage(self.context.xp, kb, points)
         self._record_columns(
+            record_launch,
             bundle,
             s,
             field,
@@ -325,7 +326,7 @@ class KsplitMixin:
             kb,
             free,
             mode=2,
-            verify=bool(self.ksplit_verify),
+            verify=bool(self.context.ksplit_verify),
             chunk_count=len(kb['chunks']),
             **{key: value for key, value in budget.items() if key != 'chunks'},
         )
@@ -333,7 +334,7 @@ class KsplitMixin:
             started = time.perf_counter()
             allowed = budget['store_allowed']
             measured = self._store_plans(kb, bundle, len(s.geo.h), len(s.geo.chi), allowed)
-            self.sync()
+            self.context.sync()
             _log(
                 'plans',
                 phase,
@@ -348,7 +349,7 @@ class KsplitMixin:
 
         # Retained device records count per bundle. The aerosol buffer counts once per state.
         npts = kb['pmax']
-        aero = self.ksplit_aero = self.xp.empty(max(npts, 1) * 4 * aero_w(s.W), 'f4')
+        aero = self.ksplit_aero = self.context.xp.empty(max(npts, 1) * 4 * aero_w(s.W), 'f4')
         others[id(bundle)] = int(kb['stored_bytes']) + sum(
             int(kb[key].nbytes) for key in ('buf', 'c0cp_dev', 'c0cp_stage') if kb.get(key) is not None
         )
@@ -358,11 +359,6 @@ class KsplitMixin:
         _log('aero', phase, aero_points=npts, aero_bytes=int(aero.nbytes), auto=env_cap is None)
         bundle.ksplit = kb
         return kb
-
-    def vprod_budget(self, co, pcum, points, W, fixed, free, field_bytes, env_cap, *, minimum=False, option=None):
-        """Choose a whole-cell partition and the placement of its visitor records."""
-        sizing = VisitorBudget(self, co, pcum, points, W, fixed, free, field_bytes, env_cap)
-        return sizing.select(minimum=minimum, option=option)
 
     def vprod_fit(self, kb, bundle, cap, phase, nh, nc):
         """Repartition if another bundle shrank the shared aerosol buffer."""
@@ -387,17 +383,17 @@ class KsplitMixin:
 
     def _split_entries(self, W, phase, boundary, variant, names, threads):
         """Bind the companion functions in the exact module selected for the split pass."""
-        self.raw_kernel(W, 0, phase, boundary, variant=variant)
-        spec = self.transport_spec(W, False, phase, boundary, variant=variant)
+        self.context.raw_kernel(W, 0, phase, boundary, variant=variant)
+        spec = self.context.transport_spec(W, False, phase, boundary, variant=variant)
         key = spec.key()
         entries = []
         for name in names:
             nkey = key + (name,)
-            if nkey not in self.raw:
-                raw = compile_entry(self.xp, name, self.raw_options[key])
-                self.attributes[f'{name}:{spec.attribute_name()}'] = dict(raw.attributes, block_size=threads)
-                self.raw[nkey] = raw
-            entries.append(self.raw[nkey])
+            if nkey not in self.context.raw:
+                raw = compile_entry(self.context.xp, name, self.context.raw_options[key])
+                self.context.attributes[f'{name}:{spec.attribute_name()}'] = dict(raw.attributes, block_size=threads)
+                self.context.raw[nkey] = raw
+            entries.append(self.context.raw[nkey])
         return entries
 
     def vprod_kernels(self, W, phase, boundary):
@@ -419,12 +415,12 @@ class KsplitMixin:
         """Run one split kernel in budgeted cell ranges inside a fixed chunk."""
         a = c0
         while a < c1:
-            b = self.budget.budget_end(kind, a, c1, launch.step, launch.cum)
-            args = cell_arguments(self.ksplit_pointer_args, launch, a, b)
+            b = self.context.budget.budget_end(kind, a, c1, launch.step, launch.cum)
+            args = cell_arguments(launch, a, b)
             if launch.split_count is not None:
                 launch.split_count.fill(0)
             grid = ((b - a) * launch.nsplit, launch.grid_y)
-            seconds = self.budget.timed_launch(
+            seconds = self.context.budget.timed_launch(
                 kind, raw, grid, launch.block, tuple(args.values()), launch.shared, b - a, launch.cum, a, b
             )
             launch.charge(seconds)
@@ -437,15 +433,15 @@ class KsplitMixin:
         """KSPLIT=3 warm consumer: the chunk's rays (queue head/limit in ray_sync, chunk-local ray index) with SLIM's per-ray
         code (SLIM_RAYS: warm ray split, ray launches), each warp publishing its ray's radiance to ray_rads[ray-co[c0]][4W].
         Grid ~ rays/4, launches split by rays under the launch budget."""
-        xp = self.xp
+        xp = self.context.xp
         W, kind = launch.W, launch.kind
-        raw = self.raw_kernel(W, 0, MOMENTS, boundary, ray_limit=True, variant=variant)
-        base = cell_arguments(self.ksplit_pointer_args, launch, c0, c1, slim_rays=True)
+        raw = self.context.raw_kernel(W, 0, MOMENTS, boundary, ray_limit=True, variant=variant)
+        base = cell_arguments(launch, c0, c1, slim_rays=True)
         co = launch.kb['co']
         nray = int(co[c1] - co[c0])
         ncel = c1 - c0
         sync = xp.zeros(ncel + 2, 'i4')
-        shared = self.shared_bytes(W, MOMENTS, variant=variant)
+        shared = self.context.shared_bytes(W, MOMENTS, variant=variant)
         base.update(ray_rads=ray_rads, ray_sync=sync)
         args = tuple(base.values())
         cumc = None if cum is None else cum[int(co[c0] - co[0]) : int(co[c1] - co[0]) + 1]
@@ -457,7 +453,7 @@ class KsplitMixin:
                 q0, q1 = todo.pop(0)
             else:
                 q1 = (
-                    self.budget.budget_end(kind + '_slimray', q0, nray, None, cumc, initial=nray) if cumc is not None else nray
+                    self.context.budget.budget_end(kind + '_slimray', q0, nray, None, cumc, initial=nray) if cumc is not None else nray
                 )
             sync[0:1].fill(q0)
             sync[ncel + 1 : ncel + 2].fill(q1)
@@ -482,7 +478,7 @@ class KsplitMixin:
                 )
                 xp.cuda.nvtx.RangePush('p2min_slimray')
             try:
-                seconds = self.budget.timed_launch(
+                seconds = self.context.budget.timed_launch(
                     kind + '_' + variant,
                     raw,
                     (nb, 1),
@@ -507,8 +503,8 @@ class KsplitMixin:
         streaming kernel can be run on real inputs and compared. Opt-in by SOSFUSE2_WF_DUMP=<dir>; production behaviour unchanged."""
         import pathlib
 
-        xp = self.xp
-        H = self.host
+        xp = self.context.xp
+        H = self.context.host
         c0, c1, r0, nray = span.start, span.stop, span.ray, span.rays
         base, npt = span.point, span.points
         d = pathlib.Path(path)
@@ -582,15 +578,15 @@ class KsplitMixin:
                     AW=int(AW),
                     boundary=bool(boundary),
                     slim_gpu_seconds=float(slim_s),
-                    K=int(self.K),
-                    L=int(self.L),
+                    K=int(self.context.K),
+                    L=int(self.context.L),
                     aero_rows_per_point=4,
                     column_record_version=2,
                 )
             )
         )
         np.savez(d / f'{tag}.npz', **out)
-        raw = self.raw_kernel(W, 0, MOMENTS, boundary, ray_limit=True, variant='slimray')
+        raw = self.context.raw_kernel(W, 0, MOMENTS, boundary, ray_limit=True, variant='slimray')
         (d / 'slimray_kernel.cu').write_text(raw.code)
         (d / 'slimray_options.json').write_text(json.dumps(list(raw.options)))
         print(
@@ -615,23 +611,19 @@ class KsplitMixin:
         raw = self.slim_proj_kernel(launch.W, boundary)
         args = launch.args
         co = launch.kb['co']
-        tiles = -(-(5 + self.K) // SLIM_PROJ_MOMENTS)
+        tiles = -(-(5 + self.context.K) // SLIM_PROJ_MOMENTS)
         a = c0
         launches = []
         while a < c1:
-            b = self.budget.budget_end(kind + '_proj', a, c1, None, cum)
+            b = self.context.budget.budget_end(kind + '_proj', a, c1, None, cum)
             pargs = slim_projection_arguments(args, a, b, co[c0], ray_rads, y, KSPLIT_BLOCK // 32)
-            seconds = self.budget.timed_launch(
+            seconds = self.context.budget.timed_launch(
                 kind + '_proj', raw, (b - a, tiles), (SLIM_PROJ_THREADS,), pargs, 0, b - a, cum, a, b
             )
             launch.charge(seconds)
             launches.append(((b - a) * tiles, seconds))
             a = b
         return launches
-
-    def vprod_launch(self, launch, bundle, boundary):
-        """Use visitor plans for the producer and the mode-specific cell or ray consumer."""
-        VisitorPass(self, launch, bundle, boundary).run(VPROD_VERIFY_WINDOW)
 
     def verify_result(self, event, result, where):
         info = dict(where, **log_summary(result))
@@ -652,7 +644,7 @@ class KsplitMixin:
         aw = aw or aero_w(W)
         start, end = p0 * 4 * aw, p1 * 4 * aw
         actual = np.ascontiguousarray(self._vprod_snap[start - lo : end - lo].reshape(-1, 4, aw)[:, :, :W])
-        ref = np.ascontiguousarray(self.host(self.ksplit_aero[start:end]).reshape(-1, 4, aw)[:, :, :W])
+        ref = np.ascontiguousarray(self.context.host(self.ksplit_aero[start:end]).reshape(-1, 4, aw)[:, :, :W])
 
         # Metadata is generated only for each arithmetic piece, never for all
         # point/corner/wavelength slots in the window.
@@ -681,8 +673,8 @@ class KsplitMixin:
 
     def slim2_verify_rays(self, rays, dump, n, W, where):
         """Ray x wavelength groups include all four components, independent of launch chunks."""
-        a = self.host(rays[:n]).reshape(-1, W, 4)
-        b = self.host(dump[:n]).reshape(-1, W, 4)
+        a = self.context.host(rays[:n]).reshape(-1, W, 4)
+        b = self.context.host(dump[:n]).reshape(-1, W, 4)
         groups = (np.arange(a.shape[0])[:, None, None] + where['first_ray']) * W + np.arange(W)[None, :, None]
         result = compare_tol(a, b, True, groups, *self._verify_tolerances)
         if result['first'] is not None:

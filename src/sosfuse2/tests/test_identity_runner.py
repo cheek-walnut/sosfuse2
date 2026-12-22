@@ -481,7 +481,7 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
         assert geometry.bundle.ksplit is None
         assert geometry.ground_bundle.ksplit is None
         assert geometry.bundle.arrays['edges'] is edges
-        assert geometry.s.kernel.ksplit_aero is None
+        assert geometry.s.kernel.split.ksplit_aero is None
         assert not geometry.s.kernel.ground_sh_tables
         events.append('free')
 
@@ -492,7 +492,7 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
 
     def create(_path, _cfg, wavelengths, *_args, **_kwargs):
         kernel = SimpleNamespace(xp=xp, profile_n=161, sync=lambda: None, host=np.asarray, constants={},
-                                 device_constants={}, ksplit_aero=object(), ground_sh_tables={'temp': object()})
+                                 device_constants={}, split=SimpleNamespace(ksplit_aero=object()), ground_sh_tables={'temp': object()})
         return SimpleNamespace(kernel=kernel, W=len(wavelengths)), None
 
     class SecondChunkStarted(Exception):

@@ -207,7 +207,7 @@ def test_split_role_syntax(tmp_path, domain, order):
 def test_wavefront_dump_identifies_column_layout(tmp_path):
     import json
     from types import SimpleNamespace
-    from sosfuse2.solve.ksplit import KsplitMixin
+    from sosfuse2.solve.ksplit import SplitExecutor
     from sosfuse2.solve.transport_arguments import CellSpan
 
     buf, _, hdr = components.allocate_column_records(np, 1)
@@ -221,7 +221,7 @@ def test_wavefront_dump_identifies_column_layout(tmp_path):
 
     args = defaultdict(int, src=np.arange(5, dtype='f4').reshape(1, 5, 1), first_arg=1, phase_arg=2,
                        boundary_arg=1, aerosol_g=.7, st_end_col=np.array([77.], 'f4'))
-    KsplitMixin.wf_dump(kernel, tmp_path, 'sample', dict(buf=buf, hdr64=hdr, pcum=[0, 1], co=[0, 1]),
+    SplitExecutor.wf_dump(SimpleNamespace(context=kernel, ksplit_aero=kernel.ksplit_aero), tmp_path, 'sample', dict(buf=buf, hdr64=hdr, pcum=[0, 1], co=[0, 1]),
                         args, 1, False, CellSpan(0, 1, 0, 1, 0, 1), np.zeros(4), 0., {})
     with np.load(tmp_path / 'sample.npz') as saved:
         assert json.loads(saved['meta'].item())['column_record_version'] == 2

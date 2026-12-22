@@ -471,16 +471,17 @@ class TransportChecks(unittest.TestCase):
             return original(p, d, *args)
 
         with patch.object(st, 'columns', side_effect=observed):
-            actual = self.s.kernel.strato_end_columns(bundle, self.c)
+            from sosfuse2.solve.bundle_columns import end_columns
+            actual = end_columns(self.s.kernel, bundle, self.c, 'strato')
         self.assertEqual(sizes, [2048, 2048, 1])
         starts_repeated = np.repeat(starts, np.diff(offset), axis=0)
         expected = original(starts_repeated, dirs, self.old, self.s.strato['profile'], 24).astype('f4')
         np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=0)
         with patch.object(st, 'columns', side_effect=AssertionError('unchanged immutable bundle should reuse sidecar')):
-            self.assertIs(self.s.kernel.strato_end_columns(bundle, self.c), actual)
+            self.assertIs(end_columns(self.s.kernel, bundle, self.c, 'strato'), actual)
         changed = dict(self.c)
         changed['strato_profile'] = st.profile_config(state(center_km=30.0))
-        other = self.s.kernel.strato_end_columns(bundle, changed)
+        other = end_columns(self.s.kernel, bundle, changed, 'strato')
         self.assertGreater(float(np.max(abs(other - actual))), 0.1)
 
     def test_A12_strat_SH_block_distinct_and_L32_present(self):

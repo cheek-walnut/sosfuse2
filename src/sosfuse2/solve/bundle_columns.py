@@ -16,7 +16,7 @@ def density_key(optics):
     return profile_identity(optics)['sha256']
 
 
-def _integrate(kernel, bundle, c, kind):
+def _integrate(context, bundle, c, kind):
     import numpy as np
     from ..precompute.column_parallel import fill_columns
 
@@ -25,11 +25,11 @@ def _integrate(kernel, bundle, c, kind):
         out = np.empty(bundle.rays, 'f4')
         return fill_columns(out, kind, coordinates, c['strato_old'], c['strato_profile'])
     optics = c['density_optics']
-    out = kernel.host(bundle.arrays['end_col']).copy()
+    out = context.host(bundle.arrays['end_col']).copy()
     return fill_columns(out, kind, coordinates, optics['old'], optics)
 
 
-def end_columns(kernel, bundle, c, kind):
+def end_columns(context, bundle, c, kind):
     """Resolve a profile once per bundle, using the original FP64 coordinates on a miss."""
     import numpy as np
     from ..backends import vram_trace
@@ -47,32 +47,31 @@ def end_columns(kernel, bundle, c, kind):
         setattr(bundle, attr, {})
     columns = getattr(bundle, attr)
     if key not in columns:
-        value = cached_columns(kernel, bundle, c, kind, lambda: _integrate(kernel, bundle, c, kind))
+        value = cached_columns(context, bundle, c, kind, lambda: _integrate(context, bundle, c, kind))
         with vram_trace.item(f'geometry.{attr}'):
-            columns[key] = kernel.xp.asarray(np.ascontiguousarray(value, 'f4'))
+            columns[key] = context.xp.asarray(np.ascontiguousarray(value, 'f4'))
     return columns[key]
 
 
-def prepare_bundle(kernel, s, bundle):
+def prepare_bundle(context, c, bundle):
     """Attach any columns already integrated with the geometry before using the lazy path."""
-    c = kernel.setup(s, bundle.nq)
     if 'solar_beams' in c and bundle.arrays['edges'].ndim == 1:
         bundle.refraction_edges = bundle.arrays['edge_off'], bundle.arrays['edges']
     if 'density_optics' in c:
-        kernel.density_end_columns(bundle, c)
+        end_columns(context, bundle, c, 'density')
     if 'strato_ext' in c:
         prepared = bundle.__dict__.pop('prepared_strato', None)
         if prepared is not None:
             from ..precompute.column_cache import cached_columns
 
             key = strato_key(c['strato_profile'])
-            value = cached_columns(kernel, bundle, c, 'strato', lambda: prepared)
-            bundle.strato_columns[key] = kernel.xp.asarray(value)
-        kernel.strato_end_columns(bundle, c)
+            value = cached_columns(context, bundle, c, 'strato', lambda: prepared)
+            bundle.strato_columns[key] = context.xp.asarray(value)
+        end_columns(context, bundle, c, 'strato')
     return bundle
 
 
-def require_prepared(kernel, bundle, c):
+def require_prepared(context, bundle, c):
     """Reject incomplete persistent-service payloads before sending them."""
     if 'strato_ext' in c:
         key = strato_key(c['strato_profile'])
@@ -80,6 +79,6 @@ def require_prepared(kernel, bundle, c):
             raise RuntimeError('E_PREPARED_STRATO_COLUMNS')
     if 'density_optics' in c:
         optics = c['density_optics']
-        kernel.check_profile(optics, 'payload')
+        context.check_profile(optics, 'payload')
         if density_key(optics) not in getattr(bundle, 'density_columns', {}):
             raise RuntimeError('E_PREPARED_DENSITY_COLUMNS')

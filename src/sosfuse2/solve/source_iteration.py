@@ -167,10 +167,10 @@ class Solver:
                 )
             bundles = [(self.geometry.ground_bundle, GROUND_FLUX), (self.geometry.bundle, MOMENTS)]
             for bundle, _ in bundles:
-                prepare_bundle(self.kernel, s, bundle)
+                prepare_bundle(self.kernel, self.kernel.setup(s, bundle.nq), bundle)
                 self.kernel.constants_device(s, bundle.nq)
         if xp is not np or not self.kernel.ksplit:
-            self.timings['ksplit'] = self.kernel.ksplit_preflight(s, bundles)
+            self.timings['ksplit'] = self.kernel.split.ksplit_preflight(s, bundles)
         self.first_moments, self.first_flux = first_moments, first_flux
         self.timings['setup_seconds'] = time.perf_counter() - tt
 

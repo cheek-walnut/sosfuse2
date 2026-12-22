@@ -167,3 +167,19 @@ def test_legacy_column_table_and_input_reader_share_their_implementations():
 
     assert column_table is slant_columns
     assert legacy_iprt is iprt
+
+
+def test_transport_stages_only_use_kernel_context():
+    root = paths.PKG / 'solve'
+    tree = ast.parse((root / 'kernel_context.py').read_bytes())
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'KernelContext')
+    names = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)} | {'__dict__'}
+    names.update(n.target.id for n in cls.body if isinstance(n, ast.AnnAssign))
+    names.update(n.attr for n in ast.walk(cls) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)
+                 and isinstance(n.value, ast.Name) and n.value.id == 'self')
+    stages = ('bundle_columns', 'transport_arguments', 'transport_constants', 'transport_launch',
+              'refracted_transport', 'ksplit', 'ksplit_budget', 'ksplit_execution', 'ray_launch', 'fast_transport')
+    for stage in stages:
+        for node in ast.walk(ast.parse((root / f'{stage}.py').read_bytes())):
+            if isinstance(node, ast.Attribute) and ast.unparse(node.value).split('.')[-1] == 'context':
+                assert node.attr in names, f'{stage}:{node.lineno} {node.attr}'

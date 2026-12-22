@@ -377,7 +377,7 @@ def test_cuda_limb_crossings_and_radiance_of_grazing_rays(cuda15, monkeypatch):
     rays whose probes stay more than 1e-6 from the limb, and the first-order radiance of every ray matches NumPy
     (rtol 1e-3). Curved rays: only the crossing counts are compared, with the same margin."""
     from sosfuse2.solve.ray_geometry import Bundle
-    from sosfuse2.solve.refracted_transport import limb_crossings
+    from sosfuse2.solve.source_solver import limb_crossings
 
     gpu = cuda15.gpu
     kernel, nq = gpu.kernel, gpu.geo.query_n

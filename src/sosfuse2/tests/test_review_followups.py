@@ -67,21 +67,21 @@ def test_density_attach_failure_restores_absorption_slot(monkeypatch):
     assert s.ext[0, 0] == 2 and s.ext[2, 0] == 5
 
 def test_refracted_timing_covers_direct_and_curved(monkeypatch):
-    from sosfuse2.solve import refracted_transport as rt
+    from sosfuse2.solve import refracted_transport as rt, source_solver
 
     class Event:
         def record(self): pass
         def synchronize(self): pass
     cuda = NS(Event=Event, get_elapsed_time=lambda a, b: 250.)
     kernel = NS(xp=NS(cuda=cuda), metrics={'launches': 0, 'query_launches': 0}, cuda_events=[],
-                memory=lambda: None, launch=lambda *a, **kw: (None, None, None))
+                setup=lambda *a: {}, constants_device=lambda *a: {}, memory=lambda: None, launch=lambda *a, **kw: (None, None, None))
     monkeypatch.setattr(rt, '_view_rays', lambda *a, **kw: 'curved')
     monkeypatch.setattr(rt, '_direct_rays', lambda *a: ('direct', None, None))
     monkeypatch.setattr(rt, 'release_fields', lambda *a: None)
-    bundle = NS(curved_view=True, rays=1, host_coordinates={}, arrays={'ray_geometry': None})
-    assert rt.launch(kernel, bundle, NS(), None, True, 2, None, timed=True)[2] == 'curved'
+    bundle = NS(curved_view=True, nq=1, rays=1, host_coordinates={}, arrays={'ray_geometry': None})
+    assert source_solver.launch_refracted(kernel, kernel.launch, bundle, NS(), None, True, 2, None, timed=True)[2] == 'curved'
     bundle.curved_view = False
-    assert rt.launch(kernel, bundle, NS(), None, True, 0, None, timed=True)[0] == 'direct'
+    assert source_solver.launch_refracted(kernel, kernel.launch, bundle, NS(), None, True, 0, None, timed=True)[0] == 'direct'
     assert kernel.cuda_events == [0.25, 0.25]
 
 
@@ -108,7 +108,7 @@ def test_refracted_rays_request_event_timing_without_budget():
     seen = []
     kernel = NS(metrics={}, budget=NS(timed_launch=lambda *a, **kw: seen.append(kw) or .5))
     rays = object.__new__(rt._Rays)
-    vars(rays).update(kernel=kernel, lanes=1, mode=0, view=None, geometry={}, medium={}, crossings=None, raw=None)
+    vars(rays).update(context=kernel, lanes=1, mode=0, view=None, geometry={}, medium={}, crossings=None, raw=None)
     assert rays.launch(0, 2, np.empty((2, 1, 4))) == .5
     assert seen[0]['cum'] == (0, 2)
 
@@ -142,6 +142,6 @@ def test_no_budget_refracted_launch_still_measures_time():
     budget.launch_log = dict(launches=0, by_kind={}, gpu_seconds=0., max_seconds=0.)
     kernel = NS(budget=budget, _refracted_windows={})
     seconds = budget.timed_launch('refracted_rays', lambda *a, **kw: None, (1,), (1,), (), 0, 1, cum=(0, 1))
-    rays = NS(target=1., limit=2048, kernel=kernel, kind='test')
+    rays = NS(target=1., limit=2048, context=kernel, kind='test')
     _Rays.grow(rays, seconds)
     assert seconds == .25 and rays.limit == 4096

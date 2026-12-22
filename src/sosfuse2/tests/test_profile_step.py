@@ -12,6 +12,7 @@ Eight groups:
 The independent references are test-local; column_table.linear_columns is never used as one. About 30 s without a GPU.
 """
 
+from sosfuse2.solve.bundle_columns import end_columns
 from sosfuse2.foundation import paths, top
 import copy
 import hashlib
@@ -547,8 +548,8 @@ def test_g_one_key_rule_and_profile_option(subtests, monkeypatch):
                 project = k.fl_project_kernel(W, 0)
                 assert project.options == k.raw_kernel(W, 1, 0, 0, ray_limit=True).options
                 if W == 15:
-                    vy, vp = k.vprod_kernels(15, 0, 0)
-                    sp = k.slim_proj_kernel(15, 0)
+                    vy, vp = k.split.vprod_kernels(15, 0, 0)
+                    sp = k.split.slim_proj_kernel(15, 0)
                     assert all(all(option in o.options for option in top.profile_kernel_defines(step)) for o in (vy, vp, sp))
                     keys = [
                         key
@@ -770,13 +771,11 @@ def test_h_caches_A_B_A_cold_warm(tmp_path, env, monkeypatch):
     results = []
     for o in (oa, ob, oa):
         bundle = SimpleNamespace(arrays=dict(host), rays=len(dirs))  # fresh Bundle per state; cache files shared
-        results.append(k.density_end_columns(bundle, dict(density_optics=o)))
+        results.append(end_columns(k, bundle, dict(density_optics=o), 'density'))
         assert list(bundle.density_columns) == [density.profile_identity(o)['sha256']]
     monkeypatch.delenv('SOSFUSE2_COLUMN_CACHE')
     for o, r in zip((oa, ob, oa), results):
-        fresh = k.density_end_columns(
-            SimpleNamespace(arrays=dict(host), rays=len(dirs)), dict(density_optics=o)
-        )  # no disk cache
+        fresh = end_columns(k, SimpleNamespace(arrays=dict(host), rays=len(dirs)), dict(density_optics=o), 'density')  # no disk cache
         assert within_tol(r, fresh)
     assert len(list((tmp_path / 'cc').glob('*.npy'))) == 2
 

@@ -24,7 +24,7 @@ def prepare_geometry(s, geometry, reduced):
     else:
         geometry.prepare()
     for bundle in (geometry.bundle, geometry.ground_bundle):
-        prepare_bundle(s.kernel, s, bundle)
+        prepare_bundle(s.kernel, s.kernel.setup(s, bundle.nq), bundle)
 
 
 def promote_bundle(bundle, xp):

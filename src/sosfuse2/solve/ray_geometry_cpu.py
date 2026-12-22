@@ -48,6 +48,11 @@ def host_geometry(s, scope, cache, layers=1):
     host.kernel = copy.copy(s.kernel)
     host.kernel.xp = np
     # Keep device modules and mutable launch history private to each kernel.
+    for name in ('raw', 'attributes', '_transport_sources', 'device_constants', 'ground_sh_tables'):
+        setattr(host.kernel, name, {})
+    for name in ('raw_options', 'device_profile_identity', 'device_layer_sha256', '_refracted_windows'):
+        vars(host.kernel).pop(name, None)
+    vars(host.kernel).pop('split', None)
     vars(host.kernel).pop('fast', None)
     vars(host.kernel).pop('budget', None)
     vars(host.kernel).pop('visitor_plans', None)

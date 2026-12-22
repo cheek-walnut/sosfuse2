@@ -17,6 +17,9 @@ from sosfuse2.solve.source_iteration import Solver
 
 
 class Kernel:
+    def __init__(self):
+        self.split = SimpleNamespace()
+
     xp = np
     L = 16
     domain = Domain()
@@ -207,7 +210,7 @@ def test_transport_buffers_die_before_releasing_the_pool(retain_pool, reuse_endp
     k = TransportKernel()
     k.xp = SimpleNamespace(get_default_memory_pool=lambda: SimpleNamespace(free_all_blocks=free))
     k.sync = lambda: events.append('sync')
-    k.ksplit_aero = private_array()
+    k.split.ksplit_aero = private_array()
     k.ground_sh_tables['state'] = private_array()
     k.fast._sh_spline_bases[4] = (private_array(),)
     k.device_constants['state'] = dict(profile_table=private_array())

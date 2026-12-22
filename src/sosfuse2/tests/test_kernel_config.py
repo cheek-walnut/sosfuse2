@@ -174,8 +174,9 @@ def test_compile_settings_are_fixed_for_a_pass(monkeypatch):
 
 
 def test_sinv_reserved_argument_removed():
-    k = object.__new__(Kernel)
-    assert len(k.ksplit_pointer_args({})) == 3
+    k = Kernel()
+    from sosfuse2.solve.transport_arguments import ksplit_pointer_args
+    assert len(ksplit_pointer_args({}, k.split.ksplit_aero)) == 3
 
 
 def test_physical_scope_and_default_ksplit(monkeypatch):
@@ -210,7 +211,7 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
     s, scope = prepare(tmp_path, monkeypatch, state, cfg)
     geometry = TransientGeometry(s, scope)
     bundle = Bundle([geometry.cell(i) for i in range(3)])
-    transfer.prepare_bundle(s.kernel, s, bundle)
+    transfer.prepare_bundle(s.kernel, s.kernel.setup(s, bundle.nq), bundle)
     payload = transfer.device_payload(s, SimpleNamespace(bundle=bundle, ground_bundle=bundle))
 
     # Select the service's CuPy defaults while allocating and inspecting its launch arguments on the CPU.
@@ -224,7 +225,7 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
     k = restored.kernel
     raw = Mock()
     k.raw_kernel = Mock(return_value=raw)
-    k.strato_lut_device = lambda coeff, W: np.zeros((33 + 16384 + 1) * W, 'f4')
+    monkeypatch.setattr('sosfuse2.solve.transport_constants.strato_lut_device', lambda ctx, coeff, W: np.zeros((33 + 16384 + 1) * W, 'f4'))
     field = np.zeros((s.geo.ns, 10 + 2 * k.K, waves), 'f4')
     k.launch(geometry.bundle, restored, field, phase=2)
 
@@ -239,7 +240,7 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
     assert k.raw_kernel.call_args.args[0] == k._W == waves
     assert k.ksplit == bool(mode)
     if waves == 1:
-        assert k.ksplit_preflight(restored, []) == dict(requested=0, effective=0, reason='fw1', items=dict(peak={}, reserve={}))
+        assert k.split.ksplit_preflight(restored, []) == dict(requested=0, effective=0, reason='fw1', items=dict(peak={}, reserve={}))
         k.launch(geometry.bundle, restored, field, phase=1)
 
 
@@ -292,7 +293,7 @@ def test_ksplit_zero_records_reason_without_fallback(monkeypatch, capsys, recwar
     monkeypatch.delenv('SOSFUSE2_KSPLIT', raising=False)
     monkeypatch.delenv('SOSFUSE2_KSPLIT_VERIFY', raising=False)
     kernel = Kernel(backend='numpy', flags=(), L=16)
-    kernel.ksplit_emit = lambda _: pytest.fail('unexpected fallback')
+    kernel.split.ksplit_emit = lambda _: pytest.fail('unexpected fallback')
     state = SimpleNamespace(kernel=kernel, W=1, geo=SimpleNamespace(ns=1))
     install_constants(kernel, state, {1: dict(W=1)})
 
@@ -304,7 +305,7 @@ def test_ksplit_zero_records_reason_without_fallback(monkeypatch, capsys, recwar
     solver.initialize()
     decision = solver.timings['ksplit']
     assert decision == state.ksplit_decision == dict(requested=0, effective=0, reason='numpy', items=dict(peak={}, reserve={}))
-    assert kernel.ksplit_preflight(state, []) == decision
+    assert kernel.split.ksplit_preflight(state, []) == decision
     assert capsys.readouterr() == ('', '')
     assert not recwarn
 

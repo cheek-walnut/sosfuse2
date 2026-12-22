@@ -161,25 +161,25 @@ class PoolLimit(unittest.TestCase):
 
         class Kernel:
             ksplit = True
-            ksplit_planned_bytes = 40
+            split = SimpleNamespace(ksplit_planned_bytes=40)
 
         kernel = Kernel()
         service.reservations = dict(A=100)
         service.ksplit_hooks(kernel, 'A', 100, 30, True)
-        self.assertIsNone(kernel.ksplit_room())  # alone: size from free memory
-        self.assertFalse(kernel.ksplit_wait())  # alone: nobody to wait for
+        self.assertIsNone(kernel.split.ksplit_room())  # alone: size from free memory
+        self.assertFalse(kernel.split.ksplit_wait())  # alone: nobody to wait for
         service.reservations['B'] = 500
-        self.assertEqual(kernel.ksplit_room(), 7 * gib - 500 - 100)
-        kernel.ksplit_hold(10)
+        self.assertEqual(kernel.split.ksplit_room(), 7 * gib - 500 - 100)
+        kernel.split.ksplit_hold(10)
         self.assertEqual(service.reservations['A'], 100 + 40)  # the larger of held, floor and planned bytes
-        kernel.ksplit_hold(90)
+        kernel.split.ksplit_hold(90)
         self.assertEqual(service.reservations['A'], 100 + 90)
         service.ksplit_waiting.add('B')
-        self.assertFalse(kernel.ksplit_wait())  # every other state waits too
+        self.assertFalse(kernel.split.ksplit_wait())  # every other state waits too
         service.allocations = dict(B=200)
         service.account('A')
         self.assertEqual(service.allocations['A'], 500)
-        self.assertEqual(kernel.ksplit_other_bytes(), 200)
+        self.assertEqual(kernel.split.ksplit_other_bytes(), 200)
         self.assertEqual([phase for _, phase, _ in events], ['ksplit_reserved', 'ksplit_reserved'])
         dead = weakref.ref(kernel)
         collecting = gc.isenabled()

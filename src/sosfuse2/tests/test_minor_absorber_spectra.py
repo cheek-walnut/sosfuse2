@@ -383,15 +383,16 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
 
         def objects(free, other=0):
             k = Kernel.__new__(Kernel)
+            k.visitor_plans = None
             k.ksplit_mode = mode
             k.ksplit = True
             k.ksplit_verify = False
             k.K = 153
             k.host = np.asarray
             k.xp = np
-            k.ksplit_other_bytes = lambda: other
+            k.split.ksplit_other_bytes = lambda: other
             k.config = lambda: SimpleNamespace(c3_fw15=False)
-            k.ksplit_emit = lambda d: events.append(d)
+            k.split.ksplit_emit = lambda d: events.append(d)
             s = SimpleNamespace(W=15, geo=SimpleNamespace(h=np.arange(4), chi=np.arange(10)), strato=None)
             bundle = SimpleNamespace(
                 nq=4,
@@ -412,28 +413,28 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
         monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', '0')
         k, s, bundles = objects(1024)
         with pytest.raises(MemoryError, match='E_KSPLIT_MEMORY: .*SOSFUSE2_KSPLIT_FALLBACK=1'):
-            k.ksplit_preflight(s, bundles)
+            k.split.ksplit_preflight(s, bundles)
         assert k.ksplit_mode == mode and not events
         monkeypatch.delenv('SOSFUSE2_KSPLIT_FALLBACK', raising=False)
         k, s, bundles = objects(1024)
-        assert k.ksplit_preflight(s, bundles)['effective'] == 0 and len(events) == 1  # unset allows the recorded fallback
+        assert k.split.ksplit_preflight(s, bundles)['effective'] == 0 and len(events) == 1  # unset allows the recorded fallback
         events.clear()
         k, s, bundles = objects(1024)
         monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', 'yes')
         with pytest.raises(ValueError, match='E_KSPLIT_FALLBACK'):
-            k.ksplit_preflight(s, bundles)
+            k.split.ksplit_preflight(s, bundles)
         monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', '1')
         k, s, bundles = objects(1024)
-        d = k.ksplit_preflight(s, bundles)
+        d = k.split.ksplit_preflight(s, bundles)
         assert d['effective'] == 0 and len(events) == 1 and d['peak'] > d['budget']
-        k.ksplit_preflight(s, bundles)
+        k.split.ksplit_preflight(s, bundles)
         assert len(events) == 1
         # Standalone/promoted kernels use the default trace emitter instead of
         # the service callback; its clock helper already carries a default id.
         k, s, bundles = objects(1024)
-        del k.ksplit_emit
+        del k.split.ksplit_emit
         s.fuse_state = dict(id='S2')
-        k.ksplit_preflight(s, bundles)
+        k.split.ksplit_preflight(s, bundles)
         event = json.loads(capsys.readouterr().out)
         assert event['event'] == 'PHASE' and event['phase'] == 'KSPLIT_FALLBACK'
         assert event['id'] == 'S2' and event['effective'] == 0 and event['reason']
@@ -441,7 +442,7 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
         monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', '0')
         k, s, bundles = objects(1024)
         with pytest.raises(MemoryError, match='E_KSPLIT_MEMORY'):
-            k.ksplit_preflight(s, bundles)
+            k.split.ksplit_preflight(s, bundles)
         monkeypatch.delenv('SOSFUSE2_KSPLIT_FALLBACK')
         k, s, bundles = objects(1024, 8 << 30)
         waits = []
@@ -449,11 +450,11 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
         def wait():
             waits.append(True)
             monkeypatch.setattr('sosfuse2.backends.vram_budget.available_memory', lambda xp: 8 << 30)
-            k.ksplit_other_bytes = lambda: 0
+            k.split.ksplit_other_bytes = lambda: 0
             return True
 
-        k.ksplit_wait = wait
-        d = k.ksplit_preflight(s, bundles)
+        k.split.ksplit_wait = wait
+        d = k.split.ksplit_preflight(s, bundles)
         assert d['effective'] == mode and len(waits) == 1
         if mode >= 2:
             plans = [bundle._ksplit_plan[1] for bundle, _ in bundles]
@@ -461,12 +462,12 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
             # Both retained records plus the largest live scratch must fit; the
             # same plans are consumed by vprod_columns, not re-sized greedily.
             peak = sum(held) + max(p['peak'] - h for p, h in zip(plans, held))
-            assert peak <= k.ksplit_planned_bytes <= d['budget']
+            assert peak <= k.split.ksplit_planned_bytes <= d['budget']
             assert all(p['store_allowed'] == p['store_bytes'] for p in plans)
         # A later FW15 chunk inherits the state-wide fallback; it cannot switch.
         k2, s2, _ = objects(8 << 30)
         s2.ksplit_decision = dict(requested=mode, effective=0)
-        assert k2.ksplit_preflight(s2, bundles)['effective'] == 0
+        assert k2.split.ksplit_preflight(s2, bundles)['effective'] == 0
         assert not k2.ksplit
 
 
@@ -510,7 +511,8 @@ def test_lut_launch_only(monkeypatch):
     k.xp = SimpleNamespace(empty=np.empty, RawKernel=Raw)
     program = k.strato_lut_program(15)
     coeff = np.ones((33, 15), 'f4')
-    out = k.strato_lut_device(coeff, 15)
+    from sosfuse2.solve.transport_constants import strato_lut_device
+    out = strato_lut_device(k, coeff, 15)
     assert [row[:2] for row in calls] == [
         ('kernel', 'strato_lut_build'),
         ('compile', 'strato_lut_build'),

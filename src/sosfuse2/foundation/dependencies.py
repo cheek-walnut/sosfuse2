@@ -180,6 +180,7 @@ FILES = {
     'backends/vram_budget.py': {},
     'backends/vram_trace.py': {},
     'solve/source_solver.py': {},
+    'solve/kernel_context.py': {},
     'solve/sh_sidecar.py': {},
     'solve/launch_budget.py': {},
     'solve/fast_transport.py': {},

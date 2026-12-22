@@ -1,15 +1,16 @@
 """Cold parallel column builds agree with serial builds to rtol 1e-3 on the CPU.
-Kinds: source_solver.Kernel strato_end_columns and density_end_columns, host_cache.endpoint_columns (endpoint02 build).
+Kinds: bundle_columns.end_columns (strato and density), host_cache.endpoint_columns (endpoint02 build).
 
 Real rays: the first 404,496 rays (the ground bundle) of the full-grid packed geometry cache; `old` and the
 usstd76 density optics come from the production solver constructor (plan_queue.probe -> create_configured).
-The production methods source_solver.Kernel.strato_end_columns / density_end_columns run with the column cache off.
+The production function bundle_columns.end_columns runs with the column cache off.
 The test asserts that the parallel path really ran (its PHASE event), not a serial fallback; a second test injects a
 worker exception and compares the fallback result with a fresh serial build at the same tolerance.
 
 Run: python -B -m pytest -q --pyargs sosfuse2.tests.test_column_parallel
 """
 
+from sosfuse2.solve.bundle_columns import end_columns
 import contextlib
 import io
 import json
@@ -91,9 +92,9 @@ class ColumnParallelTests(unittest.TestCase):
         ):
             os.environ.pop('SOSFUSE2_COLUMN_CACHE', None)
             if kind == 'strato':
-                value = self.kernel.strato_end_columns(bundle, self.c)
+                value = end_columns(self.kernel, bundle, self.c, 'strato')
             elif kind == 'density':
-                value = self.kernel.density_end_columns(bundle, self.c)
+                value = end_columns(self.kernel, bundle, self.c, 'density')
             else:  # host-cache endpoint02 build only (no cache file is read or written)
                 with (
                     tempfile.TemporaryDirectory() as tmp,

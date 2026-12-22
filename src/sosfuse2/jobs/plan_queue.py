@@ -4,7 +4,7 @@
 For every state it computes, with the calculator's own functions, the cold CPU work a queue would do and whether a
 cache already holds it:
   column   column_cache.cache_key(s.kernel, bundle, c, 'strato') of the main and ground bundles that
-           source_solver.Kernel.strato_end_columns integrates (rays from the packed geometry cache, installed by the
+           bundle_columns.end_columns integrates (rays from the packed geometry cache, installed by the
            calculator's ray_geometry.ResidentGeometry.install/prefix; c = the stratosphere profile and `old`);
   attach   attach_cache.attach_lock_name(state) (the group lock) and stratosphere._geometry_key (the file);
   host     the host_cache keys sun02 / ground / endpoint02 of density states, captured from the calculator's own

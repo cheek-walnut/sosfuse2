@@ -15,13 +15,9 @@ import numpy as np
 from . import launch_budget
 from ..backends.flags import MOMENTS
 from ..backends.vram_budget import aero_w
+from .ksplit import VPROD_THREADS, VPROD_SENTINEL, VPROD_VERIFY_WINDOW as VPROD_VERIFY_WINDOW
 from .ksplit_tolerance import tolerances
 from .transport_arguments import CellSpan
-
-VPROD_THREADS = 128
-VPROD_SENTINEL = 0xFFFFFFFF  # unwritten aerosol words before each producer
-VPROD_VERIFY_WINDOW = 512 << 20  # target bytes per pinned snapshot, rounded to whole cells
-
 
 def verification_windows(points, chunks, max_points):
     """Partition each chunk at cell boundaries. An oversized cell needs one window of its own."""
@@ -75,22 +71,22 @@ class _ChunkTiming:
 class VisitorPass:
     """Own pass-wide buffers. Chunk-local records, plans and basis rows live in _run_chunk."""
 
-    def __init__(self, kernel, launch, bundle, boundary):
-        self.kernel, self.launch = kernel, launch
+    def __init__(self, split, launch, bundle, boundary):
+        self.split, self.launch = split, launch
         self.bundle, self.boundary = bundle, boundary
-        self.xp, self.kb = kernel.xp, launch.kb
+        self.xp, self.kb = split.context.xp, launch.kb
         self.phase, self.width = launch.phase, launch.W
         self.nh, self.nc = int(launch.args['nh']), int(launch.args['nc'])
-        self.aerosol = kernel.ksplit_aero
+        self.aerosol = split.ksplit_aero
         self.words = 4 * aero_w(self.width)
-        self.verify = kernel.ksplit_verify
-        self.split_rays = kernel.ksplit_mode == 3 and self.phase == MOMENTS
+        self.verify = split.context.ksplit_verify
+        self.split_rays = split.context.ksplit_mode == 3 and self.phase == MOMENTS
         self.ray_work = None
         if self.split_rays and launch.cum is not None:
-            self.ray_work = launch_budget.ray_work(bundle, kernel.xp, kernel.host, kernel.work_edges)
+            self.ray_work = launch_budget.ray_work(bundle, split.context.xp, split.context.host, split.context.work_edges)
         self.raws = dict(launch.raws)
-        self.basis_kernel, self.producer = kernel.vprod_kernels(self.width, self.phase, boundary)
-        kernel.vprod_fit(self.kb, bundle, self.aerosol.size // self.words, self.phase, self.nh, self.nc)
+        self.basis_kernel, self.producer = split.vprod_kernels(self.width, self.phase, boundary)
+        split.vprod_fit(self.kb, bundle, self.aerosol.size // self.words, self.phase, self.nh, self.nc)
         self.points, self.offsets = self.kb['pcum'], self.kb['co']
         self.chunks = self.kb['chunks']
         self.kb['iteration'] += 1
@@ -108,7 +104,7 @@ class VisitorPass:
                 span = CellSpan.from_offsets(start, stop, self.offsets, self.points)
                 timings.append(self._run_chunk(index, span))
             if self.projection_checks:
-                self.kernel.slim2_verify_proj(
+                self.split.slim2_verify_proj(
                     self.projection_checks, dict(phase=int(self.phase), iteration=self.iteration)
                 )
         finally:
@@ -116,16 +112,16 @@ class VisitorPass:
         self._report(timings)
 
     def _prepare_snapshot(self, window_bytes):
-        kernel = self.kernel
-        kernel._verify_tolerances = tolerances()
+        split = self.split
+        split._verify_tolerances = tolerances()
         self.windows = verification_windows(self.points, self.chunks, max(1, window_bytes // (4 * self.words)))
         largest = max((int(self.points[b] - self.points[a]) for spans in self.windows for a, b in spans), default=0)
         need = largest * self.words
-        if getattr(kernel, '_vprod_snap', None) is None or kernel._vprod_snap.size < need:
+        if getattr(split, '_vprod_snap', None) is None or split._vprod_snap.size < need:
             import cupyx
 
-            kernel._vprod_snap = None
-            kernel._vprod_snap = cupyx.empty_pinned((need,), dtype=np.float32)
+            split._vprod_snap = None
+            split._vprod_snap = cupyx.empty_pinned((need,), dtype=np.float32)
 
     def _run_chunk(self, index, span):
         self.kb['hdr64'][2:3].fill(span.point)
@@ -134,9 +130,9 @@ class VisitorPass:
             self.aerosol[: span.points * self.words].view(self.xp.uint32).fill(VPROD_SENTINEL)
         wall = time.perf_counter()
         timing.mark('plan')
-        records = self.kernel.visitor_plans.c0cp(self.kb, span.point, span.points)
+        records = self.split.visitor_plans.c0cp(self.kb, span.point, span.points)
         self._dump_plan_inputs(index, span, records)
-        plan, stored = self.kernel.visitor_plans.plan(self.kb, index, self.bundle, records, self.nh, self.nc)
+        plan, stored = self.split.visitor_plans.plan(self.kb, index, self.bundle, records, self.nh, self.nc)
         timing.mark('basis')
         basis = self._basis(span)
         timing.mark('produce')
@@ -159,7 +155,7 @@ class VisitorPass:
         if self.split_rays:
             self._integrate_rays(index, span, basis, timing)
         else:
-            self.kernel.ksplit_cells(self.launch, self.launch.kind + '_slim', self.raws['_slim'], span.start, span.stop)
+            self.split.ksplit_cells(self.launch, self.launch.kind + '_slim', self.raws['_slim'], span.start, span.stop)
             timing.mark('end')
         self.launch.finish_chunk(span.cells)
         return timing
@@ -170,8 +166,8 @@ class VisitorPass:
             edges = self.bundle.arrays['edge_off'][span.ray : span.ray + span.rays + 1]
             np.savez(
                 path,
-                c0cp=self.kernel.host(records),
-                eo=self.kernel.host(edges),
+                c0cp=self.split.context.host(records),
+                eo=self.split.context.host(edges),
                 base=span.point,
                 r0=span.ray,
                 nq=int(self.bundle.nq),
@@ -180,7 +176,7 @@ class VisitorPass:
             )
 
     def _basis(self, span):
-        basis = self.xp.empty((max(span.rays, 1), self.kernel.K), 'f4')
+        basis = self.xp.empty((max(span.rays, 1), self.split.context.K), 'f4')
         if span.rays:
             a = self.launch.args
             warps = VPROD_THREADS // 32
@@ -192,14 +188,14 @@ class VisitorPass:
         return basis
 
     def _produce(self, plan, records, basis):
-        launch, kernel = self.launch, self.kernel
+        launch, split = self.launch, self.split
         kind = launch.kind + '_vprod'
         a = launch.args
         blocks = plan['nblk']
         work = plan['bcum'] if launch.cum is not None else None
         start = 0
         while start < blocks:
-            stop = kernel.budget.budget_end(kind, start, blocks, None, work, initial=blocks) if work is not None else blocks
+            stop = split.context.budget.budget_end(kind, start, blocks, None, work, initial=blocks) if work is not None else blocks
             args = (
                 plan['blk'][3 * start :],
                 plan['vis_rbeg'],
@@ -215,15 +211,15 @@ class VisitorPass:
                 a['nc'],
                 self.aerosol,
             )
-            seconds = kernel.budget.timed_launch(
+            seconds = split.context.budget.timed_launch(
                 kind, self.producer, (stop - start,), (VPROD_THREADS,), args, 0, stop - start, work, start, stop
             )
             launch.charge(seconds)
             start = stop
 
     def _verify_producer(self, index, span, records, timing):
-        kernel, launch = self.kernel, self.launch
-        valid = np.asarray(kernel.host(records)).reshape(-1, 2)[:, 0] >= 0
+        split, launch = self.split, self.launch
+        valid = np.asarray(split.context.host(records)).reshape(-1, 2)[:, 0] >= 0
         where = dict(
             phase=int(self.phase),
             iteration=self.iteration,
@@ -236,15 +232,15 @@ class VisitorPass:
             lo = self.words * int(self.points[start] - span.point)
             hi = self.words * int(self.points[stop] - span.point)
             window = self.aerosol[lo:hi]
-            saved = kernel._vprod_snap[: hi - lo]
+            saved = split._vprod_snap[: hi - lo]
             window.get(out=saved)
             window.view(self.xp.uint32).fill(VPROD_SENTINEL)
             begin, end = self.xp.cuda.Event(), self.xp.cuda.Event()
             begin.record()
-            kernel.ksplit_cells(launch, launch.kind + '_prod', self.raws['_prod'], start, stop)
+            split.ksplit_cells(launch, launch.kind + '_prod', self.raws['_prod'], start, stop)
             end.record()
             timing.checks.append((begin, end))
-            kernel.vprod_verify(lo, hi, self.width, dict(where, window=[int(start), int(stop)]), valid, self.points)
+            split.vprod_verify(lo, hi, self.width, dict(where, window=[int(start), int(stop)]), valid, self.points)
             window.set(saved)
         event = dict(event='verify', ok=True, words=span.points * self.words, windows=len(self.windows[index]), **where)
         print('KSPLIT ' + json.dumps(event), flush=True)
@@ -259,12 +255,12 @@ class VisitorPass:
         launch.flux[span.start : span.stop].fill(np.nan)
         self.kb['dump'] = self.dump
         self.kb['hdr64'][5:6].fill(span.ray)
-        raw = self.kernel.raw_kernel(self.width, 0, self.phase, self.boundary, variant='slimdump')
-        self.kernel.ksplit_cells(launch, launch.kind + '_slimdump', raw, span.start, span.stop)
+        raw = self.split.context.raw_kernel(self.width, 0, self.phase, self.boundary, variant='slimdump')
+        self.split.ksplit_cells(launch, launch.kind + '_slimdump', raw, span.start, span.stop)
         return launch.moments[span.start : span.stop].copy(), launch.flux[span.start : span.stop].copy()
 
     def _integrate_rays(self, index, span, basis, timing):
-        kernel, launch = self.kernel, self.launch
+        split, launch = self.split, self.launch
         if self.radiance is None:
             rays = max(int(self.offsets[b] - self.offsets[a]) for a, b in self.chunks)
             self.radiance = self.xp.empty(max(rays, 1) * 4 * self.width, 'f4')
@@ -274,13 +270,13 @@ class VisitorPass:
             reference = self._project_reference(span)
         timing.mark('rays')
         previous = launch.report['gpu_seconds']
-        kernel.slim_rays(launch, self.boundary, span.start, span.stop, self.radiance, self.ray_work)
+        split.slim_rays(launch, self.boundary, span.start, span.stop, self.radiance, self.ray_work)
         timing.mark('integrated')
         where = dict(phase=int(self.phase), iteration=self.iteration, chunk=index)
         path = os.environ.get('SOSFUSE2_WF_DUMP')
         if path and self.iteration in (1, 2) and index == 0:
-            tag = f'chunk0_it{self.iteration}_{id(kernel) & 0xFFFF:04x}'
-            kernel.wf_dump(
+            tag = f'chunk0_it{self.iteration}_{id(split) & 0xFFFF:04x}'
+            split.wf_dump(
                 path,
                 tag,
                 self.kb,
@@ -293,18 +289,18 @@ class VisitorPass:
                 dict(where, kind=launch.kind),
             )
         if self.verify:
-            kernel.slim2_verify_rays(
+            split.slim2_verify_rays(
                 self.radiance, self.dump, span.rays * 4 * self.width, self.width, dict(where, first_ray=span.ray)
             )
         timing.mark('project')
         if self.verify:
             launch.moments[span.start : span.stop].fill(np.nan)
             launch.flux[span.start : span.stop].fill(np.nan)
-        kernel.slim_proj(launch, self.boundary, span.start, span.stop, basis, self.radiance)
+        split.slim_proj(launch, self.boundary, span.start, span.stop, basis, self.radiance)
         timing.mark('end')
         if self.verify:
             actual = launch.moments[span.start : span.stop], launch.flux[span.start : span.stop]
-            self.projection_checks.append((span.start, span.stop, *(kernel.host(x) for x in (*actual, *reference))))
+            self.projection_checks.append((span.start, span.stop, *(split.context.host(x) for x in (*actual, *reference))))
 
     def _report(self, timings):
         if timings:

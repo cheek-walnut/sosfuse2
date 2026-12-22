@@ -193,7 +193,7 @@ def test_geometry_upload_and_prefix(monkeypatch):
     np.testing.assert_array_equal(prefix.host_coordinates['cell_off'], [0, 2, 3])
 
     from sosfuse2.precompute import column_cache, column_parallel
-    from sosfuse2.solve.source_solver import Kernel
+    from sosfuse2.solve.bundle_columns import end_columns
 
     used = []
 
@@ -211,6 +211,6 @@ def test_geometry_upload_and_prefix(monkeypatch):
     kernel = SimpleNamespace(xp=xp, host=np.asarray)
     service = promote_bundle(wire, xp)
     strato = dict(strato_profile=dict(center=20., sigma=3., norm=1.), strato_old=None)
-    Kernel.strato_end_columns(kernel, service, strato)
-    Kernel.density_end_columns(kernel, service, dict(density_optics=dict(old=None)))
+    end_columns(kernel, service, strato, 'strato')
+    end_columns(kernel, service, dict(density_optics=dict(old=None)), 'density')
     assert used == ['strato', 'density']

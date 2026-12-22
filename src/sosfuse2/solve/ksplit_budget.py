@@ -19,11 +19,11 @@ VPROD_VERIFY_STAGE = 16 << 20  # floats per comparison piece
 _POLICIES = ((True, 'device'), (True, 'host'), (False, 'device'), (False, 'host'))
 
 
-def point_offsets(kernel, bundle):
+def point_offsets(context, bundle):
     """Cumulative ray and sample counts at every cell boundary, including the end."""
     cells = bundle.arrays['cell_off']
-    rays = np.asarray(kernel.host(cells), 'i8')
-    edges = np.asarray(kernel.host(bundle.arrays['edge_off'][cells]), 'i8')
+    rays = np.asarray(context.host(cells), 'i8')
+    edges = np.asarray(context.host(bundle.arrays['edge_off'][cells]), 'i8')
     return rays, (edges - rays) * bundle.nq
 
 
@@ -36,11 +36,11 @@ def aerosol_limit(waves):
     return vram_budget.aerosol_cap(text, waves) if text else None
 
 
-def bundle_cost(kernel, state, bundle, phase):
+def bundle_cost(context, state, bundle, phase):
     """Include the columns, phase outputs, split scratch and combined SH sidecar."""
-    co, pcum = point_offsets(kernel, bundle)
+    co, pcum = point_offsets(context, bundle)
     points = int(pcum[-1])
-    copies = 2 if kernel.config().c3_fw15 else 1
+    copies = 2 if context.config().c3_fw15 else 1
     grid_cells = len(state.geo.h) * len(state.geo.chi)
     fixed = vram_budget.bundle_fixed_items(
         column_record_bytes(points),
@@ -48,7 +48,7 @@ def bundle_cost(kernel, state, bundle, phase):
         phase,
         copies,
         grid_cells,
-        kernel.K,
+        context.K,
         state.W,
     )
     return dict(bundle=bundle, co=co, pcum=pcum, points=points, fixed=fixed)
@@ -90,14 +90,14 @@ class VisitorBudget:
     in different chunks, so both are measured on each trial partition.
     """
 
-    def __init__(self, kernel, co, pcum, points, waves, fixed, free, field_bytes, env_cap):
+    def __init__(self, context, co, pcum, points, waves, fixed, free, field_bytes, env_cap):
         self.co = co
         self.pcum = pcum
         self.points = points
         self.waves = waves
-        self.modes = kernel.K
-        self.mode = getattr(kernel, 'ksplit_mode', 2)
-        self.verify = kernel.ksplit_verify
+        self.modes = context.K
+        self.mode = getattr(context, 'ksplit_mode', 2)
+        self.verify = context.ksplit_verify
         self.fixed = fixed
         self.reserve = vram_budget.ksplit_reserve(2, free, field_bytes).total()
         self.budget = free - self.reserve
@@ -179,19 +179,25 @@ class VisitorBudget:
         return _grow(plan, self.points, try_cap)
 
 
+def vprod_budget(context, co, pcum, points, W, fixed, free, field_bytes, env_cap, *, minimum=False, option=None):
+    """Choose a whole-cell partition and the placement of its visitor records."""
+    sizing = VisitorBudget(context, co, pcum, points, W, fixed, free, field_bytes, env_cap)
+    return sizing.select(minimum=minimum, option=option)
+
 class StateBudget:
     """Both bundles keep records, but only one builds plans or runs at a time."""
 
-    def __init__(self, kernel, state, bundles):
-        self.kernel = kernel
-        self.mode = kernel.ksplit_mode
+    def __init__(self, context, state, bundles):
+        self.context = context
+        self.mode = context.ksplit_mode
         self.waves = state.W
         self.field_bytes = source_bytes(state)
         self.limit = aerosol_limit(state.W)
-        self.rows = [bundle_cost(kernel, state, bundle, phase) for bundle, phase in bundles]
+        self.rows = [bundle_cost(context, state, bundle, phase) for bundle, phase in bundles]
 
     def _bundle_plan(self, row, free, **options):
-        return self.kernel.vprod_budget(
+        return vprod_budget(
+            self.context,
             row['co'],
             row['pcum'],
             row['points'],
