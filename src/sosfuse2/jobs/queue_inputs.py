@@ -66,7 +66,7 @@ def queue_states(path, ids):
 
 def _state_files(path, *, expected=None):
     """Hash and decode a single read per input, checking stale bytes before parsing JSON."""
-    files = dict(parent=None, parent_sha256=None)
+    files: dict[str, str | None] = dict(parent=None, parent_sha256=None)
 
     def read_json(source):
         raw = source.read_bytes()

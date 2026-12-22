@@ -58,6 +58,7 @@ import tarfile
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Any
 
 from sosfuse2.foundation import paths
 from sosfuse2.jobs import cache_transfer
@@ -99,7 +100,7 @@ def pack_for_remote(keys, out, local=None, remote=None):
                 tmp_mirror = Path(tempfile.mkdtemp(dir=out.parent, prefix=f'.{out.name}.mirror-'))
             except OSError as exc:
                 raise CacheStoreError('E_CACHE_LOCAL_ROOT', f'{out.name}: {type(exc).__name__}') from None
-            row = pull(tmp_mirror, keys, remote)
+            row: dict[str, Any] = pull(tmp_mirror, keys, remote)
             if row['codes']:
                 raise CacheStoreError(row['codes'][0], 'pull for the remote archive failed: ' + json.dumps(row['failed']))
             local = tmp_mirror
@@ -141,7 +142,7 @@ def pack_for_remote(keys, out, local=None, remote=None):
     return row
 
 
-def list_store(remote=None):
+def list_store(remote=None) -> dict[str, Any]:
     have, dups = cache_transfer.remote_listing(remote)
     units = group_remote(have, dups)
     rows = [u.row() for u in ordered(units)]
@@ -160,7 +161,7 @@ def list_store(remote=None):
 
 
 def parser():
-    p = argparse.ArgumentParser(prog='python -m sosfuse2 cache_store', description=__doc__.split('\n\n')[0])
+    p = argparse.ArgumentParser(prog='python -m sosfuse2 cache_store', description=__doc__ and __doc__.split('\n\n')[0])
     sub = p.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('list', help='units held by the store')
     s.add_argument('--json', action='store_true', help='print the whole listing as JSON instead of one line per unit')

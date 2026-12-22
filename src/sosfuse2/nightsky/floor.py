@@ -8,6 +8,7 @@ import json
 from datetime import timezone
 from dataclasses import dataclass, field
 from functools import lru_cache
+from typing import Any
 
 import numpy as np
 
@@ -299,7 +300,7 @@ def night_sky(utc, site, altitude_deg, azimuth_deg, *, solar_flux_sfu=100.0, wat
     sun_altitude, _ = geo.equatorial_to_horizontal(*geo.ecliptic_to_equatorial(sun, 0.0), site.latitude_deg, sidereal)
     local_time = geo.mean_solar_time(utc, site.longitude_deg)
 
-    kw = dict(aerosol_mag_1um=aerosol_mag_1um, aerosol_exponent=aerosol_exponent)
+    kw: dict[str, Any] = dict(aerosol_mag_1um=aerosol_mag_1um, aerosol_exponent=aerosol_exponent)
     month = None if climatology == 'year' else utc.astimezone(timezone.utc).month
     glow = airglow(zenith, site, month=month, local_time_h=local_time if climatology == 'hour' else None,
                    solar_flux_sfu=solar_flux_sfu, water_mm=water_mm, **kw)

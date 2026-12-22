@@ -8,6 +8,7 @@ import tarfile
 import time
 from functools import partial
 from pathlib import PurePosixPath, PureWindowsPath
+from typing import Any
 
 import numpy as np
 
@@ -21,7 +22,7 @@ ROOT = paths.PKG
 PREVIEW_PNG_LEVEL = 6
 
 
-def render_functions():
+def render_functions() -> dict[str, Any]:
     """Renderer mapping shared by the packer and the runner's spectral preview path."""
     weights = preview_functions.Y.copy()
     return dict(

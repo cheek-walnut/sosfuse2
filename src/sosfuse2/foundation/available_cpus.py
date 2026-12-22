@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import warnings
+from typing import Any
 
 if __name__ == '__main__' and __spec__ is None:  # Direct invocation by filename.
     from host_limits import cpu_limits
@@ -19,9 +20,9 @@ def omp_threads():
     return count or os.cpu_count() or 1
 
 
-def cores():
+def cores() -> tuple[int, dict[str, int | str]]:
     """Apply the optional nproc limit on top of the worker pool's OS limits."""
-    seen = cpu_limits()
+    seen: dict[str, Any] = cpu_limits()
     env = dict(os.environ)
     omp = env.pop('OMP_NUM_THREADS', None)
     try:

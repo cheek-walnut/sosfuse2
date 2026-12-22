@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from typing import Any
 
 import numpy as np
 
@@ -80,7 +81,7 @@ def column_identity(optics):
     """Only integrated shapes/grid/normalization, without optical coefficients."""
     from .slant_columns import molecular
 
-    fields = dict(components=[molecular(optics, k) for k in range(4)])
+    fields: dict[str, object] = dict(components=[molecular(optics, k) for k in range(4)])
     if 'absorption_wavelength_nm' in optics:
         fields['layers'] = profile_identity(optics)['layers']
     return dict(fields, sha256=hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest())
@@ -276,7 +277,7 @@ def connection_metadata(s, optics):
                 n_tot_80_m3=meta['n_tot_80_m3'], asset_sha256=ASSET_SHA256)
 
 
-def metadata(s):
+def metadata(s) -> dict[str, Any]:
     optics = getattr(s, 'density_optics', None)
     if optics is None:
         return dict(LEGACY)

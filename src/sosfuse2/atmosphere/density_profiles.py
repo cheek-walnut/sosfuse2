@@ -29,6 +29,7 @@ import json
 import os
 from uuid import uuid4
 from functools import lru_cache
+from typing import Any
 
 import numpy as np
 
@@ -243,7 +244,7 @@ def _apply_domain(optics, domain, lay):
     optics['meta'].update(domain=domain.identity(), profile_step_km=domain.step_km)
 
 
-def build(state, domain=None):
+def build(state, domain=None) -> dict[str, Any]:
     """Build a private table, then sign and freeze its final, domain-specific values."""
     from .component_options import no2_du
 
@@ -253,6 +254,7 @@ def build(state, domain=None):
     domain = _resolve_domain(state, domain, step, lay)
     no2_du(state)  # Validate the amount. Only its profile shape enters the cache identity.
 
+    optics: dict[str, Any]
     if lay is not None:
         optics, n0 = _layered(opt, step, lay), None
     elif (ext := external(state)) is not None:
@@ -293,7 +295,7 @@ def _from_asset(opt, step):
     )
     mask = (1 if opt['density_profile'] == 'usstd76' else 0) | (2 if opt['ozone_profile'] == 'usstd76' else 0)
     scale = 1.0 if opt['rayleigh_column'] == 'keep' else data['rayleigh_tau550_0_80'] / (0.013558 * LEGACY_COLUMN)
-    optics = dict(
+    optics: dict[str, Any] = dict(
         table=table,
         mask=mask,
         scale=scale,
@@ -410,7 +412,7 @@ def _layered(opt, step, lay):
     )
 
 
-def profile_identity(optics):
+def profile_identity(optics) -> dict[str, Any]:
     """What every PROFILE consumer (host sun/endpoint/ground, device memo, column tables, strato memo) must key on:
     grid, interpolation, mask, scale, normalization, origin and the effective FP64 table bytes (after validation and
     normalization). Two tables with equal integrals but different shapes, or two wavelengths' q_eff, differ here."""

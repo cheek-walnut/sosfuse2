@@ -23,6 +23,7 @@ usage: python -B -m sosfuse2.asset_tools.generate_minor_absorbers --bira DIR --o
 """
 import argparse, hashlib, json, os, sys
 from pathlib import Path
+from typing import Any, Iterator
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
 import numpy as np
@@ -110,7 +111,7 @@ def bira(path, column):
     return Source(lam, val)
 
 
-def cia_blocks(path):
+def cia_blocks(path: str | Path) -> Iterator[dict[str, Any]]:
     lines = Path(path).read_text().splitlines(); i = 0
     while i < len(lines):
         f = lines[i].split(); n = int(f[3]); ref = lines[i].rstrip().split()[-1]

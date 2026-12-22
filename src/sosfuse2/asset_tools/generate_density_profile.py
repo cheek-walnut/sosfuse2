@@ -13,7 +13,7 @@ from ..foundation import paths
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
     ap.add_argument('out', nargs='?', type=Path, help='output JSON (default: the work-root asset location)')
     out = ap.parse_args(argv).out or paths.work_root() / 'assets' / 'usstd76_profile.json'
     payload = text()

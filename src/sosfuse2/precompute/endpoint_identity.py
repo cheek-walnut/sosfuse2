@@ -113,7 +113,7 @@ def _grid(s):
         files[paths.rel(path)] = source_identity.file_sha(path)
     from ..foundation.top import Domain
 
-    content = dict(
+    content: dict[str, object] = dict(
         domain=getattr(s.geo, 'domain', getattr(getattr(s, 'kernel', None), 'domain', Domain())).identity(),
         h=s.geo.h.tolist(),
         chi=s.geo.chi.tolist(),

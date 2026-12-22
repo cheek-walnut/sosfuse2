@@ -9,6 +9,7 @@ Atmosphere tables and device buffers are assembled in density.py.
 import copy
 import json
 import math
+from typing import Any
 
 import numpy as np
 
@@ -184,7 +185,7 @@ def _validated_layers(edges_km, air, scale, absorbing=False):
     return edges, values, scale
 
 
-def _layer_absorption(beta, wavelength, air):
+def _layer_absorption(beta, wavelength, air) -> dict[str, Any]:
     if beta is None and wavelength is None:
         return {}
     try:
@@ -235,7 +236,7 @@ def domain_for_layers(edges, step, base=None):
         # The last shell boundary must satisfy the same limits as the settings.
         lower = top.Domain().lower_end
         last = float(edges[-1])
-        settings = dict(top_km=last)
+        settings: dict[str, float | list[float]] = dict(top_km=last)
         if last > lower:
             settings['upper_heights_km'] = [float(x) for x in edges if x > lower]
         try:
@@ -249,7 +250,7 @@ def domain_for_layers(edges, step, base=None):
     return top.Domain(base.top_km, float(step), base.upper_heights_km, None, tuple(float(x) for x in edges))
 
 
-def external(state):
+def external(state) -> dict[str, Any] | None:
     """Validated external payload (z, FP64 table, mask, normalize_ozone, scale) or None. A layers payload (version 2)
     is validated here too and returns None: layers() reads it."""
     raw = state.get('density', {})
@@ -350,7 +351,7 @@ def with_profile(state, *, z_km, table, mask, normalize_ozone=False, scale=1.0, 
         raise ValueError(
             f'E_PROFILE_STEP_CONFLICT: profile_step_km {raw["profile_step_km"]} vs external grid {step} km'
         )
-    raw = dict(
+    raw: dict[str, Any] = dict(
         dict(raw, **options(state)),
         profile_step_km=step,
         external_profile=dict(

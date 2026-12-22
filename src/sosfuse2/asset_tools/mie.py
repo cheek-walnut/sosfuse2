@@ -7,9 +7,10 @@ the ensembles; scattering_matrix() serves independent polarization checks only.
 """
 
 import numpy as np
+from numpy.typing import NDArray
 
 
-def coefficients(x, m=1.43 + 0j):
+def coefficients(x: float, m: complex = 1.43 + 0j) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
     x = float(x)
     m = complex(m)
     if not np.isfinite(x) or x <= 0 or not np.isfinite([m.real, m.imag]).all() or m.real <= 0 or m.imag < 0:
@@ -96,7 +97,7 @@ def scattering_matrix(mu, x, qs, a, b):
         p0, p1 = p1, ((2 * n + 1) * mu * p1 - (n + 1) * p0) / n
     f11 = 2 * (abs(s1) ** 2 + abs(s2) ** 2) / (x * x * qs)
     f12 = 2 * (abs(s2) ** 2 - abs(s1) ** 2) / (x * x * qs)
-    cross = s2 * np.conj(s1)
+    cross: NDArray[np.complex128] = s2 * np.conj(s1)
     f33 = 4 * cross.real / (x * x * qs)
     f34 = 4 * cross.imag / (x * x * qs)
     return f11, f12, f33, f34

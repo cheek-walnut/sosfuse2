@@ -8,13 +8,14 @@ it, and balances the GPU lists. Equal scores preserve input order.
 import copy
 import json
 import sys
+from typing import Any
 
 # Ray counts of the full grid used to measure the rates below.
 FULL_MAIN_RAYS = 9_586_008
 FULL_GROUND_RAYS = 404_496
 
 # Serial seconds of one cold item.  None = not measured: counted as 0 in the totals and listed as unmeasured.
-COST_PROFILES = {
+COST_PROFILES: dict[str, dict[str, Any]] = {
     'split': dict(
         strato_column_seconds_per_ray=118.0 / (FULL_MAIN_RAYS + FULL_GROUND_RAYS),
         density_column_seconds_per_ray=21.0 / FULL_MAIN_RAYS,
@@ -184,7 +185,7 @@ def order(rows, items, costs, gpus, workers, column_speedup):
     for row in rows:
         _estimate_state(row, items, costs, column_speedup)
 
-    lists = [dict(gpu=k, ids=[], est_seconds=0.0) for k in range(gpus)]
+    lists: list[dict[str, Any]] = [dict(gpu=k, ids=[], est_seconds=0.0) for k in range(gpus)]
 
     def place(row):
         gpu = min(lists, key=lambda g: (g['est_seconds'], g['gpu']))

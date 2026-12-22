@@ -26,7 +26,7 @@ def set_ground(s, rows, *, coefficient=3 / (8 * np.pi)):
     """Contract each cell in the original quadrature order, retaining positive rays for the phase sum."""
     directions = []
     radiances = []
-    offsets = [0]
+    offsets: list[int | np.integer] = [0]
     moments = np.zeros((s.geo.ns, 4, s.W), 'f4')
     rayleigh = coefficient * s.ext[0]
     for cell, (local, values) in enumerate(rows):

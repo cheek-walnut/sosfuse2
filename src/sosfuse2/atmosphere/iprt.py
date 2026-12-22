@@ -78,7 +78,6 @@ def fetch(name, offline=None):
         try:
             with urllib.request.urlopen(url, timeout=60) as r:
                 data = r.read()
-            break
         except (
             OSError,
             http.client.HTTPException,
@@ -88,7 +87,9 @@ def fetch(name, offline=None):
                     f'E_IPRT_DOWNLOAD: {name} from {url}: {type(e).__name__}: {e} ({attempt} attempts). ' + hint
                 ) from e
             time.sleep(RETRY_SECONDS * 2 ** (attempt - 1))
-    tmp.write_bytes(data)
+        else:
+            tmp.write_bytes(data)
+            break
     got = sha256(tmp)
     if got != want:
         tmp.unlink(missing_ok=True)

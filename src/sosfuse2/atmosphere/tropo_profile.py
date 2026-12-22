@@ -50,6 +50,7 @@ import json
 import math
 import types
 from dataclasses import dataclass
+from typing import Any
 import numpy as np
 from ..foundation.top import NORMALIZATION_TOP_KM
 
@@ -164,7 +165,7 @@ def config(state):
     if shape == 'uniform' and 'bl_scale_height_km' in block:
         raise ValueError('E_TROPO_PROFILE_SHAPE: bl_scale_height_km is only for bl_shape "exponential"')
     full = dict({k: v for k, v in DEFAULTS.items() if not (k == 'bl_scale_height_km' and shape == 'uniform')}, **block)
-    out = dict(
+    out: dict[str, Any] = dict(
         model='two_layer',
         bl_shape=shape,
         bl_top_km=_number(full, 'bl_top_km', 0.0, NORMALIZATION_TOP_KM),
@@ -210,7 +211,7 @@ def basis_integrals(z, w, kb, kf):
     return ib, jf
 
 
-def parameters(cfg):
+def parameters(cfg) -> dict[str, Any]:
     """P = [bl_top-w/2, 1/w, a_bl, k_bl, a_ft, k_ft, bl_top] (float64) and the layer aods; profile integral on [0,80] = 1."""
     z, w, aod, aft = cfg['bl_top_km'], cfg['bl_transition_km'], cfg['aod550'], cfg['ft_aod550']
     abl = aod - aft
@@ -343,7 +344,7 @@ def tag(cfg):
     return 'A2L_' + hashlib.sha256(canonical(cfg).encode()).hexdigest()[:16]
 
 
-def build(state):
+def build(state) -> dict[str, Any] | None:
     cfg = config(state)
     if cfg is None:
         return None

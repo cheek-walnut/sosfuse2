@@ -26,6 +26,7 @@ import copy
 import hashlib
 import json
 import math
+from typing import Any, TypeGuard
 
 import numpy as np
 
@@ -90,7 +91,7 @@ PRODUCT_EDGES = [
     818.25,
     830.0,
 ]
-PRODUCT = dict(
+PRODUCT: dict[str, Any] = dict(
     spectral_mode='band',
     wavelengths=45,
     bin_edges_nm=PRODUCT_EDGES,
@@ -169,7 +170,7 @@ def block(raw, wavelengths, explicit_wavelengths):
         raise ValueError('E_SPECTRAL_EDGES: each wavelength must lie in its bin [a_i, b_i)')
     from .components import physics
 
-    result = dict(
+    result: dict[str, Any] = dict(
         physics=physics(),
         mode=mode,
         asset='assets/spectra_fine.json',
@@ -192,7 +193,7 @@ def block(raw, wavelengths, explicit_wavelengths):
     return result
 
 
-def _profile_mean(b):
+def _profile_mean(b) -> TypeGuard[dict[str, Any]]:
     """True for an A′ block; refuses unresolved ones (consumers need the resolved q identity)."""
     if b is None or b.get('ozone_temperature') != 'profile_mean':
         return False

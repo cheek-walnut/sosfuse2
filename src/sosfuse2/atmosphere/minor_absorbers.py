@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+from pathlib import Path
+from typing import Any, Literal, overload
 
 import numpy as np
 
@@ -41,6 +43,14 @@ def o4_path():
     """Where the prepared O4 asset lives. Locating it never creates the work root: a reader only needs to know
     whether the file is there, and prepare() creates the directory before writing."""
     return paths.work_root(create=False) / 'assets' / O4_NAME
+
+
+@overload
+def load(kind: str, *, required: Literal[True] = True, path: Path | None = None) -> dict[str, Any]: ...
+
+
+@overload
+def load(kind: str, *, required: bool, path: Path | None = None) -> dict[str, Any] | None: ...
 
 
 def load(kind, *, required=True, path=None):

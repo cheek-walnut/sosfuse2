@@ -18,6 +18,7 @@ usage: OMP_NUM_THREADS=1 python -B -m sosfuse2.asset_tools.generate_tropo_optics
 import argparse, json, math, sys, time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import Any
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
@@ -126,7 +127,7 @@ def size_grid(lam_um, dlog=0.02, dx=0.25):
     return np.exp(lr), w
 
 
-def ensemble(lam_nm, dlog=0.02, dx=0.25, extra_deg=()):
+def ensemble(lam_nm: float, dlog=0.02, dx=0.25, extra_deg=()) -> dict[str, Any]:
     lam = lam_nm * 1e-3
     qth, qw = quadrature()
     grid = output_grid()
@@ -189,7 +190,7 @@ def hg_sr(theta_deg, g):
     return (1 - g * g) / (4 * np.pi * (1 + g * g - 2 * g * c) ** 1.5)
 
 
-def build(jobs):
+def build(jobs: int) -> dict[str, Any]:
     lt = LOWTRAN
     tasks = [(w, {}) for w in WAVELENGTHS]
     tasks += [(w * 1000, dict(extra_deg=lt['phsf4_deg'])) for w in lt['wavelength_um']]
@@ -212,7 +213,7 @@ def build(jobs):
     norm = dict(max_abs=max(abs(r['normalization'] - 1) for r in rows))
     norm['pass_'] = norm['max_abs'] < 1e-4
     e550 = next(r for r in ltr if abs(r['wavelength_nm'] - 550) < 1e-9)
-    lowtran = dict(model='LOWTRAN7 rural RH 70 % (lowtran7.f)', rows=[])
+    lowtran: dict[str, Any] = dict(model='LOWTRAN7 rural RH 70 % (lowtran7.f)', rows=[])
     for r, w, ext, ssa, g in zip(ltr, lt['wavelength_um'], lt['ext'], lt['ssa'], lt['g']):
         lowtran['rows'].append(
             dict(

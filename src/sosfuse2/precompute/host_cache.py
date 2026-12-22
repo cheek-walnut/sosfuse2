@@ -12,6 +12,7 @@ import os
 import time
 import warnings
 from pathlib import Path
+from typing import Any
 import numpy as np
 
 from ..atmosphere.components import MOLECULAR_COLUMNS
@@ -45,7 +46,7 @@ def cache_event(kind, result, started):
     worker_phase('host_cache', kind=kind, result=result, seconds=time.monotonic() - started)
 
 
-def context(s, optics, *, endpoint=False):
+def context(s, optics, *, endpoint=False) -> tuple[Path, dict[str, Any]]:
     from .endpoint_identity import grid_identity, identity
     from ..atmosphere.density import DEFAULTS, column_identity
 
@@ -119,18 +120,17 @@ def sun_geometry(old, scale, folder, height, count, shared=None):
             )
             warnings.warn(f'HOST_SUN_SHARED_UNAVAILABLE: {target}: {reason}', RuntimeWarning)
             continue
-        folder = target
-        break
-    from ..rays.shell_segments import sun_grid
 
-    h, x = sun_grid(scale, old.Z)
-    if (len(sun.h), len(sun.x)) != (len(h), len(x)):
-        raise RuntimeError(
-            f'E_SUN_TABLE_SCALE: {folder} holds a {len(sun.h)}x{len(sun.x)} table, scale {scale} expected'
-        )
-    if seconds is not None:
-        sun.build_seconds += seconds
-    return sun
+        from ..rays.shell_segments import sun_grid
+
+        h, x = sun_grid(scale, old.Z)
+        if (len(sun.h), len(sun.x)) != (len(h), len(x)):
+            raise RuntimeError(
+                f'E_SUN_TABLE_SCALE: {target} holds a {len(sun.h)}x{len(sun.x)} table, scale {scale} expected'
+            )
+        if seconds is not None:
+            sun.build_seconds += seconds
+        return sun
 
 
 def corrected_sun(s, optics, method, count):

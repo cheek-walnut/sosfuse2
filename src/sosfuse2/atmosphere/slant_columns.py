@@ -9,6 +9,7 @@ from collections import OrderedDict
 from functools import lru_cache
 import hashlib
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from ..foundation import array_cache, content_identity as source_identity, dependencies, numpy_primitives, paths
@@ -61,7 +62,7 @@ def molecular(optics, k):
     return spec
 
 
-def _molecular(optics, k):
+def _molecular(optics, k: int) -> dict[str, Any]:
     if k == 2:
         from .density_profiles import LEGACY, build
 
@@ -366,14 +367,12 @@ def linear_columns(spec, rho, sa, sb):
         lib = native_columns.load()
         if lib is not None:
             coeff = np.asarray(list(pieces(spec)), 'f8').reshape(-1, 4)
-            if not np.isfinite(coeff).all():
-                lib = None
-        if lib is not None:
-            out = np.zeros(len(rho))
-            arrays = [native_columns.buffer(v, rho.shape) for v in _buffers(rho, sa, sb)]
-            lib.linear_columns_c(len(rho), len(coeff), native_columns.buffer(coeff, (len(coeff), 4)), *arrays,
-                                 native_columns.buffer(out, rho.shape, writable=True))
-            return out
+            if np.isfinite(coeff).all():
+                out = np.zeros(len(rho))
+                arrays = [native_columns.buffer(v, rho.shape) for v in _buffers(rho, sa, sb)]
+                lib.linear_columns_c(len(rho), len(coeff), native_columns.buffer(coeff, (len(coeff), 4)), *arrays,
+                                     native_columns.buffer(out, rho.shape, writable=True))
+                return out
 
     def primitive(s, r):
         return 0.5 * (s * np.hypot(r, s) + r * r * np.arcsinh(s / np.maximum(r, 1e-100)))
