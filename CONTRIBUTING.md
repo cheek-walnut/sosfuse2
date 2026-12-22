@@ -65,6 +65,9 @@ clang-format --lines=10:18 src/sosfuse2/backends/kernel/fast_transport.cu
 Keep the archived kernels under `assets/` intact. If a CUDA section or entry point moves,
 update the tables in `docs/KERNEL.md` by hand.
 
+CI also runs [Pyright](https://microsoft.github.io/pyright/). Older files with type errors are listed under
+`ignore` in `pyproject.toml`. If you fix one, remove it from the list.
+
 ## Worked example
 
 For the preview PNG save option, start with **Observation table and previews** in the [task table](AGENTS.md#where-to-start).
