@@ -1,6 +1,6 @@
 """The parallelism of a planned queue on this host and the pipeline command of each GPU."""
 
-import os
+from collections.abc import Mapping
 import shlex
 import warnings
 from pathlib import Path
@@ -68,7 +68,7 @@ def resources(a, n_states):
     )
 
 
-def commands(a, lists, columns, attach_root, out, res):
+def commands(a, lists, columns, attach_root, out, res, environ: Mapping[str, str]):
     work = (a.work_root or out.parent / 'work').resolve()
     base = [
         *paths.module_command('jobs.pipeline'),
@@ -99,10 +99,10 @@ def commands(a, lists, columns, attach_root, out, res):
     queues = sum(bool(g['ids']) for g in lists)
     if queues > 1:
         # Left unset, these pools would divide the whole host inside every GPU's queue. A value the caller exported is kept.
-        _, _, pools = queue_capacity.prep_workers(queues * res['workers'], 1, default_workers(), os.environ)
+        _, _, pools = queue_capacity.prep_workers(queues * res['workers'], 1, default_workers(), environ)
         pools.pop('SOSFUSE2_COLUMN_WORKERS', None)  # set above
         env.update(pools)
-    visible = os.environ.get('CUDA_VISIBLE_DEVICES')
+    visible = environ.get('CUDA_VISIBLE_DEVICES')
     devices = [d.strip() for d in visible.split(',')] if visible is not None else None
     for g in lists:
         if not g['ids']:

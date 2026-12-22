@@ -30,6 +30,7 @@ runs GPU k's list in that order.
 """
 
 import argparse
+from collections.abc import Mapping
 import os
 import platform
 import sys
@@ -107,14 +108,14 @@ def parser():
     return p
 
 
-def _cache_roots(a):
+def _cache_roots(a, environ: Mapping[str, str]):
     root = a.cache_root or a.geometry_cache
     columns = a.column_cache or root / 'column_cache'
     if a.attach_cache is not None:
         return columns, a.attach_cache
     if a.cache_root:
         return columns, root / 'attach_cache'
-    env = os.environ.get('STRATO_ATTACH_CACHE', '').strip()
+    env = environ.get('STRATO_ATTACH_CACHE', '').strip()
     if env.lower() == 'off':
         return columns, None
     return columns, Path(env) if env else root / 'attach_cache'
@@ -194,13 +195,15 @@ def _state_record(row):
     return {key: row[key] for key in fields}
 
 
-def plan_queue(a):
+def plan_queue(a, environ: Mapping[str, str] | None = None):
     import numpy as np
 
+    if environ is None:
+        environ = dict(os.environ)
     if a.gpus < 1 or (a.workers_per_gpu is not None and a.workers_per_gpu < 1):
         raise ValueError('E_PLAN_ARGUMENTS: positive --gpus and --workers-per-gpu required')
     cfg, ids, states, files = planning_states(a)
-    columns, attach_root = _cache_roots(a)
+    columns, attach_root = _cache_roots(a, environ)
     if a.column_workers is not None and a.column_workers < 1:
         raise ValueError('E_PLAN_ARGUMENTS: positive --column-workers required')
     res = resources(a, len(ids))
@@ -246,7 +249,7 @@ def plan_queue(a):
             'of the column workers (SPEEDUP, jobs/queue_schedule.py)',
         ],
     )
-    commands(a, lists, columns, attach_root, a.out, res)
+    commands(a, lists, columns, attach_root, a.out, res, environ)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     text = summary(plan)
     write_json(a.out, plan, indent=1)

@@ -49,8 +49,7 @@ jobs/pipeline_execution.py persistent_service
 jobs/pipeline_ipc.py geometry_buffers
 jobs/pipeline_options.py default_gpu_lock
 jobs/pipeline_options.py parser
-jobs/plan_commands.py commands
-jobs/plan_queue.py _cache_roots
+jobs/plan_queue.py plan_queue
 jobs/precompile.py _ray_limit
 jobs/precompile.py main
 jobs/precompile.py parser

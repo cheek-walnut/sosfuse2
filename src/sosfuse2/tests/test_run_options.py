@@ -303,8 +303,7 @@ def test_column_cache_plan_reports_solver_input_errors(tmp_path, capsys, tau, la
     assert f'E_PIPELINE_PROFILE: case: {code}' in capsys.readouterr().err
 
 
-def test_plan_queue_commands_name_the_backend(tmp_path, monkeypatch):
-    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+def test_plan_queue_commands_name_the_backend(tmp_path):
     import shlex
     from types import SimpleNamespace
 
@@ -322,7 +321,7 @@ def test_plan_queue_commands_name_the_backend(tmp_path, monkeypatch):
         rayleigh_column=None,
     )
     lists = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
-    plan_commands.commands(a, lists, None, None, tmp_path / 'plan.json', dict(workers=1, column_workers=1))
+    plan_commands.commands(a, lists, None, None, tmp_path / 'plan.json', dict(workers=1, column_workers=1), {})
     for row in lists:
         words = shlex.split(row['command'])
         assert words.count('--backend') == 1 and words[words.index('--backend') + 1] == 'cupy'

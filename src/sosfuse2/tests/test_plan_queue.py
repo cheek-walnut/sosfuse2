@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
 
 from sosfuse2.foundation import paths
 from sosfuse2.jobs import (
@@ -107,9 +106,8 @@ def run_plan(out, states, **extra):
         ['--states', str(states), '--geometry-cache', str(DATA['geometry_cache']), '--out', str(out)]
         + sum((['--' + k.replace('_', '-'), str(v)] for k, v in extra.items()), [])
     )
-    with patch.dict(os.environ):
-        os.environ.pop('CUDA_VISIBLE_DEVICES', None)
-        return plan_queue.plan_queue(a)
+    environ = {k: v for k, v in os.environ.items() if k != 'CUDA_VISIBLE_DEVICES'}
+    return plan_queue.plan_queue(a, environ)
 
 
 @unittest.skipIf(DATA is None, 'packed full-grid geometry cache and run logs not found (set SOSFUSE2_TEST_DATA_ROOT)')
@@ -386,7 +384,7 @@ def test_missing_geometry_cache_is_reported(tmp_path, monkeypatch):
     args = plan_queue.parser().parse_args(
         ['--states', str(states), '--geometry-cache', str(cache), '--out', str(tmp_path / 'plan.json')]
     )
-    plan = plan_queue.plan_queue(args)
+    plan = plan_queue.plan_queue(args, {})
     assert len(plan['geometry']) == 1 and plan['geometry'][0]['complete'] is False
     missing = [item for item in plan['items'].values() if item['kind'] == 'geometry']
     assert len(missing) == 1 and missing[0]['hit'] is False
@@ -442,7 +440,7 @@ def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path, monkey
     )
     res = dict(workers=2, column_workers=2)
     pair = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
-    plan_commands.commands(a, pair, None, None, tmp_path / 'plan.json', res)
+    plan_commands.commands(a, pair, None, None, tmp_path / 'plan.json', res, {})
     locks = []
     for g in pair:
         words = g['command'].split()
@@ -451,7 +449,7 @@ def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path, monkey
         locks.append(lock)
     assert locks[0] != locks[1]
     single = [dict(gpu=0, ids=['a'])]
-    plan_commands.commands(a, single, None, None, tmp_path / 'plan.json', res)
+    plan_commands.commands(a, single, None, None, tmp_path / 'plan.json', res, {})
     assert '--gpu-lock' not in single[0]['command'] and 'CUDA_VISIBLE_DEVICES' not in single[0]['command']
     assert locks[0] == str(pipeline_options.default_gpu_lock())
     assert '--keep-geometry' in single[0]['command']
@@ -461,16 +459,14 @@ def test_queues_of_a_multi_gpu_plan_share_the_preparation_pools(tmp_path, monkey
     """Each GPU's pipeline divides the host by its own states only, so the plan passes the share of all queues."""
     import shlex
 
-    for name in (*queue_capacity.PREP_WORKER_ENV, 'CUDA_VISIBLE_DEVICES'):
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(plan_commands, 'default_workers', lambda: 8)
     a = plan_queue.parser().parse_args(
         ['--states', 'states.json', '--geometry-cache', 'geo', '--out', str(tmp_path / 'plan.json')]
     )
     res = dict(workers=2, column_workers=1)
 
-    def environment(lists):
-        plan_commands.commands(a, lists, None, None, a.out, res)
+    def environment(lists, environ=None):
+        plan_commands.commands(a, lists, None, None, a.out, res, {} if environ is None else environ)
         words = [shlex.split(g['command']) for g in lists if g['ids']]
         return [dict(w.split('=', 1) for w in row[:row.index('--states')] if '=' in w) for row in words]
 
@@ -481,8 +477,7 @@ def test_queues_of_a_multi_gpu_plan_share_the_preparation_pools(tmp_path, monkey
     assert [pools(env) for env in environment(pair)] == [['1', '2', '2', '2']] * 2  # 2 queues x 2 states x 2 = 8
     for lists in ([dict(gpu=0, ids=['a'])], [dict(gpu=0, ids=['a']), dict(gpu=1, ids=[])]):
         assert [pools(env) for env in environment(lists)] == [['1', None, None, None]]  # one queue: the pipeline's own
-    monkeypatch.setenv('SOSFUSE2_SUN_WORKERS', '5')
-    assert [pools(env) for env in environment(pair)] == [['1', None, '2', '2']] * 2  # inherited from the shell
+    assert [pools(env) for env in environment(pair, {'SOSFUSE2_SUN_WORKERS': '5'})] == [['1', None, '2', '2']] * 2  # inherited from the shell
 
 
 def test_visible_device_mapping(tmp_path, monkeypatch):
@@ -494,31 +489,30 @@ def test_visible_device_mapping(tmp_path, monkeypatch):
     )
     res = dict(workers=1, column_workers=1)
     for first, second in [('2', '3'), ('GPU-1234', 'GPU-5678')]:
+        environ = {'CUDA_VISIBLE_DEVICES': f'{first},{second}'}
         monkeypatch.setenv('CUDA_VISIBLE_DEVICES', f'{first},{second}')
         rows = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
-        plan_commands.commands(a, rows, None, None, a.out, res)
+        plan_commands.commands(a, rows, None, None, a.out, res, environ)
         for row, device in zip(rows, (first, second)):
             args = shlex.split(row['command'])
             assert f'CUDA_VISIBLE_DEVICES={device}' in args
             assert args[args.index('--gpu-lock') + 1] == str(pipeline_options.default_gpu_lock(device))
         assert pipeline_options.default_gpu_lock() == pipeline_options.default_gpu_lock(first)
         single = [dict(gpu=0, ids=['a'])]
-        plan_commands.commands(a, single, None, None, a.out, res)
+        plan_commands.commands(a, single, None, None, a.out, res, environ)
         assert f'CUDA_VISIBLE_DEVICES={first}' in shlex.split(single[0]['command'])
-    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '2')
     with pytest.raises(ValueError, match='E_PLAN_ARGUMENTS'):
-        plan_commands.commands(a, rows, None, None, a.out, res)
+        plan_commands.commands(a, rows, None, None, a.out, res, {'CUDA_VISIBLE_DEVICES': '2'})
 
 
-def test_idle_gpu_and_geometry_retention(tmp_path, monkeypatch):
-    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+def test_idle_gpu_and_geometry_retention(tmp_path):
     a = plan_queue.parser().parse_args(
         ['--states', 'states.json', '--geometry-cache', 'geo', '--out', str(tmp_path / 'plan.json'),
          '--geometry-layers', '1']
     )
     res = dict(workers=1, column_workers=1)
     idle = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=[])]
-    plan_commands.commands(a, idle, None, None, a.out, res)
+    plan_commands.commands(a, idle, None, None, a.out, res, {})
     assert 'command' not in idle[1]
     assert '--keep-geometry' in idle[0]['command']
 
@@ -598,7 +592,7 @@ def test_ground_aerosol_record_has_unknown_cost_without_packed_geometry(tmp_path
     args = plan_queue.parser().parse_args(
         ['--states', str(states), '--geometry-cache', str(tmp_path / 'empty_geometry'), '--out', str(tmp_path / 'plan.json')]
     )
-    plan = plan_queue.plan_queue(args)
+    plan = plan_queue.plan_queue(args, {})
     item = plan['items']['host:' + token]
     assert item['kind'] == 'host_ground_aerosol01' and item['hit'] is False
     assert item['cost_seconds'] is None and item['file'] == str(tmp_path / 'host' / (token + '.hcache'))
@@ -610,8 +604,7 @@ def test_ground_aerosol_record_has_unknown_cost_without_packed_geometry(tmp_path
     states.write_text(json.dumps(dict(states=[state, active])))
     args.gpus = 3
     monkeypatch.setattr(queue_capacity, 'cpu_budget', lambda: 8)  # three GPUs need more than a two-CPU host
-    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
-    plan = plan_queue.plan_queue(args)
+    plan = plan_queue.plan_queue(args, {})
     for key in (token, 'b' * 64):
         assert plan['items']['host:' + key]['states'] == [state['id']]
     assert 'GPU 2 order' not in plan_report.summary(plan)
@@ -815,9 +808,8 @@ def test_plan_binds_the_inputs_used_before_a_probe(tmp_path, monkeypatch):
 
     monkeypatch.setattr(plan_survey, 'probe', probe)
     monkeypatch.setattr(plan_survey, 'geometry_layer', geometry)
-    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
     args = ['--states', str(states), '--settings-json', str(settings), '--geometry-cache', str(tmp_path / 'geo')]
-    plan = plan_queue.plan_queue(plan_queue.parser().parse_args([*args, '--out', str(out)]))
+    plan = plan_queue.plan_queue(plan_queue.parser().parse_args([*args, '--out', str(out)]), {})
     assert plan['inputs']['ids'] == [state['id'], 'p']
     assert [row['probe'] for row in plan['states']] == [0, 0]
     assert plan['items']['geometry:missing']['states'] == [state['id'], 'p']
@@ -836,13 +828,12 @@ def test_plan_binds_the_inputs_used_before_a_probe(tmp_path, monkeypatch):
 def test_commands_name_the_settings_file_from_any_folder(tmp_path, monkeypatch):
     import shlex
 
-    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
     monkeypatch.chdir(tmp_path)
     a = plan_queue.parser().parse_args(
         ['--states', 'states.json', '--geometry-cache', 'geo', '--out', 'plan.json', '--settings-json', 'grid.json']
     )
     row = [dict(gpu=0, ids=['a'])]
-    plan_commands.commands(a, row, None, None, a.out, dict(workers=1, column_workers=1))
+    plan_commands.commands(a, row, None, None, a.out, dict(workers=1, column_workers=1), {})
     words = shlex.split(row[0]['command'])
     assert words[words.index('--settings-json') + 1] == str((tmp_path / 'grid.json').resolve())
 
