@@ -617,6 +617,7 @@ struct FastFirst : FastFirstInputs {
             const int64_t ray = ray_lo + q;
             const int owner = cell_for_ray(cell_off, cells, ray);
             trace_ray(owner, ray, ray_lo);
+            __syncwarp();  // A shuffle does not order shared memory: lane 0 overwrites fB and frame.
         }
     }
 };

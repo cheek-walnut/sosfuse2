@@ -414,6 +414,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
     __device__ __forceinline__ void integrate_batch(RayState &r, int64_t ray, uint32_t seg,
                                                     const PathSegment &path, int step0, int nb) {
         if constexpr (TransportPolicy::batched_points) {
+            __syncwarp();  // All lanes must finish reading the previous batch.
             const NodeWeights node =
                 quadrature_node(step0 + lane, nq, lane < nb, gu, gw, r.gu_l, r.gw_l);
             if (lane < nb)
@@ -429,6 +430,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
             auto view = sample_view(pts, samples + warp, step0, ownership.sample);
             const NodeWeights node = quadrature_node(step, nq, true, gu, gw, r.gu_l, r.gw_l);
             if constexpr (!TransportPolicy::batched_points) {
+                __syncwarp();  // All lanes must finish reading the previous sample.
                 if (lane == 0)
                     evaluate_point(samples[warp], r.p, r.d, r.B, frame->dl, r.global_st,
                                    path, node.u, node.w, h, nh, chi, nc, profile, sun_h,
