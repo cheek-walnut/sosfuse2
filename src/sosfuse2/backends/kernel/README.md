@@ -49,11 +49,13 @@ Change how [vp_publish_records](common/visitors.cuh) batches loads before writin
 values. Use `--only sos_vprod` to filter the report. All stages still get checked.
 
 With Clang and the test dependencies, compare the loop against a double-precision sum on the CPU.
+The three cases give 35 rays nine records each and include idle cells and wavelength padding.
 
 ```sh
 python -m pytest -q src/sosfuse2/tests/test_fused_host.py -k 'split or staged or global'
 ```
 
-Keep the addition order in `vp_contract` and both barriers in `vp_visit`. This CPU check can miss a reordered sum or a missing second barrier.
+Keep both barriers in `vp_visit`. The CPU check does not notice when the second one is missing.
+You may [reorder a sum](../../../../docs/KERNEL.md#checks) if the result stays within tolerance.
 
 [What limits each kernel](../../../../docs/PERFORMANCE.md#where-the-kernels-stand) · [Shared headers](../../../../docs/KERNEL.md#shared-headers) · [All entries and callers](../../../../docs/KERNEL.md#entry-points) · [More checks](../../../../docs/KERNEL.md#checks)

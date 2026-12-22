@@ -11,9 +11,13 @@ python tools/try_kernel.py
 
 Start with the slowest row. Follow its `file:line` to the kernel entry or use the
 [kernel map](src/sosfuse2/backends/kernel/README.md) to find the loop.
-The second run compares kernel times and checks each stage's outputs against the baseline.
+The second run compares kernel times and checks each stage's outputs against the baseline. An edit passes
+when every stage stays within a relative error of 1e-3, so sums may be reordered.
 Use `--only sos_vprod` to show one kernel and still check all stages.
 Maintainers run the remaining GPU checks.
+
+Without an NVIDIA GPU, pick a kernel from the [measured table](docs/PERFORMANCE.md#where-the-kernels-stand)
+and use the [CPU check](src/sosfuse2/backends/kernel/README.md#try-a-producer-change).
 
 # Your first change
 

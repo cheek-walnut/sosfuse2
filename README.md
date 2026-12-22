@@ -14,7 +14,8 @@ by `run_state` and `tables_from_sources` (input signature, code hashes and asset
 
 ## Can you make it faster?
 
-Run this once to save a baseline, then again after editing a CUDA loop.
+With an NVIDIA GPU and the [GPU install](#install), run this once to save a baseline, then again after
+editing a CUDA loop.
 
 ```sh
 python tools/try_kernel.py
@@ -22,7 +23,9 @@ python tools/try_kernel.py
 
 The slowest kernel comes first, with its file and line. The [kernel map](src/sosfuse2/backends/kernel/README.md)
 points to the loops behind each row. See [Make a kernel faster](CONTRIBUTING.md#make-a-kernel-faster)
-for setup. Ideas are welcome as issues too.
+for setup. No GPU at hand? The [measured table](docs/PERFORMANCE.md#where-the-kernels-stand) shows what
+limits each kernel, and some loops [run on a CPU](src/sosfuse2/backends/kernel/README.md#try-a-producer-change).
+Ideas are welcome as issues too.
 
 ## Start here
 

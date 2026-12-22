@@ -257,7 +257,8 @@ def main():
     except (ImportError, OSError, RuntimeError):
         available = False
     if not available:
-        raise SystemExit('CUDA is unavailable, but python tools/check_cuda.py can compile with NVRTC alone.')
+        raise SystemExit('This needs an NVIDIA GPU and CuPy (pip install -e ".[gpu]"). Without a GPU, see '
+                         '"Try a producer change" in src/sosfuse2/backends/kernel/README.md for a check on the CPU.')
 
     root = paths.work_root() / 'try_kernel'
     root.mkdir(exist_ok=True)
