@@ -152,10 +152,14 @@ def stats(samples):
     return mid, median(abs(t - mid) for t in samples)
 
 
+# Repeated runs of one kernel differ by up to about 0.6 % on an idle GPU.
+SMALLEST_CHANGE = 0.01
+
+
 def change(before, now):
     old, a = stats(before)
     new, b = stats(now)
-    verdict = 'no difference' if abs(new - old) <= a + b else 'faster' if new < old else 'slower'
+    verdict = 'no difference' if abs(new - old) <= max(a + b, SMALLEST_CHANGE * old) else 'faster' if new < old else 'slower'
     percent = f'{(new / old - 1):+.1%}' if old else 'n/a'
     return f'{old:9.3f} ms {new:9.3f} ms {percent:>8}', verdict
 
@@ -166,9 +170,13 @@ def compare(reference, outputs):
         ref = reference[key]
         stage = key.split('_')[0]
         ok = within_tol(actual, ref, rtol=RTOL)
-        delta = float(np.max(np.abs(actual - ref))) if actual.shape == ref.shape else np.inf
+        error = np.inf
+        if actual.shape == ref.shape and np.isfinite(actual).all():
+            # Relative to the reference, with the same small floor as within_tol for values near zero.
+            scale = np.abs(ref) + 1e-12 / RTOL * np.abs(ref).max()
+            error = float(np.max(np.abs(actual - ref) / np.where(scale > 0, scale, 1)))
         previous, passed = errors.get(stage, (0., True))
-        errors[stage] = max(previous, delta if np.isfinite(delta) else np.inf), passed and ok
+        errors[stage] = max(previous, error), passed and ok
     return errors
 
 
@@ -178,7 +186,7 @@ def report(before, now, errors, only):
         names = [k for k in names if k == only or k.split('/')[1] == only]
     if not names:
         raise SystemExit(f'No launch named {only}. Available: {", ".join(now[0])}')
-    header = '      before          now   change   max error (stage)' if before else '      median   jitter'
+    header = '      before          now   change   relative error (stage)' if before else '      median   jitter'
     print(f'{"stage/kernel":<37} {header}')
     for name in names:
         current = [row[name] for row in now]

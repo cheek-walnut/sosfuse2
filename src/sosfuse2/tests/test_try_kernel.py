@@ -21,8 +21,10 @@ def test_comparison(capsys):
     errors = tool['compare'](ref, dict(warm=np.array([1.0005, 1e-15])))
     assert tool['report'](before, [{key: 11.5}], errors, 'sos_fast_slim')
     text = capsys.readouterr().out
-    assert all(s in text for s in ('before', 'now', 'max error', key, 'ok', 'No difference'))
+    assert all(s in text for s in ('before', 'now', 'relative error', key, 'ok', 'No difference'))
+    assert tool['change']([100., 100., 100.], [99.4, 99.4, 99.4])[1] == 'no difference'  # within run-to-run scatter
     errors = tool['compare'](ref, dict(warm=np.array([1.01, 0.])))
+    assert errors['warm'][0] == pytest.approx(.01)
     assert not tool['report'](before, [{key: 9}], errors, None)
     text = capsys.readouterr().out
     assert 'FAIL' in text and '-25.0%' in text and 'Faster, but outside tolerance' in text
