@@ -151,8 +151,8 @@ def stats(samples):
     return mid, median(abs(t - mid) for t in samples)
 
 
-# Repeated runs of one kernel differ by up to about 0.6 % on an idle GPU.
-SMALLEST_CHANGE = 0.01
+# Separate runs of the same kernel differed by up to 1.2 % on an idle GPU.
+SMALLEST_CHANGE = 0.02
 
 
 def change(before, now):
