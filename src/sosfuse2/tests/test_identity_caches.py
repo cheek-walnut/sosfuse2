@@ -399,7 +399,8 @@ def test_compile_cache_tracks_exact_cuda_sources():
     transport = Transport()
     baseline = cache_key('mock', {}, 128, transport=transport)
     # A single run names the folder before the state adds STRATO. The queue and precompile name it after.
-    assert cache_key('mock', {}, 128, transport=Transport(flags=('STRATO',))) == baseline
+    for flags in (('STRATO',), ('AEROSOL_POL', 'STRATO', 'TROPO_MIE')):
+        assert cache_key('mock', {}, 128, transport=Transport(flags=flags)) == baseline
     for name in dependencies.COMPILED_SOURCES:
         with patch_source(paths.PKG / name, lambda data: data + b'\n// edited\n'):
             assert (cache_key('mock', {}, 128, transport=transport) != baseline) == name.endswith(('.cu', '.cuh')), name

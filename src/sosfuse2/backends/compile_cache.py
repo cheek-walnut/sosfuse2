@@ -10,7 +10,7 @@ from .transport_settings import Device, Transport
 
 # A solve adds these from the state. They stay out of the folder name, so that a single run,
 # the queue and precompile share one folder.
-AUTOMATIC_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR')
+AUTOMATIC_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR', 'AEROSOL_POL')
 
 
 def cache_key(gpu_name, compiler, block_size, *, transport: Transport):

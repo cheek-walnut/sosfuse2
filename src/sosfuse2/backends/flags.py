@@ -180,7 +180,7 @@ class KernelConfig:
 
     @property
     def ksplit_supported(self):
-        return self.c3_fw15 and self.split_first and not self.split_warm
+        return self.c3_fw15 and self.split_first and not self.split_warm and not self.general_only
 
     @property
     def ground_sh_supported(self):
@@ -243,6 +243,8 @@ def ksplit_request(backend, config, L, transport):
         return '0', 'instrumented'
     if text:
         return text, 'explicit_zero' if text == '0' else None
+    if config.general_only:
+        return '0', 'aerosol_polarization'
     if backend != 'cupy':
         return '0', 'numpy'
     if config.W == 1:

@@ -108,6 +108,25 @@ def test_instrumented_precompile_does_not_schedule_split_kernels(tmp_path, monke
     assert all(not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(job.settings.transport.flags) for job in jobs)
 
 
+def test_polarized_precompile_schedules_the_general_transport(tmp_path, monkeypatch, scheduled_jobs):
+    from sosfuse2.jobs import precompile
+
+    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', 'AEROSOL_POL,TROPO_MIE')
+    monkeypatch.delenv('SOSFUSE2_KSPLIT', raising=False)
+    monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path), '--ray-limit', 'on', '--L', '16'])
+    precompile.main()
+    assert [job.name for job in scheduled_jobs] == [*precompile.SPECS, 'strato_lut_build', 'fl_project']
+    monkeypatch.setenv('SOSFUSE2_KSPLIT', '3')
+    with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
+        precompile.main()
+
+    settings = tmp_path / 'settings.json'
+    settings.write_text('{"polarization_model": "preserving"}')
+    args = SimpleNamespace(settings_json=settings, L=None, W=None, profile_step_km=None)
+    with pytest.raises(ValueError, match='E_SETTINGS_KEYS'):
+        precompile.resolve_inputs(args, SolverSettings())
+
+
 def test_retired_sigma_invocation_and_fw1_preprocess():
     import subprocess
     import pytest

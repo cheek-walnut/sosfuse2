@@ -40,6 +40,7 @@ class Case:
     strato: bool = True
     two_layer: bool = False
     chunked: bool = True
+    repeats: int = 1  # copies of the three polarized rays of a cell
 
 
 CASES = {
@@ -51,7 +52,7 @@ CASES = {
     'angular_query': Case(False, 2, 128, path='angular'),
     'warm_query': Case(False, 2, 128, path='direct'),
     'direct_moments': Case(False, 0, 128, path='direct'),
-    'polarized_first_moments': Case(True, 0, 64, polarized=True),
+    'polarized_first_moments': Case(True, 0, 64, polarized=True, repeats=3),  # nine rays: fl_project reuses its tile of eight
     'polarized_first_moments_whole': Case(True, 0, 64, polarized=True, waves=1, order=24, chunked=False),
     'polarized_first_query': Case(True, 2, 32, polarized=True, top_km=200),
     'polarized_warm_moments': Case(False, 0, 64, polarized=True, two_layer=True),
@@ -221,13 +222,13 @@ def _check_stages(launches, case):
         assert chunks == ([2, 1] if case.first else [4, 2]), launches
 
 
-def mirrored_pair(cell):
+def mirrored_pair(cell, repeats):
     """A ray in the solar plane, a ray far outside it and its mirror image, where U changes sign."""
     side = abs(cell['dloc'][:, 1])
     outside = np.flatnonzero((side > .3) & (side < .9) & (cell['dloc'][:, 2] > 0))[0]
-    group = bundle_queries.subset(cell, [0, outside, outside])
+    group = bundle_queries.subset(cell, [0, outside, outside] * repeats)
     for name in ('d', 'dloc'):
-        group[name][2, 1] *= -1  # y is the normal of the solar plane in both frames
+        group[name][2::3, 1] *= -1  # y is the normal of the solar plane in both frames
     return group
 
 
@@ -253,7 +254,7 @@ def _check(folder, case):
         # 54 rays per cell to reuse directions in a warm moment pass.
         cell = geometry.cell(i)
         index = np.linspace(0, len(cell['d']) - 1, 55, dtype=int) if dense else [0, 1, -1]
-        groups.append(mirrored_pair(cell) if case.polarized else bundle_queries.subset(cell, index))
+        groups.append(mirrored_pair(cell, case.repeats) if case.polarized else bundle_queries.subset(cell, index))
     bundle = ray_bundle.Bundle(groups)
     bundle_columns.prepare_bundle(kernel, kernel.setup(state, bundle.nq), bundle)
     if case.polarized and first:

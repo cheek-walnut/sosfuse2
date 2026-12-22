@@ -186,7 +186,6 @@ class KernelContext:
             ks, self._ksplit_zero_reason = '0', 'refraction'
         if cfg.general_only:
             self.check_general_transport()
-            ks, self._ksplit_zero_reason = '0', 'aerosol_polarization'
         if cfg.layered:
             if W != 1:
                 raise ValueError(f'E_LAYERS_BACKEND: homogeneous shells run one wavelength per solve (got {W})')

@@ -120,6 +120,8 @@ def resolve_inputs(a, settings: SolverSettings) -> tuple[int, int, float, top.Do
     from sosfuse2.solve.configuration import SH_L, validate_settings
 
     raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
+    if isinstance(raw, dict) and 'polarization_model' in raw:
+        raise ValueError('E_SETTINGS_KEYS: polarization_model is a run_state option; name AEROSOL_POL in SOSFUSE2_KERNEL_FLAGS')
     cfg = validate_settings(raw, reduced=False, settings=settings) if a.settings_json else {}
 
     def choose(name: str, cli: int | None, setting, explicit: bool, default: int) -> int:

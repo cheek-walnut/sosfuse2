@@ -2,7 +2,7 @@
 
 `sosfuse2` computes clear-sky spectral radiance for a near-ground observer from daytime through deep twilight. The
 atmosphere is a horizontally uniform spherical shell illuminated by a point Sun at infinity, and multiple scattering is
-iterated to convergence with polarised Rayleigh scattering and depolarising aerosol scattering. Primary outputs hold
+iterated to convergence with polarised Rayleigh scattering and, by default, depolarising aerosol scattering. Primary outputs hold
 total spectral radiance; `REFERENCES.md` lists cited literature and `THIRD_PARTY.md` documents source data.
 
 ## The radiance table
@@ -268,9 +268,9 @@ unpolarised, and so is aerosol scattering unless `--polarization-model preservin
 
 ### Aerosol scattering
 
-Tropospheric and stratospheric aerosols scatter with scalar phase functions (first Mie matrix element only) and depolarise
-completely: scattered intensity follows the scalar phase function as unpolarised light regardless of incident
-polarisation.
+By default, tropospheric and stratospheric aerosols scatter with scalar phase functions (first Mie matrix element only)
+and depolarise completely: scattered intensity follows the scalar phase function as unpolarised light regardless of
+incident polarisation.
 
 `--polarization-model preserving` is an optional approximation for linear polarisation by Mie aerosols. The packaged
 rural and sulfate aerosols then scatter with the matrix elements P11, P12, P22 and P33. Single scattering of direct
@@ -606,7 +606,7 @@ reference band width. Single-wavelength tables produce monochrome previews.
 - Absorbers beyond O₃, NO₂ and O₄: no water vapour, no monomer O₂ lines and no O₂–O₂ A- or B-band CIA.
 - Temperature dependence of NO₂ and O₄ cross sections, NO₂ photochemistry and twilight variation; the NO₂ vertical shape
   is fixed with only its column configurable.
-- Aerosol polarisation: Mie tables supply only the scalar phase function.
+- Circular polarisation, and linear polarisation by aerosols beyond the approximation of `--polarization-model preserving`.
 - Refraction along paths between scattering points and from the ground to a scattering point, and finite solar disc size.
 - Wavelength dependence of the Rayleigh phase depolarisation factor (included in the cross section via the King factor
   only).

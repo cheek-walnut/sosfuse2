@@ -89,6 +89,7 @@ and `fl_project`; `common/polarization.cuh` stops a build that combines the symb
 The symbol adds 21 rows per aerosol layer after the scalar rows of the source and 21 rows after the
 scalar moments, so the indices of the scalar rows do not change. A ray still has four components.
 `Transport::shade_polarization` in `fused_transport.cu` adds the tensor of the scattered Q and U at each node.
+The ground flux needs only the trace and skips it.
 `PolProjection` recovers Q and U of the finished ray and gives its E and B moments to all three
 projections: `accumulate_round`, `project_completed_cell` and `fl_project`. Compare
 `backends/numpy_polarization.py`. The polarized cases of `tests/test_fused_host.py` run these passes
@@ -241,7 +242,7 @@ Five modules supply preprocessor symbols to the CUDA kernels.
 Notes:
 
 - `solve/transport_program.py::CompileTarget.transport_options` and `CompileTarget.strato_lut_program` format flags with `-D`.
-  `Kernel.setup` gets state-driven flags (`STRATO`, `TROPO_MIE`, `AEROSOL_2L`, `LAYERED_AIR`)
+  `Kernel.setup` gets state-driven flags (`STRATO`, `TROPO_MIE`, `AEROSOL_2L`, `LAYERED_AIR`, `AEROSOL_POL`)
   from `solve/transport_constants.py::state_features`. `KernelContext.raw_kernel` appends
   `KSPLIT_VARIANTS` entries for split variants.
 - `solve/engine.py` (`RIG_THREADS`) and `solve/ksplit_plan.py` (`SOSFUSE2_DETERMINISTIC`) define symbols for
