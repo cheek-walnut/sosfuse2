@@ -154,10 +154,10 @@ Hand-written summary:
   `solve/source_solver.py::Kernel.transport_spec` supplies the live solver settings.
   `Kernel.raw_kernel` compiles `sos_fused` and retains the source and options. `Kernel.fl_project_kernel`,
   `solve/ksplit.py::KsplitMixin.vprod_kernels`, `solve/ksplit.py::KsplitMixin.slim_proj_kernel` and
-  `solve/fast_transport.py::FastTransportMixin.table_kernel` compile additional entry points from that retained source
+  `solve/fast_transport.py::FastExecutor.table_kernel` compile additional entry points from that retained source
   and option set.
 - `solve/fast_transport.py::_fast_entries` lists the functions needed by each producer.
-  `FastTransportMixin.fast_vprod_kernels` compiles them from one source and option
+  `FastExecutor.fast_vprod_kernels` compiles them from one source and option
   pair per layout. It checks current free memory even on cache hits.
   `solve/transport_launch.py::_prepare_fast_transport` returns a `FastPlan` with
   the proposed producer, resident arrays and cell ranges. `_compile_fast_pass`
@@ -240,21 +240,21 @@ string literal. The table is maintained by hand.
 | Entry point | Section | Uses sections | Host functions | Tests that name it |
 |---|---|---|---|---|
 | `strato_lut_build` | 2 | 1 | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/source_solver.py::Kernel.strato_lut_kernel` | `tests/test_minor_absorber_spectra.py`, `tests/test_kernel_config.py` |
-| `query_owners` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastTransportMixin.prepare_hg_table`, `solve/fast_transport.py::FastTransportMixin.query_owners`, `solve/fast_transport.py::_FastPass._direction_table`, `solve/fast_transport.py::_fast_entries` | `tests/test_sh_footprint.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `hg_direction_table` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastTransportMixin.prepare_hg_table` | `tests/first_ray.cpp` |
-| `hg_bspline_prefilter` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastTransportMixin.prepare_hg_table` | `tests/first_ray.cpp` |
-| `hg_strato_direction_table` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastTransportMixin.prepare_hg_table` | `tests/first_ray.cpp` |
-| `hg_strato_bspline_prefilter` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastTransportMixin.prepare_hg_table` | `tests/first_ray.cpp` |
+| `query_owners` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table`, `solve/fast_transport.py::FastExecutor.query_owners`, `solve/fast_transport.py::_FastPass._direction_table`, `solve/fast_transport.py::_fast_entries` | `tests/test_sh_footprint.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `hg_direction_table` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
+| `hg_bspline_prefilter` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
+| `hg_strato_direction_table` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
+| `hg_strato_bspline_prefilter` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
 | `sos_fused` | 20 | 1 3 4 5 8 13 14 18 19 | `solve/source_solver.py::Kernel.raw_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `fl_project` | 21 | 1 2 3 | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/source_solver.py::Kernel.fl_project_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp`, `tests/test_projection_batches.py`, `tests/test_r17_port.py`, `tests/test_review_fixes.py` |
-| `sh_project` | 21 | 1 2 3 | `solve/fast_transport.py::FastTransportMixin.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries` | `tests/test_projection_batches.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sh_project` | 21 | 1 2 3 | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries` | `tests/test_projection_batches.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sos_vprod_y` | 22 | 1 2 3 8 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::KsplitMixin.vprod_kernels` | `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sos_vprod` | 22 | 1 2 3 8 | `solve/ksplit.py::KsplitMixin.vprod_kernels` | `tests/test_profile_step.py` |
 | `sh_query_ray` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._execute`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `vp_c0cp_chunk` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._point_records`, `solve/fast_transport.py::_fast_entries` | `tests/test_direct_cells.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_vprod_direct` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::FastTransportMixin.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sos_vprod_direct` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sh_direction_table` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::_FastPass._direction_table`, `solve/fast_transport.py::_fast_entries` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_fast_slim` | 27 | 1 2 4 5 6 11 12 24 25 26 | `solve/fast_transport.py::FastTransportMixin.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._integrate`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/warm_ray.cpp`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sos_fast_slim` | 27 | 1 2 4 5 6 11 12 24 25 26 | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._integrate`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/warm_ray.cpp`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sos_slim_proj` | 28 | 1 3 21 | `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::KsplitMixin.slim_proj_kernel` | `tests/test_projection_batches.py`, `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 
 Some launch sites call a compiled kernel through a variable. In `solve/transport_launch.py`,
@@ -399,7 +399,7 @@ Repeat the searches below and confirm with the maintainer before relying on this
   for air. The
   warm source takes the air of the emitting point instead of the node density `hr`. The walk takes the start shell,
   the first boundary above the tangent height with its distance above that height, and the length of the first piece
-  from three extra floats per ray in `RayGeometry`: `solve/launch_budget.py::LaunchBudgetMixin.layer_rays` computes them in FP64
+  from three extra floats per ray in `RayGeometry`: `solve/launch_budget.py::layer_rays` computes them in FP64
   (`solve/ray_bundle.py::layer_paths`) and widens the bundle's ray constants before the launch. The shell lengths
   are differences of half chords from that distance, never roots of an FP32 discriminant, and a ray that the host
   ends on the ground (the test of `rays/shell_segments.py::boundaries`) has the ground as that boundary, so the walk
@@ -411,7 +411,7 @@ Repeat the searches below and confirm with the maintainer before relying on this
   `layer_sun_column`, `sample`, `SimpsonPrefix.beta` and `_transport`. The warm passes run the direct kernels
   without point records (`sos_vprod_y`, `sos_fast_slim`, `sos_slim_proj`): the pieces of a ray have no number
   a record could carry, and a state with shells has no aerosol whose records they would hold
-  (`solve/transport_launch.py::_prepare_fast_transport`, `solve/fast_transport.py::FastTransportMixin.fast_vprod_launch`); the query and
+  (`solve/transport_launch.py::_prepare_fast_transport`, `solve/fast_transport.py::FastExecutor.fast_vprod_launch`); the query and
   the fallback of the warm passes stay in `sos_fused -DFAST_WARM`. The fast first-light ray, the angular-table and
   query roles of `fast_transport.cu`, the split transport, MLX and the native CPU transport do not read shells and are refused
   (`solve/configuration.py::check_layer_backend`, `backends/sh_layout.py::FastTransport.select`,

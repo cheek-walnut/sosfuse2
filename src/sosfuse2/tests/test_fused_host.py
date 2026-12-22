@@ -74,9 +74,9 @@ def _host_launches(folder, kernel, case, cells):
         kernel.fl_project_kernel = lambda *a, **kw: _entry(execute, 'fl_project', launches)
         return _entry(execute, 'sos_fused', launches)
 
-    def kernels(layout, boundary, query):
+    def kernels(layout, spec, raw_cache, attributes):
         assert layout.role == case.path
-        spec = kernel.transport_spec(layout.W, False, 2 if query else 0, boundary)
+        query = spec.phase == 2
         shared = 0
         if layout.role == 'direct' and not query:
             (folder / 'visitor_plan.cu').write_text(ksplit_plan.VPROD_PLAN_SRC)
@@ -100,9 +100,9 @@ def _host_launches(folder, kernel, case, cells):
 
     if case.path != 'fused':
         kernel.backend = 'cupy'
-        kernel.fast_vprod_kernels = kernels
+        kernel.fast.fast_vprod_kernels = kernels
     kernel.raw_kernel = raw_kernel
-    kernel.timed_launch = launch
+    kernel.budget.timed_launch = launch
     return launches
 
 

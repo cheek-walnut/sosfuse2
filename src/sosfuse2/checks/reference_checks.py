@@ -382,13 +382,13 @@ def worker(kind, fx, out, backend):
         )
         launch_max = max(
             launch_max,
-            getattr(k, 'launch_log', {}).get('max_seconds', 0.0),
+            getattr(k.budget, 'launch_log', {}).get('max_seconds', 0.0),
             k.metrics.get('strato_micro_max_seconds', 0.0),
         )
-        launches.append(getattr(k, 'launch_log', {}).get('launches'))
+        launches.append(getattr(k.budget, 'launch_log', {}).get('launches'))
     sources = [np.concatenate(c, axis=-1) for c in sources]
     radiance = [np.concatenate(c, axis=-2) for c in radiance]
-    device = dict(profile=k.device()[0])
+    device = dict(profile=k.budget.device()[0])
     if backend == 'cupy':
         import cupy
 

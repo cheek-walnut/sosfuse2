@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import launch_budget
 from ..backends.flags import MOMENTS, QUERY
 from ..backends import vram_trace
 from ..backends.arithmetic import F
@@ -80,7 +81,7 @@ def _strato_arguments(kernel, launch, bundle):
 def assemble_transport_arguments(kernel, launch, bundle, s):
     """Bind the common parameters through ray_geometry. Scheduling appends the optional tail."""
     if kernel.config(launch.W).layered:
-        kernel.layer_rays(bundle)
+        launch_budget.layer_rays(bundle, kernel.xp, kernel.host, kernel.layer_edges_km)
     elif bundle.arrays['ray_geometry'].shape[1] != 3:
         raise RuntimeError(
             'E_LAYERS_BUNDLE: these ray constants were widened for homogeneous shells; build a new bundle'
@@ -173,7 +174,7 @@ def _cell_order(xp, offsets, edges, parts):
     return xp.ascontiguousarray(order)
 
 
-def cell_arguments(kernel, launch, start, stop, *, slim_rays=False):
+def cell_arguments(pointer_args, launch, start, stop, *, slim_rays=False):
     """Rebase a cell span. Rays, edge numbers, source cells and scratch indices stay absolute or chunk-local.
 
     The first cell offset gives the absolute ray base. Only cell-indexed inputs and destinations
@@ -188,7 +189,7 @@ def cell_arguments(kernel, launch, start, stop, *, slim_rays=False):
     args['flux'] = args['flux'][start:stop]
     if launch.ks:
         # The aerosol buffer can grow and the verification dump is allocated per chunk.
-        args.update(kernel.ksplit_pointer_args(launch.kb))
+        args.update(pointer_args(launch.kb))
 
     # Bind the optional tail in sos_fused declaration order. Sorting here
     # avoids a speculative whole-grid sort before the chunk ranges are known.

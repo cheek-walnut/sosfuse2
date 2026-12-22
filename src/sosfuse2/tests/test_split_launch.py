@@ -30,11 +30,18 @@ def test_host_copy_has_private_visitor_plans(monkeypatch):
     kernel = Kernel(L=16)
     builds = []
     kernel.xp = SimpleNamespace(RawModule=lambda **kw: builds.append(kw) or object())
+    fast = kernel.fast
+    budget = kernel.budget
+    budget.launch_log = dict(launches=1)
     plans = kernel.visitor_plans
     assert not builds
     module = plans.module()
     host = ray_geometry_cpu.host_geometry(SimpleNamespace(kernel=kernel), None, None)
     assert 'visitor_plans' not in vars(host.kernel)
+    assert host.kernel.fast is not fast and host.kernel.fast.xp is np
+    assert host.kernel.budget.xp is np
+    assert not hasattr(host.kernel.budget, 'launch_log')
+    assert kernel.budget.launch_log == dict(launches=1)
     assert host.kernel.visitor_plans is not plans
     assert host.kernel.visitor_plans.xp is np
     assert kernel.visitor_plans.module() is module
@@ -197,8 +204,8 @@ def split_fixture(monkeypatch, mode, verify, phase, fail=False):
     ), False)
     kernel.raw_kernel = lambda *args, variant, **kw: variant
     kernel.slim_proj_kernel = lambda *args: 'project'
-    kernel.ray_work = lambda bundle: np.arange(5)
-    kernel.budget_end = lambda kind, start, limit, *args, **kw: limit
+    bundle.ray_work_cum = np.arange(5)
+    kernel.budget.budget_end = lambda kind, start, limit, *args, **kw: limit
     events = []
     value = np.float32(1.0000001)
 
@@ -227,7 +234,7 @@ def split_fixture(monkeypatch, mode, verify, phase, fail=False):
                 pytest.fail(f'unexpected kernel {raw}')
         return .25
 
-    kernel.timed_launch = timed
+    kernel.budget.timed_launch = timed
     return kernel, launch, bundle, events
 
 

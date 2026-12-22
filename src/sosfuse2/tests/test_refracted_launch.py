@@ -12,7 +12,7 @@ def fixture(monkeypatch, width, first, curved, *, cells=7):
     flags = ('STRATO', 'AEROSOL_2L') if width == 15 else ()
     kernel, _, _, state, bundle, field = launch_fixture(flags=flags, W=width, cells=cells)
     kernel.xp = np
-    kernel.device = lambda: ('test', {}, None)
+    kernel.budget.device = lambda: ('test', {}, None)
     c = kernel.setup()
     dc = kernel.constants_device()
     c.update(h=dc['h'], chi=dc['chi'], solar_beams=('beam',) * width)
@@ -99,7 +99,7 @@ def test_knot_groups_and_ray_windows_write_disjoint_rows(monkeypatch):
             a['crossings'][active] = rows[active, None] + 2
         return 2.
 
-    kernel.timed_launch = launch
+    kernel.budget.timed_launch = launch
     monkeypatch.setattr(rt, 'knot_table', knots)
     values = rt.launch(kernel, bundle, state, field, True, 2, None)[2]
     crossings = rt.limb_crossings(kernel, bundle, state)
@@ -134,7 +134,7 @@ def test_direct_beam_adds_to_existing_light(monkeypatch, phase):
             a['flux'][:] = rows[:, None]
         return 2.
 
-    kernel.timed_launch = launch
+    kernel.budget.timed_launch = launch
     m = np.full((bundle.cells, 4 + kernel.K, 1), 10., 'f4')
     f = np.full((bundle.cells, 1), 20., 'f4')
     q = np.full((bundle.rays, 1, 4), 30., 'f4')

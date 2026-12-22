@@ -345,7 +345,7 @@ class Stage1Wiring(unittest.TestCase):
             ),
         )
         with patch.dict(os.environ, {'SOSFUSE2_DEVICE_PROFILE': profile_name}, clear=True):
-            k._device = device_profile.select(None)
+            k.budget._device = device_profile.select(None)
         return k
 
     def test_cuda_s2_options_keys_override_fl_project(self):

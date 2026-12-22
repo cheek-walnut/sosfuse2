@@ -11,7 +11,7 @@ for sizing and transport_launch.py for dispatch. The ray, fast and split paths l
 fast_transport.py and ksplit.py.
 """
 
-from functools import cached_property
+from functools import cached_property, partial
 import importlib.util
 import os
 import warnings
@@ -36,11 +36,11 @@ from ..foundation.harmonics import degree_slices
 from ..foundation.timers import TIMERS, stage
 from . import transport_launch
 from .bundle_columns import end_columns
-from .fast_transport import FastTransportMixin
+from .fast_transport import FastExecutor
 from .ground_sh import GRID_INTERVALS
 from .ksplit import KSPLIT_BLOCK, KsplitMixin
 from .ksplit_plan import VisitorPlans
-from .launch_budget import LaunchBudgetMixin
+from .launch_budget import LaunchBudget
 from .transport_constants import PHASE_BINS, STRATO_COEFFICIENTS, _sha_f4, host_constants, upload_constants
 from .transport_program import CompileTarget, TransportProgram, compile_entry
 
@@ -96,11 +96,11 @@ def _host_array(xp, array):
     return xp.asnumpy(array)
 
 
-class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
+class Kernel(KsplitMixin):
     """Transport kernel of one state: constants, compiled programs and the launch entry points.
 
-    Launch sizing comes from LaunchBudgetMixin (launch_budget.py), direction tables and the fast launch from
-    FastTransportMixin (fast_transport.py) and the split transport from KsplitMixin (ksplit.py). launch() runs the
+    Launch sizing comes from LaunchBudget (launch_budget.py), direction tables and the fast launch from
+    FastExecutor (fast_transport.py) and the split transport from KsplitMixin (ksplit.py). launch() runs the
     steps of transport_launch.py.
     """
 
@@ -170,7 +170,6 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
         self.constants = {}
         self.device_constants = {}
         self.ground_sh_tables = {}
-        self._sh_spline_bases = {}
         self.metrics = dict(samples=0, angular_pairs=0, launches=0, query_launches=0)
         self.attributes = {}
         self.cuda_events = []
@@ -193,6 +192,18 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
 
     def host(self, array):
         return _host_array(self.xp, array)
+
+    @property
+    def work_edges(self):
+        return self.layer_edges_km if self.config().layered else None
+
+    @cached_property
+    def budget(self):
+        return LaunchBudget(self.xp)
+
+    @cached_property
+    def fast(self):
+        return FastExecutor(self.xp, self.budget, self.visitor_plans, partial(_host_array, self.xp))
 
     @cached_property
     def visitor_plans(self):
@@ -286,7 +297,7 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
         return general_shared_bytes(self.L, cfg, warps, phase, first, slim_rays=variant == 'slimray')
 
     def stage1_flags(self):
-        return stage1_flags(self.device()[1])
+        return stage1_flags(self.budget.device()[1])
 
     def kernel_key(
         self,

@@ -106,7 +106,7 @@ def test_refracted_rays_request_event_timing_without_budget():
     from sosfuse2.solve import refracted_transport as rt
 
     seen = []
-    kernel = NS(metrics={}, timed_launch=lambda *a, **kw: seen.append(kw) or .5)
+    kernel = NS(metrics={}, budget=NS(timed_launch=lambda *a, **kw: seen.append(kw) or .5))
     rays = object.__new__(rt._Rays)
     vars(rays).update(kernel=kernel, lanes=1, mode=0, view=None, geometry={}, medium={}, crossings=None, raw=None)
     assert rays.launch(0, 2, np.empty((2, 1, 4))) == .5
@@ -129,7 +129,7 @@ def test_cuda_compare_applies_repeat_tolerance(tmp_path, monkeypatch):
 
 
 def test_no_budget_refracted_launch_still_measures_time():
-    from sosfuse2.solve.launch_budget import LaunchBudgetMixin
+    from sosfuse2.solve.launch_budget import LaunchBudget
     from sosfuse2.solve.refracted_transport import _Rays
 
     class Event:
@@ -137,10 +137,11 @@ def test_no_budget_refracted_launch_still_measures_time():
         def synchronize(self): pass
     cuda = NS(Event=Event, get_elapsed_time=lambda a, b: 250.)
     profile = dict(launch_budget_seconds=None, launch_pause_ms=0)
-    kernel = NS(xp=NS(cuda=cuda), device=lambda: ('test', profile, None),
-                launch_log=dict(launches=0, by_kind={}, gpu_seconds=0., max_seconds=0.), _refracted_windows={})
-    seconds = LaunchBudgetMixin.timed_launch(kernel, 'refracted_rays', lambda *a, **kw: None,
-                                             (1,), (1,), (), 0, 1, cum=(0, 1))
+    budget = LaunchBudget(NS(cuda=cuda))
+    budget.device = lambda: ('test', profile, None)
+    budget.launch_log = dict(launches=0, by_kind={}, gpu_seconds=0., max_seconds=0.)
+    kernel = NS(budget=budget, _refracted_windows={})
+    seconds = budget.timed_launch('refracted_rays', lambda *a, **kw: None, (1,), (1,), (), 0, 1, cum=(0, 1))
     rays = NS(target=1., limit=2048, kernel=kernel, kind='test')
     _Rays.grow(rays, seconds)
     assert seconds == .25 and rays.limit == 4096

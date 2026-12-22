@@ -9,9 +9,10 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..backends.flags import MOMENTS, QUERY
+from . import launch_budget
+from ..backends.flags import QUERY
 from ..backends import vram_budget, vram_trace
-from ..backends.sh_layout import FastTransport
+from ..backends.sh_layout import FastTransport, count
 from ..backends.vram_budget import aero_w
 from .launch_budget import TABLE_WORK_RATE, _work_seconds
 from .sh_sidecar import sh_quad_spline_basis, sh_spline_basis
@@ -123,8 +124,18 @@ def _direction_pages(xp, cells, owners, capacity, shape):
     return pages, pointers
 
 
-class FastTransportMixin:
-    """Direction table and fast launch methods of source_solver.Kernel (see the module docstring)."""
+class FastExecutor:
+    """Device operations shared by fast passes. Program caches are supplied at each compilation."""
+
+    def __init__(self, xp, budget, visitor_plans, host):
+        self.xp = xp
+        self.budget = budget
+        self.visitor_plans = visitor_plans
+        self.host = host
+        self._sh_spline_bases = {}
+
+    def clear_bases(self):
+        self._sh_spline_bases.clear()
 
     def source_is_zero(self, src):
         """Search bounded spans of source rows and stop at the first nonzero value."""
@@ -146,9 +157,9 @@ class FastTransportMixin:
         scan = self.visitor_plans.module().get_function('vp_source_nonzero')
         threads = 256
         name = 'transport_zero_source'
-        for a, b in self.table_ranges(name, 0, cells, work, max_span=span):
+        for a, b in self.budget.table_ranges(name, 0, cells, work, max_span=span):
             n = (b - a) * row
-            self.timed_launch(
+            self.budget.timed_launch(
                 name, scan, (-(-n // threads),), (threads,), (np.int32(n), src[a:b], found), 0, b - a, work, a, b
             )
             if bool(found[0]):
@@ -182,8 +193,8 @@ class FastTransportMixin:
             raw(grid, block, (arrays['cell_off'][start:], arrays['starts'][start:], *fixed), shared_mem=shared_mem)
 
         name = 'query_owners'
-        for a, b in self.table_ranges(name, 0, bundle.cells, work):
-            seconds = self.timed_launch(
+        for a, b in self.budget.table_ranges(name, 0, bundle.cells, work):
+            seconds = self.budget.timed_launch(
                 name,
                 mark,
                 (b - a,),
@@ -199,14 +210,16 @@ class FastTransportMixin:
         indices = np.arange(nh * nc)
         return ((self.host(marks)[indices // 32] >> (indices % 32)) & 1).astype(bool)
 
-    def table_kernel(self, key, name):
-        if key + (name,) not in self.raw:
-            code, options = self.raw_options[key]
-            self.raw[key + (name,)] = self.xp.RawKernel(code, name, options=options, backend='nvrtc')
-        return self.raw[key + (name,)]
+    def table_kernel(self, raw_cache, options_by_key, key, name):
+        if key + (name,) not in raw_cache:
+            code, options = options_by_key[key]
+            raw_cache[key + (name,)] = self.xp.RawKernel(code, name, options=options, backend='nvrtc')
+        return raw_cache[key + (name,)]
 
-    def prepare_hg_table(self, launch, layout, bundle=None):
-        """Replace repeated first-light ground sums with a cubic B-spline angular table."""
+    def prepare_hg_table(self, launch, layout, entry, bundle=None, *, edges):
+        """Replace repeated first-light ground sums with a cubic B-spline angular table.
+
+        `edges` are the state's shell boundaries or None: the bundle keeps the work counted here for later launches."""
         nodes = layout.hg_nodes
         counts = np.diff(launch.c['goff'])
         domain = launch.c['domain']
@@ -219,19 +232,19 @@ class FastTransportMixin:
             live_h[1:] = h[:-1] <= np.float32(domain.lower_end)
             counts = np.where(np.repeat(live_h, nc), counts, 0)
         channels = 2 if layout.strato else 1
-        key = self.transport_spec(layout.W, True, launch.phase, ray_limit=launch.ray_mode).key()
         if bundle is not None:
             used = self.query_owners(
-                launch, bundle, self.table_kernel(key, 'query_owners'), self.cell_work(bundle) * bundle.nq
+                launch, bundle, entry('query_owners'),
+                launch_budget.cell_work(bundle, self.xp, self.host, edges) * bundle.nq,
             )
             counts = np.where(used, counts, 0)
-        if not _hg_fits(layout, counts, vram_budget.available_memory(self.xp), _work_seconds(self.device()[1])):
+        if not _hg_fits(layout, counts, vram_budget.available_memory(self.xp), _work_seconds(self.budget.device()[1])):
             return
         owners = np.flatnonzero(counts).astype('i4')
         name = 'hg_strato_direction_table' if layout.strato else 'hg_direction_table'
         prefilter_name = 'hg_strato_bspline_prefilter' if layout.strato else 'hg_bspline_prefilter'
-        generate = self.table_kernel(key, name)
-        prefilter = self.table_kernel(key, prefilter_name)
+        generate = entry(name)
+        prefilter = entry(prefilter_name)
         ids = self.xp.asarray(owners)
         shape = (nodes, nodes, layout.stride, 2) if layout.strato else (nodes, nodes, layout.stride)
         launch.hg_pages, pointers = _direction_pages(self.xp, len(counts), owners, layout.HG_PAGE_CELLS, shape)
@@ -240,13 +253,13 @@ class FastTransportMixin:
         pwork = np.arange(owners.size + 1, dtype='i8') * (2 * nodes * nodes * launch.W * channels)
         rows = layout.THREADS // layout.stride
         for start, end, page in launch.hg_pages:
-            for a, b in self.table_ranges(name, start, end, work):
+            for a, b in self.budget.table_ranges(name, start, end, work):
                 kargs = (
                     (ids[a:], dc['goff'], dc['gdir'], dc['gval'], dc['strato_chi'], launch.c['g'], page[a - start :])
                     if layout.strato
                     else (ids[a:], dc['goff'], dc['gdir'], dc['gval'], launch.c['g'], page[a - start :])
                 )
-                seconds = self.timed_launch(
+                seconds = self.budget.timed_launch(
                     name,
                     generate,
                     (b - a, nodes, -(-nodes // rows)),
@@ -260,8 +273,8 @@ class FastTransportMixin:
                 )
                 if layout.strato or launch.phase == QUERY:
                     launch.charge_table(seconds)
-            for a, b in self.table_ranges(prefilter_name, start, end, pwork):
-                seconds = self.timed_launch(
+            for a, b in self.budget.table_ranges(prefilter_name, start, end, pwork):
+                seconds = self.budget.timed_launch(
                     prefilter_name,
                     prefilter,
                     (b - a,),
@@ -279,12 +292,11 @@ class FastTransportMixin:
         launch.args['gval'] = self.xp.asarray(pointers)
         launch.args['goff'] = np.uint64(0)
 
-    def fast_vprod_kernels(self, layout, boundary, query=False):
+    def fast_vprod_kernels(self, layout, spec, raw_cache, attributes):
         """Read the resources of each compiled entry, then check the current free memory."""
-        spec = self.transport_spec(layout.W, False, QUERY if query else MOMENTS, boundary)
         base = spec.key()
         label = spec.attribute_name()
-        names = _fast_entries(layout, query=query, layered=self.config(layout.W).layered)
+        names = _fast_entries(layout, query=spec.phase == QUERY, layered=spec.target.config(layout.W).layered)
         free = vram_budget.available_memory(self.xp)
         programs = {}
         out = {'local_reserve_bytes': 0}
@@ -302,22 +314,22 @@ class FastTransportMixin:
                 elif candidate.role == 'direct':
                     akey += f'_plane{int(candidate.stage_plane)}'
                 dynamic = candidate.direct_shared if name == 'sos_vprod_direct' else 0
-                if key not in self.raw:
+                if key not in raw_cache:
                     if candidate not in programs:
                         programs[candidate] = spec.inputs(layout=candidate)
                     raw = compile_entry(self.xp, name, programs[candidate])
                     attrs = spec.attributes(raw, programs[candidate][1])
-                    self.attributes[akey] = _fast_resources(self.xp.cuda, raw, attrs, threads, dynamic)
-                    self.raw[key] = raw
-                attrs = self.attributes[akey]
+                    attributes[akey] = _fast_resources(self.xp.cuda, raw, attrs, threads, dynamic)
+                    raw_cache[key] = raw
+                attrs = attributes[akey]
                 if not attrs['resident_blocks_per_sm'] or attrs['local_reserve_bytes'] > free:
                     continue
-                out[name] = self.raw[key]
+                out[name] = raw_cache[key]
                 out['local_reserve_bytes'] = max(out['local_reserve_bytes'], attrs['local_reserve_bytes'])
                 if name == 'sos_vprod_direct':
                     out['shared_bytes'] = dynamic
                 if name == 'sos_fast_slim':
-                    self.attributes[str(layout.W)] = attrs
+                    attributes[str(layout.W)] = attrs
                 break
             else:
                 raise _FastResourceError(f'No resident block for {name} at L{layout.L}, FW{layout.W}')
@@ -347,8 +359,8 @@ class FastTransportMixin:
         def clear(grid, block, args, shared_mem):
             args[0].fill(0)
 
-        for a, b in self.table_ranges(name, 0, launch.ncell, work):
-            elapsed = self.timed_launch(name, clear, (), (), (launch.flux[a:b],), 0, b - a, work, a, b)
+        for a, b in self.budget.table_ranges(name, 0, launch.ncell, work):
+            elapsed = self.budget.timed_launch(name, clear, (), (), (launch.flux[a:b],), 0, b - a, work, a, b)
             launch.charge(elapsed)
             launch.finish_chunk(b - a)
 
@@ -356,12 +368,13 @@ class FastTransportMixin:
 class _FastPass:
     """Own one pass's buffers and direction-table pages across every timed chunk."""
 
-    def __init__(self, kernel, launch, bundle):
-        self.kernel = kernel
+    def __init__(self, fast, launch, bundle):
+        self.fast = fast
         self.launch = launch
         self.bundle = bundle
         self.plan = launch.fast
         self.layout = self.plan.layout
+        self.modes = count(self.layout.L)
         self.kernels = self.plan.kernels
         self.args = launch.args
         self.co, self.pcum = bundle._fast_vprod_meta
@@ -370,7 +383,7 @@ class _FastPass:
         self.warps = self.layout.THREADS // 32
         self.density = ()
         self.strato = ()
-        if 'strato_ext' in launch.c and kernel.config(launch.W).strato:
+        if 'strato_ext' in launch.c and self.layout.strato:
             self.density = (self.args['st_density'],)
             self.strato = tuple(
                 self.args[k] for k in ('st_ext', 'st_density', 'st_end_col', 'st_center', 'st_sigma', 'st_norm')
@@ -379,7 +392,7 @@ class _FastPass:
 
     def _allocate(self):
         """Size point and ray buffers independently. Their maxima can occur in different chunks."""
-        launch, xp = self.launch, self.kernel.xp
+        launch, xp = self.launch, self.fast.xp
         chunks = self.plan.chunks
         rays = max(1, max((int(self.co[b] - self.co[a]) for a, b in chunks), default=0))
         self.records = None
@@ -399,27 +412,27 @@ class _FastPass:
             else:
                 # Homogeneous shells have no point records. A null aerosol pointer would skip the volume integral.
                 self.aerosol = xp.zeros(4 * aero_w(launch.W), 'f4')
-        self.basis = xp.empty((rays, self.kernel.K), 'f4') if 'sos_vprod_y' in self.kernels else np.uint64(0)
+        self.basis = xp.empty((rays, self.modes), 'f4') if 'sos_vprod_y' in self.kernels else np.uint64(0)
         self.radiance = None if launch.phase == QUERY else xp.empty(rays * 4 * launch.W, 'f4')
 
     def _direction_table(self):
-        kernel, launch, layout = self.kernel, self.launch, self.layout
+        fast, launch, layout = self.fast, self.launch, self.layout
         owners = self.plan.owners
         if launch.phase == QUERY:
-            used = kernel.query_owners(launch, self.bundle, self.kernels['query_owners'], self.pcum - self.pcum[0])
+            used = fast.query_owners(launch, self.bundle, self.kernels['query_owners'], self.pcum - self.pcum[0])
             owners = owners[used[owners]]
         nodes = layout.sh_nodes
         self.pages, pointers = _direction_pages(
-            kernel.xp, self.nh * self.nc, owners, layout.PAGE_CELLS, (nodes, nodes, layout.stride)
+            fast.xp, self.nh * self.nc, owners, layout.PAGE_CELLS, (nodes, nodes, layout.stride)
         )
         if self.pages:
-            basis = kernel.sh_table_basis(layout)
-            ids = kernel.xp.asarray(owners)
-            per_cell = nodes * layout.stride * (kernel.K + nodes * (kernel.L + 1))
+            basis = fast.sh_table_basis(layout)
+            ids = fast.xp.asarray(owners)
+            per_cell = nodes * layout.stride * (self.modes + nodes * (layout.L + 1))
             work = np.arange(len(owners) + 1, dtype='i8') * per_cell
             for start, end, page in self.pages:
-                for a, b in kernel.table_ranges('sh_direction_table', start, end, work):
-                    elapsed = kernel.timed_launch(
+                for a, b in fast.budget.table_ranges('sh_direction_table', start, end, work):
+                    elapsed = fast.budget.timed_launch(
                         'sh_direction_table',
                         self.kernels['sh_direction_table'],
                         (b - a, (nodes + 1) // 2),
@@ -435,19 +448,19 @@ class _FastPass:
                         launch.charge_table(elapsed)
                     else:
                         launch.charge(elapsed)
-        return kernel.xp.asarray(pointers)
+        return fast.xp.asarray(pointers)
 
     def run(self):
         """Budget before planning. The timed group includes the scan and sort kernels."""
-        kernel, launch = self.kernel, self.launch
+        fast, launch = self.fast, self.launch
         group = launch.kind + ('_angular' if self.plan.angular else '_direct')
-        initial = kernel.device()[1]['launch_cells_initial']
+        initial = fast.budget.device()[1]['launch_cells_initial']
         work = self.plan.work
         for start, limit in self.plan.chunks:
             a = start
             while a < limit:
-                b = kernel.budget_end(group, a, limit, launch.step, work, initial)
-                seconds = kernel.timed_launch(group, self._execute, (), (), (a, b), 0, b - a, work, a, b)
+                b = fast.budget.budget_end(group, a, limit, launch.step, work, initial)
+                seconds = fast.budget.timed_launch(group, self._execute, (), (), (a, b), 0, b - a, work, a, b)
                 launch.charge(seconds)
                 launch.finish_chunk(b - a)
                 a = b
@@ -531,7 +544,7 @@ class _FastPass:
             )
         elif 'sos_vprod_direct' in self.kernels and chunk.points:
             offsets = dict(chunks=[(chunk.start, chunk.stop)], pcum=self.pcum, co=self.co)
-            plan = self.kernel.visitor_plans.build_plan(
+            plan = self.fast.visitor_plans.build_plan(
                 offsets,
                 0,
                 self.bundle,
@@ -628,7 +641,7 @@ class _FastPass:
             args = projection_arguments(self.args, chunk.start, chunk.stop, chunk.ray, self.radiance)
             self.kernels['sh_project']((chunk.cells * groups,), (self.layout.ANGULAR_THREADS,), args)
         else:
-            tiles = 1 if launch.flux_only else -(-(5 + self.kernel.K) // self.layout.PROJ_MOMENTS)
+            tiles = 1 if launch.flux_only else -(-(5 + self.modes) // self.layout.PROJ_MOMENTS)
             args = slim_projection_arguments(
                 self.args,
                 chunk.start,

@@ -11,10 +11,12 @@ import os
 import time
 import warnings
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
+from . import launch_budget
 from ..backends.flags import GROUND_FLUX, MOMENTS, QUERY
 from ..atmosphere.components import NCOMP, STRATO_COLUMN_SLOT
 from ..backends import vram_budget, vram_trace
@@ -34,7 +36,7 @@ from .launch_budget import (
     _work_seconds,
     layer_block_cap,
 )
-from .ray_launch import _launch_ray_ranges, _project_ray_ranges, prepare_ray_buffers
+from .ray_launch import RayQueue, _launch_ray_ranges, _project_ray_ranges, prepare_ray_buffers
 from .transport_arguments import assemble_transport_arguments, cell_arguments
 
 SECTION_CLOCK_NAMES = ('point', 'ground', 'sh_basis', 'transport', 'attenuation', 'projection', 'barrier', 'total')
@@ -252,20 +254,20 @@ def _use_fast_vprod(kernel, first, phase, W, ks):
 
 def _transport_geometry(kernel, bundle):
     if kernel.config().layered:
-        kernel.layer_work_key(bundle)
+        launch_budget.layer_work_key(bundle, kernel.layer_edges_km)
     meta = getattr(bundle, '_fast_vprod_meta', None)
     if meta is None:
         co = np.asarray(kernel.host(bundle.arrays['cell_off']), 'i8')
         edges = np.asarray(kernel.host(bundle.arrays['edge_off'][co]), 'i8')
         pieces = edges - co
         if kernel.config().layered:
-            pieces = pieces + kernel.layer_pieces(bundle)[0][co - co[0]]
+            pieces = pieces + launch_budget.layer_pieces(bundle, kernel.xp, kernel.host, kernel.layer_edges_km)[0][co - co[0]]
         meta = bundle._fast_vprod_meta = co, pieces * int(bundle.nq)
     return meta
 
 
 def _transport_limits(kernel, launch, bundle, angular, resident):
-    profile = kernel.device()[1]
+    profile = kernel.budget.device()[1]
     return vram_budget.transport_chunks(
         *_transport_geometry(kernel, bundle),
         len(launch.c['h']) * len(launch.c['chi']),
@@ -292,7 +294,7 @@ def _angular_plan(kernel, launch, bundle, phase, layout, source_bytes):
     if limits is None:
         return None
     layout = layout.producer(angular=True, phase=phase)
-    if phase != QUERY and kernel.source_is_zero(launch.src):
+    if phase != QUERY and kernel.fast.source_is_zero(launch.src):
         return FastPlan(layout, *limits, resident_bytes=0, zero_volume=True)
 
     owners = _live_sh_cells(launch.c, layout.strato, nh, nc, launch.W)
@@ -306,7 +308,7 @@ def _angular_plan(kernel, launch, bundle, phase, layout, source_bytes):
             return None
         if len(owners) * dots > 4 * int(points[-1] - points[0]) * kernel.K:
             return None
-    if dots * layout.stride > TABLE_WORK_RATE * _work_seconds(kernel.device()[1]):
+    if dots * layout.stride > TABLE_WORK_RATE * _work_seconds(kernel.budget.device()[1]):
         return None
 
     # FP32 values and basis, one pointer per cell and one ID per live cell.
@@ -354,7 +356,7 @@ def _prepare_fast_transport(kernel, launch, bundle, phase, allow_table):
 
 def _prepare_launch_order(kernel, launch, bundle, allow_fast=True, allow_table=True):
     first, phase = launch.first, launch.phase
-    launch.mode, launch.step = kernel.launch_mode(launch.ncell)
+    launch.mode, launch.step = kernel.budget.launch_mode(launch.ncell)
     launch.nsplit = 1
     launch.split_count = None
     launch.flux_only = phase == GROUND_FLUX
@@ -404,7 +406,7 @@ def _prepare_work_ranges(kernel, launch, bundle):
     if launch.mode == 'single' and (launch.ks or (layer_first and phase == MOMENTS)):
         # The split producer and shell work caps both rely on the chunk loop.
         launch.mode, launch.step = 'fixed', launch.ncell
-    launch.layer_work = kernel.layer_first_work(bundle) if layer_first else None
+    launch.layer_work = launch_budget.layer_first_work(bundle, kernel.xp, kernel.host, kernel.layer_edges_km) if layer_first else None
     launch.ray_sync = None
     launch.ray_mode = False
     launch.ray_spans = None
@@ -412,9 +414,9 @@ def _prepare_work_ranges(kernel, launch, bundle):
         cfg = kernel.config()
         split_rays = cfg.split_first if first else cfg.split_warm
         if split_rays:
-            prepare_ray_buffers(kernel, launch, bundle, first)
+            prepare_ray_buffers(launch, bundle, kernel.backend, kernel.host)
 
-    device, profile = kernel.device()[:2]
+    device, profile = kernel.budget.device()[:2]
     if layer_first:
         # Shell boundaries subdivide stored segments. Check the actual sample count per block.
         rays, cells = launch.layer_work
@@ -433,7 +435,9 @@ def _prepare_work_ranges(kernel, launch, bundle):
 def _compile_fast_pass(kernel, launch, bundle):
     """Charge the compiled per-thread local footprint before any fast allocation."""
     plan = launch.fast
-    kernels = kernel.fast_vprod_kernels(plan.layout, launch.has_boundary, launch.phase == QUERY)
+    phase = QUERY if launch.phase == QUERY else MOMENTS
+    spec = kernel.transport_spec(plan.layout.W, False, phase, launch.has_boundary)
+    kernels = kernel.fast.fast_vprod_kernels(plan.layout, spec, kernel.raw, kernel.attributes)
     resident = plan.resident_bytes + kernels['local_reserve_bytes']
     limits = _transport_limits(kernel, launch, bundle, plan.angular, resident)
     if limits is None:
@@ -459,7 +463,7 @@ def _prepare_warm_work(kernel, launch, bundle, layered):
     if layered:
         launch.warm_work = samples + rays
         launch.warm_rate = LAYER_WARM_RATE
-        layer_block_cap(launch.warm_work, LAYER_WARM_BLOCK_RATE, kernel.device()[1], 'a warm pass', query=launch.phase == QUERY)
+        layer_block_cap(launch.warm_work, LAYER_WARM_BLOCK_RATE, kernel.budget.device()[1], 'a warm pass', query=launch.phase == QUERY)
     else:
         launch.warm_work = samples * (4 * kernel.K) + rays * float(kernel.K)
         launch.warm_rate = vram_budget.FAST_WORK_RATE
@@ -473,10 +477,10 @@ def _prepare_phase_table(kernel, launch, bundle, layout):
     if launch.phase == QUERY and not (launch.table_query and bundle.nq >= layout.BATCH):
         return
     try:
-        if launch.phase == QUERY:
-            kernel.prepare_hg_table(launch, layout, bundle)
-        else:
-            kernel.prepare_hg_table(launch, layout)
+        spec = kernel.transport_spec(layout.W, True, launch.phase, ray_limit=launch.ray_mode)
+        entry = partial(kernel.fast.table_kernel, kernel.raw, getattr(kernel, 'raw_options', None), spec.key())
+        table_bundle = bundle if launch.phase == QUERY else None
+        kernel.fast.prepare_hg_table(launch, layout, entry, table_bundle, edges=kernel.work_edges)
     except Exception as exc:
         if not _transport_resource_error(exc):
             raise
@@ -517,12 +521,12 @@ def _select_transport_kernels(kernel, launch, bundle):
 def _cell_chunk_end(kernel, launch, start):
     """Fit one chunk to the timing model, then to shell and split-workspace limits."""
     kind = launch.kind + launch.raws[0][0]
-    end = kernel.next_chunk_end(kind, start, launch.ncell, launch.step, launch.cum)
+    end = kernel.budget.next_chunk_end(kind, start, launch.ncell, launch.step, launch.cum)
     if launch.warm_work is not None:
         end = _bounded_end(
-            launch.cum, start, end, 1, launch.warm_rate, kernel.device()[1], kernel=kernel, kind=launch.kind
+            launch.cum, start, end, 1, launch.warm_rate, kernel.budget.device()[1], budget=kernel.budget, kind=launch.kind
         )
-        end = kernel.side_by_side_end(
+        end = kernel.budget.side_by_side_end(
             launch.kind,
             start,
             end,
@@ -533,7 +537,7 @@ def _cell_chunk_end(kernel, launch, start):
             launch.warm_rate,
         )
     if launch.layer_work is not None:
-        end = _bounded_end(launch.layer_work[1], start, end, 1, LAYER_FIRST_RATE, kernel.device()[1])
+        end = _bounded_end(launch.layer_work[1], start, end, 1, LAYER_FIRST_RATE, kernel.budget.device()[1])
     if launch.ks and not launch.record:
         end = kernel.ksplit_chunk(launch.kb, start, end)
     return end
@@ -544,7 +548,7 @@ def _launch_cell_ranges(kernel, launch, bundle):
     launch.cum = launch.warm_work
     whole_grid = launch.mode == 'single' and launch.layer_work is None
     if not whole_grid and launch.cum is None and (launch.mode == 'adaptive' or launch.requires_split):
-        launch.cum = kernel.cell_work(bundle)
+        launch.cum = launch_budget.cell_work(bundle, kernel.xp, kernel.host, kernel.work_edges)
     if launch.ks and not launch.record and kernel.ksplit_mode in (2, 3):
         kernel.vprod_launch(launch, bundle, launch.has_boundary)
         return
@@ -552,7 +556,7 @@ def _launch_cell_ranges(kernel, launch, bundle):
     start = 0
     while start < launch.ncell:
         stop = launch.ncell if whole_grid else _cell_chunk_end(kernel, launch, start)
-        args = tuple(cell_arguments(kernel, launch, start, stop).values())
+        args = tuple(cell_arguments(kernel.ksplit_pointer_args, launch, start, stop).values())
         if start:
             for counter in (launch.split_count, launch.ray_sync):
                 if counter is not None:
@@ -561,7 +565,7 @@ def _launch_cell_ranges(kernel, launch, bundle):
         grid = (cells * launch.nsplit, launch.grid_y)
         # KSPLIT runs the producer and consumer on the same stream and cell span.
         for suffix, raw in launch.raws:
-            seconds = kernel.timed_launch(
+            seconds = kernel.budget.timed_launch(
                 launch.kind + suffix,
                 raw,
                 grid,
@@ -596,7 +600,7 @@ def _dispatch_fused(kernel, launch, bundle):
         _launch_cell_ranges(kernel, launch, bundle)
         return
 
-    launch.cum = kernel.ray_work(bundle)
+    launch.cum = launch_budget.ray_work(bundle, kernel.xp, kernel.host, kernel.work_edges)
     launch.kind += '_rays'
     launch.report.update(
         gpu_seconds=launch.table_seconds,
@@ -604,9 +608,10 @@ def _dispatch_fused(kernel, launch, bundle):
         max_cells=launch.ncell,
         max_rays=0,
     )
+    queue = RayQueue(launch, bundle, kernel.budget, kernel.K)
     for span in launch.ray_spans or (None,):
-        _launch_ray_ranges(kernel, launch, bundle, cell_span=span)
-        _project_ray_ranges(kernel, launch, bundle, cell_span=span)
+        _launch_ray_ranges(queue, kernel.host, kernel.ksplit_pointer_args, cell_span=span)
+        _project_ray_ranges(queue, kernel.host, kernel.fl_project_kernel, cell_span=span)
 
 
 def _dispatch_transport(kernel, launch, bundle):
@@ -615,7 +620,7 @@ def _dispatch_transport(kernel, launch, bundle):
     with stage(name, device=True):
         launch.report = dict(chunks=0, gpu_seconds=0.0, max_seconds=0.0, max_cells=0)
         if launch.fast is not None:
-            kernel.fast_vprod_launch(launch, bundle, launch.has_boundary)
+            kernel.fast.fast_vprod_launch(launch, bundle, launch.has_boundary)
         else:
             _dispatch_fused(kernel, launch, bundle)
         if phase == QUERY and launch.table_seconds:
@@ -625,8 +630,8 @@ def _dispatch_transport(kernel, launch, bundle):
             kind=launch.kind,
             mode=launch.mode,
             cells=launch.ncell,
-            profile=kernel.launch_log['profile'],
-            budget_seconds=kernel.launch_log['budget_seconds'],
+            profile=kernel.budget.launch_log['profile'],
+            budget_seconds=kernel.budget.launch_log['budget_seconds'],
         )
         print('LAUNCH_REPORT ' + json.dumps(launch.report, allow_nan=False), flush=True)
 
@@ -655,7 +660,7 @@ def _record_transport_clocks(kernel, launch, timed):
             wavelengths=launch.W,
             block_size=kernel.block_size,
             grid=[launch.ncell, launch.grid_y],
-            launch_cells=kernel.launch_cells(),
+            launch_cells=kernel.budget.launch_cells(),
             cuda_event_seconds=cuda_seconds,
             raw_path=str(path),
         )

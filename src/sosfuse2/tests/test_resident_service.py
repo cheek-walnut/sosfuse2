@@ -209,7 +209,7 @@ def test_transport_buffers_die_before_releasing_the_pool(retain_pool, reuse_endp
     k.sync = lambda: events.append('sync')
     k.ksplit_aero = private_array()
     k.ground_sh_tables['state'] = private_array()
-    k._sh_spline_bases[4] = (private_array(),)
+    k.fast._sh_spline_bases[4] = (private_array(),)
     k.device_constants['state'] = dict(profile_table=private_array())
     k.device_profile_identity = {1: 'profile'}
     k.device_layer_sha256 = {2: 'layers'}

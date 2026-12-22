@@ -104,16 +104,16 @@ def test_cuda_sparse_angular_parity(tmp_path, monkeypatch):
         return cp.asnumpy(k.launch(Bundle([raw], cp), s, src, phase=2, table_query=table_query)[2])
 
     reference = query(1, False)
-    assert 'first0_phase2_W15_direct' in k.launch_log['by_kind']
+    assert 'first0_phase2_W15_direct' in k.budget.launch_log['by_kind']
     assert np.isfinite(reference).all() and reference.max() > 0
-    mark = k.query_owners
+    mark = k.fast.query_owners
 
     def sparse_owners(*args):
         used = mark(*args)
         assert (used & keep).any() and (used & ~keep).any()
         return used & keep
 
-    monkeypatch.setattr(k, 'query_owners', sparse_owners)
+    monkeypatch.setattr(k.fast, 'query_owners', sparse_owners)
     actual = query(layout.sh_nodes ** 2, True)
-    assert 'first0_phase2_W15_angular' in k.launch_log['by_kind']
+    assert 'first0_phase2_W15_angular' in k.budget.launch_log['by_kind']
     np.testing.assert_allclose(actual, np.broadcast_to(reference, actual.shape), rtol=1e-3, atol=0)

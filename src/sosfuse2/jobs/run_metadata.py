@@ -88,7 +88,7 @@ def _kernel(s, cfg):
         requested=cfg.get('kernel'),
         effective_flags=list(s.kernel.flags),
         block_size=s.kernel.block_size,
-        launch=getattr(s.kernel, 'launch_log', None),
+        launch=getattr(vars(s.kernel).get('budget'), 'launch_log', None),
         profile_n=s.kernel.profile_n,
     )
 

@@ -254,7 +254,7 @@ def run(out, settings_path, work, source=None, *, case='e1', szas=None, diagnost
             np.savez_compressed(source_path, source=host, h=s.geo.h, chi=s.geo.chi,
                                 settings=np.array(source_settings(cfg, s)))
             source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
-        log = s.kernel.launch_log
+        log = s.kernel.budget.launch_log
         record = dict(case=case, status='complete', settings=settings, config=cfg, inputs=inputs,
                       grid=[len(s.geo.h), len(s.geo.chi)],
                       query_n=s.geo.query_n, monitor_n=s.geo.monitor_n, flags=list(s.kernel.flags),

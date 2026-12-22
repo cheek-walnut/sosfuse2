@@ -28,5 +28,5 @@ def _async_enabled(kernel):
         raise ValueError('E_STRATO_CONTROL: invalid SOSFUSE2_STRATO_ASYNC (0 or 1)')
     if text:
         return text == '1'
-    profile = kernel.device()[1] if hasattr(kernel, 'device') else {}
+    profile = kernel.budget.device()[1] if hasattr(kernel, 'budget') else {}
     return bool(profile.get('strato_async'))

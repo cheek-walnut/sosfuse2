@@ -87,7 +87,7 @@ def test_first_ray_spans_cover_the_cells_and_respect_the_cap():
 
 
 def test_budget_and_work_seconds_follow_the_device_profile():
-    cap = source_solver.Kernel.PREDICT_CAP
+    cap = launch_budget.LaunchBudget.PREDICT_CAP
     profile = dict(launch_budget_seconds=10.0, launch_target_seconds=1.5)
     np.testing.assert_allclose(launch_budget._budget_seconds(profile), cap * 10.0, rtol=1e-12)
     np.testing.assert_allclose(launch_budget._work_seconds(profile), 1.5, rtol=1e-12)

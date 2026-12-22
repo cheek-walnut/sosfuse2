@@ -244,7 +244,7 @@ def test_independent_buffer_maxima_and_probe_limits():
 @pytest.mark.parametrize('taps', [3, 4])
 def test_spline_poles_seams_and_modes(order, taps):
     layout = FastTransport(order, 15, 'angular', sh_taps=taps)
-    polar, azimuth = Kernel(L=order).sh_table_basis(layout)
+    polar, azimuth = Kernel(L=order).fast.sh_table_basis(layout)
     n = layout.bins
     # Include both adjacent FP32 values at every quadratic stencil switch.
     half = np.arange(n, dtype='f4') + np.float32(.5)
@@ -309,8 +309,8 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=cuda, asarray=np.asarray)
     monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     monkeypatch.setattr(transport_launch, '_transport_limits', lambda *args: ([], []))
-    k.source_is_zero = lambda src: False
-    k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
+    k.fast.source_is_zero = lambda src: False
+    k.budget.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     bundle = SimpleNamespace(nq=24, _fast_vprod_meta=(np.array([0, 10000]), np.array([0, 1000000])))
     launch = _test_launch(ks=False, mode='fixed', W=15, table_query=True, nr=10000, flux_only=False,
                              src=np.ones((1, 4, 15), 'f4'), c=dict(h=[0], chi=[0]))
@@ -325,7 +325,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
         raw = launch.fast.kernels['sos_fast_slim']
         assert f'-DSH_SPLINE_TAPS={taps}' in raw.options
         programs.append(raw)
-        actual = k.sh_table_basis(layout)
+        actual = k.fast.sh_table_basis(layout)
         expected = (sh_sidecar.sh_quad_spline_basis if taps == 3 else sh_sidecar.sh_spline_basis)(layout)
         for device, host in zip(actual, expected):
             np.testing.assert_array_equal(device, host)
@@ -338,7 +338,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
 def test_runtime_choices(monkeypatch):
     k = Kernel(L=32)
     k.backend = 'cupy'
-    k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
+    k.budget.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     bins = FastTransport(32, 15, 'angular', sh_taps=3).bins
     co, pc = np.arange(5, dtype='i8') * bins, np.arange(5, dtype='i8') * 5000
@@ -365,10 +365,10 @@ def test_runtime_choices(monkeypatch):
     assert plan.resident_bytes == 4 * nodes * (4 * nodes * 16 + k.K + k.L + 1) + 4 * (8 + 4 + 4 * 16 * 4)
     # The loaded functions' actual local allocation is charged against the same live memory.
     launch.ks, launch.fast = False, plan
-    k.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1}
+    k.fast.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1}
     transport_launch._select_transport_kernels(k, launch, bundle)
     assert launch.fast.chunks == [(i, i + 1) for i in range(4)]
-    k.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1 << 31}
+    k.fast.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1 << 31}
     with pytest.raises(fast_transport._FastResourceError, match='workspace'):
         transport_launch._select_transport_kernels(k, launch, bundle)
     launch.nr = 1
@@ -407,11 +407,11 @@ def test_runtime_choices(monkeypatch):
 @pytest.mark.parametrize('nq', [FastTransport.BATCH - 1, FastTransport.BATCH])
 def test_query_policy_across_bundle_sizes(table_query, nq, monkeypatch):
     k = Kernel(L=16, flags=())
-    k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
+    k.budget.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     k.raw_kernel = lambda *args, **kwargs: None
     hg_bundles = []
-    k.prepare_hg_table = lambda launch, layout, bundle: hg_bundles.append(bundle)
+    k.fast.prepare_hg_table = lambda launch, layout, entry, bundle, edges: hg_bundles.append(bundle)
     c = dict(h=[0, 1], chi=[0, 1], goff=np.arange(5), g=0.7)
     threshold = FastTransport.select(k.L, k.config(15), False, 2).sh_nodes**2
     # Repack identical one-panel rays across the former HG and SH thresholds.
@@ -434,7 +434,7 @@ def test_direct_packed_source_budget(monkeypatch):
     nh, nc, width = 71, 109, 15
     cells = nh * nc
     k = Kernel(L=24, flags=('STRATO',))
-    k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
+    k.budget.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     offsets = np.array([0, 1], 'i8')  # One destination still needs the full source grid.
     bundle = SimpleNamespace(_fast_vprod_meta=(offsets, offsets))
     launch = _test_launch(c=dict(h=np.arange(nh), chi=np.arange(nc)), W=width,
@@ -449,7 +449,7 @@ def test_direct_packed_source_budget(monkeypatch):
     launch.fast = transport_launch._prepare_fast_transport(k, launch, bundle, 0, False)
     assert not launch.fast.angular and launch.fast.resident_bytes == packed
     original = launch.fast
-    k.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1}
+    k.fast.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1}
     with pytest.raises(fast_transport._FastResourceError, match='workspace'):
         transport_launch._select_transport_kernels(k, launch, bundle)
     assert launch.fast is original and original.kernels is None
@@ -499,17 +499,20 @@ def test_compiled_resource_fallbacks_and_cached_capacity(monkeypatch):
     assembly = create_autospec(CompileTarget.transport_program, side_effect=CompileTarget.transport_program)
     monkeypatch.setattr(CompileTarget, 'transport_program', assembly)
     spec = FastTransport(32, 15, 'direct')
-    selected = k.fast_vprod_kernels(spec, False)
+    def compile_pass():
+        return k.fast.fast_vprod_kernels(spec, k.transport_spec(spec.W), k.raw, k.attributes)
+
+    selected = compile_pass()
     assert assembly.call_count == 1  # five entry points, one translation unit
     assert selected['shared_bytes'] == selected['sos_vprod_direct'].max_dynamic_shared_size_bytes == spec.direct_shared
     monkeypatch.setattr(budget, 'available_memory', lambda xp: 10)
     with pytest.raises(fast_transport._FastResourceError, match='sos_fast_slim'):
-        k.fast_vprod_kernels(spec, False)
+        compile_pass()
     assert assembly.call_count == 1  # cache hit still checks the current memory budget
     monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     k.raw.clear()
     props['sharedMemPerBlockOptin'] = props['sharedMemPerBlock']
-    assert k.fast_vprod_kernels(spec, False)['shared_bytes'] == 0
+    assert compile_pass()['shared_bytes'] == 0
     assert assembly.call_count == 3  # recompile the first layout and try the smaller variant
     assert raw_calls.count('sos_vprod_direct') == 3
     for prop, value in (('regsPerBlock', 100), ('sharedMemPerBlockOptin', 8192)):
@@ -517,11 +520,11 @@ def test_compiled_resource_fallbacks_and_cached_capacity(monkeypatch):
             mp.setitem(props, prop, value)
             k.raw.clear()
             with pytest.raises(fast_transport._FastResourceError):
-                k.fast_vprod_kernels(spec, False)
+                compile_pass()
     k.raw.clear()
     occupancy[0] = 0
     with pytest.raises(fast_transport._FastResourceError):
-        k.fast_vprod_kernels(spec, False)
+        compile_pass()
 
 
 def test_shared_program_can_compile_missing_sibling():
@@ -583,7 +586,7 @@ def test_hg_dispatch_on_each_call(g, deterministic, boundary, expect):
     k.deterministic = deterministic
     k.raw_kernel = lambda *args, **kw: None
     calls = []
-    k.prepare_hg_table = lambda launch, layout: calls.append(layout.W)
+    k.fast.prepare_hg_table = lambda launch, layout, entry, bundle, edges: calls.append(layout.W)
     launch = _test_launch(first=True, has_boundary=boundary is not None,
                           ks=False, mode='fixed', xp=np, ncell=3, nr=3, W=1, args={},
                              fast=None, ground_sh_l=0, c={'g': g})
@@ -594,26 +597,26 @@ def test_hg_dispatch_on_each_call(g, deterministic, boundary, expect):
 def test_fixed_table_ranges_and_indivisible_work():
     k = Kernel()
     profile = dict(launch_budget_seconds=10, launch_target_seconds=1, launch_cells_fixed=2, launch_cells_initial=32)
-    k.device = lambda: ('test', profile, '')
-    assert list(k.table_ranges('table', 1, 6, np.arange(7))) == [(1, 3), (3, 5), (5, 6)]
+    k.budget.device = lambda: ('test', profile, '')
+    assert list(k.budget.table_ranges('table', 1, 6, np.arange(7))) == [(1, 3), (3, 5), (5, 6)]
     rate = 100
     assert launch_budget._bounded_end(np.array([0, 40, 70, 150, 200]), 0, 4, 1, rate, profile) == 2
     assert launch_budget._bounded_end(np.array([0, 600, 900]), 0, 2, 1, rate, profile) == 1
     with pytest.raises(RuntimeError, match='E_LAUNCH_BUDGET'):
         launch_budget._bounded_end(np.array([0, 801]), 0, 1, 1, rate, profile)
 
-    k.predict_seconds = lambda *args: .5
+    k.budget.predict_seconds = lambda *args: .5
     work = np.array([0, 80, 160, 600, 900])
-    assert launch_budget._bounded_end(work, 0, 4, 1, rate, profile, kernel=k, kind='warm') == 3
-    k.predict_seconds = lambda *args: 1.01
-    assert launch_budget._bounded_end(work, 0, 4, 1, rate, profile, kernel=k, kind='warm') == 1
+    assert launch_budget._bounded_end(work, 0, 4, 1, rate, profile, budget=k.budget, kind='warm') == 3
+    k.budget.predict_seconds = lambda *args: 1.01
+    assert launch_budget._bounded_end(work, 0, 4, 1, rate, profile, budget=k.budget, kind='warm') == 1
 
 
 def test_zero_source_reduction_is_split_and_stops_early():
     k = Kernel()
     profile = dict(launch_budget_seconds=30, launch_target_seconds=2.5, launch_cells_fixed=2, launch_cells_initial=32)
-    k.device = lambda: ('test', profile, '')
     k.xp = SimpleNamespace(zeros=np.zeros)
+    k.budget.device = lambda: ('test', profile, '')
     ranges = []
 
     def scan(grid, block, args, shared):
@@ -626,13 +629,13 @@ def test_zero_source_reduction_is_split_and_stops_early():
         ranges.append((start, end))
         func(grid, block, args, shared)
 
-    k.timed_launch = timed
+    k.budget.timed_launch = timed
     source = np.zeros((5, 3, 1), 'f4')
-    assert k.source_is_zero(source)
+    assert k.fast.source_is_zero(source)
     assert ranges == [(0, 2), (2, 4), (4, 5)]
     ranges.clear()
     source[2, 1] = 1.e-30
-    assert not k.source_is_zero(source)
+    assert not k.fast.source_is_zero(source)
     assert ranges == [(0, 2), (2, 4)]
 
 @pytest.mark.parametrize(('physical', 'groups', 'width'), [(1, 1, 1), (1, 2, 15), (7, 1, 15), (14, 3, 15), (15, 1, 15)])

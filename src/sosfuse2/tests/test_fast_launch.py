@@ -58,10 +58,10 @@ def test_warm_stages_use_matching_views(monkeypatch, role, phase, zero, strato):
     launch.report = dict(chunks=0, gpu_seconds=0., max_seconds=0., max_cells=0)
     launch.src[:] = np.arange(launch.src.size).reshape(launch.src.shape)
     kernel.xp = SimpleNamespace(empty=empty, zeros=np.zeros, asarray=np.asarray)
-    kernel.budget_end = lambda name, start, limit, *rest: limit
-    kernel.table_ranges = lambda name, start, end, work: [(start, end)]
-    kernel.sh_table_basis = lambda layout: (np.zeros(1), np.zeros(1))
-    kernel.query_owners = lambda *args: np.array([False, True, False, True])
+    kernel.budget.budget_end = lambda name, start, limit, *rest: limit
+    kernel.budget.table_ranges = lambda name, start, end, work: [(start, end)]
+    kernel.fast.sh_table_basis = lambda layout: (np.zeros(1), np.zeros(1))
+    kernel.fast.query_owners = lambda *args: np.array([False, True, False, True])
     kernel.visitor_plans.build_plan = lambda *args, **kw: dict(nblk=1, blk=[0], vis_rbeg=[0], vis_ray=[0], slot=[0])
     events, pages = [], []
 
@@ -69,7 +69,7 @@ def test_warm_stages_use_matching_views(monkeypatch, role, phase, zero, strato):
         function(grid, block, args, shared_mem=shared)
         return .125
 
-    kernel.timed_launch = timed
+    kernel.budget.timed_launch = timed
 
     def record(name):
         names = [key for key, _ in parameters(source, name)]
@@ -129,7 +129,7 @@ def test_warm_stages_use_matching_views(monkeypatch, role, phase, zero, strato):
     kernels.update(shared_bytes=256, query_owners=None)
     launch.fast = FastPlan(layout, chunks, points, resident_bytes=0, owners=np.arange(4, dtype='i4'),
                            zero_volume=zero, kernels=kernels)
-    kernel.fast_vprod_launch(launch, bundle, True)
+    kernel.fast.fast_vprod_launch(launch, bundle, True)
     assert events == table + 2 * per_chunk
     assert launch.report['chunks'] == launch.report['max_cells'] == 2
     assert launch.report['gpu_seconds'] + launch.table_seconds == .125 * len(table) + .25

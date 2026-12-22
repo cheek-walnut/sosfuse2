@@ -419,12 +419,12 @@ class KsplitMixin:
         """Run one split kernel in budgeted cell ranges inside a fixed chunk."""
         a = c0
         while a < c1:
-            b = self.budget_end(kind, a, c1, launch.step, launch.cum)
-            args = cell_arguments(self, launch, a, b)
+            b = self.budget.budget_end(kind, a, c1, launch.step, launch.cum)
+            args = cell_arguments(self.ksplit_pointer_args, launch, a, b)
             if launch.split_count is not None:
                 launch.split_count.fill(0)
             grid = ((b - a) * launch.nsplit, launch.grid_y)
-            seconds = self.timed_launch(
+            seconds = self.budget.timed_launch(
                 kind, raw, grid, launch.block, tuple(args.values()), launch.shared, b - a, launch.cum, a, b
             )
             launch.charge(seconds)
@@ -440,7 +440,7 @@ class KsplitMixin:
         xp = self.xp
         W, kind = launch.W, launch.kind
         raw = self.raw_kernel(W, 0, MOMENTS, boundary, ray_limit=True, variant=variant)
-        base = cell_arguments(self, launch, c0, c1, slim_rays=True)
+        base = cell_arguments(self.ksplit_pointer_args, launch, c0, c1, slim_rays=True)
         co = launch.kb['co']
         nray = int(co[c1] - co[c0])
         ncel = c1 - c0
@@ -457,7 +457,7 @@ class KsplitMixin:
                 q0, q1 = todo.pop(0)
             else:
                 q1 = (
-                    self.budget_end(kind + '_slimray', q0, nray, None, cumc, initial=nray) if cumc is not None else nray
+                    self.budget.budget_end(kind + '_slimray', q0, nray, None, cumc, initial=nray) if cumc is not None else nray
                 )
             sync[0:1].fill(q0)
             sync[ncel + 1 : ncel + 2].fill(q1)
@@ -482,7 +482,7 @@ class KsplitMixin:
                 )
                 xp.cuda.nvtx.RangePush('p2min_slimray')
             try:
-                seconds = self.timed_launch(
+                seconds = self.budget.timed_launch(
                     kind + '_' + variant,
                     raw,
                     (nb, 1),
@@ -619,9 +619,9 @@ class KsplitMixin:
         a = c0
         launches = []
         while a < c1:
-            b = self.budget_end(kind + '_proj', a, c1, None, cum)
+            b = self.budget.budget_end(kind + '_proj', a, c1, None, cum)
             pargs = slim_projection_arguments(args, a, b, co[c0], ray_rads, y, KSPLIT_BLOCK // 32)
-            seconds = self.timed_launch(
+            seconds = self.budget.timed_launch(
                 kind + '_proj', raw, (b - a, tiles), (SLIM_PROJ_THREADS,), pargs, 0, b - a, cum, a, b
             )
             launch.charge(seconds)

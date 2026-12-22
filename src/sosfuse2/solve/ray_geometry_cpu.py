@@ -47,7 +47,9 @@ def host_geometry(s, scope, cache, layers=1):
     host = copy.copy(s)
     host.kernel = copy.copy(s.kernel)
     host.kernel.xp = np
-    # A cached visitor module belongs to the original device.
+    # Keep device modules and mutable launch history private to each kernel.
+    vars(host.kernel).pop('fast', None)
+    vars(host.kernel).pop('budget', None)
     vars(host.kernel).pop('visitor_plans', None)
     geometry = cls(host, scope, cache, prepare_on_host=True)
     if int(layers) == 2:

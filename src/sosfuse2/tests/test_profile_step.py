@@ -512,7 +512,7 @@ def capture_kernel(step, W=15):
     )
     k = source_solver.Kernel(flags=resolve_config({'STRATO'}, W=W).flags, backend='numpy', L=16, **density.kernel_kwargs(step))
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=SimpleNamespace(runtime=runtime))
-    k.device = lambda: ('capture', {'stage1_defaults': ()}, 'test')
+    k.budget.device = lambda: ('capture', {'stage1_defaults': ()}, 'test')
     return k
 
 

@@ -445,7 +445,7 @@ class _Rays:
         self.lanes = 16 if s.W == 15 else s.W
         self.kind = (bool(first), bool(curved), int(bundle.nq), int(s.W))
         self.limit = kernel.__dict__.setdefault('_refracted_windows', {}).get(self.kind, FIRST_WINDOW)
-        target = kernel.device()[1].get('launch_target_seconds')
+        target = kernel.budget.device()[1].get('launch_target_seconds')
         self.target = float(target) if target else 2.5
         self.crossings = None
 
@@ -491,7 +491,7 @@ class _Rays:
         args = self.arguments(begin, end, out, group)
         metrics = self.kernel.metrics
         metrics['refracted_largest_window'] = max(metrics.get('refracted_largest_window', 0), count)
-        return self.kernel.timed_launch(
+        return self.kernel.budget.timed_launch(
             'refracted_rays', self.raw, (blocks,), (block,), tuple(args.values()), 0, count, cum=(0, count)
         )
 
@@ -550,7 +550,7 @@ def _project_direct(rays, project, cell, stop, ray_base, radiance):
     for start in range(0, cells, 32):
         end = min(start + 32, cells)
         params = projection_arguments(args, start, end, ray_base, radiance)
-        kernel.timed_launch('refracted_project', project, (end - start,), (256,), params, 0, end - start)
+        kernel.budget.timed_launch('refracted_project', project, (end - start,), (256,), params, 0, end - start)
     return moments, flux
 
 

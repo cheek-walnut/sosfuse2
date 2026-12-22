@@ -436,7 +436,7 @@ def gpu(out, only=None):
                     moment_scaled_relative=comp['moment_scaled_relative'],
                     ground_flux_max_relative=ferr,
                     seconds=round(time.perf_counter() - t0, 1),
-                    max_launch_seconds=(getattr(s.kernel, 'launch_log', None) or {}).get('max_seconds'),
+                    max_launch_seconds=(getattr(getattr(s.kernel, 'budget', None), 'launch_log', None) or {}).get('max_seconds'),
                 )
             )
             print(json.dumps(rows[-1]), flush=True)

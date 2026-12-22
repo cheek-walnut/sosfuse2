@@ -223,7 +223,9 @@ def clear_transport_buffers(kernel):
     kernel.ground_sh_tables.clear()
     # Some paths only create these maps on first use. The verification maps
     # refer to buffer identities that can be reused after the allocation dies.
-    for name in ('_sh_spline_bases', '_ksplit_held', 'device_profile_identity', 'device_layer_sha256'):
+    if fast := vars(kernel).get('fast'):
+        fast.clear_bases()
+    for name in ('_ksplit_held', 'device_profile_identity', 'device_layer_sha256'):
         if cache := getattr(kernel, name, None):
             cache.clear()
     kernel.__dict__.pop('_ksplit_preflight_state', None)

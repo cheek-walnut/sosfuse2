@@ -12,7 +12,7 @@ from unittest import mock
 import numpy as np
 import pytest
 from sosfuse2.backends import device_profile
-from sosfuse2.solve.source_solver import Kernel
+from sosfuse2.solve.launch_budget import LaunchBudget
 
 
 class FakeXP:
@@ -28,8 +28,7 @@ class FakeXP:
 
 def kernel(profile_env, seconds=()):
     with mock.patch.dict(os.environ, profile_env, clear=False):
-        k = Kernel(backend='numpy')
-        k.xp = FakeXP(seconds)
+        k = LaunchBudget(FakeXP(seconds))
         k._device = device_profile.select(None)
         k.launch_log = dict(
             profile=k._device[0],
@@ -106,7 +105,7 @@ class LaunchSplit(unittest.TestCase):
         k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'split'})
         sizes = self.run_chunks(k, lambda u: 0.02 * u)
         self.assertEqual(sum(sizes), 1500)
-        self.assertEqual(sizes[0], k.device()[1]['launch_cells_initial'] // Kernel.PROBE_DIVISOR)
+        self.assertEqual(sizes[0], k.device()[1]['launch_cells_initial'] // LaunchBudget.PROBE_DIVISOR)
         for a, b in zip(sizes, sizes[1:-1]):
             self.assertLessEqual(b, max(int(1.5 * a), a + 1))
         self.assertLessEqual(k.launch_log['max_seconds'], k.device()[1]['launch_target_seconds'] * 1.5)
@@ -223,7 +222,7 @@ class LaunchSplit(unittest.TestCase):
             k.timed_launch('kind', lambda *a, **kw: None, (c1 - c0,), (256,), (), 0, c1 - c0, cum, c0, c1)
             sizes.append(c1 - c0)
             c0 = c1
-        self.assertEqual(sizes[0], k.device()[1]['launch_cells_initial'] // Kernel.PROBE_DIVISOR)
+        self.assertEqual(sizes[0], k.device()[1]['launch_cells_initial'] // LaunchBudget.PROBE_DIVISOR)
         self.assertLessEqual(max(sizes), 408)
         self.assertLessEqual(k.launch_log['max_seconds'], 4.0)
 
@@ -276,9 +275,11 @@ def test_layered_caps_of_observer_queries(monkeypatch):
     profile = dict(launch_budget_seconds=1, launch_target_seconds=1)
     work = np.array([0.0, 4e7])  # far above both block caps
     kernel = SimpleNamespace(
-        backend='cupy', L=4, K=1, raw_kernel=lambda *a, **k: None, device=lambda: ('test', profile),
+        backend='cupy', L=4, K=1, raw_kernel=lambda *a, **k: None,
+        xp=np, host=np.asarray, layer_edges_km=None, budget=SimpleNamespace(device=lambda: ('test', profile)),
         config=lambda W=None: SimpleNamespace(layered=True, split_first=False, split_warm=False),
-        layer_first_work=lambda bundle: (work, work))
+    )
+    monkeypatch.setattr(transport_launch.launch_budget, 'layer_first_work', lambda bundle, xp, host, edges: (work, work))
     monkeypatch.setattr(transport_launch, 'FastTransport',
                         SimpleNamespace(select=lambda *a, **k: SimpleNamespace(role='warm', hg=False)))
     monkeypatch.setattr(transport_launch, '_transport_geometry',

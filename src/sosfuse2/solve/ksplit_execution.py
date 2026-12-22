@@ -12,6 +12,7 @@ import time
 
 import numpy as np
 
+from . import launch_budget
 from ..backends.flags import MOMENTS
 from ..backends.vram_budget import aero_w
 from .ksplit_tolerance import tolerances
@@ -84,7 +85,9 @@ class VisitorPass:
         self.words = 4 * aero_w(self.width)
         self.verify = kernel.ksplit_verify
         self.split_rays = kernel.ksplit_mode == 3 and self.phase == MOMENTS
-        self.ray_work = kernel.ray_work(bundle) if self.split_rays and launch.cum is not None else None
+        self.ray_work = None
+        if self.split_rays and launch.cum is not None:
+            self.ray_work = launch_budget.ray_work(bundle, kernel.xp, kernel.host, kernel.work_edges)
         self.raws = dict(launch.raws)
         self.basis_kernel, self.producer = kernel.vprod_kernels(self.width, self.phase, boundary)
         kernel.vprod_fit(self.kb, bundle, self.aerosol.size // self.words, self.phase, self.nh, self.nc)
@@ -196,7 +199,7 @@ class VisitorPass:
         work = plan['bcum'] if launch.cum is not None else None
         start = 0
         while start < blocks:
-            stop = kernel.budget_end(kind, start, blocks, None, work, initial=blocks) if work is not None else blocks
+            stop = kernel.budget.budget_end(kind, start, blocks, None, work, initial=blocks) if work is not None else blocks
             args = (
                 plan['blk'][3 * start :],
                 plan['vis_rbeg'],
@@ -212,7 +215,7 @@ class VisitorPass:
                 a['nc'],
                 self.aerosol,
             )
-            seconds = kernel.timed_launch(
+            seconds = kernel.budget.timed_launch(
                 kind, self.producer, (stop - start,), (VPROD_THREADS,), args, 0, stop - start, work, start, stop
             )
             launch.charge(seconds)

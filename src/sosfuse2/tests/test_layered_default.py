@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import numpy as np
+from sosfuse2.solve import launch_budget
 import pytest
 
 from sosfuse2.atmosphere import density
@@ -467,7 +468,7 @@ def test_layered_kernel_roles_and_symbol_free_source(monkeypatch):
     k = source_solver.Kernel(L=16, flags=('LAYERED_AIR',))
     k.backend, k.layer_edges_km = 'cupy', EDGES
     monkeypatch.setattr(vram_budget, 'available_memory', lambda xp: 1 << 30)
-    k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
+    k.budget.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     co, pc = np.arange(5, dtype='i8') * 400, np.arange(5, dtype='i8') * 200000
     rays = NS(_fast_vprod_meta=(co, pc), nq=6, _layer_work_key=EDGES.tobytes())
     launch = NS(c=dict(h=np.arange(2), chi=np.arange(2), asca=np.zeros(1, 'f4')), W=1, nr=int(co[-1]), mode='fixed',
@@ -706,7 +707,7 @@ def test_device_walk_keeps_grazing_tangents_and_thin_shells(layered, walk_binary
     raw = gm.Bundle([s.geo.pack(p, d, 4)], np).arrays
     counter = source_solver.Kernel(L=s.kernel.L, flags=('LAYERED_AIR',))
     counter.layer_edges_km = edges
-    crossings, with_solar = counter.layer_pieces(NS(arrays=gm.device_geometry(raw), nq=4, host_coordinates=raw))
+    crossings, with_solar = launch_budget.layer_pieces(NS(arrays=gm.device_geometry(raw), nq=4, host_coordinates=raw), counter.xp, counter.host, counter.layer_edges_km)
     assert np.float32(d[0, 2]) == 1 and int(with_solar[-1]) - int(crossings[-1]) == 60
 
 
@@ -794,11 +795,11 @@ def test_shell_bookkeeping_on_the_host(layered):
     bundle = NS(arrays=gm.device_geometry(raw), nq=12)
     plain = bundle.arrays['ray_geometry']
     with pytest.raises(RuntimeError, match='E_LAYERS_BUNDLE'):  # FP32 coordinates would move the tangent by 0.1 m
-        k.layer_rays(bundle)
+        launch_budget.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
     bundle.host_coordinates = raw
-    k.layer_rays(bundle)
+    launch_budget.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
     wide = bundle.arrays['ray_geometry']
-    k.layer_rays(bundle)
+    launch_budget.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
     assert bundle.arrays['ray_geometry'] is wide and wide.shape == (1, 6) and np.array_equal(wide[:, :3], plain)
     assert np.array_equal(wide[:, 3:], gm.layer_paths(p[3:], d[3:], EDGES))
     with pytest.raises(RuntimeError, match='E_LAYERS_BUNDLE'):
@@ -811,7 +812,7 @@ def test_shell_bookkeeping_on_the_host(layered):
         prefix = Rays(arrays=dict(whole.arrays, ray_geometry=whole.arrays['ray_geometry'][:1]), nq=12,
                       host_coordinates=raw, ray_source=whole)
         whole.ray_prefixes = [weakref.ref(prefix)]
-        k.layer_rays(prefix if first == 'prefix' else whole)
+        launch_budget.layer_rays(prefix if first == 'prefix' else whole, k.xp, k.host, k.layer_edges_km)
         assert prefix.arrays['ray_geometry'].base is whole.arrays['ray_geometry'] and np.array_equal(whole.arrays['ray_geometry'], wide)
     # First-order work counts the shells the solar column of every sample visits: one piece of 12 nodes between 79
     # and 80 km costs more under 128 shells than under 49.
@@ -824,11 +825,11 @@ def test_shell_bookkeeping_on_the_host(layered):
     for count in (49, 128):
         other = source_solver.Kernel(L=k.L, flags=k.flags)
         other.layer_edges_km = np.r_[np.linspace(0, 70, count), 80.]
-        assert int(other.layer_pieces(one)[1][-1]) == 0
-        work.append(other.layer_first_work(one)[0][-1])
-        assert int(other.layer_pieces(column)[0][-1]) == count - 1
-        assert other.layer_first_work(column)[0][-1] == 12 * (4 + count - 1) * (1 + count / 16)  # four stored pieces
-        cells.append(other.cell_work(column)[-1])
+        assert int(launch_budget.layer_pieces(one, other.xp, other.host, other.layer_edges_km)[1][-1]) == 0
+        work.append(launch_budget.layer_first_work(one, other.xp, other.host, other.layer_edges_km)[0][-1])
+        assert int(launch_budget.layer_pieces(column, other.xp, other.host, other.layer_edges_km)[0][-1]) == count - 1
+        assert launch_budget.layer_first_work(column, other.xp, other.host, other.layer_edges_km)[0][-1] == 12 * (4 + count - 1) * (1 + count / 16)  # four stored pieces
+        cells.append(launch_budget.cell_work(column, other.xp, other.host, other.work_edges)[-1])
     assert work == [12 * (1 + 49 / 16), 12 * (1 + 128 / 16)] and cells[1] - cells[0] == 128 - 49
     # Constants prepared by another kernel still carry the boundaries, and the upload record belongs to the array
     # that holds the shells: the same count with other air under an unchanged profile table is stale.
@@ -1079,11 +1080,11 @@ def test_fast_warm_pass_matches_fused(tmp_path, monkeypatch):
     step = Solver(s, TransientGeometry(s, scope))
     source = step.apply(cupy.zeros((s.geo.ns, source_solver.source_size(s), s.W), 'f4'))  # the first-order source
     fast = s.kernel.host(step.apply(source))
-    kinds = set(s.kernel.launch_log['by_kind'])
+    kinds = set(s.kernel.budget.launch_log['by_kind'])
     assert {'first0_phase0_W1_direct', 'first0_phase1_W1_direct'} <= kinds and 'first0_phase0_W1' not in kinds
     monkeypatch.setattr(transport_launch, '_use_fast_vprod', lambda *args: False)
     fused = s.kernel.host(step.apply(source))
-    assert 'first0_phase0_W1' in set(s.kernel.launch_log['by_kind'])
+    assert 'first0_phase0_W1' in set(s.kernel.budget.launch_log['by_kind'])
     first = s.kernel.host(source)
     assert np.abs(fused - first).max() > 1e-3 * np.abs(first).max()  # the warm pass adds a second order
     np.testing.assert_allclose(fast, fused, rtol=1e-4, atol=1e-6 * np.abs(fused).max())
@@ -1099,7 +1100,7 @@ def test_cuda_matches_numpy(tmp_path):
     for i, state in enumerate(states):
         device, got = solve(tmp_path / str(i), state, 'cupy')
         _, want = solve(tmp_path / str(i), state, 'numpy')
-        kinds = set(device.kernel.launch_log['by_kind'])
+        kinds = set(device.kernel.budget.launch_log['by_kind'])
         # The warm passes ran the fast direct kernels; nothing fell back to sos_fused and no table was built.
         assert device.kernel.flags == ('LAYERED_AIR',) and not any('angular' in k for k in kinds)
         assert {'first0_phase0_W1_direct', 'first0_phase1_W1_direct'} <= kinds
@@ -2008,7 +2009,7 @@ def test_absorbing_cuda_warm_source(tmp_path):
                                 absorption_wavelength_nm=450.)
     s, got = solve(tmp_path, state, 'cupy')
     _, expected = solve(tmp_path, state, 'numpy')
-    assert {'first0_phase0_W1_direct', 'first0_phase1_W1_direct'} <= set(s.kernel.launch_log['by_kind'])
+    assert {'first0_phase0_W1_direct', 'first0_phase1_W1_direct'} <= set(s.kernel.budget.launch_log['by_kind'])
     for key in expected:
         np.testing.assert_allclose(got[key], expected[key], rtol=1e-3,
                                    atol=1e-6 * np.abs(expected[key]).max(), err_msg=key)
@@ -2144,7 +2145,7 @@ def test_e1_default_preserves_own_source_and_rejects_cross_run_overlap(tmp_path,
         W=1,
         solar=np.array([1.0]),
         geo=NS(h=np.array([0.0]), chi=np.array([0.0]), query_n=12, monitor_n=12),
-        kernel=NS(flags=[], launch_log={}, metrics={}, pool_peaks={}, L=16,
+        kernel=NS(flags=[], budget=NS(launch_log={}), metrics={}, pool_peaks={}, L=16,
                   stage1_flags=lambda: (), deterministic=False, domain=NS(defines=lambda: ())),
         query=lambda *a, **kw: np.ones((len(vza), 1, 1)),
     )
