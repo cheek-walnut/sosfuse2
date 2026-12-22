@@ -23,7 +23,6 @@ from ..foundation.content_identity import raw_sha, state_identity
 
 from .component_options import (
     MOLECULAR_COLUMNS as MOLECULAR_COLUMNS,
-    s1_reference as _s1_reference,
     no2_du, o4_enabled, reference_active,
 )
 

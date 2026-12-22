@@ -27,7 +27,6 @@ from .profile_inputs import (
     MIN_LAYER_KM as MIN_LAYER_KM,
     PROFILE_STEPS as PROFILE_STEPS,
     STEP_OF_N as STEP_OF_N,
-    validated as _validated,
     check_number_density as check_number_density,
     domain_for_layers as domain_for_layers,
     external as external,
