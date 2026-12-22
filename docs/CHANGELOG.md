@@ -3,6 +3,22 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## Unreleased
+
+Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full grid: alone, in a persistent queue, and with refraction. Cache keys of package code change, so geometry, column and observer caches are rebuilt once.
+
+- **Modules by task.** No two Python modules import each other any more, and a test keeps it
+  that way. The solver has three levels: `solve/kernel_context.py` holds device state and compiled
+  programs, the launch stages work on it, and `Kernel` in `solve/source_solver.py` assembles them.
+  Launch budgets, fast transport and split transport are parts of the kernel instead of base classes.
+- **Steps return their results.** A CUDA launch, a `run_state` solve and a queue no longer pass one
+  object along for each step to modify. `solve/launch_state.py` and `jobs/run_chunks.py` show what each step produces.
+- **Shorter files.** `jobs/run_state.py`, `jobs/pipeline.py`, `jobs/plan_queue.py`, `jobs/cache_store.py`
+  and `checks/reference_checks.py` keep the commands. Their steps moved to modules named after what they do.
+- **Imports.** Names outside the public API moved with their code. `solve/source_solver.py` still exports
+  `Solver`, but other names must be imported from the module that defines them. Code that replaces
+  `REFERENCE_DATA` or `RECORDS` of the reference checks must do so in `checks/reference_store.py`.
+
 ## 1.18.1
 
 Radiance tables from `run_state` equal those of 1.18.0 for `clear_34` on the full grid, alone and in a persistent queue. Cache keys of package code and CUDA programs change, so earlier caches are rebuilt.
