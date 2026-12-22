@@ -213,8 +213,19 @@ def layer_first_work(bundle, xp, to_host, edges):
 class LaunchBudget:
     """One device profile and its measured launch history, local to one solver."""
 
+    # Optional profiler for calls inside a timed group, including the split basis.
+    profile_entry = None
+
     def __init__(self, xp):
         self.xp = xp
+
+    def freeze_sizing(self, observations=None):
+        """Keep predicting from one warm-up while logging actual ranges and enforcing the device limit."""
+        self.device()
+        if observations is not None:
+            self._launch_obs = observations
+        self.launch_log['ranges'] = []
+        return self.__dict__.get('_launch_obs', {})
 
     def launch_cells(self):
         text = os.environ.get('SOSFUSE2_LAUNCH_CELLS', '').strip()
@@ -387,7 +398,7 @@ class LaunchBudget:
         """One RawKernel launch timed by CUDA events; post-launch budget check (detects, never preempts)."""
         xp = self.xp
         _, p, _ = self.device()
-        if not p['launch_budget_seconds'] and cum is None:
+        if not p['launch_budget_seconds'] and cum is None and 'ranges' not in self.launch_log:
             # No budget and nothing to adapt (mac profile, host test doubles): launch exactly as before.
             raw(grid, block, args, shared_mem=shared)
             self.launch_log['launches'] += 1
@@ -409,7 +420,9 @@ class LaunchBudget:
         log['launches'] += 1
         log['gpu_seconds'] += seconds
         log['max_seconds'] = max(log['max_seconds'], seconds)
-        if cum is not None and c1 is not None and c1 > c0:
+        if 'ranges' in log:
+            log['ranges'].append((kind, getattr(raw, 'name', kind), int(c0), int(units), seconds))
+        elif cum is not None and c1 is not None and c1 > c0:
             work = max(float(cum[c1] - cum[c0]), 1.0)
             predicted = self.predict_seconds(kind, work)
             obs = self.__dict__.setdefault('_launch_obs', {}).setdefault(kind, [])

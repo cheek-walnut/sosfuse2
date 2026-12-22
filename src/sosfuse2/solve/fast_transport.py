@@ -368,6 +368,9 @@ class _FastPass:
                 self.args[k] for k in ('st_ext', 'st_density', 'st_end_col', 'st_center', 'st_sigma', 'st_norm')
             )
         self._allocate()
+        # Table preparation above already has individual launch events.
+        if profile := getattr(fast.budget, 'profile_entry', None):
+            self.kernels = {k: profile(k, v) if callable(v) else v for k, v in self.kernels.items()}
 
     def _allocate(self):
         """Size point and ray buffers independently. Their maxima can occur in different chunks."""

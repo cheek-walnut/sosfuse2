@@ -86,6 +86,8 @@ class VisitorPass:
             self.ray_work = launch_budget.ray_work(bundle, split.context.xp, split.context.host, split.context.work_edges)
         self.raws = dict(launch.raws)
         self.basis_kernel, self.producer = split.vprod_kernels(self.width, self.phase, boundary)
+        if profile := getattr(split.context.budget, 'profile_entry', None):
+            self.basis_kernel = profile('sos_vprod_y', self.basis_kernel)
         split.vprod_fit(self.kb, bundle, self.aerosol.size // self.words, self.phase, self.nh, self.nc)
         self.points, self.offsets = self.kb['pcum'], self.kb['co']
         self.chunks = self.kb['chunks']

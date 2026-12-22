@@ -1,3 +1,18 @@
+# Make a kernel faster
+
+With the [GPU dependencies](README.md#install) installed, run this from the checkout root.
+The first run downloads missing O₄ and density inputs and caches the geometry.
+
+```sh
+python tools/try_kernel.py
+# Edit a .cu file in src/sosfuse2/backends/kernel/
+python tools/try_kernel.py
+```
+
+Start with the slowest row. Find `sos_fused` in [transport_run.cu](src/sosfuse2/backends/kernel/transport_run.cu),
+`sos_vprod` in [aerosol.cu](src/sosfuse2/backends/kernel/aerosol.cu) or `sos_fast_slim` in [fast_consumer.cu](src/sosfuse2/backends/kernel/fast_consumer.cu).
+The table checks each stage's output. Maintainers run the remaining GPU checks.
+
 # Your first change
 
 Run the example from the checkout root in a virtual environment with Python 3.12 or newer.
