@@ -29,7 +29,9 @@ coefficient pairs and four for aerosol records.
 
 A timing row can combine several passes. For [fused_transport.cu](fused_transport.cu), match the variant in
 [KSPLIT_VARIANTS](../flags.py) to [TransportPolicy](common/policy.cuh).
-All four set `SINV` (`column_records`). The host also sets `LAUNCH_RAY_LIMIT` for `slimray`.
+They all set `SINV` (`column_records`). The host also sets `LAUNCH_RAY_LIMIT` for `slimray`.
+A default run uses `record`, then `slimray` for multiple scattering and `slim` for ground light.
+`prod` runs only with `SOSFUSE2_KSPLIT=1` or when a split is checked.
 
 | Variant | Additional defines | Branch |
 |---|---|---|
