@@ -8,7 +8,7 @@ The work behind `evaluate` lives in `mlx_ops`. Its interface: same inputs as Tra
 as the NumPy branch there - moments (cells, 4 + K, W) float64 and flux (cells, W) float64 - within the numerical rule
 of the checks (rtol 1e-3 against the NumPy reference).
 
-Memory: device work is split into tiles of at most `tile_samples()` path samples (nonzero intervals times path order,
+Memory: device work is split into tiles of at most `Mlx.tile_samples` path samples (nonzero intervals times path order,
 the `geometry.stats['samples']` definition). What a tile allocates is released before the next tile, so the resident
 set of one call grows with the tile bound, not with the number of samples in the call. A single cell with more samples
 than the bound is one tile by itself.
@@ -17,7 +17,6 @@ than the bound is one tile by itself.
 from typing import Any
 
 from .flags import GROUND_FLUX, MOMENTS
-from .mlx_inputs import DEFAULT_TILE_SAMPLES, TILE_ENV  # noqa: F401
 from .transport_settings import Mlx
 
 ENV = 'SOSFUSE2_MLX'

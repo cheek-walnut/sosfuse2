@@ -85,7 +85,7 @@ def evaluate(out, name, backend, approximate=False, check=False, *, settings):
             )
     return radiance, dict(
         flags=list(kernel.flags),
-        stage1={f: str(int(bool(getattr(run_settings.transport, f.lower())))) for f in STAGE1_FLAGS},
+        stage1={f: str(int(approximate)) for f in STAGE1_FLAGS},
         bootstrap=rows,
         bootstrap_pass=all(r['pass_'] for r in rows),
         scope='40 cells, 15 wavelengths, two fixed applies; bootstrap cell 12',

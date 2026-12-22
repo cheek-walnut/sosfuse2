@@ -1,11 +1,8 @@
-"""Tile bound and input checks shared by the MLX modules. Nothing here imports mlx, which is optional."""
+"""Input checks shared by the MLX modules. Nothing here imports mlx, which is optional."""
 
 import numpy as np
 
 from .sh_layout import count as harmonic_count
-
-TILE_ENV = 'SOSFUSE2_MLX_TILE_SAMPLES'
-DEFAULT_TILE_SAMPLES = 1 << 20
 
 
 def domain_key(domain):

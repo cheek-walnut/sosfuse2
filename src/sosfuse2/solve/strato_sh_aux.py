@@ -1,6 +1,5 @@
-"""FP32 stratosphere sidecar and legacy reference-run metadata selector."""
+"""FP32 stratosphere sidecar."""
 
-import os
 import numpy as np
 from ..backends.sh_layout import count, pack_planes
 
@@ -17,16 +16,3 @@ def strato_sh_aux(src, xp=np, pair=False, L=32):
         raise ValueError('E_STRATO_SH_SOURCE: FP32 required')
     planes = src[:, 10 : 10 + K], src[:, 10 + K :]
     return pack_planes(planes, L, xp, paired=pair)
-
-
-def async_enabled(kernel):
-    """Used only in legacy reference-run metadata; the removed round executor no longer consumes this.
-
-    SOSFUSE2_STRATO_ASYNC '1'/'0' wins; unset = device profile strato_async (cuda only)."""
-    text = os.environ.get('SOSFUSE2_STRATO_ASYNC', '').strip()
-    if text not in ('', '0', '1'):
-        raise ValueError('E_STRATO_CONTROL: invalid SOSFUSE2_STRATO_ASYNC (0 or 1)')
-    if text:
-        return text == '1'
-    profile = kernel.budget.device_profile()[1] if hasattr(kernel, 'budget') else {}
-    return bool(profile.get('strato_async'))

@@ -78,16 +78,6 @@ def code_identity():
 # ---------------------------------------------------------------- worker (subprocess; only it imports sosfuse2.*)
 
 
-def _strato_async(env, kernel):
-    text = env.get('SOSFUSE2_STRATO_ASYNC', '').strip()
-    if text not in ('', '0', '1'):
-        raise ValueError('E_STRATO_CONTROL: invalid SOSFUSE2_STRATO_ASYNC (0 or 1)')
-    if text:
-        return text == '1'
-    profile = kernel.budget.device_profile()[1] if hasattr(kernel, 'budget') else {}
-    return bool(profile.get('strato_async'))
-
-
 def worker(kind, fx, out, backend, environ):
     from sosfuse2.jobs import run_state as v3
     from sosfuse2.backends.compile_cache import configure
@@ -209,7 +199,7 @@ def worker(kind, fx, out, backend, environ):
             deterministic=k.deterministic,
             flags=sorted(k.flags),
             stage1=list(k.stage1_flags()) if backend == 'cupy' else [],
-            async_=_strato_async(env, k),
+            async_=env['SOSFUSE2_STRATO_ASYNC'] == '1',
             L=k.L,
             block=k.block_size,
             profile_n=k.profile_n,
