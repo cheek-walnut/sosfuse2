@@ -1,0 +1,41 @@
+# The packaged tests on macOS, once a day. Hosted macOS runners are scarce and a job that waits too long for one is
+# cancelled, so pushes and pull requests do not wait for them. A cancelled run says nothing about the code.
+name: macos
+
+on:
+  schedule:
+    - cron: "17 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      PERSISTENT_TEST_DEADLINE: "2400"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build and install the sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --sdist
+          python -m pip install "sosfuse2[test] @ file://$(ls "$PWD"/dist/*.tar.gz)" "pytest-xdist==3.8.0"
+      - name: IPRT inputs (network, pinned sha256)
+        working-directory: ${{ runner.temp }}
+        run: python -B -c "from sosfuse2.asset_tools import iprt; iprt.inputs()"
+      - name: Packaged tests from the installed package
+        working-directory: ${{ runner.temp }}
+        run: >-
+          python -B -m pytest -q -p no:cacheprovider -rsxX --durations=25
+          -n "$(python -c 'import os; print(os.cpu_count() or 1)')" --dist loadfile --pyargs sosfuse2

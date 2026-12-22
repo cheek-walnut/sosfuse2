@@ -446,17 +446,6 @@ def configured_grid(cfg, domain, mode, heights, chi, *_counts):
     return heights, chi, cfg['nmu'], cfg['nphi'], cfg['path_n']
 
 
-def backend_checks(transport, environ):
-    """Only '1' enables these switches, but any nonzero text excludes layers and refraction."""
-    from dataclasses import replace
-
-    return replace(
-        transport,
-        verify=environ.get('SOSFUSE2_KSPLIT_VERIFY', '').strip() not in ('', '0'),
-        fl_project=environ.get('SOSFUSE2_FL_PROJECT', '').strip() not in ('', '0'),
-    )
-
-
 def check_layer_backend(cfg, backend, state, transport, mlx, *, persistent):
     """Refuse the transports that do not read homogeneous shells, before any preparation."""
     from sosfuse2.atmosphere import density
@@ -668,9 +657,8 @@ def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, se
         state = effective_state(found[0], a)
         cfg = settings_for(a, transport=settings.transport, environ=environ)
         backend = getattr(a, 'backend', 'numpy')
-        transport = backend_checks(settings.transport, environ)
-        check_refraction_backend(cfg, backend, transport, settings.mlx, persistent=persistent)
-        check_layer_backend(cfg, backend, state, transport, settings.mlx, persistent=persistent)
+        check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=persistent)
+        check_layer_backend(cfg, backend, state, settings.transport, settings.mlx, persistent=persistent)
     if resolve is None:
         resolve = resolve_settings
     return state, resolve(cfg, state)

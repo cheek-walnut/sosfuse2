@@ -22,7 +22,6 @@ from ..atmosphere.components import (
 )
 from ..foundation import content_identity
 from ..solve.configuration import (
-    backend_checks,
     check_refraction_backend,
     default_table_settings,
     effective_tol,
@@ -295,8 +294,7 @@ def restored_settings(path, state, reduced, backend, external_optics=None, *, se
         environ = dict(os.environ) if environ is None else environ
         settings = SolverSettings.from_environment(environ)
     if cfg.get('solar_refraction') or cfg.get('observer_refraction'):
-        transport = backend_checks(settings.transport, environ) if environ is not None else settings.transport
-        check_refraction_backend(cfg, backend, transport, settings.mlx, persistent=False)
+        check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=False)
     check_source_identity(record, state, backend)
     try:
         # The legacy grid is rebuilt with the kernel of the environment, so it serves only a source recorded with that

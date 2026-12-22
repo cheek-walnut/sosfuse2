@@ -1,5 +1,5 @@
 # Public CI = tier 1 of docs/CHECKS.md: build the sdist, install it outside the source tree, run the packaged tests
-# from the installed package (no SOSFUSE2_SKY_SOS_ROOT, no GPU). The CUDA checks (tier 2/3) are manual, see docs/CHECKS.md.
+# from the installed package (no SOSFUSE2_SKY_SOS_ROOT, no GPU). macos.yml runs the same tests on macOS once a day. The CUDA checks (tier 2/3) are manual, see docs/CHECKS.md.
 name: ci
 
 on:
@@ -81,16 +81,8 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.12", "3.14"]
-        # Linux splits the suite in four. macOS runs it in one job, because hosted macOS runners are scarce and a job
-        # that waits too long for one is cancelled.
-        part:
-          - {os: ubuntu-latest, shard: 0/4}
-          - {os: ubuntu-latest, shard: 1/4}
-          - {os: ubuntu-latest, shard: 2/4}
-          - {os: ubuntu-latest, shard: 3/4}
-          - {os: macos-latest, shard: 0/1}
-    name: tests (${{ matrix.part.os }}, ${{ matrix.python }}, ${{ matrix.part.shard }})
-    runs-on: ${{ matrix.part.os }}
+        shard: ["0/4", "1/4", "2/4", "3/4"]
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       # Pin the persistent queue test deadline to 2400 seconds in CI.
@@ -148,7 +140,7 @@ jobs:
         run: >-
           python -B -m pytest -q -p no:cacheprovider -rsxX --durations=25
           -n "$(python -c 'import os; print(os.cpu_count() or 1)')" --dist loadfile --no-loadscope-reorder
-          -p ci_shard --pyargs sosfuse2 --ci-shard ${{ matrix.part.shard }}
+          -p ci_shard --pyargs sosfuse2 --ci-shard ${{ matrix.shard }}
           --ci-shard-weights "$GITHUB_WORKSPACE/.github/ci/shard_weights.json" --ci-shard-order weight
 
   # one status for all shards and the coverage check

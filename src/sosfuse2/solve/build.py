@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ..foundation.available_cpus import omp_threads
 from .solver_settings import SolverSettings
-from .configuration import backend_checks, check_layer_backend, check_refraction_backend, configured_grid, execution_domain
+from .configuration import check_layer_backend, check_refraction_backend, configured_grid, execution_domain
 
 # Solar column table resolution multiplier. 4 = production (measured:
 # scale 1 gives -2.38 % first order at -10 deg AOD .6, scale 4 +0.20 %); 1 = the accepted engine table.
@@ -57,22 +57,19 @@ def create_configured(
     from .source_solver import Kernel, load_engine
 
     if settings is None:
-        environ = dict(os.environ)
-        settings = SolverSettings.from_environment(environ)
-        transport = backend_checks(settings.transport, environ)
+        settings = SolverSettings.from_environment(os.environ)
     else:
         from ..backends.flags import resolve_config
 
-        transport = settings.transport
         recorded = cfg.get('kernel') or {}
         flags = recorded.get('flags', ()) if isinstance(recorded, dict) else None
         ground = recorded.get('ground_sh', {}) if isinstance(recorded, dict) else None
         flags = tuple(sorted(flags)) if isinstance(flags, (list, tuple)) else None
         ground_sh = ground.get('order', 0) if isinstance(ground, dict) else None
-        if flags != resolve_config(transport.flags).flags or ground_sh != transport.ground_sh:
+        if flags != resolve_config(settings.transport.flags).flags or ground_sh != settings.transport.ground_sh:
             raise ValueError("E_KERNEL_FLAGS: settings.transport disagrees with cfg['kernel']")
-    check_refraction_backend(cfg, backend, transport, settings.mlx, persistent=False)
-    check_layer_backend(cfg, backend, state, transport, settings.mlx, persistent=False)
+    check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=False)
+    check_layer_backend(cfg, backend, state, settings.transport, settings.mlx, persistent=False)
     domain = execution_domain(cfg, state)
     spec = _spectral_table(cfg, state, wavelengths)
     kernel_factory = partial(
