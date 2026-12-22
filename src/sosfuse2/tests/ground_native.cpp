@@ -67,7 +67,9 @@ static void reference_ground(const Sample &s, const std::vector<int64_t> &offset
 }
 
 int main() {
-    static_assert(!TransportPolicy::ground_sh, "the disabled path is the subject");
+#ifdef GROUND_SH_L
+#error This test requires ground SH to be disabled
+#endif
     static_assert(TransportPolicy::ground_fused, "exercise the direct fused ground path");
     const int counts[][4] = {{0, 0, 0, 0}, {1, 7, 8, 9}, {31, 32, 33, 65}, {2, 17, 39, 64}};
     const float views[][3] = {{1.f, 0.f, 0.f}, {0.f, 0.6f, -0.8f}, {-0.6f, 0.64f, 0.48f}};

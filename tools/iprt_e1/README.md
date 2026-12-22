@@ -33,11 +33,10 @@ not scored: the report gives `verdict: UNDECIDED` with reason `E_E1_REFERENCE`, 
 shells enter as homogeneous air layers (`sosfuse2.atmosphere.density.with_layers`): the transport divides every path
 at the shell boundaries, takes the air of the shell on each piece and evaluates the solar column in closed form. Source
 iteration, interpolation, incoming quadrature and projection are those of every other state. The warm passes run
-the fast transport kernels of sections 14–16 of `kernel.cu` (`sos_vprod_y`, `sos_fast_slim`, `sos_slim_proj`), without
-aerosol point records because the case has no aerosol, and fall back to `sos_fused` (`-DFAST_WARM`) only when the
-device lacks resources; `solve.json` lists the kernel kinds that ran. With one wavelength the query runs in
-`sos_fused` (`-DFAST_WARM`) and first order in the general kernel; the aerosol records and angular tables of section
-15, the 15-wavelength specializations and the split transport are not part of this run.
+[three kernels](../../src/sosfuse2/backends/kernel/README.md) in sequence, `sos_vprod_y`, `sos_fast_slim` and
+`sos_slim_proj`. They skip aerosol records because the case has no aerosol. If device resources run short,
+they fall back to `sos_fused` (`-DFAST_WARM`). With one wavelength the query uses that same fallback
+and first order uses the general kernel. See `solve.json` for the kernels that ran.
 
 ```sh
 python tools/iprt_e1/e1_default.py run --case e1 --out e1_default --day-settings tools/iprt_e1/day_settings_e1.json

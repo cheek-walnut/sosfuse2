@@ -7,6 +7,9 @@ not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are describe
 
 Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full grid: alone, in a persistent queue, and with refraction. Cache keys of package code change, so geometry, column and observer caches are rebuilt once.
 
+- **CUDA sources.** Each kernel family now has its own file in `backends/kernel/` and shares headers
+  in `common/`. The [kernel map](../src/sosfuse2/backends/kernel/README.md) links timing rows to the
+  loops that do the work.
 - **Try a kernel edit.** `python tools/try_kernel.py` saves a baseline, and after an edit of a `.cu`
   file shows the time of each kernel before and after, and whether the output still agrees. On a
   10 GB card the first run took about a minute and later runs 15 to 25 seconds.

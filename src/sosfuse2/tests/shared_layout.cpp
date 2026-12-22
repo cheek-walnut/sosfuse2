@@ -37,7 +37,8 @@ int main() {
     using Policy = TransportPolicy;
     float outputs[2 * NMOM * TW]{};
     for (int warp = 0; warp < HOST_WARPS; ++warp) {
-        if constexpr (Policy::fast_first) {
+#ifdef FAST_FIRST
+        {
             FastFirst t{};
             t.nwarps = HOST_WARPS;
             t.warp = warp;
@@ -51,6 +52,7 @@ int main() {
             claim(t.ground_phase, Policy::strato ? 168 : 32, "ground scratch");
             continue;
         }
+#endif
         Transport<Sample> t{};
         t.nwarps = HOST_WARPS;
         t.warp = warp;
@@ -69,7 +71,7 @@ int main() {
             claim(memory.Y, HOST_WARPS * YPAD, "SH workspace");
             claim(memory.rads, HOST_WARPS * 4 * TW, "radiance");
             claim(memory.cosdest, HOST_WARPS * 33, "cosines");
-            if constexpr (Policy::fast_warm) {
+            if constexpr (Policy::compact_warm) {
                 claim(t.cell_B, 12, "cell frame");
             } else {
                 claim(memory.err, HOST_WARPS * 4 * TW, "radiance correction");
@@ -81,7 +83,7 @@ int main() {
             }
         }
         claim(t.frame, 1, "ray frame");
-        if constexpr (Policy::fast_warm) {
+        if constexpr (Policy::compact_warm) {
             claim(t.warm_cm, 33, "warm cosines");
             if constexpr (SH_L == 32)
                 claim(t.warm_c32, 4 * TW, "order 32");

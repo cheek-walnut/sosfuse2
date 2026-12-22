@@ -14,7 +14,7 @@
 #include "common/visitors.cuh"
 
 __device__ __forceinline__ float sh_coefficient(const float *src, int cell, int k, int w) {
-    if constexpr (K_PHASE == 2 && SH_COMBINED_PLANE) {
+    if constexpr (K_PHASE == 2 && ProfilePolicy::combined_sh) {
         const float2 pair = warm_sh_pair(src, cell, w, k);
         return (w & 1) ? pair.y : pair.x;
     }

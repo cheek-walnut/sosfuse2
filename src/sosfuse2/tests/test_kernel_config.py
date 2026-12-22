@@ -32,7 +32,7 @@ def test_section_clocks_force_unsplit_and_preserve_production():
     assert k.ksplit_mode == 0
     assert 'EXP_SECTION_CLOCKS' in k.flags
     assert not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(k.flags)
-    assert resolve_config(flags, role='lut', W=1).flags == ('LUT_ONLY', 'STRATO')
+    assert resolve_config(flags, role='lut', W=1).flags == ('STRATO',)
 
 
 @pytest.mark.parametrize('instrumented', [False, True])

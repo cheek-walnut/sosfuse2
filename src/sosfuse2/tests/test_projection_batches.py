@@ -10,12 +10,13 @@ import unittest
 import numpy as np
 import pytest
 
-from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends.arithmetic import basis, cosine, norm_constants
+from sosfuse2.backends.cuda_source import kernel_source
 from sosfuse2.backends.sh_layout import FastTransport, count
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.checks.reference_checks import repeat_arrays
-from sosfuse2.foundation import paths
 from sosfuse2.solve.source_solver import Kernel
+from sosfuse2.solve.transport_program import CompileTarget, TransportProgram
 from sosfuse2.tests.cuda_host import compile_host_driver
 
 try:
@@ -24,21 +25,14 @@ except ImportError:
     cp = None
 
 
-def projection_program(L, W):
-    """Compile the projection kernel unit. Nine slim parts exercise empty and uneven partitions."""
-    count(L)
-    header = f'''#define SH_L {L}
-#define FW {W}
-#define K_FIRST 1
-#define K_PHASE 0
-#define FAST_VPROD_ON
-#define FAST_THREADS 128
-#define SH_ANGLE_BINS 64
-#define SPLIT_ACTIVE
-#define SPLIT_S 9
-'''
-    body = paths.bundle_cuda('backends/kernel/projection.cu')
-    return header + body + '\nstatic_assert(SP_PARTS == 9, "test partition");\n'
+def projection_program(L, W, deterministic=False):
+    """Use the direct producer's launch options, including the warm cell partition."""
+    spec = TransportProgram.select(CompileTarget(L, (), deterministic=deterministic), W)
+    layout = spec.layout.producer(angular=False, phase=spec.phase)
+    _, options = spec.inputs(layout=layout)
+    body = kernel_source(L, entries=('backends/kernel/projection.cu',))
+    parts = 2 if W == 15 else 1
+    return body + f'\nstatic_assert(SP_PARTS == {parts}, "warm cell partition");\n', options
 
 
 def projection_inputs(L, W, *, boundary=False):
@@ -106,8 +100,9 @@ def compare_projection(name, actual, expected):
 
 def host_projection(tmp_path, L, W):
     """Run each projection with real barriers between its shared-memory stages."""
-    (tmp_path / 'projections.cu').write_text(projection_program(L, W), encoding='utf-8')
-    binary = compile_host_driver(tmp_path, 'projection_host')
+    code, options = projection_program(L, W)
+    (tmp_path / 'projections.cu').write_text(code, encoding='utf-8')
+    binary = compile_host_driver(tmp_path, 'projection_host', *(o for o in options if o.startswith('-D')))
     arrays, coeff, radiance, y, expected = projection_inputs(L, W)
     payload = b''.join(a.tobytes() for a in (*arrays, *coeff, radiance, y))
     cells = len(arrays[0]) - 1
@@ -160,10 +155,8 @@ def test_cell_projection_on_host(tmp_path, L, W, flags, first, phase):
 
 def check_projection_batches(L, W, deterministic):
     K = count(L)
-    code = projection_program(L, W)
-    module = cp.RawModule(
-        code=code, options=('--std=c++17', '--fmad=false', f'-DSOSFUSE2_DETERMINISTIC={deterministic}')
-    )
+    code, options = projection_program(L, W, bool(deterministic))
+    module = cp.RawModule(code=code, options=options)
     arrays, coefficients, radiance, y, expected = projection_inputs(L, W)
     want_m, want_f = expected
     cells = len(arrays[0]) - 1

@@ -8,6 +8,7 @@
 
 #include "common/config.cuh"
 #include "common/harmonics.cuh"
+#include "common/policy.cuh"
 #include "common/profiles.cuh"
 
 // Load weighted ray radiance into shared tile rows:
@@ -252,14 +253,14 @@ extern "C" __global__ void __launch_bounds__(256)
             }
         }
         if (group == 0) {
-            __syncthreads();
+            __syncthreads();  // Publish direction weights before staging the flux row.
             projection_radiance<FLP_THREADS, stride>(tid, nr, rb, ray_lo, ray_rads, weights,
                                                      tile.ground_w, tile.rad);
         } else {
             projection_radiance<FLP_THREADS, stride, true>(tid, nr, rb, ray_lo, ray_rads, weights,
                                                            tile.ground_w, tile.rad);
         }
-        __syncthreads();
+        __syncthreads();  // All basis columns and weighted radiances are ready.
         if (moment >= 0 && w0 < FW)
             tile.accumulate(acc, nr, slot, min(moment, 4), w0);
         if (group == 0 && tid < FW) {
@@ -268,7 +269,7 @@ extern "C" __global__ void __launch_bounds__(256)
                 part += tile.rad[r][5 * stride + tid];
             ground.add(part);
         }
-        __syncthreads();
+        __syncthreads();  // Finish reading the tile before loading the next 32 rays.
     }
     if (moment >= 0) {
 #pragma unroll

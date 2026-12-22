@@ -210,7 +210,7 @@ def resolve_config(flags=(), *, role=None, W=15):
     if W not in SUPPORTED_CONFIGS[role]['wavelengths']:
         raise ValueError('E_WAVELENGTHS: kernel specializes to 1 or 15 wavelengths')
     if role == 'lut':
-        flags = {'LUT_ONLY', 'STRATO'}
+        flags = {'STRATO'}
     elif role == 'instrumentation':
         flags.add('EXP_SECTION_CLOCKS')
         flags.discard('WARM_RAYSPLIT')

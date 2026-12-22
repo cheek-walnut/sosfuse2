@@ -8,11 +8,17 @@ Run: python -m pytest -q src/sosfuse2/tests/test_kernel_guide.py
 
 import re
 import runpy
+import subprocess
 
 import pytest
 
-from sosfuse2.backends.cuda_source import kernel_location, kernel_source, note_compile_error
+from sosfuse2.backends.cuda_source import kernel_source, note_compile_error, source_locations
+from sosfuse2.backends.flags import KERNEL_FLAGS, KSPLIT_VARIANTS, MOMENTS, QUERY
+from sosfuse2.checks import testkit
 from sosfuse2.foundation import dependencies, paths
+from sosfuse2.solve.fast_transport import _fast_entries
+from sosfuse2.solve.transport_program import CompileTarget, TransportProgram
+from sosfuse2.tests.cuda_host import STUB
 
 ROOT = paths.PKG.parent.parent
 
@@ -83,19 +89,83 @@ def test_kernel_parts_and_compiler_lines():
 
     # Verify #line mapping across the full assembled bundle.
     bundled = kernel_source(16, combine=True)
+    expected = {}
     for part in parts:
         marker = f'#line 1 "{part}"\n'
         assert marker in bundled, part
         first_body_line = bundled.count('\n', 0, bundled.index(marker) + len(marker)) + 1
-        assert kernel_location(first_body_line, 16, True) == (part, 1)
-    for outside in (1, 2, bundled.count('\n') + 5):
-        with pytest.raises(ValueError):
-            kernel_location(outside, 16, True)
+        expected[first_body_line] = (part, 1)
+    assert source_locations(bundled, [*expected, 1, 2, bundled.count('\n') + 5]) == expected
+
+
+def test_conditional_names_in_each_kernel_file():
+    """A sibling translation unit must never supply a file's preprocessor switches."""
+    external = {'defined', '__CUDA_ARCH__', 'SH_COMBINE', *KERNEL_FLAGS}
+    for flags in KSPLIT_VARIANTS.values():
+        external.update(flags)
+    target = CompileTarget(16, ('STRATO',))
+    first = TransportProgram.select(target, 15, first=True, ray_limit=True, stage1=('FASTMATH',))
+    ground = TransportProgram.select(target, 15, first=True, ground_sh_l=16)
+    warm = TransportProgram.select(target, 15)
+    programs = [first.inputs(), ground.inputs()]
+    for angular in (False, True):
+        programs.append(warm.inputs(layout=warm.layout.producer(angular=angular, phase=MOMENTS)))
+    for _, options in programs:
+        external.update(o[2:].split('=')[0] for o in options if o.startswith('-D'))
+
+    for part in dependencies.CUDA_PARTS:
+        source = code_only(paths.bundle_cuda(part)).replace('\\\n', '')
+        local = set(re.findall(r'^\s*#\s*define\s+(\w+)', source, re.MULTILINE))
+        for expr in re.findall(r'^\s*#\s*(?:if|ifdef|ifndef|elif)\b(.*)', source, re.MULTILINE):
+            names = set(re.findall(r'\b[A-Za-z_]\w*', expr))
+            assert not (missing := names - local - external), (part, expr, missing)
+
+
+def test_host_entries_in_role_bundles():
+    """Resolve the names after preprocessing each role with its own compiler switches."""
+    compiler = testkit.require_tool('clang++')
+
+    def check(program, *names):
+        source, options = program
+        probes = ''.join(f'static_assert(sizeof(&{name}) > 0);\n' for name in names)
+        result = subprocess.run(
+            [compiler, '-std=c++17', '-fsyntax-only', '-x', 'c++', *(o for o in options if o.startswith('-D')), '-'],
+            input=STUB + source + '\n' + probes, text=True, capture_output=True, check=False,
+        )
+        assert result.returncode == 0, (names, result.stderr)
+
+    for flags in ((), ('STRATO',)):
+        target = CompileTarget(16, flags)
+        hg = 'hg_strato' if flags else 'hg'
+        for phase in (MOMENTS, QUERY):
+            first = TransportProgram.select(target, 15, True, phase, ray_limit=phase == MOMENTS)
+            check(first.inputs(), 'sos_fused', f'{hg}_direction_table', f'{hg}_bspline_prefilter',
+                  'query_owners' if phase == QUERY else 'fl_project')
+            warm = TransportProgram.select(target, 15, phase=phase)
+            check(warm.inputs(), 'sos_fused')
+            for angular in (False, True):
+                layout = warm.layout.producer(angular=angular, phase=phase)
+                names = _fast_entries(layout, query=phase == QUERY, layered=False)
+                check(warm.inputs(layout=layout), *names)
+
+    queued = TransportProgram.select(CompileTarget(16, ('WARM_RAYSPLIT',)), 15, ray_limit=True)
+    check(queued.inputs(), 'sos_fused', 'fl_project')
+    layered = TransportProgram.select(CompileTarget(16, ('LAYERED_AIR',)), 1)
+    direct = layered.layout.producer(angular=False, phase=MOMENTS)
+    check(layered.inputs(layout=direct), *_fast_entries(direct, query=False, layered=True))
+
+    target = CompileTarget(16, ('STRATO',))
+    companions = {'prod': ('sos_vprod_y', 'sos_vprod'), 'slim': ('sos_slim_proj',)}
+    for variant in KSPLIT_VARIANTS:
+        spec = TransportProgram.select(target, 15, variant=variant, ray_limit=variant == 'slimray')
+        check(spec.inputs(), 'sos_fused', *companions.get(variant, ()))
+    check(target.strato_lut_program(15), 'strato_lut_build')
 
 
 @pytest.mark.parametrize('refracted', [False, True])
 def test_raw_compile_keeps_exception_and_reports_source_lines(refracted):
     from types import SimpleNamespace
+
     from sosfuse2.solve.refracted_transport import ray_source
     from sosfuse2.solve.transport_program import compile_entry
 

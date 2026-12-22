@@ -33,9 +33,8 @@ typedef unsigned char uint8_t;
 #define FW 15
 #endif
 
-// Legacy aliases kept for host test drivers (TW is always FW; GW(w) is always w).
+// Host test drivers use TW.
 #define TW FW
-#define GW(w) w
 
 // Aerosol record row stride: FW padded to float4 (16 for FW=15) for coalesced 32 B stores.
 #define AERO_W (((FW + 3) / 4) * 4)
@@ -91,6 +90,11 @@ typedef unsigned char uint8_t;
 
 // Compile-time physical capabilities. Inactive fields stay valid arguments without changing layouts.
 struct ProfilePolicy {
+#ifdef SH_COMBINE
+    static constexpr bool combined_sh = true;
+#else
+    static constexpr bool combined_sh = false;
+#endif
 #ifdef STRATO
     static constexpr bool strato = true;
 #else

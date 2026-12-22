@@ -37,7 +37,7 @@ For a first contribution, see [Your first change](CONTRIBUTING.md).
 5. Example: `python -m sosfuse2 walkthrough` runs a small offline solve through steps 2–4.
 
 To follow one ray from Python into CUDA, start with the [kernel guide](docs/KERNEL.md#editing-a-transport-method).
-It maps the assembled `kernel.cu` to its source files, callers and CPU tests. The
+It maps each CUDA entry point to its source file, callers and CPU tests. The
 [Metal guide](docs/KERNEL.md#following-a-metal-launch) follows the corresponding MLX path.
 
 For production runs, `src/sosfuse2/jobs/run_storage.py` checks existing outputs, acquires locks and writes arrays.

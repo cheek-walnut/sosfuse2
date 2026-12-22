@@ -18,10 +18,14 @@ When CuPy reports an NVRTC error referencing a synthetic program name,
 `solve/transport_program.py::compile_entry` attaches a note mapping physical lines through the
 embedded `#line` markers (`backends/cuda_source.py::note_compile_error`).
 
-To map a one-based physical line in the full assembled bundle back to its file and line, run:
+To look up a physical line, pass the exact source string to `source_locations`.
+This example finds line 100 of the refracted ray program.
 
-```sh
-python -c 'from sosfuse2.backends.cuda_source import kernel_location; print(kernel_location(2400, 16, True))'
+```python
+from sosfuse2.backends.cuda_source import source_locations
+from sosfuse2.solve.refracted_transport import ray_source
+
+print(source_locations(ray_source(16), [100]))
 ```
 
 When adding or moving a `.cu` or `.cuh` file, register it in `foundation/dependencies.py::CUDA_HEADERS`
@@ -212,9 +216,9 @@ for `sos_vprod_y` or `sos_vprod` and `SplitExecutor.slim_proj` for `sos_slim_pro
 
 ## Compile symbols
 
-External preprocessor symbols reaching `kernel.cu` are defined in five places:
+Five modules supply preprocessor symbols to the CUDA kernels.
 
-- `backends/flags.py` (`KERNEL_FLAGS`, `KSPLIT_VARIANTS`, `STAGE1_FLAGS`, `resolve_config` for `LUT_ONLY`)
+- `backends/flags.py` (`KERNEL_FLAGS`, `KSPLIT_VARIANTS`, `STAGE1_FLAGS`)
 - `solve/transport_program.py` (`CompileTarget.transport_options`, `transport_program`, `strato_lut_program`: `FW`, `K_FIRST`, `K_PHASE`, `K_BOUNDARY`, `LAUNCH_RAY_LIMIT`, `GROUND_SH_L`, `GROUND_SH_GRID`, `SOSFUSE2_DETERMINISTIC`)
 - `backends/sh_layout.py` (`FastTransport.defines`: `FAST_*`, `HG_ANGLE_BINS`, `SH_ANGLE_BINS`, `SH_SPLINE_TAPS`, `VP_*`)
 - `foundation/top.py` (`Domain.defines`, `profile_kernel_defines`: `PROFILE_*`, `TOP_KM`, `AIR_END_KM`, `LOWER_END_KM`)
@@ -287,8 +291,8 @@ With a CUDA device (`docs/CHECKS.md`, section 2):
 - `python -B -m pytest -q -rs --pyargs sosfuse2.tests.test_upper_air sosfuse2.tests.test_option_combinations` compares
   CUDA against live NumPy at relative tolerance `rtol=1e-3` (verify in `-rs` output that CUDA cases ran).
 
-The NumPy path never executes `kernel.cu` (`tests/cpu_replay.py`). Model-formula changes belong in both `kernel.cu` and
-`backends/numpy_reference.py`, and updating stored `G-P` baselines requires maintainer approval (see the baselines and
+The NumPy path runs independently of CUDA (`tests/cpu_replay.py`). Update model formulas in both `backends/kernel/` and
+`backends/numpy_reference.py`. Updating stored `G-P` baselines requires maintainer approval (see the baselines and
 anchors row of `AGENTS.md`). Implementation-only changes (summation order, lane mapping, record layout, transport path)
 are judged against existing references and tolerances (`docs/CHECKS.md`). Because `tests/test_density_order.py` compares
 host-compiled kernel code against operation-matched NumPy code, run the host-compiled tests after either kind of edit.
@@ -325,9 +329,9 @@ Hand-written, non-exhaustive inventory of duplicated profile and extinction site
 Repeat the searches below and confirm with the maintainer before relying on this list:
 
 - **Single-height profile** — `profile_at` in `common/profiles.cuh` and `fast_warm.cu`, plus `profile_value`.
-- **`kernel` (extinction sums):** `extinction_at`, plus inlined sums in `first_light.cu` (`FirstWave::extinction`)
+- **CUDA (extinction sums):** `extinction_at`, plus inlined sums in `first_light.cu` (`FirstWave::extinction`)
   and `fast_warm.cu` (`SlimBlock::extinction`).
-- **`kernel.cu` (coefficients × columns):** `boundary_and_query`, `initialize_wave`, `column_depth`,
+- **CUDA (coefficients × columns):** `boundary_and_query`, `initialize_wave`, `column_depth`,
   `FirstWave::shade`, `SlimRay::boundary`. Both `point` and `point_first` call `solar_columns`.
 - **NumPy reference:** `backends/numpy_reference.py::profile_at`, `strato_profile`, `extinction_profile` and
   `sun_columns`.
@@ -337,7 +341,7 @@ Repeat the searches below and confirm with the maintainer before relying on this
   two backends does not test `sun_col`.
 - **Host end columns:** `solve/transport_arguments.py::assemble_transport_arguments` calls `solve/bundle_columns.py::end_columns`. The serial and parallel quadrature paths share
   `precompute/column_parallel.py::column_chunks`.
-- **Homogeneous air shells (`-DLAYERED_AIR`, `atmosphere/profile_inputs.py::with_layers`):** `kernel.cu` `LayerWalk` divides
+- **Homogeneous air shells (`-DLAYERED_AIR`, `atmosphere/profile_inputs.py::with_layers`):** `LayerWalk` in `common/layers.cuh` divides
   each ray into pieces in `RaySegments::visit` for both `integrate_segments` and `sos_fast_slim`. The function
   `profile_at` returns the air of the current piece. In `point`, `layer_sun_column` replaces the solar-column table
   for air. The
@@ -386,9 +390,10 @@ Repeat the searches below and confirm with the maintainer before relying on this
   air; exponential or `aerosol_two_layer` aerosol), sums extinction × column amounts and also reads host-supplied node
   densities `hr` and `ha` (`atmosphere/density.py::attach` replaces `hr` with air-table values when present).
 
-Search patterns: in `kernel.cu`, `ext[`, `ray_ext[`, `sh_ext[`, `sun_col[`, `end_col[`, `profile_at`, `extinction_at`;
-in Python, `sun_col`, `end_col`, `strato_ext`, `atmosphere/density.py`; in `backends/metal/` and `backends/mlx_*.py`, `density<`,
-`strato_density`, `extinction[`, `ext[`, `np.exp(`; in `backends/native/sh_cpu.cpp`, `exp(`, `ext[`.
+Search `backends/kernel/` for `ext[`, `ray_ext[`, `sh_ext[`, `sun_col[`, `end_col[`, `profile_at` and `extinction_at`.
+In Python, look for `sun_col`, `end_col`, `strato_ext` and `atmosphere/density.py`. In `backends/metal/` and
+`backends/mlx_*.py`, look for `density<`, `strato_density`, `ext[` and `np.exp(`. In `backends/native/sh_cpu.cpp`,
+look for `exp(` and `ext[`.
 
 ## Following a Metal launch
 

@@ -192,7 +192,7 @@ __device__ __forceinline__ void hg_prefilter(int n_cells, Value *table) {
     if (w < FW)
         for (int i = line; i < HG_NODES; i += step)
             hg_filter_line<FAST_WAVE_STRIDE>(cell + i * pitch, u);
-    __syncthreads();
+    __syncthreads();  // Finish filtering rows before reading columns.
     if (w < FW)
         for (int i = line; i < HG_NODES; i += step)
             hg_filter_line<pitch>(cell + i * FAST_WAVE_STRIDE, u);
@@ -548,7 +548,7 @@ struct FastFirst : FastFirstInputs {
             for (int start = 0; start < nq; start += FAST_BATCH) {
                 const int count = min(FAST_BATCH, nq - start);
                 const bool last = start + count == nq;
-                __syncwarp();
+                __syncwarp();  // All lanes must finish reading the previous batch.
                 const auto node =
                     quadrature_node(start + lane, nq, lane < count, gu, gw, gu_l, gw_l);
                 float t = 0.f;
@@ -564,7 +564,7 @@ struct FastFirst : FastFirstInputs {
                     first_panels[lane].width6 = path.width(bounds.left, bounds.right) / 6.f;
                 }
                 previous = __shfl_sync(0xffffffffu, t, count - 1);
-                __syncwarp();
+                __syncwarp();  // Wavelength lanes can now read the staged points and midpoints.
                 batch.consume(count, segment_tau, prefix, lane_rad, lane_rc);
                 if (last && lane < FW) {
                     const PanelSample &tail = first_panels[count];
@@ -632,9 +632,6 @@ extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
     const int64_t *goff, const float *gdir, const float *gval, float height, float aerosol_g,
     float mix, float albedo, const float *src, const float *boundary, float *moments, float *flux,
     float *query,
-#ifdef SINV
-    float *slim_aero, int2 *vp_records, float *slim_dump,
-#endif
     const float *src_sh,
 #ifdef STRATO
     const float *st_ext, const float *st_sca, const float *st_chi, const float *st_density,
@@ -642,13 +639,6 @@ extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
 #endif
     const float *profile_table, int profile_mask, float air_surface, float *moment_error,
     const RayGeometry *ray_geometry
-#ifdef LPT_ACTIVE
-    , const int *cell_order
-#endif
-#ifdef SPLIT_ACTIVE
-    , float *split_scratch, ProjectionSum *split_flux, int *split_count
-#endif
-    SECTION_PARAM
 #ifdef FL_SPLIT_ON
     , float *ray_rads, int *ray_sync
 #endif

@@ -12,7 +12,7 @@ python tools/try_kernel.py
 Start with the slowest row. Follow its `file:line` to the kernel entry or use the
 [kernel map](src/sosfuse2/backends/kernel/README.md) to find the loop.
 The second run compares kernel times and checks each stage's outputs against the baseline.
-Use `--only sos_fast_slim` to show one kernel and still check all stages.
+Use `--only sos_vprod` to show one kernel and still check all stages.
 Maintainers run the remaining GPU checks.
 
 # Your first change
@@ -61,7 +61,7 @@ sets four-space indents and keeps the include order in native, CUDA and Metal so
 Preview the lines you touched before applying a change. For example,
 
 ```sh
-clang-format --lines=10:18 src/sosfuse2/backends/kernel/fast_warm.cu
+clang-format --lines=53:75 src/sosfuse2/backends/kernel/common/visitors.cuh
 ```
 
 Keep the archived kernels under `assets/` intact. If a CUDA section or entry point moves,

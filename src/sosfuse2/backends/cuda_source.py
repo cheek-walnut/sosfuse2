@@ -48,19 +48,6 @@ def _locate(line, segments):
     return None
 
 
-def kernel_location(line, L=32, combine=False, *, refracted=False, entries=None):
-    """Map a one-based physical line in the assembled source to (package_path, one_based_line)."""
-    count(L)
-    source = kernel_source(L, combine=combine, entries=entries)
-    if refracted:
-        tail = (paths.PKG / dependencies.REFRACTED_CUDA_SOURCE).read_text(encoding='utf-8')
-        source = f'{source}\n#line 1 "{dependencies.REFRACTED_CUDA_SOURCE}"\n{tail}'
-    location = _locate(line, _line_map(source))
-    if location is None:
-        raise ValueError(f'Line {line} is outside the CUDA source parts')
-    return location
-
-
 def source_locations(source, lines):
     """Map physical line numbers of an NVRTC source string using its embedded #line markers."""
     known = set(dependencies.CUDA_PARTS) | {dependencies.REFRACTED_CUDA_SOURCE}

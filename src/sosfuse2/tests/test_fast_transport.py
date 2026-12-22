@@ -38,9 +38,9 @@ def test_compiled_layout(order, width):
                  replace(warm, role='direct', stage_plane=False)):
         first_light = spec == first
         options = k.transport_options(spec, cfg.defines, (), first_light, 0, False)
+        assert ('-DFAST_FIRST' in options) == first_light
         checks = [f'FAST_WAVE_STRIDE == {packed.shape[-1]}', f'K == {k.K}',
-                  f'TransportPolicy::fast_first == {int(first_light)}',
-                  f'TransportPolicy::fast_warm == {int(not first_light)}']
+                  f'TransportPolicy::compact_warm == {int(not first_light)}']
         if spec.role == 'first':
             size = k.shared_bytes(width, 0, True, ray_limit=True)
             checks += [f'HG_NODES == {spec.hg_nodes}',
@@ -81,8 +81,9 @@ def test_strato_compiled_layout():
                      replace(warm, role='direct', stage_plane=False)):
             first_light = spec == first
             options = k.transport_options(spec, cfg.defines, (), first_light, 0, not first_light)
-            checks = [f'K == {k.K}', f'TransportPolicy::fast_first == {int(first_light)}',
-                      f'TransportPolicy::fast_warm == {int(not first_light)}', 'TransportPolicy::strato == 1']
+            assert ('-DFAST_FIRST' in options) == first_light
+            checks = [f'K == {k.K}',
+                      f'TransportPolicy::compact_warm == {int(not first_light)}', 'TransportPolicy::strato == 1']
             if spec.role == 'first':
                 size = k.shared_bytes(15, 0, True, ray_limit=True)
                 checks += [f'HG_NODES == {spec.hg_nodes}',

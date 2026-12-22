@@ -1,8 +1,7 @@
 #pragma once
 
-// Launch-role policy, ABI tail selectors, and optional section-clock instrumentation
-// for the general / KSPLIT transport kernel (fused_transport.cu) and first_light.cu.
-// Fast warm kernels (fast_warm.cu, fast_producers.cu, projection.cu) do not need this header.
+// first_light.cu and fused_transport.cu use these launch and argument selectors.
+// projection.cu uses the same cell partitions for sos_slim_proj.
 
 #include "config.cuh"
 
@@ -74,20 +73,10 @@ struct TransportPolicy : ProfilePolicy {
 #else
     static constexpr bool slim_rays = false;
 #endif
-#ifdef SH_COMBINE
-    static constexpr bool combined_sh = true;
-#else
-    static constexpr bool combined_sh = false;
-#endif
 #ifdef SINV
     static constexpr bool column_records = true;
 #else
     static constexpr bool column_records = false;
-#endif
-#ifdef GROUND_SH_L
-    static constexpr bool ground_sh = true;
-#else
-    static constexpr bool ground_sh = false;
 #endif
 #ifdef LAUNCH_RAY_LIMIT
     static constexpr bool ray_limit = true;
@@ -100,14 +89,9 @@ struct TransportPolicy : ProfilePolicy {
     static constexpr bool ray_dump = false;
 #endif
 #ifdef FAST_WARM
-    static constexpr bool fast_warm = true;
+    static constexpr bool compact_warm = true;
 #else
-    static constexpr bool fast_warm = false;
-#endif
-#ifdef FAST_FIRST
-    static constexpr bool fast_first = true;
-#else
-    static constexpr bool fast_first = false;
+    static constexpr bool compact_warm = false;
 #endif
 #ifdef LAYERED_AIR
     static constexpr bool layered_air = true;
@@ -156,15 +140,15 @@ struct TransportPolicy : ProfilePolicy {
 #endif
 
     static constexpr bool warm = !K_FIRST;
-    static constexpr bool batched_points = (strato || fast_warm) && warm;
-    static constexpr bool thin_layers = (strato || fast_warm) && FW == 15 && warm;
-    static constexpr bool reduce_scatter = (strato || fast_warm) && FW == 15;
+    static constexpr bool batched_points = (strato || compact_warm) && warm;
+    static constexpr bool thin_layers = (strato || compact_warm) && FW == 15 && warm;
+    static constexpr bool reduce_scatter = (strato || compact_warm) && FW == 15;
     static constexpr bool ground_fused = strato && K_FIRST && (K_PHASE == 0 || K_PHASE == 2);
     static constexpr bool sort_rays = batched_points && queue_cells;
     static constexpr bool no_sh = consumer || record;
     static constexpr bool no_output = producer || record;
     static constexpr bool preload = column_records && consumer && (strato && FW == 15);
-    static constexpr int batch_size = fast_warm ? FAST_BATCH : 16;
+    static constexpr int batch_size = compact_warm ? FAST_BATCH : 16;
     static constexpr int sample_stride = slim_rays ? 2 : 1;
     static constexpr int source_rows = strato ? SRC_ROWS_ST : SRC_ROWS;
 };

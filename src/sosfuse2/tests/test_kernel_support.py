@@ -179,7 +179,7 @@ def test_split_role_syntax(tmp_path, domain, order):
         (15, ('STRATO', 'SH_COMBINE', 'SINV', 'SLIM', 'SLIM_RAYS', 'LAUNCH_RAY_LIMIT'), (0, 0, 1)),
         (15, ('STRATO', 'TROPO_MIE'), (1, 2, 1)),
         (15, ('STRATO', 'GROUND_SH_L=16', 'GROUND_SH_GRID=32'), (1, 2, 1)),
-        (15, ('STRATO', 'LUT_ONLY'), (1, 2, 1)),
+        (15, ('STRATO',), (1, 2, 1)),
     ]
     for waves, flags, spec in variants:
         result = subprocess.run(

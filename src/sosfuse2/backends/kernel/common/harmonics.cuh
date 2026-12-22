@@ -117,12 +117,6 @@ __device__ __forceinline__ float2 warm_sh_pair(const float *ptr, int64_t cell, i
     return ((const float2 *)ptr)[i];
 }
 
-#ifdef SH_COMBINE
-static constexpr bool SH_COMBINED_PLANE = true;
-#else
-static constexpr bool SH_COMBINED_PLANE = false;
-#endif
-
 // Contract one source cell corner into per-lane azimuthal Fourier coefficients (lane owns m=lane;
 // lane 0 also owns m=32 when SH_L==32).
 template <class Record>
@@ -130,7 +124,7 @@ __device__ __forceinline__ void
 contract_corner(Record &s, float (&cache)[4][FW], float (&scache)[4][FW], int (&tags)[4],
                 const float *y, const float *src_sh, int lane, int corner, int cc, int cells,
                 bool live_a, bool live_s) {
-    const bool aerosol_live = live_a || (SH_COMBINED_PLANE && live_s);
+    const bool aerosol_live = live_a || (ProfilePolicy::combined_sh && live_s);
 #pragma unroll
     for (int w = 0; w < FW; ++w)
         cache[corner][w] = 0.f;
@@ -150,7 +144,7 @@ contract_corner(Record &s, float (&cache)[4][FW], float (&scache)[4][FW], int (&
                         cache[corner][w + 1] += pref * pair.y;
                 }
             }
-            if constexpr (ProfilePolicy::strato && !SH_COMBINED_PLANE) {
+            if constexpr (ProfilePolicy::strato && !ProfilePolicy::combined_sh) {
                 if (live_s) {
 #pragma unroll
                     for (int w = 0; w < FW; w += 2) {
@@ -180,7 +174,7 @@ contract_corner(Record &s, float (&cache)[4][FW], float (&scache)[4][FW], int (&
                 }
             }
             if constexpr (ProfilePolicy::strato) {
-                if constexpr (SH_COMBINED_PLANE) {
+                if constexpr (ProfilePolicy::combined_sh) {
                     for (int w = 0; w < FW; ++w)
                         s.st_c32[corner][w] = 0.f;
                 } else if (live_s) {

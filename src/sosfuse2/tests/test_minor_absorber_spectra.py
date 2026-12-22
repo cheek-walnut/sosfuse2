@@ -517,7 +517,7 @@ def test_lut_launch_only(monkeypatch):
         ('compile', 'strato_lut_build'),
         ('launch', 'strato_lut_build'),
     ]
-    assert '-DLUT_ONLY' in calls[0][2]['options']
+    assert '-DSTRATO' in calls[0][2]['options']
     assert '-DSOSFUSE2_DETERMINISTIC=1' in calls[0][2]['options']
     assert calls[-1][2:4] == ((((16384 + 1) * 15 + 255) // 256,), (256,))
     assert calls[-1][4][0] is out

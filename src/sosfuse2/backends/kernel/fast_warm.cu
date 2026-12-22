@@ -10,11 +10,6 @@
 
 namespace {
 
-#ifdef SH_COMBINE
-constexpr bool kCombinedSh = true;
-#else
-constexpr bool kCombinedSh = false;
-#endif
 constexpr int kSourceRows = ProfilePolicy::strato ? SRC_ROWS_ST : SRC_ROWS;
 
 }  // namespace
@@ -431,7 +426,7 @@ struct SlimGrid {
         point.dens[0] = support_value(height, hr[ir], true);
         point.dens[1] = support_value(height, hr[ir + 1], true);
 #endif
-        if constexpr (kCombinedSh) {
+        if constexpr (ProfilePolicy::combined_sh) {
             point.dens[2] = point.dens[3] = 0.f;
         } else {
             point.dens[2] = 0.5f * ha[ir];
@@ -503,7 +498,7 @@ __device__ __forceinline__ SlimSource shade_slim(const SlimPoint &point, const S
         for (int k = 0; k < 4; ++k)
             weighted_rm[k] = fmaf(weight, rm[k], weighted_rm[k]);
         const float half =
-            kCombinedSh ? 0.5f * aero[c] : aero[c] * (c < 2 ? density.z : density.w);
+            ProfilePolicy::combined_sh ? 0.5f * aero[c] : aero[c] * (c < 2 ? density.z : density.w);
         aerosol = fmaf(weights[c], half, aerosol);
         blend.add(fmaf(air, slim_dot(trace, rm), half * projector_trace), weights[c]);
     }

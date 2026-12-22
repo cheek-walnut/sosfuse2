@@ -169,7 +169,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
     float *cell_B = nullptr, *warm_cm = nullptr, *warm_c32 = nullptr;
     using PtBatch = typename SelectType<
         TransportPolicy::slim_rays, PointM2,
-        typename SelectType<TransportPolicy::fast_warm, WarmPoint, PointData>::type>::type;
+        typename SelectType<TransportPolicy::compact_warm, WarmPoint, PointData>::type>::type;
     PtBatch *pts = nullptr;
     struct RayOrder {
         unsigned char key[256], permutation[256];
@@ -286,7 +286,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
                 projection_cosines(r.cd, r.d[0], r.global_st);
             for (int k = 0; k < 4 * FW; k++) {
                 r.rad[k] = 0;
-                if constexpr (!TransportPolicy::fast_warm)
+                if constexpr (!TransportPolicy::compact_warm)
                     r.rc[k] = 0;
             }
         }
@@ -344,7 +344,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
                                                     const PathSegment &path) {
         r.sp_t = path.start();
         r.sp_acc = 0.f;
-        if constexpr (TransportPolicy::fast_warm) {
+        if constexpr (TransportPolicy::compact_warm) {
             const auto ends = endpoint_profiles(path, profile, lane);
             float end_beta = 0.f;
             if (lane < FW) {
@@ -445,7 +445,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
                                                    const NodeWeights &node,
                                                    const SampleLane &ownership, const View &view) {
         SampleScratch scratch;
-        if constexpr (TransportPolicy::fast_warm) {
+        if constexpr (TransportPolicy::compact_warm) {
             initialize_source(r, ownership);
             shade_corners(r, scratch, ray, seg, step, ownership, view);
             attenuate_sample(r, scratch, ray, seg, step, step0, path, node, ownership, view);
@@ -636,7 +636,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
 
     template <int Dst, int Src, class View>
     __device__ __forceinline__ void reuse_neighbor(RayState &r, const View &view) const {
-        if constexpr (TransportPolicy::fast_warm) {
+        if constexpr (TransportPolicy::compact_warm) {
             const int target = view.cell(Dst);
             if (r.tags[Src] != target)
                 return;
@@ -699,7 +699,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
                 density * (mix * view.rotate(k, rm) + ((1.f - mix) / 3.f * tr) * projector);
             tensor += (aero * projector) / 2.f;
             if constexpr (TransportPolicy::warm && TransportPolicy::strato &&
-                          !TransportPolicy::fast_warm)
+                          !TransportPolicy::compact_warm)
                 tensor += (strato * projector) / 2.f;
             if constexpr (TransportPolicy::warm)
                 r.lane_val[k] += sw * tensor;
@@ -803,7 +803,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
                                                   const View &view) {
         if constexpr (TransportPolicy::warm && !TransportPolicy::no_sh)
             reuse_neighbors(r, view);
-        if constexpr (TransportPolicy::fast_warm) {
+        if constexpr (TransportPolicy::compact_warm) {
             shade_warm_corners(r, owner, view);
             return;
         }
@@ -945,7 +945,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
                                                      const SampleLane &ownership,
                                                      const View &view) {
         const float sample_ds = view.sample.ds;
-        if constexpr (TransportPolicy::fast_warm) {
+        if constexpr (TransportPolicy::compact_warm) {
             const int bi = step - step0;
             float mp[NCOMP];
 #pragma unroll
@@ -1061,11 +1061,11 @@ template <class Record = Sample> struct Transport : TransportInputs {
         memory.ground = storage.array<ProjectionSum>(FW);
         memory.Y = storage.array<float>(nwarps * YPAD);
         memory.rads = storage.array<float>(nwarps * 4 * FW);
-        if constexpr (!TransportPolicy::fast_warm)
+        if constexpr (!TransportPolicy::compact_warm)
             memory.err = storage.array<float>(nwarps * 4 * FW);
         memory.cosdest = storage.array<float>(nwarps * 33);
 
-        if constexpr (TransportPolicy::fast_warm) {
+        if constexpr (TransportPolicy::compact_warm) {
             cell_B = storage.array<float>(12);
             warm_cm = storage.per_warp<float>(33);
             if constexpr (SH_L == 32)
@@ -1243,7 +1243,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
         const float *p = starts + 5 * (int64_t)cell, *target = targets + 9 * cell;
         const float *B_ptr;
         [[maybe_unused]] float B_local[9];
-        if constexpr (TransportPolicy::fast_warm) {
+        if constexpr (TransportPolicy::compact_warm) {
             if (tid < 9)
                 cell_B[tid] = target[tid];
             __syncthreads();
@@ -1339,6 +1339,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
     }
 };
 
+// Full-bundle tests include both definitions of sos_fused. Select just one.
 #ifndef FAST_FIRST
 // Bind the arguments from solve/transport_arguments.py to Transport::run.
 extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
