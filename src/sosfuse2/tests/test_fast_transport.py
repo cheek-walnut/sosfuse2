@@ -11,13 +11,13 @@ import pytest
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends import vram_budget as budget
 from sosfuse2.backends.arithmetic import basis
-from sosfuse2.backends.flags import KSPLIT_VARIANTS, resolve_config
+from sosfuse2.backends.flags import KSPLIT_VARIANTS, QUERY, resolve_config
 from sosfuse2.backends.sh_layout import FastTransport, count, kernel_source
 from sosfuse2.checks import testkit
 from sosfuse2.solve import fast_transport, launch_budget, sh_sidecar, transport_launch
 from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.solve.anderson import _use_gpu_history
-from sosfuse2.tests.cuda_host import run_host_kernel
+from sosfuse2.tests.cuda_host import run_host_driver, run_host_kernel
 from sosfuse2.tests.cuda_host import STUB
 
 
@@ -130,6 +130,20 @@ def test_first_ray_matches_constant_air_solution(tmp_path, width, strato):
     layout = FastTransport.select(kernel.L, cfg, True, 0, ray_limit=True)
     options = kernel.transport_options(layout, cfg.defines, (), True, 0, False)
     run_host_kernel(tmp_path, 'first_ray', kernel, options, '-DLAUNCH_RAY_LIMIT', shared_block=True)
+
+
+def test_first_ray_query_waits_before_reusing_frame(tmp_path):
+    """Run two directions on one warp and check the barrier between trace calls."""
+    from sosfuse2.solve.transport_program import CompileTarget, TransportProgram
+
+    spec = TransportProgram.select(CompileTarget(16, ()), 15, first=True, phase=QUERY)
+    assert spec.layout.role == 'first'
+    source, options = spec.inputs()
+    call = 'trace_ray(block_cell, ray, 0);'
+    assert source.count(call) == 1
+    source = source.replace(call, 'checked_query_ray(*this, block_cell, ray);')
+    (tmp_path / 'kernel.cu').write_text(source.replace('extern __shared__ ', 'extern '))
+    run_host_driver(tmp_path, 'first_query', *(opt for opt in options if opt.startswith('-D')))
 
 
 @pytest.mark.parametrize('role,width,phase,taps', [

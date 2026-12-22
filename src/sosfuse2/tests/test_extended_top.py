@@ -16,7 +16,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from sosfuse2.foundation import top, paths
+from sosfuse2.foundation import top
 from sosfuse2.atmosphere import density
 from sosfuse2.atmosphere.column_settings import ColumnSettings
 from sosfuse2.precompute.preparation_settings import Preparation
@@ -26,6 +26,7 @@ from sosfuse2.solve import configuration
 from sosfuse2.rays import shell_segments as shell, column_table as ct
 from sosfuse2.solve import engine, source_solver, ray_geometry
 
+from sosfuse2.tests.cuda_host import header_text
 from sosfuse2.tests.solver_fixture import config, serial as serial, small_solver, state
 
 
@@ -130,9 +131,7 @@ def test_native_profiles_and_one_sided_simpson(tmp_path, air):
     compiler = shutil.which('clang++') or shutil.which('g++')
     if not compiler:
         pytest.skip('C++ compiler unavailable; NumPy support and Simpson checks above executed')
-    excerpt = paths.bundle_cuda('backends/kernel/common/geometry.cuh')
-    # Linux headers define int64_t as long, so keep theirs.
-    excerpt = excerpt.replace('typedef long long int64_t;', '')
+    excerpt = header_text('geometry.cuh')
     cpp = tmp_path / 'profile.cpp'
     cpp.write_text('#include <cmath>\n#include <cstdint>\n#include <algorithm>\n#define __device__\n#define __forceinline__ inline\n'
                    '#define __noinline__\n#define __align__(n) alignas(n)\n'

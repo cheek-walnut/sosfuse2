@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from sosfuse2.checks import testkit
+from sosfuse2.foundation import paths
 
 WARP_COMPILE_TIMEOUT = 120
 STUB = Path(__file__).with_name('cuda_stub.h').read_text(encoding='utf-8')
@@ -24,6 +25,11 @@ def defines(W, flags, spec=(1, 2, 1)):
         first, phase, boundary = spec
         options.extend((f'-DK_FIRST={first}', f'-DK_PHASE={phase}', f'-DK_BOUNDARY={boundary}'))
     return options
+
+
+def header_text(name):
+    """A header from backends/kernel/common for a test which includes the C++ library: glibc's int64_t is long."""
+    return paths.bundle_cuda(f'backends/kernel/common/{name}').replace('typedef long long int64_t;', '')
 
 
 def _shared_flags(*, scalar=False):

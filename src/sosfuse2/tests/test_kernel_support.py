@@ -11,9 +11,9 @@ import pytest
 from sosfuse2.atmosphere import components
 from sosfuse2.backends import numpy_reference as reference
 from sosfuse2.checks import testkit
-from sosfuse2.foundation import paths
 from sosfuse2.foundation.top import Domain
 from sosfuse2.tests.cuda_host import STUB, compile_scalar_library, defines
+from sosfuse2.tests.cuda_host import header_text
 
 DOMAINS = (Domain(), Domain(120.0, 0.5, (120.0,), 'vacuum'), Domain(120.0, 0.5, (120.0,), 'us76_neff'))
 DOMAIN_IDS = ('default', 'vacuum', 'us76_neff')
@@ -54,7 +54,7 @@ def test_native_column_record_layout(tmp_path):
 def test_native_support_and_profiles(tmp_path, domain, layers):
     """Run the actual C++ functions at both support ends and their neighboring floats."""
     testkit.require_tool('clang++')
-    excerpt = paths.bundle_cuda('backends/kernel/common/profiles.cuh')
+    excerpt = header_text('profiles.cuh')
     wrapper = r'''
 extern "C" void profiles(float h, const float *table, const float *aer2, int mask, float *out) {
     ProfileParams p{1.2f, aer2, table, mask, 2.3f
@@ -71,7 +71,7 @@ extern "C" float sided(float h, float inside) { return support_height(h, inside 
 '''
     cpp = tmp_path / 'support.cpp'
     cpp.write_text(
-        '#include <cmath>\n#include <algorithm>\n#define __device__\n'
+        '#include <cmath>\n#include <cstdint>\n#include <algorithm>\n#define __device__\n'
         '#define __forceinline__ inline\n'
         '#define FW 1\nusing std::min;using std::max;\n'
         'static inline unsigned __ballot_sync(unsigned, int) { return 0; }\n'
