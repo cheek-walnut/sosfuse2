@@ -85,6 +85,7 @@ def test_cuda_single_ray_and_service_bundle(tmp_path):
     from sosfuse2.backends.sh_layout import source_size
     from sosfuse2.jobs import pipeline_payload, pipeline_tables
     from sosfuse2.outputs import radiance_table as rt
+    from sosfuse2.solve.bundle_queries import evaluate_query
     from sosfuse2.solve.source_solver import Kernel
     from sosfuse2.tests.solver_fixture import small_solver
 
@@ -111,7 +112,7 @@ def test_cuda_single_ray_and_service_bundle(tmp_path):
 
     batch, = prepared['batches']
     bundle = pipeline_payload.promote_bundle(batch['bundle'], cp)
-    monitor = rt._evaluate(s, batch['flat'], field, False, 32, bundle, table_query=False)
+    monitor = evaluate_query(s, batch['flat'], field, False, 32, bundle, table_query=False)
     interleaved = np.zeros((*source.shape[:2], 2 * s.W), 'f4')
     interleaved[..., ::2] = source
     for raw, values in zip(batch['flat'], monitor, strict=True):

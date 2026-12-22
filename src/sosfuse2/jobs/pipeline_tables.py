@@ -18,13 +18,13 @@ if TYPE_CHECKING:
 
 def captured_queries(s, hs, part, ee, aa, dummy):
     """Capture a batch of query packs, reusing straight rays across optical states."""
-    from ..outputs.radiance_table import _capture
+    from ..outputs.radiance_table import capture_rays
     from ..precompute.query_cache import get_or_capture
 
     heights = [hs[j] for j in part]
 
     def capture():
-        return [_capture(s, h, ee, aa, dummy) for h in heights]
+        return [capture_rays(s, h, ee, aa, dummy) for h in heights]
 
     return get_or_capture(s, heights, ee, aa, capture)
 

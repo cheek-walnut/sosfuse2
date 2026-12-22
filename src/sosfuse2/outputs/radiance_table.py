@@ -13,17 +13,15 @@ import json
 import os
 import sys
 import time
-import zipfile
-import zlib
 from pathlib import Path
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
 from sosfuse2.foundation import paths, content_identity
-from sosfuse2.foundation.atomic_io import atomic_output, write_json
+from sosfuse2.foundation.atomic_io import write_json
 from sosfuse2.foundation.harmonics import source_shape
 from sosfuse2.backends import vram_trace
-from ..solve.bundle_queries import state_bundle as _bundle, evaluate_query as _evaluate, query_groups as _groups, capture, replay  # noqa: F401
+from ..solve.bundle_queries import capture, evaluate_query, replay, state_bundle
 from ..atmosphere.components import check_external_optics, optics_table_hashes
 from ..solve.configuration import default_table_settings
 from .source_records import (
@@ -37,9 +35,21 @@ from .source_records import (
     restored_settings,
     with_source_density,
 )
-import numpy as np
 
-UNITS = 'W m^-2 sr^-1 nm^-1'
+# read_table, TABLE_AXES and the other file helpers stay importable from here (1.x public path and its callers).
+from .table_files import (
+    TABLE_AXES as TABLE_AXES,
+    UNITS as UNITS,
+    exports_first_order as exports_first_order,
+    first_order_complete as first_order_complete,
+    mark_incomplete,
+    read_table as read_table,
+    save_first_order,
+    save_table,
+    table_arrays as table_arrays,
+    table_meta_path,
+)
+import numpy as np
 
 
 def view_axes(view_shape):
@@ -54,7 +64,11 @@ def axes(reduced=False):
     return restored_axes(default_table_settings(reduced))
 
 
-def _capture(s, h, ee, aa, dummy):
+def capture_rays(s, h, ee, aa, dummy):
+    """The ray packs Solver.query requests at solar elevation h, without a transport launch.
+
+    Both scattering orders replay the same packs; dummy is the source argument the recorder never reads.
+    """
     return capture(s.query, float(h), ee, aa, dummy, first=True)
 
 
@@ -138,10 +152,10 @@ def transport_batch(s, field, group, flat, bundle, *, paired=False):
         # replay applies the FP64 solar weights to each one.
         values = np.empty((bundle.rays, s.W, 2), dtype='f8')
         for lane, first in enumerate((True, False)):
-            _evaluate(s, flat, field, first, group, bundle, table_query=True, intensity_out=values[..., lane])
+            evaluate_query(s, flat, field, first, group, bundle, table_query=True, intensity_out=values[..., lane])
     else:
-        one = _evaluate(s, flat, field, True, group, bundle, table_query=True)
-        multiple = _evaluate(s, flat, field, False, group, bundle, table_query=True)
+        one = evaluate_query(s, flat, field, True, group, bundle, table_query=True)
+        multiple = evaluate_query(s, flat, field, False, group, bundle, table_query=True)
         values = one, multiple
     s.kernel.sync()
     return values
@@ -169,9 +183,9 @@ def make_table(s, source, hs, el, az, group=32, batch=25, log=print):
     for part in batches:
         t = time.monotonic()
         with stage('table_capture'):
-            captured = [_capture(s, hs[j], ee, aa, output.dummy) for j in part]
+            captured = [capture_rays(s, hs[j], ee, aa, output.dummy) for j in part]
         flat = [g for raws in captured for g in raws]
-        bundle = _bundle(s, flat, group)
+        bundle = state_bundle(s, flat, group)
         values = transport_batch(s, field, group, flat, bundle)
         del bundle
         output.add(part, captured, values)
@@ -191,122 +205,9 @@ def first_order_buffer(s, shape):
     return s.first_order_table
 
 
-def save_first_order(out, parts, wl, hs, el, az, *, filename='first_order.npz'):
-    """Save the observed first-order term, including direct-ground reflection, with the table axes."""
-    table = np.concatenate(parts, axis=-1)
-    save_table(Path(out) / filename, table, wl, hs, el, az)
-    return dict(
-        first_order=dict(file=filename, shape=list(table.shape), dtype='float32', includes_ground_reflection=True)
-    )
-
-
-def exports_first_order(meta):
-    settings = meta.get('settings')
-    return bool(settings.get('export_first_order')) if settings is not None else False
-
-
-def first_order_complete(out, meta=None, *, first_path=None):
-    """Check the stored first-order array, axes and units before reusing an export.
-
-    Without readable metadata the export setting is unknown and the table/pack rule of the caller decides.
-    """
-    if meta is None:
-        try:
-            meta = json.loads((Path(out) / 'meta.json').read_text())
-        except (OSError, ValueError):
-            return True
-    if not isinstance(meta, dict) or meta.get('complete') is False:
-        return False
-    try:
-        exported = exports_first_order(meta)
-    except AttributeError:
-        return False
-    if not exported:
-        return True
-    first = meta.get('first_order')
-    if not isinstance(first, dict) or first.get('file') != 'first_order.npz':
-        return False
-    try:
-        with (
-            np.load(first_path or Path(out) / first['file'], allow_pickle=False) as saved,
-            np.load(Path(out) / 'table.npz', allow_pickle=False) as total,
-        ):
-            radiance = saved['radiance']
-            shape = []
-            for key in ('solar_elevation_deg', 'view_elevation_deg', 'relative_azimuth_deg', 'wavelength_nm'):
-                axis = saved[key]
-                if axis.ndim != 1 or not np.isfinite(axis).all() or not np.array_equal(axis, total[key]):
-                    return False
-                shape.append(len(axis))
-            return (
-                radiance.shape == tuple(shape)
-                and list(radiance.shape) == first.get('shape')
-                and radiance.dtype == np.dtype('f4')
-                and np.isfinite(radiance).all()
-                and saved['units'].item() == UNITS
-            )
-    except (OSError, ValueError, TypeError, RuntimeError, EOFError, KeyError, zipfile.BadZipFile, zlib.error):
-        return False
-
-
-TABLE_AXES = ('solar_elevation_deg', 'view_elevation_deg', 'relative_azimuth_deg', 'wavelength_nm')
-
-
-def read_table(path):
-    with np.load(path, allow_pickle=False) as archive:
-        axes = tuple(archive[k] for k in TABLE_AXES)
-        radiance = archive['radiance']
-        if (
-            any(
-                axis.ndim != 1 or not axis.size or axis.dtype.kind not in 'fiu' or not np.isfinite(axis).all()
-                for axis in axes
-            )
-            or radiance.shape != tuple(len(axis) for axis in axes)
-            or radiance.dtype != np.dtype('f4')
-            or not np.isfinite(radiance).all()
-            or archive['units'].item() != UNITS
-        ):
-            raise ValueError('E_TABLE_ARRAY: invalid axes, radiance or units')
-        return axes, radiance
-
-
-def table_meta_path(path):
-    path = Path(path)
-    return path.with_name('meta.json' if path.name == 'table.npz' else path.name + '.meta.json')
-
-
 def _same_file(a, b):
     a, b = Path(a), Path(b)
     return a.resolve() == b.resolve() or (a.exists() and b.exists() and os.path.samefile(a, b))
-
-
-def mark_incomplete(table):
-    meta_path = table_meta_path(table)
-    if not (meta_path.exists() or table.exists()):
-        return
-    meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
-    meta['complete'] = False
-    write_json(meta_path, meta)
-
-
-def table_arrays(table, wl, hs, el, az):
-    """The five numeric arrays shared by saved tables and the offline walkthrough."""
-    return dict(
-        radiance=table,
-        wavelength_nm=wl.astype('f4'),
-        solar_elevation_deg=hs.astype('f4'),
-        view_elevation_deg=el.astype('f4'),
-        relative_azimuth_deg=az.astype('f4'),
-    )
-
-
-def save_table(path, table, wl, hs, el, az, *, compressed=True):
-    """Store one radiance table. Run archives defer compression to the packer."""
-    from sosfuse2.foundation.timers import stage
-
-    save = np.savez_compressed if compressed else np.savez
-    with stage('table_save'), atomic_output(path) as stream:
-        save(stream, **table_arrays(table, wl, hs, el, az), units=np.array(UNITS))
 
 
 def query_signature(state, backend, reduced, wl, hs, nr, nc, settings, hashes):

@@ -290,7 +290,7 @@ def test_first_order_normalizes_by_elevation_at_tolerance_boundary(tmp_path, ins
 def test_first_order_selects_solar_axis_by_name(tmp_path, monkeypatch, include_solar_axis):
     import numpy as np
     from sosfuse2.jobs.tables_from_sources import compare_first_order
-    from sosfuse2.outputs import radiance_table as rt
+    from sosfuse2.outputs import radiance_table as rt, table_files
 
     coords = dict(view_elevation_deg=[10., 20.])
     reference = np.array([[100., 0.], [0., 0.]], dtype='f4')
@@ -299,6 +299,7 @@ def test_first_order_selects_solar_axis_by_name(tmp_path, monkeypatch, include_s
     else:
         coords['relative_azimuth_deg'] = [30., 60.]
     monkeypatch.setattr(rt, 'TABLE_AXES', tuple(coords))
+    monkeypatch.setattr(table_files, 'TABLE_AXES', tuple(coords))  # read_table's
     archived_path = tmp_path / 'archived.npz'
     rebuilt_path = tmp_path / 'first_order.npz'
     np.savez(archived_path, radiance=reference, units=rt.UNITS, **coords)

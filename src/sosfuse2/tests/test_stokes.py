@@ -14,7 +14,7 @@ import pytest
 from sosfuse2.atmosphere import components, stratosphere
 from sosfuse2.backends import flags_env, numpy_reference
 from sosfuse2.jobs import run_storage, walkthrough
-from sosfuse2.outputs import radiance_table, source_records, stokes
+from sosfuse2.outputs import radiance_table, source_records, stokes, stokes_archive
 from sosfuse2.precompute import host_cache
 from sosfuse2.solve import build
 from sosfuse2.solve.build import create_configured
@@ -32,7 +32,7 @@ def _has_cuda():
 
 def _has_zstd():
     try:
-        stokes._zstd_backend()
+        stokes_archive._zstd_backend()
         return True
     except RuntimeError:
         return False
@@ -341,11 +341,11 @@ def test_zstandard_package_reads_what_the_command_line_tool_wrote(monkeypatch):
     data = np.arange(30000, dtype='<f4').tobytes()
     backends = (('cli', binary), ('zstandard', zstandard))
     for writer in backends:
-        monkeypatch.setattr(stokes, '_zstd_backend', lambda: writer)
-        packed = stokes._zstd_compress(data)
+        monkeypatch.setattr(stokes_archive, '_zstd_backend', lambda: writer)
+        packed = stokes_archive._zstd_compress(data)
         for reader in backends:
-            monkeypatch.setattr(stokes, '_zstd_backend', lambda: reader)
-            assert stokes._zstd_decompress(packed) == data
+            monkeypatch.setattr(stokes_archive, '_zstd_backend', lambda: reader)
+            assert stokes_archive._zstd_decompress(packed) == data
 
 
 def test_replay_with_attach_cache_off(tmp_path, monkeypatch):
@@ -388,15 +388,15 @@ def test_replay_with_attach_cache_off(tmp_path, monkeypatch):
 
 def test_late_output_keeps_the_other_archive(tmp_path, monkeypatch):
     out = tmp_path / 'results.npz'
-    write = stokes._write_npz
+    write = stokes_archive._write_npz
 
     def competing_writer(stream, entries, **kwargs):
         write(stream, entries, **kwargs)
         out.write_bytes(b'already published')
 
-    monkeypatch.setattr(stokes, '_write_npz', competing_writer)
+    monkeypatch.setattr(stokes_archive, '_write_npz', competing_writer)
     with pytest.raises(FileExistsError, match='E_STOKES_OUTPUT_EXISTS'):
-        stokes._publish_stokes(out, {'I': np.array([1.0])}, 'zlib')
+        stokes_archive.publish_stokes(out, {'I': np.array([1.0])}, 'zlib')
     assert out.read_bytes() == b'already published'
     assert list(tmp_path.iterdir()) == [out]
 

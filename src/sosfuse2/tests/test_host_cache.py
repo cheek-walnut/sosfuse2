@@ -120,7 +120,7 @@ class CacheTests(unittest.TestCase):
                 assert_equivalent(getattr(b, name), getattr(a, name), rtol=1e-3)
 
     def test_query_capture_cache_bytes(self):
-        """Cached query packs match a fresh _capture: field order, dtype, shape, values (rtol=1e-3), nq; second call is a hit."""
+        """Cached query packs match a fresh capture_rays: field order, dtype, shape, values (rtol=1e-3), nq; second call is a hit."""
         from types import SimpleNamespace
         from sosfuse2.jobs import run_state as runner
         from sosfuse2.outputs import radiance_table
@@ -140,9 +140,9 @@ class CacheTests(unittest.TestCase):
                     Path(folder) / f'p{i}', cfg, wl, 'numpy', state, geometry_cache=Path(folder) / 'geo'
                 )
                 if fresh is None:
-                    fresh = [radiance_table._capture(s, hs[j], ee, aa, dummy) for j in range(len(hs))]
+                    fresh = [radiance_table.capture_rays(s, hs[j], ee, aa, dummy) for j in range(len(hs))]
                 with (
-                    patch.object(radiance_table, '_capture', side_effect=AssertionError('E_TEST_RECAPTURE'))
+                    patch.object(radiance_table, 'capture_rays', side_effect=AssertionError('E_TEST_RECAPTURE'))
                     if i
                     else contextlib.nullcontext()
                 ):
@@ -274,7 +274,7 @@ def test_query_capture_distinguishes_mixed_axis_precision(tmp_path, monkeypatch)
         _, directions = observer_rays(s.ctx, h, ee, aa)
         return [dict(d=directions, nq=24)]
 
-    monkeypatch.setattr(radiance_table, '_capture', capture)
+    monkeypatch.setattr(radiance_table, 'capture_rays', capture)
     for elevation in (el, el.astype('f8'), el):
         [[pack]] = captured_queries(solver, [-3.0], [0], elevation, az, None)
         expected = capture(solver, -3.0, elevation, az, None)[0]['d']

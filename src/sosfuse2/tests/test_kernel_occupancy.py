@@ -96,11 +96,12 @@ def benchmark(out, repeats=3, all_cells=False, seed=None):
     boundary = cp.asarray(np.linspace(0.0001, 0.001, len(s.geo.chi) * 15).reshape(-1, 15))
     # Small real radiance_table capture: phase 2 exercises both first flags.
     from functools import partial
-    from sosfuse2.outputs.radiance_table import _capture, _bundle, _evaluate
+    from sosfuse2.outputs.radiance_table import capture_rays
+    from sosfuse2.solve.bundle_queries import evaluate_query, state_bundle
 
     ee, aa = np.meshgrid([20.0, 60.0], [0.0, 90.0], indexing='ij')
-    raws = _capture(s, -6.0, ee, aa, np.empty(0, 'f4'))
-    query_bundle = _bundle(s, raws, 32)
+    raws = capture_rays(s, -6.0, ee, aa, np.empty(0, 'f4'))
+    query_bundle = state_bundle(s, raws, 32)
     records = []
     for tile in (None,):
         s.kernel = Kernel(backend='cupy', block_size=256, flags=SELECTED + (() if tile is None else (tile,)))
@@ -120,7 +121,7 @@ def benchmark(out, repeats=3, all_cells=False, seed=None):
                 if phase == 2:
                     s.kernel.launch = partial(s.kernel.launch, timed=True)
                     try:
-                        query_arrays = _evaluate(s, raws, field, first, 32, query_bundle)
+                        query_arrays = evaluate_query(s, raws, field, first, 32, query_bundle)
                     finally:
                         del s.kernel.launch
                 else:

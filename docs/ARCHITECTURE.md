@@ -79,7 +79,7 @@ calls in section 4, printing inputs, array shapes, evaluation count and finite t
 coefficients, cells, segments, columns, first scattering, transport) to their files and functions, and notes production
 paths not exercised. Both the command and the walkthrough fill the reduced grid in
 `solve/ray_geometry.py::filled_transient`. The five numeric arrays of `table.npz` come from
-`outputs/radiance_table.py::table_arrays`. Production tables also include units. Failed runs
+`outputs/table_files.py::table_arrays`. Production tables also include units. Failed runs
 leave an existing document untouched.
 
 ## 4. The call spine
@@ -239,6 +239,7 @@ entry shadows its parent.
 
 `jobs/run_state.py::run_extra` reads a verified source for additional elevations.
 `outputs/stokes.py::export_stokes` queries a source for chosen directions.
+`outputs/stokes_archive.py` writes and reads the archive.
 The optional Stokes codec lives in `outputs/quantized_stokes.py` and shares delta coding and byte
 ordering with `outputs/quantized_table.py`.
 
@@ -269,7 +270,7 @@ spectrum, sun geometry, deferred ground preparation and two-layer aerosol profil
 | Ray geometry | segments and grids in `rays/shell_segments.py`, columns in `rays/ray_columns.py`, rays and endpoints of one cell in `solve/endpoint_cells.py`, resident geometry and cache identity in `solve/ray_geometry.py`, aerosol column files in `solve/aerosol_column_store.py`, bundle packing and upload in `solve/ray_bundle.py`, CPU build in `solve/ray_geometry_cpu.py`, process pool in `solve/ray_geometry_parallel.py`, worker count in `solve/geometry_workers.py`, shared build rules in `precompute/endpoint_identity.py` |
 | Stratosphere | optical layer in `atmosphere/stratosphere.py`, single-precision sidecar in `solve/strato_sh_aux.py`, checks in `checks/stratosphere_checks.py`, assets in `asset_tools/generate_strato_optics.py` and `asset_tools/strato_states.py` |
 | Caches | prepared arrays in `precompute/host_cache.py`, private stratosphere builds in `precompute/attach_cache.py`, observer packs in `precompute/query_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, shared bake store in `jobs/cache_store.py` |
-| Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, source normalization in `foundation/source_text.py`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/reference_checks.py::code_identity` |
+| Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, source normalization in `foundation/source_text.py`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/reference_runs.py::code_identity` |
 | CUDA launch | `Kernel` in `solve/source_solver.py`, device state in `solve/kernel_context.py`, launch records in `solve/launch_state.py`, compile inputs in `solve/transport_program.py`, constant preparation in `solve/transport_constants.py`, launch steps in `solve/transport_launch.py` and `solve/ray_launch.py`, argument order and cell ranges in `solve/transport_arguments.py`, launch sizing in `solve/launch_budget.py::LaunchBudget`, direction tables and fast launch in `solve/fast_transport.py::FastExecutor`, SH sidecars in `solve/sh_sidecar.py` |
 | CUDA kernel source | sections, entry points, compile symbols and CPU-only checks in `docs/KERNEL.md` |
 | Split transport (KSPLIT) | kernels in `solve/ksplit.py`, verification in `solve/ksplit_diagnostics.py`, chunk execution in `solve/ksplit_execution.py`, visitor plan in `solve/ksplit_plan.py` and `backends/visitor_plan.cu`, budget in `solve/ksplit_budget.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel/` |
@@ -395,10 +396,15 @@ scopes of `density.py`, `components.py` and `slant_columns.py`, respectively. Th
 `fine_spectrum.py` use the same empty row as `spectral.py`. In `backends/`, `numpy_layers.py` and `mlx_source.py`
 inherit the empty rows of `numpy_reference.py` and `mlx_warm.py`, respectively.
 
+The reference check is the command line `checks/reference_checks.py` over `reference_store.py` (fixed data and records),
+`reference_compare.py` (verdicts), `reference_runs.py` (child runs), `reference_gf.py` (the fixed full-grid table) and
+`reference_bless.py` (approval). Each of these files carries `check_exclude`, so editing the check keeps the code identity
+of the recorded baselines.
+
 When moving a file, rename its path in the fixed lists of
 `tests/test_identity_caches.py::test_registered_source_order` while preserving position and column slots. Update imports
 and child-process module names passed to `foundation/paths.py::module_command` in `jobs/pipeline.py`,
-`jobs/plan_queue.py` and `checks/reference_checks.py`. Resolve package resources via `foundation/paths.py`, and list
+`jobs/plan_queue.py`, `checks/reference_runs.py` and `checks/reference_gf.py`. Resolve package resources via `foundation/paths.py`, and list
 the assembled CUDA program in compilation order in `foundation/dependencies.py::CUDA_PARTS`.
 Register separate CUDA sources in `AUXILIARY_CUDA_SOURCES` and Metal headers and bodies in
 `METAL_SOURCES`. These tuples populate `DEVICE_SOURCES` and their rows in `FILES`.

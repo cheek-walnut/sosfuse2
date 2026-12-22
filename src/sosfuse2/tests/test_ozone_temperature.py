@@ -583,7 +583,9 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
             calls.append(json.loads(Path(cmd[cmd.index('--settings-json') + 1]).read_text()))
         return 0, [], None
 
-    monkeypatch.setattr(reference_checks, 'child', fake_child)
+    from sosfuse2.checks import reference_runs
+
+    monkeypatch.setattr(reference_runs, 'child', fake_child)
     for fx in ('FX-AP', 'FX-N'):
         with pytest.raises(OSError):
             reference_checks.run_fixture(F, fx, tmp_path / f'solve_{fx}', 'numpy', True)  # no pipeline output: stops after the call

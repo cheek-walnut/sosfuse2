@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from sosfuse2.jobs import cache_store as cs  # noqa: E402
-from sosfuse2.checks import reference_checks, testkit
+from sosfuse2.checks import reference_checks, reference_gf, testkit
 from sosfuse2.precompute.endpoint_identity import DTYPES, FIELDS, TRAIL
 from sosfuse2.solve.endpoint_cells import PackedCache
 from sosfuse2.foundation import paths  # noqa: E402
@@ -395,11 +395,11 @@ def test_gf_cold_does_not_use_the_mirror(tmp_path, monkeypatch, br):
         seen.append((cmd, env))
         return 1, [], 'E_STOP'
 
-    monkeypatch.setattr(reference_checks, 'child', child)
-    monkeypatch.setattr(reference_checks, 'bake_template_path', lambda: Path(br.__file__))
+    monkeypatch.setattr(reference_gf, 'child', child)
+    monkeypatch.setattr(reference_gf, 'bake_template_path', lambda: Path(br.__file__))
     reference = tmp_path / 'reference.npz'
     np.savez(reference, radiance=np.ones(1))
-    monkeypatch.setattr(reference_checks, 'manifest', lambda: dict(gf=dict(radiance_sha256=reference_checks.sha(np.ones(1)))))
+    monkeypatch.setattr(reference_gf, 'manifest', lambda: dict(gf=dict(radiance_sha256=reference_checks.sha(np.ones(1)))))
     args = NS(out=tmp_path / 'reference_checks', reference=reference, decision=None)
     with pytest.raises(reference_checks.CheckError, match='E_CHECK_WORKER'):
         reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}))

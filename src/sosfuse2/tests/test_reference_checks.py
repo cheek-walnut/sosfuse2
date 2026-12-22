@@ -5,13 +5,14 @@ import json
 import os
 import shutil
 import sys
+from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
 
-from sosfuse2.checks import reference_checks, testkit  # noqa: E402
+from sosfuse2.checks import reference_bless, reference_checks, reference_gf, reference_runs, reference_store, testkit  # noqa: E402
 
-REAL = reference_checks.REFERENCE_DATA
+REAL = reference_store.REFERENCE_DATA
 K, H, D, W = 4, 4, 15, 15
 
 
@@ -111,10 +112,10 @@ def home(tmp_path, monkeypatch):
     g = tmp_path / 'reference_checks'
     (g / 'baselines/numpy').mkdir(parents=True)
     shutil.copy(REAL / 'fixtures.json', g)
-    monkeypatch.setattr(reference_checks, 'REFERENCE_DATA', g)
+    monkeypatch.setattr(reference_store, 'REFERENCE_DATA', g)
     monkeypatch.setattr(reference_checks, 'source_checkout', lambda: True)  # the temporary home stands in for a checkout
     monkeypatch.setattr(
-        reference_checks, 'RECORDS', None
+        reference_store, 'RECORDS', None
     )  # main() sets it per call and restores it; a stale value must not leak between tests
     M = dict(schema=1, golden={}, cuda={}, gf=None)
     for name, seed in (('FX-C3', 1), ('FX-N', 2), ('FX-AP', 4)):
@@ -237,20 +238,20 @@ def test_albedo_fixture_cross_gpu_is_tolerance_checked(home):
 
 
 def test_missing_anchor_is_a_config_error(home):
-    (reference_checks.REFERENCE_DATA / 'anchors.json').unlink()
+    (reference_store.REFERENCE_DATA / 'anchors.json').unlink()
     rc, g = run_checks(home, runs(home / 'r'))
     assert (rc, g['code']) == (2, 'E_CHECK_ANCHOR_MISSING')
 
 
 def test_anchor_above_stop_is_refused(home, monkeypatch):
-    (reference_checks.REFERENCE_DATA / 'anchors.json').unlink()
+    (reference_store.REFERENCE_DATA / 'anchors.json').unlink()
     bad = runs(home / 'bad')
     for fx in ('FX-C3', 'FX-S2'):
         z = dict(np.load(bad / fx / 'fixed.npz'))
         z['radiance'] = z['radiance'] * (1 + 5e-4)
         np.savez(bad / fx / 'fixed.npz', **z)
     F = reference_checks.load_fixtures()
-    monkeypatch.setattr(reference_checks, 'run_all', lambda F_, names, *a, **k: {fx: reference_checks.load_run(bad, fx) for fx in names})
+    monkeypatch.setattr(reference_bless, 'run_all', lambda F_, names, *a, **k: {fx: reference_checks.load_run(bad, fx) for fx in names})
     args = reference_checks.argparse.Namespace(
         out=home / 'b',
         staged=None,
@@ -262,12 +263,12 @@ def test_anchor_above_stop_is_refused(home, monkeypatch):
     )
     report = dict(fixtures={}, checks={}, code=None)
     assert reference_checks.bless(F, list(F['fixtures']), args, report) is False and report['code'] == 'E_CHECK_ANCHOR_HIGH'
-    assert not (reference_checks.REFERENCE_DATA / 'anchors.json').exists() and 'FX-C3|golden' in report['anchor_high']
+    assert not (reference_store.REFERENCE_DATA / 'anchors.json').exists() and 'FX-C3|golden' in report['anchor_high']
 
 
 def test_tampered_baseline_is_a_config_error(home):
-    M = json.loads((reference_checks.REFERENCE_DATA / 'baselines/manifest.json').read_text())
-    with (reference_checks.REFERENCE_DATA / 'baselines' / M['cuda']['FX-N'][0]['file']).open('ab') as f:
+    M = json.loads((reference_store.REFERENCE_DATA / 'baselines/manifest.json').read_text())
+    with (reference_store.REFERENCE_DATA / 'baselines' / M['cuda']['FX-N'][0]['file']).open('ab') as f:
         f.write(b'x')
     rc, g = run_checks(home, runs(home / 'r'))
     assert (rc, g['code']) == (2, 'E_CHECK_MANIFEST_SHA')
@@ -518,8 +519,8 @@ def test_automatic_bless_cannot_move_fixed_baseline(home, monkeypatch, cc):
     loaded = {'FX-A': reference_checks.load_run(base, 'FX-A')}
     loaded['FX-A']['meta']['device'].update(gpu='test device', free=1234)
     original = loaded['FX-A']['radiance'].copy()
-    monkeypatch.setattr(reference_checks, 'run_all', lambda *a, **k: loaded)
-    args = reference_checks.NS(
+    monkeypatch.setattr(reference_bless, 'run_all', lambda *a, **k: loaded)
+    args = NS(
         out=home / 'b',
         staged=None,
         measure_anchors=False,
@@ -530,7 +531,7 @@ def test_automatic_bless_cannot_move_fixed_baseline(home, monkeypatch, cc):
     )
     fixed = reference_checks.manifest()
     canonical = fixed['cuda']['FX-A'][0]
-    fixed_sha = reference_checks.file_sha(reference_checks.REFERENCE_DATA / 'baselines' / canonical['file'])
+    fixed_sha = reference_checks.file_sha(reference_store.REFERENCE_DATA / 'baselines' / canonical['file'])
     passed = []
     for n in range(1, 101):
         loaded['FX-A']['radiance'] = original * 1.0005**n
@@ -541,7 +542,7 @@ def test_automatic_bless_cannot_move_fixed_baseline(home, monkeypatch, cc):
     assert passed[0] and not any(passed[1:])
     current = reference_checks.manifest()
     assert current['cuda'] == fixed['cuda'] and current['golden'] == fixed['golden']
-    assert reference_checks.file_sha(reference_checks.REFERENCE_DATA / 'baselines' / canonical['file']) == fixed_sha
+    assert reference_checks.file_sha(reference_store.REFERENCE_DATA / 'baselines' / canonical['file']) == fixed_sha
     entry, = current['records']['cuda']['FX-A'].values()
     assert 'recorded_utc' not in entry
     assert entry['metadata']['device'] == {'profile': 'split', 'cc': cc, 'nvrtc': '12.9'}
@@ -572,7 +573,7 @@ def test_gf_fixed_tolerance_and_decision_no_bypass(home, monkeypatch, delta, dec
     np.savez(ref, radiance=radiance, **coords)
     M = reference_checks.manifest()
     M['gf'] = dict(radiance_sha256=reference_checks.sha(radiance), reference=str(ref))
-    reference_checks.jdump(reference_checks.REFERENCE_DATA / 'baselines/manifest.json', M)
+    reference_checks.jdump(reference_store.REFERENCE_DATA / 'baselines/manifest.json', M)
 
     def fake_child(*a, **kw):
         work = out / 'gf/work'
@@ -589,9 +590,9 @@ def test_gf_fixed_tolerance_and_decision_no_bypass(home, monkeypatch, delta, dec
         reference_checks.jdump(work / 'pipeline_summary.json', dict(logs=str(logs)))
         return 0, [], None
 
-    monkeypatch.setattr(reference_checks, 'child', fake_child)
+    monkeypatch.setattr(reference_gf, 'child', fake_child)
     report = dict(checks={})
-    args = reference_checks.NS(out=out, reference=ref, decision=decision, reason='test')
+    args = NS(out=out, reference=ref, decision=decision, reason='test')
     assert reference_checks.gf(args, F, report) == expected
     assert report['checks']['F']['pass_'] == expected
     assert report['checks']['F']['change']['pass_'] == expected
@@ -603,14 +604,14 @@ def test_gf_fixed_tolerance_and_decision_no_bypass(home, monkeypatch, delta, dec
 
 def test_main_restores_records_and_checks_writable_baselines(home, monkeypatch):
     """RECORDS is per call (restored after main), and a bless mode on read-only package baselines is E_CHECK_CONFIG."""
-    assert reference_checks.RECORDS is None
+    assert reference_store.RECORDS is None
     run_checks(home, runs(home / 'r'))
-    assert reference_checks.RECORDS is None
+    assert reference_store.RECORDS is None
     monkeypatch.setattr(reference_checks.os, 'access', lambda path, mode: False)
     rc = reference_checks.main(['--bless-numpy', '--out', str(home / 'ro')])
     g = json.loads((home / 'ro/reference_checks.json').read_text())
     assert (rc, g['code']) == (2, 'E_CHECK_CONFIG') and 'not writable' in g['error']
-    assert reference_checks.RECORDS is None
+    assert reference_store.RECORDS is None
 
 
 def test_commit_and_portable_reference(monkeypatch, tmp_path):
@@ -634,15 +635,15 @@ def test_record_paths_follow_records_or_the_package(tmp_path, monkeypatch):
     """reference_checks.record(): RECORDS set -> every execution record under it; RECORDS None (bless modes) -> the package's own files."""
     pkg = tmp_path / 'reference_checks'
     records = tmp_path / 'records'
-    monkeypatch.setattr(reference_checks, 'REFERENCE_DATA', pkg)
+    monkeypatch.setattr(reference_store, 'REFERENCE_DATA', pkg)
     wanted = ('baselines/manifest.json', 'baselines/BASELINE_LOG.md', 'anchors.json')
-    monkeypatch.setattr(reference_checks, 'RECORDS', records)
+    monkeypatch.setattr(reference_store, 'RECORDS', records)
     assert [reference_checks.record(r) for r in wanted] == [
         records / 'manifest.json',
         records / 'BASELINE_LOG.md',
         records / 'anchors.json',
     ]
-    monkeypatch.setattr(reference_checks, 'RECORDS', None)
+    monkeypatch.setattr(reference_store, 'RECORDS', None)
     assert [reference_checks.record(r) for r in wanted] == [pkg / r for r in wanted]
     assert not any(p.is_file() for p in tmp_path.rglob('*'))  # paths only: no record file was written
 
@@ -663,14 +664,14 @@ def test_gf_template_import_error_is_coded(home, monkeypatch, tmp_path):
     monkeypatch.setenv('SOSFUSE2_SKY_SOS_ROOT', str(sky))
     ref = home / 'reference.npz'
     np.savez(ref, radiance=np.ones((2, 3)))
-    args = reference_checks.NS(out=home / 'gf_test', reference=ref, decision=None, reason='test')
+    args = NS(out=home / 'gf_test', reference=ref, decision=None, reason='test')
     with pytest.raises(reference_checks.CheckError, match='ImportError') as caught:
         reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}))
     assert caught.value.code == 'E_CHECK_TEMPLATE'
 
 
 def bless_arguments(home):
-    return reference_checks.NS(out=home / 'b', staged=home / 'staged', measure_anchors=False, decision=None, atol=0.0,
+    return NS(out=home / 'b', staged=home / 'staged', measure_anchors=False, decision=None, atol=0.0,
                    canonical=False, reason='staged input test')
 
 
@@ -689,7 +690,7 @@ def test_bless_refuses_staged_runs_that_compare_nothing(home, monkeypatch, chang
             del r['solve']
         return {'FX-A': r}
 
-    monkeypatch.setattr(reference_checks, 'run_all', load)
+    monkeypatch.setattr(reference_bless, 'run_all', load)
     before = reference_checks.manifest()
     with pytest.raises(reference_checks.CheckError, match=message) as stop:
         reference_checks.bless(F, ['FX-A'], bless_arguments(home), dict(fixtures={}, checks={}))
@@ -738,7 +739,7 @@ def test_stage_requires_solve_samples_from_both_runs(tmp_path, monkeypatch, fail
             arrays[failure] = arrays[failure][:0]
             np.savez(d / 'solve.npz', **arrays)
 
-    monkeypatch.setattr(reference_checks, 'run_fixture', write_fixture)
+    monkeypatch.setattr(reference_runs, 'run_fixture', write_fixture)
     rc = reference_checks.main(['--stage', '--fixtures', 'FX-A', '--out', str(tmp_path), '--no-historical', '--no-persistent'])
     report = json.loads((tmp_path / 'reference_checks.json').read_text())
     assert (rc, report['code']) == (2, 'E_CHECK_SOLVE')
@@ -755,7 +756,7 @@ def test_stage_uses_numerical_tolerance_in_both_modes(tmp_path, monkeypatch, mod
         write_run(d.parent, fx, rad, src, table)
 
     monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', mode)
-    monkeypatch.setattr(reference_checks, 'run_fixture', write_fixture)
+    monkeypatch.setattr(reference_runs, 'run_fixture', write_fixture)
     rc = reference_checks.main([
         '--stage', '--fixtures', 'FX-A', '--out', str(tmp_path), '--runs', '3', '--no-historical', '--no-persistent',
     ])
@@ -772,7 +773,7 @@ def test_bless_checks_second_run_against_fixed_reference(home, monkeypatch):
         delta = {'run1': 0.000996, 'run2': 0.001004}[d.parent.name]
         write_run(d.parent, fx, rad * (1 + delta), src, table)
 
-    monkeypatch.setattr(reference_checks, 'run_fixture', write_fixture)
+    monkeypatch.setattr(reference_runs, 'run_fixture', write_fixture)
     before = reference_checks.manifest()
     out = home / 'bless'
     rc = reference_checks.main(['--bless', '--fixtures', 'FX-A', '--out', str(out)])
@@ -781,7 +782,7 @@ def test_bless_checks_second_run_against_fixed_reference(home, monkeypatch):
     assert (rc, report['code']) == (1, 'E_CHECK_CROSS_TOL')
     assert report['checks']['CUDA']['FX-A']['pass_']
     assert not report['run2']['checks']['CUDA']['FX-A']['pass_']
-    assert reference_checks.manifest() == before and not (reference_checks.REFERENCE_DATA / 'baselines/BASELINE_LOG.md').exists()
+    assert reference_checks.manifest() == before and not (reference_store.REFERENCE_DATA / 'baselines/BASELINE_LOG.md').exists()
 
 
 def test_failed_solve_child_always_has_a_reason():
@@ -808,9 +809,9 @@ def test_complete_anchor_measurement(home, monkeypatch, selection):
     F = reference_checks.load_fixtures()
     args = bless_arguments(home)
     args.staged, args.measure_anchors, args.decision = None, True, 'approved'
-    monkeypatch.setattr(reference_checks, 'run_all', lambda f, names, *a, **kw: {n: reference_checks.load_run(home / 'base', n) for n in names})
+    monkeypatch.setattr(reference_bless, 'run_all', lambda f, names, *a, **kw: {n: reference_checks.load_run(home / 'base', n) for n in names})
     report = dict(fixtures={}, checks={})
-    path = reference_checks.REFERENCE_DATA / 'anchors.json'
+    path = reference_store.REFERENCE_DATA / 'anchors.json'
     original = json.loads(path.read_text())
     if selection == 'all':
         assert reference_checks.bless(F, list(F['fixtures']), args, report)
@@ -837,15 +838,15 @@ def test_selected_numpy_files(home, monkeypatch, state):
         np.savez(log.parent / 'fixed.npz', radiance=rad, source=src)
         return 0, [], None
 
-    monkeypatch.setattr(reference_checks, 'child', child)
+    monkeypatch.setattr(reference_runs, 'child', child)
     e6 = home / 'e6.json'
     reference_checks.jdump(e6, {'backend': 'numpy', 'pass': True, 'full_35': {'pass_': True}, 'spectral_15': {'pass_': True}})
     M = reference_checks.manifest()
     for entry in M['golden'].values():
         entry['outputs'] = {k: reference_checks.sha(v) for k, v in reference_checks.baseline_npz(entry['file'], entry['sha256']).items()}
-    reference_checks.jdump(reference_checks.REFERENCE_DATA / 'baselines/manifest.json', M)
-    path = reference_checks.REFERENCE_DATA / 'baselines/numpy/FX-N.npz'
-    args = reference_checks.NS(out=home, e6=e6, decision=None)
+    reference_checks.jdump(reference_store.REFERENCE_DATA / 'baselines/manifest.json', M)
+    path = reference_store.REFERENCE_DATA / 'baselines/numpy/FX-N.npz'
+    args = NS(out=home, e6=e6, decision=None)
     report = dict(selected=['FX-N'])
     if state in ('missing', 'corrupt'):
         if state == 'missing':
@@ -892,7 +893,7 @@ def test_all_stage_times(home, monkeypatch, fixed, solve):
             r['solve']['launch_max_seconds'] = solve
         return {'FX-N': r}
 
-    monkeypatch.setattr(reference_checks, 'run_all', group)
+    monkeypatch.setattr(reference_bless, 'run_all', group)
     assert reference_checks.main(['--stage', '--runs', '3', '--out', str(home), '--fixtures', 'FX-N',
                       '--no-historical', '--no-persistent']) == 0
     assert json.loads((home / 'reference_checks.json').read_text())['max_launch_seconds'] == max(fixed, solve)
@@ -901,15 +902,16 @@ def test_all_stage_times(home, monkeypatch, fixed, solve):
 @pytest.mark.parametrize('mode', ['historical', 'gf'])
 @pytest.mark.parametrize('tail,code,want', [(['detail'], None, 'detail'), ([], None, 'empty log'), ([], 'E_TEST', 'E_TEST')])
 def test_child_log_reason(home, monkeypatch, mode, tail, code, want):
-    monkeypatch.setattr(reference_checks, 'child', lambda *a, **kw: (1, tail, code))
+    for module in (reference_runs, reference_gf):
+        monkeypatch.setattr(module, 'child', lambda *a, **kw: (1, tail, code))
     template = home / 'bake.py'
     template.write_text('def common(p): return []')
-    monkeypatch.setattr(reference_checks, 'bake_template_path', lambda: template)
+    monkeypatch.setattr(reference_gf, 'bake_template_path', lambda: template)
     ref = home / 'ref.npz'
     np.savez(ref, radiance=np.ones((1,) * 4), **{k: [1] for k in reference_checks.TABLE_AXES})
     with pytest.raises(reference_checks.CheckError, match=want) as error:
         if mode == 'gf':
-            reference_checks.gf(reference_checks.NS(out=home, reference=ref, decision='initial'), reference_checks.load_fixtures(), {})
+            reference_checks.gf(NS(out=home, reference=ref, decision='initial'), reference_checks.load_fixtures(), {})
         else:
             reference_checks.historical(home)
     assert error.value.code == 'E_CHECK_WORKER'
@@ -942,7 +944,7 @@ def test_paired_solve_required(home, missing, failed):
 
 def test_verified_snapshot(home, monkeypatch):
     entry = reference_checks.manifest()['golden']['FX-N']
-    path = reference_checks.REFERENCE_DATA / 'baselines' / entry['file']
+    path = reference_store.REFERENCE_DATA / 'baselines' / entry['file']
     read = type(path).read_bytes
 
     def replace(p):

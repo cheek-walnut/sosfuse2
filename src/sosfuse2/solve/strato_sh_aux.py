@@ -19,7 +19,7 @@ def strato_sh_aux(src, xp=np, pair=False, L=32):
     return pack_planes(planes, L, xp, paired=pair)
 
 
-def _async_enabled(kernel):
+def async_enabled(kernel):
     """Used only in legacy reference-run metadata; the removed round executor no longer consumes this.
 
     SOSFUSE2_STRATO_ASYNC '1'/'0' wins; unset = device profile strato_async (cuda only)."""

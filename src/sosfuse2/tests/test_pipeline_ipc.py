@@ -120,7 +120,7 @@ def test_state_geometry_views_and_dynamic_columns(tmp_path, monkeypatch):
 def test_paired_replay_preserves_both_orders_and_checks_directions(monkeypatch):
     from types import SimpleNamespace
     from sosfuse2.jobs import pipeline_tables
-    from sosfuse2.outputs.radiance_table import _capture
+    from sosfuse2.outputs.radiance_table import capture_rays
     from sosfuse2.rays.shell_segments import frame
     from sosfuse2.solve.engine_core import Solver
 
@@ -139,7 +139,7 @@ def test_paired_replay_preserves_both_orders_and_checks_directions(monkeypatch):
     ee, aa = np.meshgrid(np.arange(5), np.arange(17), indexing='ij')
     hs = [1.0, -6.0]
     dummy = np.empty(0)
-    captured = [_capture(s, h, ee, aa, dummy) for h in hs]
+    captured = [capture_rays(s, h, ee, aa, dummy) for h in hs]
     sizes = [len(raw['d']) for raws in captured for raw in raws]
     bundle = SimpleNamespace(sizes=sizes, rays=sum(sizes))
     rng = np.random.default_rng(21)
@@ -205,7 +205,7 @@ def test_deferred_table_replays_after_releasing_the_solver():
     from types import SimpleNamespace
 
     from sosfuse2.jobs.pipeline_tables import DeferredTable
-    from sosfuse2.outputs.radiance_table import _capture
+    from sosfuse2.outputs.radiance_table import capture_rays
     from sosfuse2.rays.shell_segments import frame
     from sosfuse2.solve.engine_core import Solver
 
@@ -219,7 +219,7 @@ def test_deferred_table_replays_after_releasing_the_solver():
     solver.geo = SimpleNamespace(pack=lambda p, d, n: dict(d=d.copy()))
     solver.kernel = SimpleNamespace(constants=np.ones(2))
     ee = aa = np.zeros((1, 2))
-    captured = [_capture(solver, 0.0, ee, aa, np.empty(0))]
+    captured = [capture_rays(solver, 0.0, ee, aa, np.empty(0))]
     prepared = dict(hs=[0.0], ee=ee, aa=aa, batches=[dict(part=[0], captured=captured)])
     pending = DeferredTable.capture(0, 1, solver, prepared, [np.ones((2, 1, 2))])
 
