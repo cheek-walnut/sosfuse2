@@ -156,7 +156,7 @@ def device_paths(host):
     from concurrent.futures import ThreadPoolExecutor
     from ..foundation.top import NORMALIZATION_TOP_KM
     from ..rays.shell_segments import R
-    from .ray_geometry_parallel import workers
+    from .geometry_workers import workers
 
     starts = np.asarray(host['starts'], dtype='f8')
     dirs = host['dirs']

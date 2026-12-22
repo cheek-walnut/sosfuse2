@@ -731,7 +731,7 @@ def test_query_cache_uses_source_identity(tmp_path, monkeypatch):
         'sosfuse2/' + name: content_identity.file_sha(paths.PKG / name)
         for name in (
             'outputs/radiance_table.py', 'solve/ray_geometry.py', 'jobs/pipeline_tables.py',
-            'solve/bundle_queries.py', 'precompute/query_cache.py',
+            'solve/bundle_queries.py', 'precompute/query_cache.py', 'solve/endpoint_cells.py',
         )
     }
 

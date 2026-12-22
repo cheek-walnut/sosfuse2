@@ -41,7 +41,7 @@ leaves the marker in place and a retry reports E_CACHE_LOCAL_PARTIAL.
 Concurrency: endpoints folders are leased under .v3-leases.lock and built under <sig>.lock
 (jobs/run_state.py and solve/ray_geometry_cpu.py), and complete.json is written last (solve/ray_geometry.py). A caller sharing geometry must retain it;
 aerosol columns, host sidecars and sun tables take per-file locks and publish by
-os.replace (solve/ray_geometry_cpu.py, host_cache.py); attach files are computed in a private overlay and
+os.replace (solve/aerosol_column_store.py, host_cache.py); attach files are computed in a private overlay and
 renamed in (precompute/attach_cache.py); columns are read and written under a per-key lock (column_cache.py),
 first-use markers stay in each job's work root; the geometry-only prefetch attaches through the same overlay.
 flock needs a local file system (keep the mirror on a local disk).

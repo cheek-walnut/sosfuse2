@@ -14,6 +14,7 @@ import pytest
 from sosfuse2.precompute import column_cache, column_parallel, endpoint_identity
 from sosfuse2.rays import column_table
 from sosfuse2.atmosphere import column_sidecars, density, density_profiles
+from sosfuse2.solve import aerosol_column_store
 from sosfuse2.solve import ray_geometry
 from sosfuse2.solve import ray_geometry_cpu
 from sosfuse2.precompute import host_cache, sun_parallel
@@ -139,7 +140,7 @@ def test_geometry_legacy_source_uses_source_identity(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('version', [2, 3])
-@pytest.mark.parametrize('module', ['solve/ray_geometry', 'solve/ray_bundle', 'precompute/packed_cache'])
+@pytest.mark.parametrize('module', ['solve/ray_geometry', 'solve/ray_bundle', 'precompute/packed_cache', 'solve/endpoint_cells'])
 def test_geometry_own_source(monkeypatch, version, module):
     monkeypatch.delenv('SOSFUSE2_SKY_SOS_ROOT', raising=False)
     target = paths.PKG / f'{module}.py'
@@ -542,7 +543,7 @@ def test_endpoint_preparation_reuses_checked_column_and_reports_waiters(tmp_path
     marker.write_text('stale' if late else digest)
 
     reads = []
-    read = ray_geometry_cpu.read_column
+    read = aerosol_column_store.read_column
 
     def read_once(path, rays):
         result = read(path, rays)
@@ -552,7 +553,7 @@ def test_endpoint_preparation_reuses_checked_column_and_reports_waiters(tmp_path
         return result
 
     monkeypatch.setattr(ray_geometry_cpu, 'build_cells', lambda _: None)
-    monkeypatch.setattr(ray_geometry_cpu, 'read_column', read_once)
+    monkeypatch.setattr(aerosol_column_store, 'read_column', read_once)
     status = ray_geometry_cpu.prepare_cache(geometry, tmp_path)
     assert status.common == 'hit'
     assert status.column == 'cached'

@@ -62,10 +62,14 @@ def replay(query, *args, raws, values, first, paired=False):
     return result
 
 
+def subset(g, index):
+    import numpy as np
+
+    return {k: v[index] if isinstance(v, np.ndarray) else v for k, v in g.items()}
+
+
 def _groups(raws, group):
     """Block partition: consecutive `group`-ray slices of every captured pack."""
-    from sosfuse2.solve.ray_geometry import subset
-
     groups = []
     sizes = []
     for g in raws:

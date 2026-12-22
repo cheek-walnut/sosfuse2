@@ -5,7 +5,7 @@ geometry or bundle module, so timer edits, packing speed-ups and
 documentation changes no longer invalidate the ~0.87 GB common layer.
 
 Bump VERSION (and re-run the local test) when any of solve/ray_geometry.py,
-solve/ray_bundle.py and precompute/packed_cache.py change the following:
+solve/endpoint_cells.py, solve/ray_bundle.py and precompute/packed_cache.py change the following:
   * endpoint generation in pack(): probe.boundaries, the extra shell crossings
     PACK_EXTRA_SHELLS_KM, the sort, the lower flag, end cell index/fraction,
     hits_ground (EARTH_RADIUS_KM + GROUND_TOLERANCE_KM);

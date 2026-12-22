@@ -5,36 +5,19 @@ and SOSFUSE2_GEOMETRY_WORKERS=1 use the accepted writer without adaptation.
 """
 
 import multiprocessing
-import os
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from types import SimpleNamespace as NS
 
-from ..foundation.events import worker_phase
 from ..precompute import column_parallel as cp
-from .ray_geometry import EndpointCells, PackedCache as PackedCache, ResidentGeometry, SerialPackedCache as SerialPackedCache
+from ..precompute.packed_cache import SerialPackedCache as SerialPackedCache
 from ..foundation.top import Domain
+from .endpoint_cells import EndpointCells, PackedCache as PackedCache
+from .geometry_workers import ENV as ENV, _event, worker_setting as worker_setting, workers
 
-ENV = 'SOSFUSE2_GEOMETRY_WORKERS'
 _GEOMETRY = None
 _SOURCE_DRIFT = None
-
-
-def worker_setting():
-    """Capture the setting now. Only a parallelizable build needs to validate it."""
-    return os.environ.get(ENV, '').strip() or cp.default_workers()
-
-
-def workers(setting=None):
-    value = worker_setting() if setting is None else setting
-    try:
-        count = int(value)
-    except ValueError:
-        raise ValueError('E_GEOMETRY_WORKERS: %s must be a positive integer' % ENV) from None
-    if count < 1:
-        raise ValueError('E_GEOMETRY_WORKERS: %s must be a positive integer' % ENV)
-    return count
 
 
 def freeze(g):
@@ -89,23 +72,10 @@ def _run(i):
     )
 
 
-def _event(result, count, completed, reason, started):
-    worker_phase(
-        'geometry_parallel', result=result, workers=count, completed=completed, reason=reason,
-        seconds=time.perf_counter() - started,
-    )
-
-
 def build_cells(write, setting, ncell, cell_arrays, progress):
     """Feed the selected cell calculations to the ordered serial writer."""
     started = time.perf_counter()
-    g = getattr(cell_arrays, '__self__', None)
-    if (
-        not isinstance(g, ResidentGeometry)
-        or getattr(cell_arrays, '__func__', None) is not ResidentGeometry.cached_cell
-    ):
-        _event('fallback', 1, 0, 'callback is not ResidentGeometry.cached_cell', started)
-        return write(ncell, cell_arrays, progress)
+    g = cell_arrays.__self__
     requested = workers(setting)
     count = min(requested, ncell)
     if count <= 1:

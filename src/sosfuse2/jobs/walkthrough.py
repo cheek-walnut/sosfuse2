@@ -86,7 +86,7 @@ STEPS = (
             'jobs/run_state.py:register_geometry',
             'solve/ray_geometry_cpu.py:prepare_cache',
             'solve/ray_geometry.py:filled_transient',
-            'solve/ray_geometry.py:TransientGeometry.cell',
+            'solve/endpoint_cells.py:TransientGeometry.cell',
         ),
         1,
     ),
@@ -94,7 +94,7 @@ STEPS = (
     (
         'columns',
         'Integrate the component columns along each ray and pack the rays.',
-        ('rays/ray_columns.py:integrate', 'solve/ray_geometry.py:pack'),
+        ('rays/ray_columns.py:integrate', 'solve/endpoint_cells.py:pack'),
         None,
     ),
     (

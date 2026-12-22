@@ -91,7 +91,7 @@ state + settings
 ```
 
 `create_configured` binds the state to densities and optical coefficients (`atmosphere/density.py`,
-`atmosphere/extinction.py`), ray and cell geometry (`solve/ray_geometry.py`), and `solve/source_solver.py::Kernel`. On
+`atmosphere/extinction.py`), ray and cell geometry (`solve/endpoint_cells.py`), and `solve/source_solver.py::Kernel`. On
 each iteration, `Solver.solve` calls `Solver.apply` for ground reflection and one scattering update; the first call runs
 `Solver.initialize` for first scattering. Transport runs in `backends/numpy_reference.py::transport` on NumPy and in
 `backends/kernel/` (via `Kernel`) on CUDA.
@@ -124,7 +124,7 @@ distances into FP32 start and signed length pairs, and `Bundle.prefix` shares th
 the ground pass. The serial writer in `precompute/packed_cache.py` flushes all fields before it
 adds a cell to the journal. On restart it removes any uncommitted tail. Only the final completion
 marker makes the layout visible to the planner. Versions 2 and 3 of the geometry signature track
-the writer, `solve/ray_geometry.py` and `solve/ray_bundle.py` in `packed_geometry`.
+the writer, `solve/ray_geometry.py`, `solve/ray_bundle.py` and `solve/endpoint_cells.py` in `packed_geometry`.
 The common endpoint cache follows the separate rules in `precompute/endpoint_identity.py`.
 
 `solve/bundle_columns.py` computes and attaches molecular and stratospheric columns on demand.
@@ -154,7 +154,7 @@ interpolation corners in `backends/numpy_harmonics.py::CornerHarmonics`. Each co
 both tropospheric and stratospheric SH planes. `backends/arithmetic.py` supplies the shared FP32
 arithmetic, angular basis and reduction order.
 
-On the NumPy path, `solve/ray_geometry.py::TransientGeometry.evaluate` can dispatch transport to Apple silicon's
+On the NumPy path, `solve/endpoint_cells.py::TransientGeometry.evaluate` can dispatch transport to Apple silicon's
 experimental MLX backend (`backends/mlx_backend.py::evaluate`), with observer and table queries routed to
 `backends/mlx_backend.py::query` ([MLX coverage](ENVIRONMENT.md#experimental-mlx-transport-apple-silicon)).
 The Metal host code and source files are mapped in [the kernel guide](KERNEL.md#following-a-metal-launch).
@@ -166,7 +166,7 @@ endpoints under the signature lock. `host_geometry` uses a private NumPy kernel 
 The planner and runner use `geometry_class(layers)` to choose the same cache identity and
 `solve/ray_bundle.py::packed_bundles` to form the main and ground views.
 A two-layer cache then checks the column for one aerosol
-scale height, taking its writer lock only on a miss. The initial check determines the cache
+scale height (`solve/aerosol_column_store.py`), taking its writer lock only on a miss. The initial check determines the cache
 hit reported in the phase event, even if another writer supplies the column during the wait.
 
 **From wavelengths to a stored table.** `jobs/run_state.py::_solve_wavelength_chunks` uses
@@ -260,7 +260,7 @@ spectrum, sun geometry, deferred ground preparation and two-layer aerosol profil
 
 | Topic | Where it lives |
 |---|---|
-| Ray geometry | segments and grids in `rays/shell_segments.py`, columns in `rays/ray_columns.py`, endpoint generation and caches in `solve/ray_geometry.py`, bundle packing and upload in `solve/ray_bundle.py`, CPU build in `solve/ray_geometry_cpu.py`, process pool in `solve/ray_geometry_parallel.py`, shared build rules in `precompute/endpoint_identity.py` |
+| Ray geometry | segments and grids in `rays/shell_segments.py`, columns in `rays/ray_columns.py`, rays and endpoints of one cell in `solve/endpoint_cells.py`, resident geometry and cache identity in `solve/ray_geometry.py`, aerosol column files in `solve/aerosol_column_store.py`, bundle packing and upload in `solve/ray_bundle.py`, CPU build in `solve/ray_geometry_cpu.py`, process pool in `solve/ray_geometry_parallel.py`, worker count in `solve/geometry_workers.py`, shared build rules in `precompute/endpoint_identity.py` |
 | Stratosphere | optical layer in `atmosphere/stratosphere.py`, single-precision sidecar in `solve/strato_sh_aux.py`, checks in `checks/stratosphere_checks.py`, assets in `asset_tools/generate_strato_optics.py` and `asset_tools/strato_states.py` |
 | Caches | prepared arrays in `precompute/host_cache.py`, private stratosphere builds in `precompute/attach_cache.py`, observer packs in `precompute/query_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, shared bake store in `jobs/cache_store.py` |
 | Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, source normalization in `foundation/source_text.py`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/reference_checks.py::code_identity` |
@@ -287,8 +287,8 @@ Four non-obvious connections:
   `outputs/preview_functions.py` directly and binds each renderer's luminance weights. Portable Network Graphics (PNG)
   compression is controlled by `outputs/pack_state.py::PREVIEW_PNG_LEVEL`.
 - `solve/ray_geometry.py::ResidentGeometry.packed` constructs `PackedCache` with the current worker setting;
-  `PackedCache(folder, workers=n)` sets a count explicitly. Its `build` method delegates to
-  `solve/ray_geometry_parallel.py::build_cells`, where each worker uses `EndpointCells` to read a legacy cell or compute its arrays.
+  `PackedCache(folder, workers=n)` sets a count explicitly. For cells of a resident geometry its `build` method calls
+  `ResidentGeometry.write_cells`, which delegates to `solve/ray_geometry_parallel.py::build_cells`, where each worker uses `EndpointCells` to read a legacy cell or compute its arrays.
   The parent writes cells in order. Falling back to serial writing for an unsupported callback or fewer than two cells emits a `PHASE` event with
   `phase=geometry_parallel`, `result=fallback` and `reason` set to `callback is not ResidentGeometry.cached_cell` or
   `fewer than two cells`; one worker with a supported callback runs serially without fallback.
