@@ -101,7 +101,7 @@ def test_cuda_sparse_angular_parity(tmp_path, monkeypatch):
     def query(n, table_query):
         rays = np.tile([1., 0., 0.], (n, 1))
         raw = s.geo.pack(np.array([6371.1, 0., 0.]), rays, layout.BATCH)
-        return cp.asnumpy(k.launch(Bundle([raw], cp, geometry_workers=None), s, src, phase=2, table_query=table_query)[2])
+        return cp.asnumpy(k.launch(Bundle([raw], cp), s, src, phase=2, table_query=table_query)[2])
 
     reference = query(1, False)
     assert 'first0_phase2_W15_direct' in k.budget.launch_log['by_kind']

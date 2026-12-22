@@ -61,7 +61,7 @@ def evaluate(out, name, backend, approximate=False, check=False):
     if check:
         g = geometry.cell(12)
         c = kernel.setup(s, g['nq'])
-        bundle = Bundle([g], kernel.xp, geometry_workers=s.ctx.preparation.geometry_workers)
+        bundle = Bundle([g], kernel.xp)
         for first in (True, False):
             ref, Y = numpy_reference.transport(g, c, host, first, return_basis=True)
             moment, flux = numpy_reference.project(g, ref, c, Y)

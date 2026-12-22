@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 from sosfuse2.foundation import paths
 from sosfuse2.precompute import attach_cache
+from sosfuse2.jobs.run_inputs import create_cached
+from sosfuse2.solve.solver_settings import Preparation, SolverSettings
 
 STATE = json.loads((paths.FIXTURES / 'states_lutv2_strato_usstd.json').read_text())['states'][0]
 PUBLISHED = 'attach_geometry_' + 'a' * 24 + '.npz'
@@ -119,3 +121,14 @@ def test_prefetch_publishes_the_same_file_that_a_worker_counts_as_a_hit(tmp_path
     event, = records
     assert (event['result'], event['locked'], event['files'], event['lock']) == ('hit', False, 1, group)
     assert os.environ['STRATO_ATTACH_CACHE'] == str(tmp_path)
+
+
+def test_create_cached_restores_shared_folder(tmp_path):
+    def create(*, settings):
+        folder = settings.preparation.attach_cache
+        assert folder.parent == tmp_path and folder.is_dir()
+        return folder, SimpleNamespace(preparation=settings.preparation)
+
+    settings = SolverSettings(preparation=Preparation(attach_cache=tmp_path))
+    folder, scope = create_cached(STATE, create, settings)
+    assert not folder.exists() and scope.preparation is settings.preparation

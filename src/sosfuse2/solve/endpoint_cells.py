@@ -159,7 +159,7 @@ class EndpointCells(TransientGeometry):
             self.stats['legacy_cells_read'] += 1
             return arrays, meta
         g = self.cell(i)
-        bundle = Bundle([g], np, geometry_workers=1)
+        bundle = Bundle([g], np)
         self._joint_cells[i] = g.get('_joint', {})
         meta = dict(
             keys=list(bundle.arrays),

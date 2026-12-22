@@ -449,6 +449,7 @@ def test_common_geometry_identity_tracks_endpoint_sources(tmp_path, monkeypatch)
         target.write_bytes((original_root / name).read_bytes())
     monkeypatch.setattr(gc, 'ROOT', tmp_path)
     solver = SimpleNamespace(geo=SimpleNamespace(h=np.array([0.0, 80.0]), chi=np.array([0.0, 1.0]), cfg={}))
+    solver.ctx = SimpleNamespace(columns=ColumnSettings())
     content, baseline = gc.identity(solver)
     for name in (
         'rays/ray_columns.py',

@@ -1,6 +1,7 @@
 """Homogeneous air shells in the default transport: input, refusals, the NumPy mirror against closed forms and the
 opt-in shell observer, the unchanged default product, and CUDA against NumPy when a device is present."""
 
+from sosfuse2.solve.solver_settings import SolverSettings, Preparation
 from sosfuse2.backends.transport_settings import Mlx, Transport
 from sosfuse2.backends import sh_layout
 from sosfuse2.solve import ray_bundle
@@ -98,7 +99,6 @@ def test_layered_signature_grid_matches_output(tmp_path, monkeypatch):
     monkeypatch.setattr(engine_core, 'Solver', stop)
     monkeypatch.setattr(source_solver, 'Kernel', lambda *a, **kw: None)
     monkeypatch.setattr(host_cache, 'sun_geometry', lambda *a, **kw: None)
-    from sosfuse2.solve.solver_settings import SolverSettings, Preparation
     choices = SolverSettings(preparation=Preparation(host_cache=False))
     with pytest.raises(Built) as built:
         create_configured(tmp_path / 'prepare', cfg, cfg['wavelengths_nm'], 'numpy', state, settings=choices)
@@ -338,15 +338,15 @@ REFUSALS = [
     ('E_LAYERS_BACKEND', lambda f: configuration.layer_scope(dict(wavelengths=15), shells())),
     ('E_LAYERS_BACKEND', lambda f: solver(f, shells(), backend='mlx')),
     # The native CPU kernel and the promotion of a CPU-prepared solver to CUDA do not carry the shells.
-    ('E_LAYERS_BACKEND', lambda f: engine.create(shells(), f, 'reduced', 1, domain=density.layer_domain(shells()))),
-    ('E_LAYERS_BACKEND', lambda f: engine.create(shells(), f, 'reduced', 1, kernel_factory=engine.Kernel,
+    ('E_LAYERS_BACKEND', lambda f: engine.create(shells(), f, 'reduced', 1, settings=SolverSettings(), domain=density.layer_domain(shells()))),
+    ('E_LAYERS_BACKEND', lambda f: engine.create(shells(), f, 'reduced', 1, settings=SolverSettings(), kernel_factory=engine.Kernel,
                                                  domain=density.layer_domain(shells()))),
     # The same class from a private copy of the engine module is another class object: named as the factory, and
     # returned by a factory (made here without compiling the native library).
-    ('E_LAYERS_BACKEND', lambda f: engine.create(shells(), f, 'reduced', 1, kernel_factory=source_solver.load_engine().Kernel,
+    ('E_LAYERS_BACKEND', lambda f: engine.create(shells(), f, 'reduced', 1, settings=SolverSettings(), kernel_factory=source_solver.load_engine().Kernel,
                                                  domain=density.layer_domain(shells()))),
     ('E_LAYERS_BACKEND', lambda f: engine.create(
-        shells(), f, 'reduced', 1, kernel_factory=lambda *a: object.__new__(source_solver.load_engine().Kernel),
+        shells(), f, 'reduced', 1, settings=SolverSettings(), kernel_factory=lambda *a: object.__new__(source_solver.load_engine().Kernel),
         domain=density.layer_domain(shells()))),
     ('E_LAYERS_BACKEND', lambda f: pipeline_payload.promote_solver(solver(f, shells())[0], None, 'cupy', 128, 1)),
     ('E_LAYERS_BACKEND', lambda f: solver(f, shells()), dict(SOSFUSE2_KSPLIT='3')),
@@ -571,7 +571,7 @@ def device_walk(binary, s, edges, air, p, d, solar=False, point=(1., 1.)):
     lines = [str(len(tail)), ' '.join(f'{x:.9g}' for x in tail), str(len(d))]
     for one in range(len(d)):
         g = s.geo.pack(p[one:one + 1], d[one:one + 1], 4)
-        packed = ray_bundle.device_geometry(ray_bundle.Bundle([g], np, geometry_workers=None).arrays, geometry_workers=None)
+        packed = ray_bundle.device_geometry(ray_bundle.Bundle([g], np).arrays)
         aux = ray_bundle.layer_paths(p[one:one + 1], d[one:one + 1], edges)[0]
         stored = packed['edges']
         lines.append(' '.join(f'{x:.9g}' for x in (*packed['starts'][0], *packed['dirs'][0], packed['ray_geometry'][0, 0],
@@ -707,10 +707,10 @@ def test_device_walk_keeps_grazing_tangents_and_thin_shells(layered, walk_binary
     p, d = np.array([[6380.99, 0., -250.]]), np.array([[1e-4, 0., np.sqrt(1 - 1e-8)]])
     plain, cut = (len(device_walk(walk_binary, s, edges, np.ones(61), p, d, solar=flag)[0]['pieces']) for flag in (False, True))
     assert cut - plain == 60
-    raw = ray_bundle.Bundle([s.geo.pack(p, d, 4)], np, geometry_workers=None).arrays
+    raw = ray_bundle.Bundle([s.geo.pack(p, d, 4)], np).arrays
     counter = source_solver.Kernel(L=s.kernel.L, transport=Transport(flags=('LAYERED_AIR',)))
     counter.layer_edges_km = edges
-    crossings, with_solar = launch_budget.layer_pieces(NS(arrays=ray_bundle.device_geometry(raw, geometry_workers=None), nq=4, host_coordinates=raw), counter.xp, counter.host, counter.layer_edges_km)
+    crossings, with_solar = launch_budget.layer_pieces(NS(arrays=ray_bundle.device_geometry(raw), nq=4, host_coordinates=raw), counter.xp, counter.host, counter.layer_edges_km)
     assert np.float32(d[0, 2]) == 1 and int(with_solar[-1]) - int(crossings[-1]) == 60
 
 
@@ -793,8 +793,8 @@ def test_shell_bookkeeping_on_the_host(layered):
     # The device constants of a ray gain those two values once per bundle; another state refuses such a bundle.
     g = s.geo.pack(p[3:], d[3:], 12)
     k.setup(s, 12)
-    raw = ray_bundle.Bundle([g], np, geometry_workers=None).arrays
-    bundle = NS(arrays=ray_bundle.device_geometry(raw, geometry_workers=None), nq=12)
+    raw = ray_bundle.Bundle([g], np).arrays
+    bundle = NS(arrays=ray_bundle.device_geometry(raw), nq=12)
     plain = bundle.arrays['ray_geometry']
     with pytest.raises(RuntimeError, match='E_LAYERS_BUNDLE'):  # FP32 coordinates would move the tangent by 0.1 m
         ray_bundle.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
@@ -810,7 +810,7 @@ def test_shell_bookkeeping_on_the_host(layered):
     # the narrow array alive.
     Rays = type('Rays', (NS,), {})  # a plain namespace takes no weak reference
     for first in ('whole', 'prefix'):
-        whole = Rays(arrays=ray_bundle.device_geometry(raw, geometry_workers=None), nq=12, host_coordinates=raw)
+        whole = Rays(arrays=ray_bundle.device_geometry(raw), nq=12, host_coordinates=raw)
         prefix = Rays(arrays=dict(whole.arrays, ray_geometry=whole.arrays['ray_geometry'][:1]), nq=12,
                       host_coordinates=raw, ray_source=whole)
         whole.ray_prefixes = [weakref.ref(prefix)]
@@ -821,8 +821,8 @@ def test_shell_bookkeeping_on_the_host(layered):
     # The counts are kept per bundle for one set of boundaries: the same packed rays under other boundaries are
     # counted again (a vertical ray from 0.5 km crosses every inner boundary).
     up, whole = ([np.array([x]) for x in view(height, 60, 0.)] for height in (79, 0.5))
-    one = NS(arrays=ray_bundle.device_geometry(ray_bundle.Bundle([s.geo.pack(*up, 12)], np, geometry_workers=None).arrays, geometry_workers=None), nq=12)
-    column = NS(arrays=ray_bundle.device_geometry(ray_bundle.Bundle([s.geo.pack(*whole, 12)], np, geometry_workers=None).arrays, geometry_workers=None), nq=12)
+    one = NS(arrays=ray_bundle.device_geometry(ray_bundle.Bundle([s.geo.pack(*up, 12)], np).arrays), nq=12)
+    column = NS(arrays=ray_bundle.device_geometry(ray_bundle.Bundle([s.geo.pack(*whole, 12)], np).arrays), nq=12)
     work, cells = [], []
     for count in (49, 128):
         other = source_solver.Kernel(L=k.L, transport=Transport(flags=k.flags))
@@ -1321,7 +1321,7 @@ def grazing(tmp_path_factory):
             p = np.array([[R + 10. - 100. * angle, 0., -250.]])
             d = np.array([[angle, 0., np.sqrt(1. - angle * angle)]])
             g = reference.geo.pack(p, d, 8)
-            packed = ray_bundle.device_geometry(ray_bundle.Bundle([g], np, geometry_workers=None).arrays, geometry_workers=None)
+            packed = ray_bundle.device_geometry(ray_bundle.Bundle([g], np).arrays)
             aux = ray_bundle.layer_paths(p, d, edges)[0]
             out = cupy.zeros(2, 'f4')
             probe((1,), (32,), (cupy.asarray(tail), cupy.asarray(packed['starts'][0]),

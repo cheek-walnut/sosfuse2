@@ -66,7 +66,7 @@ def test_column_producers_invalidate_caches_but_coefficients_only_sign_products(
             {}, air_surface_number_density_m3=2.5469e25, z_km=density.grid(161), table=np.ones((161, 2)), mask=3
         )
     )
-    bundle = ray_bundle.Bundle([endpoint_cells.TransientGeometry(s, scope).cell(11)], np, geometry_workers=None)
+    bundle = ray_bundle.Bundle([endpoint_cells.TransientGeometry(s, scope).cell(11)], np)
     c = dict(columns=old.columns, strato_old=old, strato_profile=dict(center=21.0, sigma=3.0, norm=1.0))
     actual_read = Path.read_bytes
 
@@ -114,7 +114,7 @@ def context_solver(tmp_path, *, prepare_ground=False, state=None):
         tmp_path,
         'selftest',
         1,
-        prepare_ground=prepare_ground,
+        settings=SolverSettings(), prepare_ground=prepare_ground,
         kernel_factory=lambda *args: None,
         sun_geometry=lambda *args: SimpleNamespace(
             h=np.empty(0),

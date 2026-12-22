@@ -156,7 +156,7 @@ def device_paths(host, geometry_workers):
     from concurrent.futures import ThreadPoolExecutor
     from ..foundation.top import NORMALIZATION_TOP_KM
     from ..rays.shell_segments import R
-    from .geometry_workers import workers
+    from ..precompute.column_parallel import workers
 
     starts = np.asarray(host['starts'], dtype='f8')
     dirs = host['dirs']
@@ -254,7 +254,7 @@ def layer_paths(p, d, edges_km):
     return np.column_stack([gap, 256 * shell + above, first]).astype('f4')
 
 
-def device_geometry(host, geometry_workers):
+def device_geometry(host, geometry_workers=None):
     """Assemble kernel inputs from raw host CSR or the prepared service payload."""
     from ..rays.shell_segments import R
 
@@ -297,7 +297,7 @@ class Bundle:
     csr_vector packs consecutive groups with equal edge width in one array call.
     """
 
-    def __init__(self, groups, xp=np, loop=False, *, geometry_workers, refraction=False, per_ray=False):
+    def __init__(self, groups, xp=np, loop=False, *, geometry_workers=None, refraction=False, per_ray=False):
         self.geometry_workers = geometry_workers
         with stage('bundle_pack'):
             if groups[0].get('curved_view'):
@@ -314,7 +314,7 @@ class Bundle:
             upload_geometry(self, arrays, xp, 'geometry.bundle')
 
     @classmethod
-    def from_packed(cls, host, xp, *, nq, geometry_workers, refraction=False, replace=None):
+    def from_packed(cls, host, xp, *, nq, geometry_workers=None, refraction=False, replace=None):
         """Upload a packed cache, optionally replacing the height-dependent columns."""
         bundle = cls.__new__(cls)
         bundle.geometry_workers = geometry_workers

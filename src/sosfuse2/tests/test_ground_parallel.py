@@ -189,7 +189,7 @@ class GroundTests(unittest.TestCase):
                 self.assertEqual(cp.default_workers(), 4)
             with self.assertRaises(ValueError):
                 self.check_close([[np.ones(2), np.ones(2)]], [[np.ones(2)]])
-        with mock.patch.object(gp, 'default_workers', return_value=3):
+        with mock.patch('sosfuse2.precompute.column_parallel.default_workers', return_value=3):
             self.assertEqual(gp.workers(Preparation.from_environment({gp.ENV: ''}).ground_workers), 3)
         for value in ('0', '-1', 'invalid'):
             with self.assertRaisesRegex(ValueError, 'E_GROUND_WORKERS'):

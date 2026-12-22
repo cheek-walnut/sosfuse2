@@ -90,7 +90,7 @@ def benchmark(out, repeats=3, all_cells=False, seed=None):
     geometry = TransientGeometry(s, scope)
     cell_ids = list(range(s.geo.ns)) if all_cells else [0, 12, 25]
     groups = [geometry.cell(c) for c in cell_ids]
-    bundle = Bundle(groups, cp, geometry_workers=None)
+    bundle = Bundle(groups, cp)
     with np.load(seed_path) as z:
         field = np.tile(z['source'], (1, 1, 15)) * np.linspace(0.5, 1.5, 15, dtype='f4')
     field = cp.asarray(field)

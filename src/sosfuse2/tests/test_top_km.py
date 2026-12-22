@@ -36,6 +36,7 @@ def test_boundary_propagates_to_engine_grids_and_observer(tmp_path):
         from sosfuse2.checks import testkit
         from sosfuse2.jobs import run_state
         from sosfuse2.rays import shell_segments, column_table, incoming_quadrature
+        from sosfuse2.solve.solver_settings import SolverSettings
         from sosfuse2.solve import configuration, engine, ray_geometry
 
         assert (shell_segments.Z, column_table.Z, incoming_quadrature.Z, engine.Z) == (80,) * 4
@@ -63,7 +64,7 @@ def test_boundary_propagates_to_engine_grids_and_observer(tmp_path):
         state = dict(ray_geometry.normal_state(), density=dict(density.DEFAULTS))
         with patch.object(density_profiles, 'no2_asset', return_value=(z, 1 + z / 100, 'synthetic')), component_options.s1_reference():
             for mode in ('full', 'reduced', 'selftest'):
-                solver, ctx, _ = engine.create(state, work / mode, mode, 1, kernel_factory=lambda *a: None,
+                solver, ctx, _ = engine.create(state, work / mode, mode, 1, settings=SolverSettings(), kernel_factory=lambda *a: None,
                                                 sun_geometry=lambda *a: None, prepare_ground=False, domain=domain,
                                                 grid=lambda mode,h,ch,nmu,nphi,n: (np.r_[h,96],ch,nmu,nphi,n))
                 assert solver.geo.h[-1] == 96
@@ -346,7 +347,7 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
         sun_factory = lambda scale, folder: SimpleNamespace(h=np.empty(81), x=np.empty(401))
         from sosfuse2.atmosphere.column_settings import ColumnSettings
         old = SimpleNamespace(R=6371., Z=96., SunGeometry=sun_factory, columns=ColumnSettings())
-        s.ctx = SimpleNamespace(b=SimpleNamespace(sh=SimpleNamespace(old=old)))
+        s.ctx = SimpleNamespace(columns=old.columns)
         root = Path(sys.argv[1])
         reads = Path.read_bytes
         def altered(p):

@@ -14,7 +14,7 @@ from ..precompute import column_parallel as cp
 from ..precompute.packed_cache import SerialPackedCache as SerialPackedCache
 from ..foundation.top import Domain
 from .endpoint_cells import EndpointCells, PackedCache as PackedCache
-from .geometry_workers import ENV as ENV, worker_event, workers
+from .geometry_workers import ENV as ENV, worker_event
 
 _GEOMETRY = None
 _SOURCE_DRIFT = None
@@ -77,7 +77,7 @@ def build_cells(write, setting, ncell, cell_arrays, progress):
     """Feed the selected cell calculations to the ordered serial writer."""
     started = time.perf_counter()
     g = cell_arrays.__self__
-    requested = workers(setting)
+    requested = cp.workers(setting)
     count = min(requested, ncell)
     if count <= 1:
         if requested > 1:

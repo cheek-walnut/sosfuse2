@@ -65,12 +65,11 @@ def create_configured(
 
         transport = settings.transport
         recorded = cfg.get('kernel') or {}
-        flags = resolve_config(transport.flags).flags
-        if (not isinstance(recorded, dict)
-                or not isinstance(recorded.get('flags', ()), (list, tuple))
-                or sorted(recorded.get('flags', ())) != list(flags)
-                or not isinstance(recorded.get('ground_sh', {}), dict)
-                or recorded.get('ground_sh', {}).get('order', 0) != transport.ground_sh):
+        flags = recorded.get('flags', ()) if isinstance(recorded, dict) else None
+        ground = recorded.get('ground_sh', {}) if isinstance(recorded, dict) else None
+        flags = tuple(sorted(flags)) if isinstance(flags, (list, tuple)) else None
+        ground_sh = ground.get('order', 0) if isinstance(ground, dict) else None
+        if flags != resolve_config(transport.flags).flags or ground_sh != transport.ground_sh:
             raise ValueError("E_KERNEL_FLAGS: settings.transport disagrees with cfg['kernel']")
     check_refraction_backend(cfg, backend, transport, settings.mlx, persistent=False)
     check_layer_backend(cfg, backend, state, transport, settings.mlx, persistent=False)

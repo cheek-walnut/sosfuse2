@@ -109,12 +109,9 @@ def test_readers(name, field, ordinary, unusual, reader, case):
     actual = attrgetter(field)(SolverSettings.from_environment(environ))
     if name.endswith('_WORKERS') and case < 3:
         from sosfuse2.foundation.host_limits import default_workers
-        from sosfuse2.precompute import column_parallel, ground_parallel, sun_parallel
-        from sosfuse2.solve import geometry_workers
+        from sosfuse2.precompute.column_parallel import workers
 
-        pool = {'COLUMN_WORKERS': column_parallel, 'SUN_WORKERS': sun_parallel,
-                'GROUND_WORKERS': ground_parallel, 'GEOMETRY_WORKERS': geometry_workers}
-        assert pool[name].workers(actual) == default_workers()
+        assert workers(actual) == default_workers()
     assert type(actual) is type(expected)
     assert actual == expected
 
@@ -148,3 +145,11 @@ def test_retired_flag_warns():
     with pytest.warns(UserWarning, match='W_KERNEL_FLAG_RETIRED'):
         settings = SolverSettings.from_environment({'SOSFUSE2_KERNEL_FLAGS': 'STRATO,GCACHE'})
     assert settings.transport.flags == ('STRATO',)
+
+
+@pytest.mark.parametrize('kernel', [dict(flags=['STRATO']), dict(ground_sh=dict(order=16))])
+def test_kernel_settings_mismatch(tmp_path, kernel):
+    from sosfuse2.solve.build import create_configured
+
+    with pytest.raises(ValueError, match='E_KERNEL_FLAGS'):
+        create_configured(tmp_path, dict(kernel=kernel), [550.], 'numpy', {}, settings=SolverSettings())

@@ -494,7 +494,7 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
     def create(_path, _cfg, wavelengths, *_args, **_kwargs):
         kernel = SimpleNamespace(xp=xp, profile_n=161, sync=lambda: None, host=np.asarray, constants={},
                                  device_constants={}, split=SimpleNamespace(ksplit_aero=object()), ground_sh_tables={'temp': object()})
-        return SimpleNamespace(kernel=kernel, W=len(wavelengths)), None
+        return SimpleNamespace(kernel=kernel, W=len(wavelengths)), SimpleNamespace()
 
     class SecondChunkStarted(Exception):
         pass

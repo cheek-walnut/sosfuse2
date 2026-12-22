@@ -11,14 +11,10 @@ import numpy as np
 from ..foundation import numpy_primitives
 from ..foundation.events import worker_phase
 from . import column_parallel as cp
-from .column_parallel import default_workers, freeze, thaw
+from .column_parallel import workers, freeze, thaw
 
 ENV = 'SOSFUSE2_SUN_WORKERS'
 _STATE = {}
-
-
-def workers(count):
-    return default_workers() if count is None else count
 
 
 def _init(frozen, h, x, radius, n, optics, method, sources):
@@ -38,7 +34,7 @@ def _row(old, h, x, radius, n, base, optics, method):
     from ..rays.ray_columns import integrate, replace
 
     if optics is not None and method == 'exact':
-        # density.sun_method exact (T3): same rays and probe end; only the selected PROFILE columns of base change.
+        # Keep the same rays and probe end. Replace only the selected profile columns.
         from ..atmosphere.density import exact_profile_columns
 
         return replace(base, exact_profile_columns(p, d, old.probe.boundaries(p, d)[:, -1], optics), optics)

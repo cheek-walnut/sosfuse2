@@ -168,10 +168,10 @@ def _check(folder, case):
         cell = geometry.cell(i)
         index = np.linspace(0, len(cell['d']) - 1, 55, dtype=int) if dense else [0, 1, -1]
         groups.append(bundle_queries.subset(cell, index))
-    bundle = ray_bundle.Bundle(groups, geometry_workers=None)
+    bundle = ray_bundle.Bundle(groups)
     bundle_columns.prepare_bundle(kernel, kernel.setup(state, bundle.nq), bundle)
     bundle.host_coordinates = bundle.arrays
-    bundle.arrays = ray_bundle.device_geometry(bundle.arrays, geometry_workers=None)
+    bundle.arrays = ray_bundle.device_geometry(bundle.arrays)
 
     def phase_table(coefficients, width):
         flags = cuda_host.defines(width, kernel.config(width).defines, (1, 0, 0))

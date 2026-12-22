@@ -33,8 +33,7 @@ def solver():
     sun = SimpleNamespace(h=np.array([0.0, 80.0]), x=np.array([0.0, 1.0]), col=np.zeros((2, 2, 5)))
     geo = SimpleNamespace(h=np.array([0.0, 80.0]), chi=np.array([0.0, 1.0]), cfg={}, sun=sun)
     kernel = SimpleNamespace(height=1.2, host=lambda value: value)
-    old = SimpleNamespace(columns=ColumnSettings())
-    ctx = SimpleNamespace(b=SimpleNamespace(sh=SimpleNamespace(old=old)), preparation=Preparation())
+    ctx = SimpleNamespace(columns=ColumnSettings(), preparation=Preparation())
     return SimpleNamespace(geo=geo, kernel=kernel, fuse_state={}, ctx=ctx)
 
 
@@ -80,7 +79,7 @@ def sun_folder(tmp_path, monkeypatch):
 
 def cache_keys(tmp_path, monkeypatch, columns=ColumnSettings()):
     s = solver()
-    s.ctx.b.sh.old.columns = columns
+    s.ctx.columns = columns
     optics = density.build({})
     bundle = SimpleNamespace(arrays={
         'starts': np.zeros((1, 3)), 'dirs': np.array([[0.0, 0.0, 1.0]]), 'cell_off': np.array([0, 1]),
@@ -473,10 +472,10 @@ def test_cache_scope_matrix(tmp_path, monkeypatch):
         column_table.source_hash.cache_clear()
 
 
-def test_column_settings_cache_keys():
+def test_column_settings_cache_keys(tmp_path):
     from dataclasses import fields, replace
     from sosfuse2.backends.mlx_boundary import boundary_key
-    from sosfuse2.precompute import ground_parallel
+    from sosfuse2.precompute import ground_parallel, query_cache
     from sosfuse2.solve.bundle_columns import density_key, strato_key
 
     s = solver()
@@ -487,12 +486,16 @@ def test_column_settings_cache_keys():
         starts=np.zeros((1, 3)), dirs=np.array([[0., 0., 1.]]), cell_off=np.array([0, 1]), end_col=np.zeros((1, 5)),
     ))
 
+    s.host_cache_root = tmp_path
+    s.ctx.b = SimpleNamespace(R=6371.0, sh=SimpleNamespace(OBS=0.1, old=None))
+    angles = np.zeros(1)
+
     def keys(columns):
-        s.ctx.b.sh.old.columns = columns
-        s.ctx.b.R = 6371.0
+        s.ctx.columns = columns
         config = dict(columns=columns, strato_profile=profile, density_optics=s.density_optics)
         result = dict(
             endpoint=endpoint_identity.identity(s)[1],
+            query02=host_cache.digest(query_cache._location(s, [0], angles, angles)[1]),
             legacy=ray_geometry.identity(s, 2)[1],
             table=column_table.table_key(profile, columns.main_method),
             density=column_cache.cache_key(s.kernel, bundle, config, 'density'),
@@ -508,20 +511,22 @@ def test_column_settings_cache_keys():
             result['refracted'], = ground_parallel._REFRACTED_GEOMETRY
 
         def record(folder, key, build, **kwargs):
+            assert folder.parent.name == 'endpoints_' + result['endpoint']
             result[key['kind']] = host_cache.digest(key)
             return dict(columns=np.zeros((2, 2, 4)))
 
         with patch.object(host_cache, 'cached', record), patch.object(host_cache, '_ground_values'):
+            host_cache.endpoint_columns(s, bundle.arrays, s.density_optics)
             host_cache.corrected_sun(s, s.density_optics, columns.sun_method, 1)
             host_cache.prepare_ground(s, s.ctx, s.density_optics, columns.sun_method)
         return result
 
     strato = {'strato', 'bundle_strato', 'mlx'}
     changes = {
-        'main_method': ('exact', strato | {'endpoint', 'legacy', 'table', 'density', 'bundle_density'}),
+        'main_method': ('exact', strato | {'endpoint', 'endpoint02', 'query02', 'legacy', 'table', 'density', 'bundle_density'}),
         'sun_method': ('exact', {'sun02', 'ground', 'attach', 'refracted'}),
         'strato_walk': ('segments', strato | {'attach'}),
-        'strato_component_radius': (False, strato | {'attach'}),
+        'strato_component_radius': (False, set()),
     }
     assert {field.name for field in fields(ColumnSettings)} == changes.keys()
     for method in ('gl24', 'table-v1'):
@@ -533,8 +538,6 @@ def test_column_settings_cache_keys():
                 expected = affected.copy()
                 if field.startswith('strato_') and method != 'gl24':
                     expected -= strato
-                if field == 'strato_component_radius' and walk != 'nodes':
-                    expected.clear()
                 assert {k for k in before if before[k] != after[k]} == expected, (method, walk, field)
 
 

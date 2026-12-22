@@ -7,9 +7,7 @@ without the CPU integration routines, so a cache hit must never require them.
 
 
 def strato_key(profile, columns):
-    from ..atmosphere.stratosphere import walk_key
-
-    walk = walk_key(columns) if columns.main_method == 'gl24' else ()
+    walk = (columns.strato_walk,) if columns.main_method == 'gl24' else ()
     return (columns.main_method, *walk) + tuple(profile[name] for name in ('center', 'sigma', 'norm'))
 
 

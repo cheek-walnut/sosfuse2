@@ -80,7 +80,7 @@ def query_groups(raws, group):
     return groups, sizes
 
 
-def query_bundle(raws, group, xp, *, geometry_workers, refraction=False):
+def query_bundle(raws, group, xp, *, geometry_workers=None, refraction=False):
     """Pack one batch and remember the raw pack sizes for both scattering orders."""
     from .ray_bundle import Bundle
 

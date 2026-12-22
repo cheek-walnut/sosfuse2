@@ -203,7 +203,7 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
     cfg.update(L=16, wavelengths=waves, wavelengths_nm=np.linspace(450, 650, waves).tolist())
     s, scope = prepare(tmp_path, monkeypatch, state, cfg)
     geometry = TransientGeometry(s, scope)
-    bundle = Bundle([geometry.cell(i) for i in range(3)], geometry_workers=None)
+    bundle = Bundle([geometry.cell(i) for i in range(3)])
     transfer.prepare_bundle(s.kernel, s.kernel.setup(s, bundle.nq), bundle)
     payload = transfer.device_payload(s, SimpleNamespace(bundle=bundle, ground_bundle=bundle))
 

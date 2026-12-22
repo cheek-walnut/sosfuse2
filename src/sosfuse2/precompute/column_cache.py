@@ -50,9 +50,7 @@ def cache_key(kernel, bundle, c, kind):
     columns = c['columns']
     method = method_identity(columns.main_method)
     if kind == 'strato' and columns.main_method == 'gl24':
-        from ..atmosphere.stratosphere import walk_key
-
-        method = dict(method, walk=walk_key(columns))
+        method = dict(method, walk=columns.strato_walk)
     return hashlib.sha256(
         json.dumps(
             dict(

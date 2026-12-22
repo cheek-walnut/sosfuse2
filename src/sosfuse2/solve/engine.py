@@ -244,6 +244,10 @@ class EngineContext(Mapping):
     R = R
     basis_at = staticmethod(engine_core.basis_at)
 
+    @property
+    def columns(self):
+        return self.b.sh.old.columns
+
     def attach_profiles(self, solver, state, *, refract_ground=False):
         """Prepare ground radiance once, with the last profile that changes the optical depth."""
         from ..atmosphere import density, stratosphere, tropo_profile
@@ -524,7 +528,7 @@ def create(
     prepare_ground=True,
     aerosol=None,
     domain=None,
-    settings=None,
+    settings,
 ):
     """Create a solver, its private context, and the selected settings.
 
@@ -552,10 +556,6 @@ def create(
         raise ValueError('E_LAYERS_BACKEND: the native CPU kernel does not read homogeneous shells')
     domain = domain or Domain(step_km=density.profile_step_km(state))
     obs = OBS if observer_km is None else observer_km
-    if settings is None:
-        from .solver_settings import SolverSettings
-
-        settings = SolverSettings.from_environment(os.environ)
     medium = _medium(state, domain, obs, spec, aerosol, settings.columns, settings.preparation.table_cache)
     ctx = _context(
         medium, aerosol, prepare_ground, settings.preparation, threads,

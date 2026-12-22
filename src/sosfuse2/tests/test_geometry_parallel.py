@@ -15,6 +15,8 @@ import unittest
 from unittest import mock
 
 import numpy as np
+import pytest
+from sosfuse2.atmosphere.column_settings import ColumnSettings
 from sosfuse2.precompute.preparation_settings import Preparation
 from sosfuse2.solve.solver_settings import SolverSettings
 
@@ -181,7 +183,8 @@ def init_small_column_tables(*args):
     gp._init(*args)
 
 
-def test_extended_direct_callback_reuses_column_tables(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('method', ['table-v1', 'gl24'])
+def test_extended_direct_callback_reuses_column_tables(tmp_path, monkeypatch, capsys, method):
     monkeypatch.setattr(column_table, 'NA', 32)
     monkeypatch.setattr(column_table, 'NX', 32)
     monkeypatch.setattr(column_table, '_MEMO', OrderedDict())
@@ -194,7 +197,7 @@ def test_extended_direct_callback_reuses_column_tables(tmp_path, monkeypatch, ca
             tmp_path / 'solver',
             'full',
             1,
-            settings=SolverSettings(),
+            settings=SolverSettings(columns=ColumnSettings(main_method=method)),
             kernel_factory=lambda threads, height, g: SimpleNamespace(xp=np, height=height, domain=domain),
             grid=lambda *args: (np.array([0., 4., 120.]), np.deg2rad([0., 80., 90., 110.]), 2, 8, 4),
             sun_geometry=lambda *args: None,
@@ -212,7 +215,7 @@ def test_extended_direct_callback_reuses_column_tables(tmp_path, monkeypatch, ca
     with mock.patch.object(column_table, 'build_table', wraps=column_table.build_table) as build:
         serial.build_packed()
     # Two cumulative tables (ground and tangent) for each of the nine profiles.
-    assert build.call_count == 18
+    assert build.call_count == (18 if method == 'table-v1' else 0)
 
     scope.preparation = Preparation(geometry_workers=2)
     with mock.patch.object(gp, '_init', init_small_column_tables):

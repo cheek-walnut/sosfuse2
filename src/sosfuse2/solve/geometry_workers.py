@@ -1,15 +1,10 @@
-"""Worker count and phase record of endpoint preparation, shared by the cell pool and the ray packing threads."""
+"""Phase record of endpoint preparation."""
 
 import time
 
 from ..foundation.events import worker_phase
-from ..foundation.host_limits import default_workers
 
 ENV = 'SOSFUSE2_GEOMETRY_WORKERS'
-
-
-def workers(setting):
-    return default_workers() if setting is None else setting
 
 
 def worker_event(result, count, completed, reason, started):

@@ -115,7 +115,7 @@ def identity(s, version):
     )
     from ..atmosphere.slant_columns import identity as column_identity
 
-    content['column_method'] = column_identity(s.ctx.b.sh.old.columns.main_method)
+    content['column_method'] = column_identity(s.ctx.columns.main_method)
     from ..atmosphere.slant_columns import molecular
 
     content['minor_profiles'] = [molecular(None, k) for k in (2, 3)]
@@ -447,7 +447,7 @@ class TwoLayerGeometry(ResidentGeometry):
         if self.scope.preparation.host_cache and optics is not None:
             # Installed bytes already include the density correction. Prefixes
             # share those exact bytes, including the current state's col1.
-            key = density_key(optics, self.scope.b.sh.old.columns)
+            key = density_key(optics, self.scope.columns)
             self.bundle.density_columns = {key: self.bundle.arrays['end_col']}
             self.ground_bundle.density_columns = {key: self.ground_bundle.arrays['end_col']}
 

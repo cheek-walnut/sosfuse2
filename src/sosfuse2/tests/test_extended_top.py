@@ -315,7 +315,7 @@ def test_reused_aerosol_column_matches_fresh_pack(tmp_path, monkeypatch, method,
     s = NS(kernel=NS(height=3., domain=d), geo=NS(chi=np.array([0., np.pi])))
     old = NS(domain=d, probe=NS(boundaries=partial(shell.boundaries, domain=d), gl=shell.gl))
     old.columns, old.table_cache = columns, None
-    s.ctx = scope = NS(b=NS(sh=NS(old=old)), threads=1, preparation=Preparation(),
+    s.ctx = scope = NS(columns=columns, b=NS(sh=NS(old=old)), threads=1, preparation=Preparation(),
                        basis_at=lambda p: np.broadcast_to(np.eye(3), (len(p), 3, 3)))
 
     def fresh(profile):

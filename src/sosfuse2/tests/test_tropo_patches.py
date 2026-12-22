@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve import ray_geometry as gm
 from sosfuse2.atmosphere import tropo_profile as tp
 from sosfuse2.solve.source_solver import load_engine
@@ -62,7 +63,7 @@ def test_create_defaults_match_the_module_constants(tmp_path, monkeypatch):
     state = copy.deepcopy(gm.normal_state())
     H = state['parameters']['scale_height_km']
     with pytest.raises(Stop):
-        engine.create(state, tmp_path, 'selftest', 2, 550.0, kernel_factory=lambda t, H, g: ('kernel', t, H, g))
+        engine.create(state, tmp_path, 'selftest', 2, 550.0, settings=SolverSettings(), kernel_factory=lambda t, H, g: ('kernel', t, H, g))
     geo, scope = captured['geo'], captured['scope']
     assert scope.b.sh.OBS == engine.OBS
     assert (
@@ -102,7 +103,7 @@ def test_create_hooks_reach_geometry_kernel_and_scope(tmp_path, monkeypatch):
             2,
             550.0,
             observer_km=0.8,
-            kernel_factory=lambda t, H, g: ('kernel', t),
+            settings=SolverSettings(), kernel_factory=lambda t, H, g: ('kernel', t),
             grid=grid,
             sun_geometry=sun,
             prepare_ground=False,
@@ -135,7 +136,7 @@ def profile_scope(state, cache, monkeypatch):
             cache,
             'selftest',
             1,
-            kernel_factory=lambda *args: None,
+            settings=SolverSettings(), kernel_factory=lambda *args: None,
             sun_geometry=lambda *args: None,
             aerosol=tp.engine_hooks(state),
         )

@@ -57,7 +57,7 @@ def main(out, source_npz, full_source=None):
     # 2. partition invariance of per-ray kernel inputs (captured table packs)
     ee, aa = np.meshgrid(el, az, indexing='ij')
     raws = tf.capture_rays(s, hs[0], ee, aa, np.empty(0, 'f4'))
-    bundles = {g: Bundle(query_groups(raws, g)[0], np, geometry_workers=None) for g in (4, 32, 64)}
+    bundles = {g: Bundle(query_groups(raws, g)[0], np) for g in (4, 32, 64)}
     per_ray = ('dirs', 'weights', 'edge_off', 'edges', 'lower', 'end_j', 'end_f', 'end_col', 'hits')
     inv = {k: all((within_tol(bundles[g].arrays[k], bundles[4].arrays[k], rtol=1e-3)) for g in (32, 64)) for k in per_ray}
     blocks = {g: int(bundles[g].cells) for g in bundles}
@@ -93,7 +93,7 @@ def main(out, source_npz, full_source=None):
             seconds_fixed_repeat=tc,
         )
         braws = solver._box_rays[0]
-        bb = {g: Bundle(query_groups(braws, g)[0], np, geometry_workers=None) for g in (4, 32, 64)}
+        bb = {g: Bundle(query_groups(braws, g)[0], np) for g in (4, 32, 64)}
         r['partition_per_ray_identical'] = all(
             (within_tol(bb[g].arrays[k], bb[4].arrays[k], rtol=1e-3)) for k in per_ray for g in (32, 64)
         )

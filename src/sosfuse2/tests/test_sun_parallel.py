@@ -81,7 +81,7 @@ class SunParallelTests(unittest.TestCase):
                     assert_equivalent(x[key], y[key])
 
     def test_worker_setting(self):
-        with mock.patch.object(sp, 'default_workers', return_value=3):
+        with mock.patch('sosfuse2.precompute.column_parallel.default_workers', return_value=3):
             self.assertEqual(sp.workers(Preparation.from_environment({sp.ENV: ''}).sun_workers), 3)
         for value in ('0', '-1', 'wrong'):
             with self.assertRaisesRegex(ValueError, 'E_SUN_WORKERS'):

@@ -8,17 +8,13 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from ..atmosphere.components import MOLECULAR_COLUMNS
 from ..rays.shell_segments import incoming_rays
-from .column_parallel import default_workers, freeze, thaw
+from .column_parallel import workers, freeze, thaw
 from ..foundation.events import worker_phase
 from . import column_parallel as cp
 
 ENV = 'SOSFUSE2_GROUND_WORKERS'
 _STATE = None
 _SOURCE_DRIFT = None
-
-
-def workers(count):
-    return default_workers() if count is None else count
 
 
 def _functions(scope, sun):
@@ -71,8 +67,7 @@ def _cell(f, data, kind, task):
     from ..rays.ray_columns import integrate, replace
 
     exact = optics is not None and method == 'exact'
-    # exact (density.sun_method, T3g): the GL24 walk keeps the base and strato columns; the selected PROFILE columns
-    # come from the closed form over the same [0, end] (host and strato kinds alike).
+    # Keep GL24 for base and stratosphere columns. Integrate selected profiles exactly over the same path.
     col, corrected, st = integrate(
         p, d, f, 24, legacy=True, optics=None if exact else optics, profile=profile if kind in ('strato', 'refracted') else None
     )
@@ -160,7 +155,7 @@ def refracted_ground_geometry(s, scope, layer):
 
     from ..atmosphere.density import profile_identity
 
-    method = scope.b.sh.old.columns.sun_method
+    method = scope.columns.sun_method
 
     optics = s.density_optics
     digest = hashlib.sha256()

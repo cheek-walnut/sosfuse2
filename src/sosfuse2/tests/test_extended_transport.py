@@ -97,7 +97,7 @@ def test_observer_stop_acceleration_and_record(monkeypatch):
     for T, index, should_converge in ((80, 4, False), (120, 5, False), (120, 6, True)):
         k = ss.Kernel(backend='numpy', L=16, domain=Domain(T, .5, (120.,) if T > 80 else (), 'vacuum' if T > 80 else None))
         s = NS(kernel=k, geo=NS(ns=1), W=1)
-        wrap = source_iteration.Solver(s, None, prepared=True)
+        wrap = source_iteration.Solver(s, None, prepared=True, anderson_history='device', export_moment=False)
         calls = iter(range(8))
 
         def boxes(x):

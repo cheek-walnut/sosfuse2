@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.atmosphere import density, density_profiles, minor_absorbers as minor, native_columns, stratosphere, tropo_profile
 from sosfuse2.foundation import content_identity as identity, top
 from sosfuse2.jobs.pipeline_payload import PreparedSegments
@@ -480,7 +481,7 @@ def test_engine_calls_grid_kernel_then_sun(monkeypatch, tmp_path):
         calls.append('sun')
         return 'custom sun'
     with pytest.raises(Stop):
-        engine.create(state, tmp_path, 'selftest', 1, grid=grid, kernel_factory=kernel,
+        engine.create(state, tmp_path, 'selftest', 1, grid=grid, settings=SolverSettings(), kernel_factory=kernel,
                       sun_geometry=sun, prepare_ground=False)
     assert calls == ['grid', 'kernel', 'sun']
     assert captured['geo'].sun == 'custom sun' and captured['kernel'] == 'custom kernel'

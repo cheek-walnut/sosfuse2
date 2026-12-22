@@ -420,7 +420,7 @@ def gpu(out, only=None):
         src[:, :571] = rng.random((s.geo.ns, 571, s.W), dtype=np.float32) * np.float32(1e-3)
         if strato:
             src[:, 571:] = src[:, 10:571] * np.float32(0.1)
-        bundle = Bundle([g], s.kernel.xp, geometry_workers=None)
+        bundle = Bundle([g], s.kernel.xp)
         for first in (True, False):
             ref, Y = numpy_reference.transport(g, c, src, first, return_basis=True)
             moment, flux = numpy_reference.project(g, ref, c, Y)

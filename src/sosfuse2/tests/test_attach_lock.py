@@ -10,7 +10,7 @@ import numpy as np
 from sosfuse2.precompute.attach_cache import attach_lock_name
 from sosfuse2.atmosphere.stratosphere import _geometry_key, profile_config
 
-SCOPE = types.SimpleNamespace(b=types.SimpleNamespace(sh=types.SimpleNamespace(old=types.SimpleNamespace(columns=ColumnSettings()))))
+SCOPE = types.SimpleNamespace(columns=ColumnSettings())
 STATES = json.loads((paths.FIXTURES / 'states_lutv2_strato_usstd.json').read_text())['states']
 
 

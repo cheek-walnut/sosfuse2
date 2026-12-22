@@ -33,8 +33,6 @@ def create_cached(state, create, settings, *, report=None):
     from ..precompute import attach_cache
 
     def assemble(folder):
-        if folder == settings.preparation.attach_cache:
-            return create(settings=settings)
         preparation = replace(settings.preparation, attach_cache=folder)
         solver, scope = create(settings=replace(settings, preparation=preparation))
         scope.preparation = settings.preparation

@@ -49,7 +49,9 @@ def context(s, optics, *, endpoint=False):
     from .endpoint_identity import grid_identity, identity
     from ..atmosphere.density import DEFAULTS, column_identity
 
-    common, signature = identity(s) if endpoint else grid_identity(s)
+    common, signature = identity(s)
+    if not endpoint:
+        common = grid_identity(common)
     # Include the complete common identity, not only its shortened directory name. Profile: effective table bytes,
     # grid N/step, mask, scale, normalization and origin; options/asset/mask alone do not separate injected tables.
     # Additional sources cover sun_parallel rows, ground_parallel cells, density corrections, column workers and methods,

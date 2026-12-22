@@ -324,13 +324,6 @@ def geometry_parameters(state):
     return {k: v for k, v in state.get('parameters', {}).items() if k not in ATTACH_OPTICS_PARAMS}
 
 
-def walk_key(columns):
-    """Only the node walk chooses how to sum the radius components."""
-    if columns.strato_walk == 'nodes':
-        return ('nodes', columns.strato_component_radius)
-    return (columns.strato_walk,)
-
-
 def _geometry_key(s, scope, profile):
     """Everything the per-cell ground geometry below reads, except the state optics combined afterwards.
     Unknown dependence is fail-safe only if it shows in these inputs."""
@@ -345,13 +338,13 @@ def _geometry_key(s, scope, profile):
         h.update(name.encode())
         h.update(bytes.fromhex(source_identity.file_sha(paths.PKG / name)))
     d = getattr(s, 'density_optics', None)
-    columns = scope.b.sh.old.columns
+    columns = scope.columns
     # Include the PROFILE identity and ground-ray method, not only the sun.col bytes.
     h.update(
         json.dumps(
             dict(
                 domain=getattr(scope, 'domain', Domain()).identity(),
-                walk=walk_key(columns),
+                walk=columns.strato_walk,
                 profile=[profile['center'], profile['sigma'], profile['norm']],
                 cfg=s.geo.cfg,
                 params=geometry_parameters(s.fuse_state),

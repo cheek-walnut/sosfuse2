@@ -148,10 +148,10 @@ def main(work, v1_source):
     c_pack = G.aerosol_column_pack_route(host, scope.b.sh.old)
     t_pack = time.perf_counter() - t
     t = time.perf_counter()
-    c1 = G.aerosol_column(host, 3.0, method=scope.b.sh.old.columns.main_method, table_cache=scope.preparation.table_cache, workers=1)
+    c1 = G.aerosol_column(host, 3.0, method=scope.columns.main_method, table_cache=scope.preparation.table_cache, workers=1)
     t1 = time.perf_counter() - t
     t = time.perf_counter()
-    c4 = G.aerosol_column(host, 3.0, method=scope.b.sh.old.columns.main_method, table_cache=scope.preparation.table_cache, workers=4)
+    c4 = G.aerosol_column(host, 3.0, method=scope.columns.main_method, table_cache=scope.preparation.table_cache, workers=4)
     t4 = time.perf_counter() - t
     report['column_timing_full_grid_H3'] = dict(
         rays=len(c4),

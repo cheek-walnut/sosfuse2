@@ -35,7 +35,7 @@ def host_ray(p, d, edges, lower):
 
 
 def panels(native, host, u, segment=0):
-    a = device_geometry(host, geometry_workers=None)
+    a = device_geometry(host)
     nodes = np.asarray(u, 'f4')
     h, widths = np.empty_like(nodes), np.empty_like(nodes)
     lit = np.empty(len(nodes), 'i4')
@@ -162,8 +162,8 @@ def test_geometry_upload_and_prefix(monkeypatch):
              edges=np.array([[0., 1000., 1000.01], [0., 10., 20.]]), lower=np.ones((2, 2), bool),
              end_fraction=np.zeros(2), end_index=np.zeros(2), end_columns=np.ones((2, 5)),
              hits_ground=np.array([True, False]), nq=8)
-    host = Bundle([g, g], np, geometry_workers=None)
-    direct = Bundle([g, g], xp, geometry_workers=None)
+    host = Bundle([g, g], np)
+    direct = Bundle([g, g], xp)
     promoted = promote_bundle(host, xp)
     wire = _transport_payload(host)
     next_group = _transport_payload(host)

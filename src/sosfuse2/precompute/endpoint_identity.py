@@ -129,16 +129,16 @@ def _grid(s):
     return content
 
 
-def grid_identity(s):
+def grid_identity(endpoint):
     """Solar and ground columns have their own integration rules."""
-    return _signature(_grid(s))
+    return {k: v for k, v in endpoint.items() if k != 'column_method'}
 
 
 def identity(s):
     from ..atmosphere.slant_columns import identity as column_identity
 
     content = _grid(s)
-    content['column_method'] = column_identity(s.ctx.b.sh.old.columns.main_method)
+    content['column_method'] = column_identity(s.ctx.columns.main_method)
     return _signature(content)
 
 

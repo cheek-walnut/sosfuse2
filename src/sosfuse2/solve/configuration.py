@@ -38,6 +38,7 @@ def numerical_environment(scope, environ=None):
 
     if environ is None:
         environ = os.environ
+    # Validate MLX options here even though the record keeps the raw strings.
     Mlx.from_environment(environ)
     return numerical_record(scope, environ, ColumnSettings.from_environment(environ))
 
@@ -443,8 +444,6 @@ def backend_checks(transport, environ):
     """Only '1' enables these switches, but any nonzero text excludes layers and refraction."""
     from dataclasses import replace
 
-    if environ is None:
-        return transport
     return replace(
         transport,
         verify=environ.get('SOSFUSE2_KSPLIT_VERIFY', '').strip() not in ('', '0'),
@@ -654,6 +653,8 @@ def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, se
         if environ is None:
             environ = dict(os.environ)
         settings = SolverSettings.from_environment(environ)
+    elif not geometry_only and environ is None:
+        raise TypeError("state_settings requires environ with explicit settings")
     if geometry_only:
         cfg = settings_for(a, transport=settings.transport)
         state = effective_state(found[0], a)

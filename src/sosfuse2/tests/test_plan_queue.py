@@ -36,8 +36,7 @@ def probe_context():
     from sosfuse2.atmosphere.column_settings import ColumnSettings
     from sosfuse2.precompute.preparation_settings import Preparation
 
-    old = SimpleNamespace(columns=ColumnSettings())
-    return SimpleNamespace(b=SimpleNamespace(sh=SimpleNamespace(old=old)), preparation=Preparation())
+    return SimpleNamespace(columns=ColumnSettings(), preparation=Preparation())
 
 
 # The logged runs used nr20/nphi64; replay that grid with the current geometry identity.

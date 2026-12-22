@@ -80,9 +80,9 @@ def compare(groups, label):
     t = time.perf_counter()
     old = OldBundle(groups, np)
     t_old = time.perf_counter() - t
-    loop = Bundle(groups, np, loop=True, geometry_workers=None)
+    loop = Bundle(groups, np, loop=True)
     t = time.perf_counter()
-    new = Bundle(groups, np, geometry_workers=None)
+    new = Bundle(groups, np)
     t_new = time.perf_counter() - t
     same = {}
     for k in old.arrays:
@@ -136,7 +136,7 @@ def overflow_case():
     # 17 kept intervals whose high bits are zero still fit uint16 in the loop.
     g2 = dict(g, lower=np.r_[np.ones(16, bool), np.zeros(2, bool)][None])
     out['fits_original'] = OldBundle([g2], np).arrays['lower'].tolist()
-    out['fits_vector'] = Bundle([g2], np, geometry_workers=None).arrays['lower'].tolist()
+    out['fits_vector'] = Bundle([g2], np).arrays['lower'].tolist()
     out['pass'] = out['original'] == out['vector'] == 'OverflowError' and out['fits_original'] == out['fits_vector']
     return out
 

@@ -1,5 +1,6 @@
 """Small full-domain solvers and serial execution for numerical tests."""
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve import endpoint_cells
 import copy
 import json
@@ -50,7 +51,7 @@ def small_solver(path, T=120, upper_air='vacuum', backend='numpy', step=.5, wave
         inputs['stratosphere'] = dict(status='enabled')
         inputs['parameters']['stratosphere_tau550'] = .01
     s, ctx, _ = engine.create(inputs, path, 'full', 1, domain=d, grid=grid,
-                              kernel_factory=lambda *a: source_solver.Kernel(1, a[1], a[2], backend, L=L, domain=d),
+                              settings=SolverSettings(), kernel_factory=lambda *a: source_solver.Kernel(1, a[1], a[2], backend, L=L, domain=d),
                               prepare_ground=False)
     if wavelengths is not None:
         s = ctx.Solver(s.geo, s.kernel, wavelengths, 1, .03)

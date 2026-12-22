@@ -5,7 +5,6 @@ import math
 
 import numpy as np
 
-from ..atmosphere.stratosphere import walk_key
 from . import numpy_reference as ref
 
 
@@ -179,7 +178,7 @@ def boundary_key(constants):
         sp = constants['strato_profile']
         st_key = (float(sp['center']), float(sp['sigma']), float(sp['norm']), sp.get('end_km'))
         if method == 'gl24':
-            st_key += walk_key(constants['columns'])
+            st_key += (constants['columns'].strato_walk,)
     dom = getattr(opt.get('old'), 'domain', constants.get('domain')) if opt is not None else constants.get('domain')
     dom_key = None if dom is None else (dom.top_km, dom.step_km, dom.lower_end, dom.air_end)
     if opt is None:

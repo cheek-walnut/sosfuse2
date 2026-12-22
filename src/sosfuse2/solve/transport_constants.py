@@ -77,7 +77,7 @@ def host_constants(context, s, nq, features):
     directions, values = _ground_rows(s)
     constants = dict(
         domain=context.domain,
-        columns=s.ctx.b.sh.old.columns,
+        columns=s.ctx.columns,
         preparation=s.ctx.preparation,
         L=context.L,
         W=s.W,
