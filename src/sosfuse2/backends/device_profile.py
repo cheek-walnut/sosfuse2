@@ -13,6 +13,8 @@ SOSFUSE2_LAUNCH_CELLS (fixed cells per launch, disables the adaptive split) and 
 import json
 import math
 import os
+from collections.abc import Collection
+
 from ..foundation import paths
 
 CONFIG = paths.CONFIGS / 'devices.json'
@@ -31,6 +33,22 @@ def _number(name, value, allow_none=True):
     return None if allow_none and out == 0 else out
 
 
+def launch_seconds(name: str, value: str | None) -> float | None:
+    # Missing uses the profile. An explicit zero, blank, 'none' or 'off' disables the limit.
+    return None if value is None else _number(name, value) or 0.0
+
+
+def launch_pause(value: str | None) -> float | None:
+    if value is None:
+        return None
+    return _number('SOSFUSE2_LAUNCH_PAUSE_MS', value, allow_none=False)
+
+
+def pool_limit_gib(text: str) -> float | None:
+    value = text.strip()
+    return _number('SOSFUSE2_POOL_LIMIT_GIB', value, allow_none=False) if value else None
+
+
 def profiles():
     data = json.loads(CONFIG.read_text())
     if data.get('schema') != 1 or not isinstance(data.get('profiles'), dict):
@@ -38,13 +56,31 @@ def profiles():
     return data['profiles']
 
 
+def parse_profile(text: str, table: Collection[str] | None = None) -> str | None:
+    forced = text.strip()
+    if not forced:
+        return None
+    if table is None:
+        table = profiles()
+    if forced not in table:
+        raise ValueError(f'E_DEVICE_PROFILE: unknown SOSFUSE2_DEVICE_PROFILE={forced!r}; choose {sorted(table)}')
+    return forced
+
+
+def parse_cells(text: str) -> int | None:
+    cells = text.strip()
+    if not cells:
+        return None
+    if not (cells.isascii() and cells.isdigit()):  # isdigit() alone also accepts superscript digits
+        raise ValueError('E_LAUNCH_CELLS: SOSFUSE2_LAUNCH_CELLS must be a non-negative integer')
+    return int(cells)
+
+
 def select(device_name=None):
     """Return (name, profile dict with overrides applied, reason)."""
     table = profiles()
-    forced = os.environ.get('SOSFUSE2_DEVICE_PROFILE', '').strip()
+    forced = parse_profile(os.environ.get('SOSFUSE2_DEVICE_PROFILE', ''), table)
     if forced:
-        if forced not in table:
-            raise ValueError(f'E_DEVICE_PROFILE: unknown SOSFUSE2_DEVICE_PROFILE={forced!r}; choose {sorted(table)}')
         name, reason = forced, 'env SOSFUSE2_DEVICE_PROFILE'
     elif device_name is None:
         name, reason = 'mac', 'no CUDA device'
@@ -58,16 +94,10 @@ def select(device_name=None):
     target = os.environ.get('SOSFUSE2_LAUNCH_TARGET_SECONDS')
     if target is not None:
         p['launch_target_seconds'] = _number('SOSFUSE2_LAUNCH_TARGET_SECONDS', target)
-    pause = os.environ.get('SOSFUSE2_LAUNCH_PAUSE_MS')
+    pause = launch_pause(os.environ.get('SOSFUSE2_LAUNCH_PAUSE_MS'))
     if pause is not None:
-        p['launch_pause_ms'] = _number('SOSFUSE2_LAUNCH_PAUSE_MS', pause, allow_none=False)
-    cells = os.environ.get('SOSFUSE2_LAUNCH_CELLS', '').strip()
-    if cells:
-        if not (cells.isascii() and cells.isdigit()):  # isdigit() alone also accepts superscript digits
-            raise ValueError('E_LAUNCH_CELLS: SOSFUSE2_LAUNCH_CELLS must be a non-negative integer')
-        p['launch_cells_fixed'] = int(cells)
-    else:
-        p['launch_cells_fixed'] = None
+        p['launch_pause_ms'] = pause
+    p['launch_cells_fixed'] = parse_cells(os.environ.get('SOSFUSE2_LAUNCH_CELLS', ''))
     for key in ('launch_budget_seconds', 'launch_target_seconds'):
         p[key] = _number(key, p.get(key))
     if (
@@ -95,22 +125,27 @@ def pool_limit_bytes(free):
     (GiB, a positive number) when that is smaller. Up to 1.3.4 the cap was min(20 GiB, free - 1 GiB) at every site, which
     refused a state that needed more than 20 GiB on any card (E_PERSISTENT_VRAM_ADMISSION, for example, a 24 GB state despite sufficient free memory)."""
     room = int(free) - 1024**3
-    value = os.environ.get('SOSFUSE2_POOL_LIMIT_GIB', '').strip()
-    if not value:
+    value = os.environ.get('SOSFUSE2_POOL_LIMIT_GIB', '')
+    gib = pool_limit_gib(value)
+    if gib is None:
         return room
-    gib = _number('SOSFUSE2_POOL_LIMIT_GIB', value, allow_none=False)
     if gib * 1024**3 >= room:  # float compare first: a huge value would overflow int()
         return room
     limit = int(gib * 1024**3)
     if limit < 1:  # set_limit(size=0) removes the limit in CuPy, the opposite of what was asked
-        raise ValueError(f'E_DEVICE_PROFILE: invalid SOSFUSE2_POOL_LIMIT_GIB={value!r}')
+        raise ValueError(f'E_DEVICE_PROFILE: invalid SOSFUSE2_POOL_LIMIT_GIB={value.strip()!r}')
     return limit
 
 
 def _reserve_factor(name, default):
-    value = os.environ.get(name, '').strip()
+    factor = parse_reserve(name, os.environ.get(name, ''))
+    return default if factor is None else factor
+
+
+def parse_reserve(name: str, text: str) -> float | None:
+    value = text.strip()
     if not value:
-        return default
+        return None
     factor = _number(name, value, allow_none=False)
     if factor <= 0:
         raise ValueError(f'E_DEVICE_PROFILE: invalid {name}={value!r}')

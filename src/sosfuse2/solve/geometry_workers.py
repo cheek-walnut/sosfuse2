@@ -5,6 +5,7 @@ import time
 
 from ..foundation.events import worker_phase
 from ..foundation.host_limits import default_workers
+from ..precompute.preparation_settings import positive_workers
 
 ENV = 'SOSFUSE2_GEOMETRY_WORKERS'
 
@@ -16,13 +17,7 @@ def worker_setting():
 
 def workers(setting=None):
     value = worker_setting() if setting is None else setting
-    try:
-        count = int(value)
-    except ValueError:
-        raise ValueError('E_GEOMETRY_WORKERS: %s must be a positive integer' % ENV) from None
-    if count < 1:
-        raise ValueError('E_GEOMETRY_WORKERS: %s must be a positive integer' % ENV)
-    return count
+    return positive_workers('GEOMETRY', value)
 
 
 def worker_event(result, count, completed, reason, started):

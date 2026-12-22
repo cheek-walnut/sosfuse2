@@ -17,6 +17,7 @@ than the bound is one tile by itself.
 import os
 
 from .flags import GROUND_FLUX, MOMENTS
+from .transport_settings import mlx_enabled
 from .mlx_inputs import DEFAULT_TILE_SAMPLES, TILE_ENV, tile_samples  # noqa: F401
 
 ENV = 'SOSFUSE2_MLX'
@@ -24,10 +25,7 @@ coverage = {}
 
 
 def enabled():
-    value = os.environ.get(ENV, '').strip()
-    if value not in ('', '0', '1'):
-        raise ValueError(f'E_MLX: {ENV} must be 0 or 1')
-    return value == '1'
+    return mlx_enabled(os.environ.get(ENV, ''))
 
 
 def mode_name(first, phase, ground_only):

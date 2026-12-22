@@ -16,6 +16,13 @@ GROUND_FLUX = 1  # incident flux for the ground boundary
 QUERY = 2  # radiance in the four Stokes components of each ray
 
 
+def stage1_override(name: str, text: str) -> bool | None:
+    value = text.strip()
+    if value not in ('', '0', '1'):
+        raise ValueError(f'E_STAGE1_FLAG: SOSFUSE2_{name} must be 0 or 1')
+    return value == '1' if value else None
+
+
 def stage1_flags(profile):
     """Apply explicit arithmetic overrides to the selected device's defaults."""
     defaults = set(profile.get('stage1_defaults') or ())
@@ -24,23 +31,27 @@ def stage1_flags(profile):
         raise ValueError(f'E_DEVICE_PROFILE: unknown stage1_defaults {sorted(unknown)}')
     enabled = []
     for name in STAGE1_FLAGS:
-        value = os.environ.get('SOSFUSE2_' + name, '').strip()
-        if value not in ('', '0', '1'):
-            raise ValueError(f'E_STAGE1_FLAG: SOSFUSE2_{name} must be 0 or 1')
-        if value == '1' or (not value and name in defaults):
+        value = stage1_override(name, os.environ.get('SOSFUSE2_' + name, ''))
+        if value or (value is None and name in defaults):
             enabled.append(name)
     return tuple(enabled)
 
 
+def flag_names(text: str) -> tuple[str, ...]:
+    return tuple(name for name in text.replace(' ', '').split(',') if name)
+
+
 def default_flags():
     """Read the user flags. resolve_config applies role and wavelength rules."""
-    names = os.environ.get('SOSFUSE2_KERNEL_FLAGS', '').replace(' ', '').split(',')
-    return tuple(name for name in names if name)
+    return flag_names(os.environ.get('SOSFUSE2_KERNEL_FLAGS', ''))
 
 
 def deterministic():
     """Parse the optional deterministic accumulation setting."""
-    value = os.environ.get("SOSFUSE2_DETERMINISTIC", "0")
+    return parse_deterministic(os.environ.get('SOSFUSE2_DETERMINISTIC', '0'))
+
+
+def parse_deterministic(value: str) -> bool:
     if value not in ("0", "1"):
         raise ValueError("E_DETERMINISTIC: SOSFUSE2_DETERMINISTIC must be 0 or 1")
     return value == "1"
@@ -218,14 +229,23 @@ def resolve_config(flags=(), *, role=None, W=15):
     return KernelConfig(role, tuple(sorted(flags)), W)
 
 
+def parse_kernel_flags(text: str) -> tuple[str, ...]:
+    return resolve_config(flag_names(text)).flags
+
+
+def parse_ksplit(value: str) -> str:
+    text = value.strip()
+    if text not in ('', '0', '1', '2', '3'):
+        raise ValueError(f'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3 (got {text!r})')
+    return text
+
+
 def ksplit_request(backend, config, L):
     """Return the requested mode and, for an unsplit pass, the reason for disabling it.
 
     Explicit orders and modes are validated by the caller once the kernel width is known.
     """
-    text = os.environ.get('SOSFUSE2_KSPLIT', '').strip()
-    if text not in ('', '0', '1', '2', '3'):
-        raise ValueError(f'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3 (got {text!r})')
+    text = parse_ksplit(os.environ.get('SOSFUSE2_KSPLIT', ''))
     if config.instrumented:
         return '0', 'instrumented'
     if text:

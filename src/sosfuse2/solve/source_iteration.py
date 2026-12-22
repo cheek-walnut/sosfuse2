@@ -15,6 +15,7 @@ from ..foundation.harmonics import eigen_by_sh
 from ..foundation.timers import TIMERS, stage
 from ..foundation import dependencies, paths, top
 from .anderson import AndersonHistory
+from .solver_settings import parse_history
 
 
 _SOURCE_METRICS = (paths.PKG / dependencies.METRICS_CUDA_SOURCE).read_text(encoding='utf-8')
@@ -335,9 +336,7 @@ class Solver:
 
     def _new_history(self):
         """Read the storage request once. The first mix can refine device placement."""
-        history_storage = os.environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device')
-        if history_storage not in ('host', 'device'):
-            raise ValueError('E_ANDERSON_HISTORY: expected device or host')
+        history_storage = parse_history(os.environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device'))
         self.timings['anderson_history'] = history_storage
         anderson = AndersonHistory(
             self.kernel, self.s.W, history_storage == 'host', getattr(self.s, 'strato', None) is not None

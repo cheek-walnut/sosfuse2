@@ -5,6 +5,7 @@ import os
 import numpy as np
 
 from .sh_layout import count as harmonic_count
+from .transport_settings import mlx_tile_samples
 
 TILE_ENV = 'SOSFUSE2_MLX_TILE_SAMPLES'
 DEFAULT_TILE_SAMPLES = 1 << 20
@@ -12,17 +13,7 @@ DEFAULT_TILE_SAMPLES = 1 << 20
 
 def tile_samples():
     """Upper bound on the path samples one device tile may hold (SOSFUSE2_MLX_TILE_SAMPLES, default 2**20)."""
-    value = os.environ.get(TILE_ENV, '').strip()
-    if not value:
-        return DEFAULT_TILE_SAMPLES
-    try:
-        n = int(value)
-    except ValueError:
-        pass
-    else:
-        if n > 0:
-            return n
-    raise ValueError(f'E_MLX_TILE_SAMPLES: {TILE_ENV} must be a positive integer, got {value!r}')
+    return mlx_tile_samples(os.environ.get(TILE_ENV, ''))
 
 
 def domain_key(domain):

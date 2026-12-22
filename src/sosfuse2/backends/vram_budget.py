@@ -33,8 +33,12 @@ def aerosol_bytes(points, W):
     return points * 4 * aero_w(W) * 4
 
 
+def aerosol_limit_bytes(mb: str | float) -> int:
+    return int(float(mb) * 2**20)
+
+
 def aerosol_cap(mb, W):
-    return max(1, int(float(mb) * 2**20) // aerosol_bytes(1, W))
+    return max(1, aerosol_limit_bytes(mb) // aerosol_bytes(1, W))
 
 
 def ksplit_reserve(mode, free, field_bytes):

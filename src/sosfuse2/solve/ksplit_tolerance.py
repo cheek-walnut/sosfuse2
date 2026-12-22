@@ -9,19 +9,15 @@ from fractions import Fraction
 
 import numpy as np
 
+from ..backends.transport_settings import verify_tolerance
+
 
 def tolerances(environ=None):
     env = os.environ if environ is None else environ
     values = []
     for name, default in (('RTOL', '1e-5'), ('ATOL', '1e-7')):
         key = 'SOSFUSE2_KSPLIT_VERIFY_' + name
-        try:
-            value = float(env.get(key, default))
-        except (TypeError, ValueError):
-            raise ValueError(f'E_KSPLIT_VERIFY: {key} must be finite and nonnegative') from None
-        if not np.isfinite(value) or value < 0:
-            raise ValueError(f'E_KSPLIT_VERIFY: {key} must be finite and nonnegative')
-        values.append(value)
+        values.append(verify_tolerance(key, env.get(key, default)))
     return tuple(values)
 
 

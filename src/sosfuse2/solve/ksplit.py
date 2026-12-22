@@ -14,6 +14,7 @@ import weakref
 import numpy as np
 
 from ..backends.flags import MOMENTS
+from ..backends.transport_settings import split_fallback
 from ..atmosphere.components import allocate_column_records, column_record_bytes
 from ..backends import vram_budget
 from ..backends.vram_budget import aero_w
@@ -116,9 +117,7 @@ class SplitExecutor(SplitDiagnostics):
                 items=dict(peak={}, reserve={}),
             )
             return s.ksplit_decision
-        flag = os.environ.get('SOSFUSE2_KSPLIT_FALLBACK', '1')
-        if flag not in ('0', '1'):
-            raise ValueError('E_KSPLIT_FALLBACK: expected 0 or 1')
+        fallback = split_fallback(os.environ.get('SOSFUSE2_KSPLIT_FALLBACK', '1'))
 
         sizing = StateBudget(self.context, s, bundles)
         while True:
@@ -134,7 +133,7 @@ class SplitExecutor(SplitDiagnostics):
         decision, plans = result
         hold = getattr(self, 'ksplit_hold', None)
         if not decision['effective']:
-            if flag == '0' or previous is not None:
+            if not fallback or previous is not None:
                 peak, budget = decision['peak'], decision['budget']
                 message = f'E_KSPLIT_MEMORY: state minimum peak {peak} exceeds solo budget {budget}'
                 if previous is None:
