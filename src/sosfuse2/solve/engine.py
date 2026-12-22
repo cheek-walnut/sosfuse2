@@ -43,7 +43,7 @@ def cell_folder(cache, h, chi, cfg, domain=None):
 
     Native transport requires 18-float point rows. Optics stay the caller's, with one folder per state.
     """
-    from sosfuse2.atmosphere import components, density
+    from sosfuse2.atmosphere import components, density_profiles
 
     files = fingerprint()
     files.update(
@@ -56,7 +56,7 @@ def cell_folder(cache, h, chi, cfg, domain=None):
         domain=(domain or Domain()).identity(),
         version=2,
         components=list(components.COMPONENTS),
-        no2_asset_sha256=density.no2_asset()[2],
+        no2_asset_sha256=density_profiles.no2_asset()[2],
         files=files,
         h=np.asarray(h, float).tolist(),
         chi=np.asarray(chi, float).tolist(),
