@@ -7,6 +7,9 @@ not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are describe
 
 Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full grid: alone, in a persistent queue, and with refraction. Cache keys of package code change, so geometry, column and observer caches are rebuilt once.
 
+- **Try a kernel edit.** `python tools/try_kernel.py` saves a baseline, and after an edit of a `.cu`
+  file shows the time of each kernel before and after, and whether the output still agrees. On a
+  10 GB card the first run took about a minute and later runs 15 to 25 seconds.
 - **Modules by task.** No two Python modules import each other any more, and a test keeps it
   that way. The solver has three levels: `solve/kernel_context.py` holds device state and compiled
   programs, the launch stages work on it, and `Kernel` in `solve/source_solver.py` assembles them.

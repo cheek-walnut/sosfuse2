@@ -12,6 +12,18 @@ The package provides a NumPy central processing unit (CPU) reference and an opti
 checks against fixed references and records Secure Hash Algorithm 256-bit (SHA-256) provenance for every table written
 by `run_state` and `tables_from_sources` (input signature, code hashes and asset hashes).
 
+## Can you make it faster?
+
+The CUDA kernels should have room to improve, and fresh eyes would help. Edit a file in
+`src/sosfuse2/backends/kernel/` and run one command to see whether it got faster and still gives the same answer:
+
+```sh
+python tools/try_kernel.py
+```
+
+You do not need to learn the rest of the code. [Make a kernel faster](CONTRIBUTING.md#make-a-kernel-faster) says where
+to start reading, and rough ideas are welcome as issues too.
+
 ## Start here
 
 For a first contribution, see [Your first change](CONTRIBUTING.md).
@@ -275,7 +287,7 @@ docs/             ARCHITECTURE.md, CHANGELOG.md, CHECKS.md, CUDA_REPRODUCTION.md
                   ENVIRONMENT.md, KERNEL.md, KNOWN_FAILURES.md, MODEL.md, NIGHT_SKY.md, PERFORMANCE.md, PROVENANCE_V3.md,
                   REFERENCES.md, TESTED.md, VALIDATION.md (+ validation/ data and figure scripts), VALIDATION_BUNDLE.md,
                   WALKTHROUGH.md
-tools/            check_cuda.py, cuda_compare.py, gf/, iprt_e1/, mlx/, nightsky/ (sdist only)
+tools/            try_kernel.py, check_cuda.py, cuda_compare.py, gf/, iprt_e1/, mlx/, nightsky/ (sdist only)
 ```
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) documents layer roles, import rules and cross-cutting topics.
