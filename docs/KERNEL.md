@@ -100,7 +100,9 @@ list for the class before any method template parameters.
   split-cell moments. The fast paths prepare the inputs to `sos_fast_slim` in two ways.
   - Direct evaluation starts from `vp_c0cp_chunk` point records. For a sparse
     query, `sh_query_ray` contracts the source at each corner. For moments,
-    `solve/ksplit_plan.py` launches the counting sort in `backends/visitor_plan.cu`.
+    `VisitorPlans` in `solve/ksplit_plan.py` launches the counting sort in `backends/visitor_plan.cu`.
+    Direct and split transport share the lazy module through `Kernel.visitor_plans`.
+    Stored plans stay with each split bundle.
     The producer reads the visiting rays and the basis from `sos_vprod_y`.
     Finally `sos_slim_proj` projects the radiance.
   - Angular interpolation uses `sh_direction_table`. For a table query,

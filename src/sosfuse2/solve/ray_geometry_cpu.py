@@ -47,6 +47,8 @@ def host_geometry(s, scope, cache, layers=1):
     host = copy.copy(s)
     host.kernel = copy.copy(s.kernel)
     host.kernel.xp = np
+    # A cached visitor module belongs to the original device.
+    vars(host.kernel).pop('visitor_plans', None)
     geometry = cls(host, scope, cache, prepare_on_host=True)
     if int(layers) == 2:
         geometry.stats.update(layers=2, geometry_identity=endpoint_identity.VERSION)

@@ -31,7 +31,6 @@ from .transport_arguments import cell_arguments, slim_projection_arguments
 from .ksplit_execution import VisitorPass, VPROD_SENTINEL, VPROD_THREADS, VPROD_VERIFY_WINDOW  # noqa: F401 (re-exports)
 from .ksplit_tolerance import compare_chunks, compare_tol, log_summary
 from .ksplit_plan import (  # noqa: F401 (re-exported: the visitor plan, ksplit_plan.py)
-    KsplitPlanMixin,
     VPROD_VISITORS,
     VPROD_ORDER,
     VPROD_COUNT_BLOCKS,
@@ -83,7 +82,7 @@ def _corner_storage(xp, kb, points):
     kb['c0cp_ptr'] = np.uint64(address)  # kb owns the device or pinned allocation
 
 
-class KsplitMixin(KsplitPlanMixin):
+class KsplitMixin:
     """KSPLIT methods of source_solver.Kernel (see the module docstring)."""
 
     def ksplit_pointer_args(self, kb):
@@ -278,8 +277,8 @@ class KsplitMixin(KsplitPlanMixin):
             for ci, (start, stop) in enumerate(kb['chunks']):
                 base = int(kb['pcum'][start])
                 npt = int(kb['pcum'][stop]) - base
-                records = self.vprod_c0cp(kb, base, npt)
-                plan = self.vprod_build_plan(kb, ci, bundle, records, nh, nc)
+                records = self.visitor_plans.c0cp(kb, base, npt)
+                plan = self.visitor_plans.build_plan(kb, ci, bundle, records, nh, nc)
                 measured += plan['bytes']
                 if measured > allowed:
                     kb['plans'].clear()

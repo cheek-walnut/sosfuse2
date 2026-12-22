@@ -8,6 +8,7 @@ import pytest
 
 from sosfuse2.backends.vram_budget import aero_w, available_memory
 from sosfuse2.solve import ksplit
+from sosfuse2.solve.ksplit_plan import VisitorPlans
 from sosfuse2.solve.ksplit_execution import verification_windows
 from sosfuse2.tests.test_transport_arguments import prepare, signature
 
@@ -19,12 +20,32 @@ def test_visitor_sort_and_source_metrics_on_host(tmp_path):
     run_host_driver(tmp_path, 'cuda_auxiliary', '-I', str(paths.PKG / 'backends'))
 
 
+def test_host_copy_has_private_visitor_plans(monkeypatch):
+    from sosfuse2.atmosphere import stratosphere
+    from sosfuse2.solve import ray_geometry_cpu
+    from sosfuse2.solve.source_solver import Kernel
+
+    monkeypatch.setattr(stratosphere, 'attach', lambda *args: None)
+    monkeypatch.setattr(ray_geometry_cpu, 'geometry_class', lambda layers: lambda host, *a, **kw: host)
+    kernel = Kernel(L=16)
+    builds = []
+    kernel.xp = SimpleNamespace(RawModule=lambda **kw: builds.append(kw) or object())
+    plans = kernel.visitor_plans
+    assert not builds
+    module = plans.module()
+    host = ray_geometry_cpu.host_geometry(SimpleNamespace(kernel=kernel), None, None)
+    assert 'visitor_plans' not in vars(host.kernel)
+    assert host.kernel.visitor_plans is not plans
+    assert host.kernel.visitor_plans.xp is np
+    assert kernel.visitor_plans.module() is module
+    assert len(builds) == 1
+
+
 def test_visitor_indices_are_checked_before_a_device_allocation():
-    kernel = ksplit.KsplitMixin()
-    kernel.xp = np
+    plans = VisitorPlans(np, False, lambda xp, array: xp.asarray(array))
     offsets = dict(chunks=[(0, 1)], co=[0, 1], pcum=[0, 1 << 29])
     with pytest.raises(ValueError, match='^E_VPROD_INDEX_RANGE'):
-        kernel.vprod_build_plan(offsets, 0, None, None, 2, 2)
+        plans.build_plan(offsets, 0, None, None, 2, 2)
 
 
 class DeviceArray(np.ndarray):
@@ -63,6 +84,7 @@ def _record_fixture(monkeypatch, mode):
             PinnedMemoryPointer=lambda memory, offset: memory[offset:],
         ),
     )
+    kernel.visitor_plans = VisitorPlans(kernel.xp, False, lambda xp, array: np.asarray(array))
     kernel.sync = lambda: None
     state = SimpleNamespace(W=15, geo=SimpleNamespace(h=range(2), chi=range(3)))
     offsets = dict(cell_off=np.arange(3), edge_off=np.array([0, 2, 4]))
@@ -98,7 +120,7 @@ def test_record_then_reuse_and_repartition(monkeypatch, mode, resident):
         return dict(bytes=100)
 
     kernel.launch = record
-    kernel.vprod_build_plan = plan
+    kernel.visitor_plans.build_plan = plan
     kb = kernel.ksplit_columns(bundle, state, None, 0, False)
     assert kernel.ksplit_columns(bundle, state, None, 0, False) is kb
     assert calls == [('record', 0)]
@@ -127,7 +149,7 @@ def test_failed_record_pass_is_not_reused(monkeypatch, mode):
         kernel.ksplit_columns(bundle, state, None, 0, False)
     assert bundle.ksplit is None
     kernel.launch = lambda *args, **kwargs: None
-    kernel.vprod_build_plan = lambda *args: dict(bytes=1000)
+    kernel.visitor_plans.build_plan = lambda *args: dict(bytes=1000)
     kb = kernel.ksplit_columns(bundle, state, None, 0, False)
     assert bundle.ksplit is kb
     if mode == 2:
@@ -169,8 +191,8 @@ def split_fixture(monkeypatch, mode, verify, phase, fail=False):
     launch.raws = [('_prod', 'prod'), ('_slim', 'slim')]
     launch.block, launch.grid_y, launch.shared, launch.cum = (128,), 1, 0, np.arange(5)
     kernel.vprod_kernels = lambda *args: (lambda *args: None, 'vprod')
-    kernel.vprod_c0cp = lambda kb, start, count: np.zeros((count, 2), 'i4')
-    kernel.vprod_plan = lambda *args: (dict(
+    kernel.visitor_plans.c0cp = lambda kb, start, count: np.zeros((count, 2), 'i4')
+    kernel.visitor_plans.plan = lambda *args: (dict(
         nblk=1, nray=2, nrec=2, nvis=2, blk=[0], bcum=np.arange(2), vis_rbeg=[0], vis_ray=[0], slot=[0],
     ), False)
     kernel.raw_kernel = lambda *args, variant, **kw: variant

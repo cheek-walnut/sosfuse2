@@ -11,6 +11,7 @@ for sizing and transport_launch.py for dispatch. The ray, fast and split paths l
 fast_transport.py and ksplit.py.
 """
 
+from functools import cached_property
 import importlib.util
 import os
 import warnings
@@ -38,6 +39,7 @@ from .bundle_columns import end_columns
 from .fast_transport import FastTransportMixin
 from .ground_sh import GRID_INTERVALS
 from .ksplit import KSPLIT_BLOCK, KsplitMixin
+from .ksplit_plan import VisitorPlans
 from .launch_budget import LaunchBudgetMixin
 from .transport_constants import PHASE_BINS, STRATO_COEFFICIENTS, _sha_f4, host_constants, upload_constants
 from .transport_program import CompileTarget, TransportProgram, compile_entry
@@ -77,6 +79,21 @@ def load_engine():
     engine = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(engine)
     return engine
+
+
+def _host_array(xp, array):
+    if xp is np:
+        return np.asarray(array)
+    if getattr(array, 'nbytes', 0) >= 8 << 20 and hasattr(array, 'get') and array.flags.c_contiguous:
+        # Copy into the final pageable array in bounded DMA windows.
+        out = np.empty(array.shape, array.dtype)
+        source = array.reshape(-1)
+        target = out.reshape(-1)
+        step = (8 << 20) // array.itemsize
+        for start in range(0, array.size, step):
+            source[start : start + step].get(out=target[start : start + step])
+        return out
+    return xp.asnumpy(array)
 
 
 class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
@@ -175,18 +192,11 @@ class Kernel(KsplitMixin, LaunchBudgetMixin, FastTransportMixin):
             self.xp.cuda.get_current_stream().synchronize()
 
     def host(self, array):
-        if self.xp is np:
-            return np.asarray(array)
-        if getattr(array, 'nbytes', 0) >= 8 << 20 and hasattr(array, 'get') and array.flags.c_contiguous:
-            # Copy into the final pageable array in bounded DMA windows.
-            out = np.empty(array.shape, array.dtype)
-            source = array.reshape(-1)
-            target = out.reshape(-1)
-            step = (8 << 20) // array.itemsize
-            for start in range(0, array.size, step):
-                source[start : start + step].get(out=target[start : start + step])
-            return out
-        return self.xp.asnumpy(array)
+        return _host_array(self.xp, array)
+
+    @cached_property
+    def visitor_plans(self):
+        return VisitorPlans(self.xp, self.deterministic, _host_array)
 
     def basis(self, dirs, L):
         count(L)

@@ -620,7 +620,7 @@ def test_zero_source_reduction_is_split_and_stops_early():
         n, source, result = args
         assert grid[0] * block[0] >= n == source.size
         result[0] |= bool(np.any(source))
-    k.vprod_plan_module = lambda: SimpleNamespace(get_function=lambda name: scan)
+    k.visitor_plans.module = lambda: SimpleNamespace(get_function=lambda name: scan)
 
     def timed(name, func, grid, block, args, shared, units, work, start, end):
         ranges.append((start, end))

@@ -356,7 +356,7 @@ def test_two_threads_fetching_one_input_do_not_share_a_temporary_file(tmp_path, 
 
 
 def test_record_cell_range_stops_the_sort_before_the_scatter_kernel():
-    from sosfuse2.solve import ksplit
+    from sosfuse2.solve.ksplit_plan import VisitorPlans
 
     launched = []
 
@@ -368,10 +368,11 @@ def test_record_cell_range_stops_the_sort_before_the_scatter_kernel():
 
         return kernel
 
-    solver = types.SimpleNamespace(xp=np, vprod_plan_module=lambda: types.SimpleNamespace(get_function=get_function))
+    plans = VisitorPlans(np, False, lambda xp, array: xp.asarray(array))
+    plans.module = lambda: types.SimpleNamespace(get_function=get_function)
     kb = dict(chunks=[(0, 1)], pcum=np.array([0, 2]), co=np.array([0, 1]), plans={})
     with pytest.raises(ValueError, match='E_VPROD_CELL_RANGE'):
-        ksplit.KsplitMixin.vprod_build_plan(solver, kb, 0, None, np.zeros(8, 'i4'), 2, 2)
+        plans.build_plan(kb, 0, None, np.zeros(8, 'i4'), 2, 2)
     assert launched == ['vp_count']
 
 
@@ -387,7 +388,7 @@ def test_pool_source_hashes_cover_all_shared_worker_entry_points():
 
 @pytest.mark.parametrize('offset', [0, 1])
 def test_large_record_sort_checks_last_non_sentinel_cell(offset):
-    from sosfuse2.solve import ksplit
+    from sosfuse2.solve.ksplit_plan import VisitorPlans
 
     class SplitReached(Exception):
         pass
@@ -410,8 +411,9 @@ def test_large_record_sort_checks_last_non_sentinel_cell(offset):
 
         return keys
 
-    solver = types.SimpleNamespace(xp=np, vprod_plan_module=lambda: types.SimpleNamespace(get_function=get_function))
+    plans = VisitorPlans(np, False, lambda xp, array: xp.asarray(array))
+    plans.module = lambda: types.SimpleNamespace(get_function=get_function)
     kb = {'chunks': [(0, 1)], 'pcum': [0, 2], 'co': [0, 1]}
     expected = pytest.raises(ValueError, match='E_VPROD_CELL_RANGE') if offset else pytest.raises(SplitReached)
     with expected:
-        ksplit.KsplitMixin.vprod_build_plan(solver, kb, 0, None, c0cp, nh, nc)
+        plans.build_plan(kb, 0, None, c0cp, nh, nc)

@@ -24,10 +24,15 @@ def visitor_options(deterministic):
     return '-std=c++17', f'-DSOSFUSE2_DETERMINISTIC={int(deterministic)}'
 
 
-class KsplitPlanMixin:
-    """Visitor plan methods of ksplit.KsplitMixin (see the module docstring)."""
+class VisitorPlans:
+    """Share one lazy visitor module across direct and split transport."""
 
-    def vprod_plan_module(self):
+    def __init__(self, xp, deterministic, host_array):
+        self.xp = xp
+        self.deterministic = deterministic
+        self.host_array = host_array
+
+    def module(self):
         mod = self.__dict__.get('_vprod_plan_mod')
         if mod is None:
             mod = self._vprod_plan_mod = self.xp.RawModule(
@@ -35,7 +40,7 @@ class KsplitPlanMixin:
             )
         return mod
 
-    def vprod_c0cp(self, kb, base, npt):
+    def c0cp(self, kb, base, npt):
         """The chunk's (c0, cp) int2 records as an int32 [2*npt] device array (view, or upload of the pinned host copy)."""
         if kb['c0cp_dev'] is not None:
             return kb['c0cp_dev'][2 * base : 2 * (base + npt)]
@@ -43,13 +48,13 @@ class KsplitPlanMixin:
         stage_.set(kb['c0cp_host'][2 * base : 2 * (base + npt)])
         return stage_
 
-    def vprod_plan(self, kb, ci, bundle, c0cp, nh, nc):
+    def plan(self, kb, ci, bundle, c0cp, nh, nc):
         """Visitor plan of fixed chunk ci: the stored one (built once per state by vprod_columns) or a new one."""
         if ci in kb['plans']:
             return kb['plans'][ci], True
-        return self.vprod_build_plan(kb, ci, bundle, c0cp, nh, nc), False
+        return self.build_plan(kb, ci, bundle, c0cp, nh, nc), False
 
-    def vprod_build_plan(self, kb, ci, bundle, c0cp, nh, nc, *, count_blocks=VPROD_COUNT_BLOCKS, measure_blocks=True):
+    def build_plan(self, kb, ci, bundle, c0cp, nh, nc, *, count_blocks=VPROD_COUNT_BLOCKS, measure_blocks=True):
         """Build the visitor plan for one contiguous cell span."""
         span = CellSpan.from_offsets(*kb['chunks'][ci], kb['co'], kb['pcum'])
         builder = _PlanBuilder(self, span, ci, nh, nc)
@@ -59,9 +64,9 @@ class KsplitPlanMixin:
 class _PlanBuilder:
     """Host launch parameters for one chunk. Temporary arrays stay local to each stage."""
 
-    def __init__(self, kernel, span, index, nh, nc):
-        self.kernel = kernel
-        self.xp = kernel.xp
+    def __init__(self, plans, span, index, nh, nc):
+        self.host_array = plans.host_array
+        self.xp = plans.xp
         self.span = span
         self.index = index
         self.nc = nc
@@ -70,7 +75,7 @@ class _PlanBuilder:
         # Slot numbers, ray indices and inclusive visitor scans are signed int32 on device.
         if max(self.slots, span.rays, self.ncell) > vram_budget.INT32_MAX:
             raise ValueError(f'E_VPROD_INDEX_RANGE: chunk {index} exceeds signed 32-bit indexing')
-        self.module = kernel.vprod_plan_module()
+        self.module = plans.module()
 
     def _launch(self, name, size, *args):
         blocks = -(-int(size) // _PLAN_THREADS)
@@ -211,7 +216,7 @@ class _PlanBuilder:
                 work = work[order]
         cumulative = None
         if measure:
-            costs = np.asarray(self.kernel.host(work[:nblk]), 'f8')
+            costs = np.asarray(self.host_array(self.xp, work[:nblk]), 'f8')
             cumulative = np.r_[0.0, np.cumsum(costs)]
         return nblk, blocks, cumulative
 

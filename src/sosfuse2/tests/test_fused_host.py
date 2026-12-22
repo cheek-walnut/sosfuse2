@@ -88,7 +88,7 @@ def _host_launches(folder, kernel, case, cells):
         def plan_entry(name):
             return _entry(execute, name, [])
 
-        kernel._vprod_plan_mod = SimpleNamespace(get_function=plan_entry)
+        kernel.visitor_plans._vprod_plan_mod = SimpleNamespace(get_function=plan_entry)
         names = fast_transport._fast_entries(layout, query=query, layered=False)
         entries = {name: _entry(execute, name, launches) for name in names}
         entries.update(local_reserve_bytes=0, shared_bytes=shared)

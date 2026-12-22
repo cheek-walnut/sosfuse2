@@ -143,7 +143,7 @@ class FastTransportMixin:
         work = np.arange(cells + 1, dtype='i8') * row
         # CuPy's generic reduction can compile for multiple input shapes within
         # the timed probe. This fixed kernel has the same binary for every span.
-        scan = self.vprod_plan_module().get_function('vp_source_nonzero')
+        scan = self.visitor_plans.module().get_function('vp_source_nonzero')
         threads = 256
         name = 'transport_zero_source'
         for a, b in self.table_ranges(name, 0, cells, work, max_span=span):
@@ -531,7 +531,7 @@ class _FastPass:
             )
         elif 'sos_vprod_direct' in self.kernels and chunk.points:
             offsets = dict(chunks=[(chunk.start, chunk.stop)], pcum=self.pcum, co=self.co)
-            plan = self.kernel.vprod_build_plan(
+            plan = self.kernel.visitor_plans.build_plan(
                 offsets,
                 0,
                 self.bundle,

@@ -62,7 +62,7 @@ def test_warm_stages_use_matching_views(monkeypatch, role, phase, zero, strato):
     kernel.table_ranges = lambda name, start, end, work: [(start, end)]
     kernel.sh_table_basis = lambda layout: (np.zeros(1), np.zeros(1))
     kernel.query_owners = lambda *args: np.array([False, True, False, True])
-    kernel.vprod_build_plan = lambda *args, **kw: dict(nblk=1, blk=[0], vis_rbeg=[0], vis_ray=[0], slot=[0])
+    kernel.visitor_plans.build_plan = lambda *args, **kw: dict(nblk=1, blk=[0], vis_rbeg=[0], vis_ray=[0], slot=[0])
     events, pages = [], []
 
     def timed(name, function, grid, block, args, shared, *rest):
