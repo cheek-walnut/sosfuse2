@@ -14,6 +14,8 @@ set of one call grows with the tile bound, not with the number of samples in the
 than the bound is one tile by itself.
 """
 
+from typing import Any
+
 from .flags import GROUND_FLUX, MOMENTS
 from .mlx_inputs import DEFAULT_TILE_SAMPLES, TILE_ENV, tile_samples  # noqa: F401
 from .transport_settings import Mlx
@@ -76,8 +78,10 @@ def _eval_shadow(geometry, s, field, first, phase, ground_only, boundary, result
     from . import numpy_reference
 
     count = len(s.geo.chi) if ground_only else s.geo.ns
-    rec = dict(mode=mode_name(first, phase, ground_only), phase=int(phase), cells=count, max_rel_moments=0.0,
-               max_rel_flux=0.0, flux_nonzero=False, problems=[])
+    rec: dict[str, Any] = dict(
+        mode=mode_name(first, phase, ground_only), phase=int(phase), cells=count,
+        max_rel_moments=0.0, max_rel_flux=0.0, flux_nonzero=False, problems=[],
+    )
     moments = np.zeros((count, 4 + s.kernel.K, s.W), 'f8')
     flux = np.empty((count, s.W), 'f8')
     for i in range(count):
@@ -141,7 +145,9 @@ def _shadow(packs, constants, field, first, result):
 
     from . import numpy_reference
 
-    rec = dict(first=bool(first), packs=len(packs), results=len(result), rays=0, max_rel=0.0, problems=[])
+    rec: dict[str, Any] = dict(
+        first=bool(first), packs=len(packs), results=len(result), rays=0, max_rel=0.0, problems=[]
+    )
     if len(result) != len(packs):
         rec['problems'].append(f'{len(result)} results for {len(packs)} packs')
     for i, (pack, constant, value) in enumerate(zip(packs, constants, result)):

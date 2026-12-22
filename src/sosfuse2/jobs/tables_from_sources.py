@@ -461,7 +461,9 @@ def process_source(root, ident, source, stream, state, a, log, *, settings, envi
 
 
 def parser():
-    p = argparse.ArgumentParser(prog='python -m sosfuse2 tables_from_sources', description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(
+        prog='python -m sosfuse2 tables_from_sources', description=__doc__ and __doc__.splitlines()[0]
+    )
     p.add_argument(
         '--work-roots',
         type=Path,
@@ -504,7 +506,7 @@ def main():
         p.error('threads 1..4')
     if not a.dry_run and not shutil.which('zstd'):
         raise RuntimeError('E_ZSTD_MISSING: install zstd (required by pack and verify)')
-    values = dict.fromkeys(THREAD_KEYS, str(a.threads))
+    values: dict[str, str] = dict.fromkeys(THREAD_KEYS, str(a.threads))
     if a.gpu is not None:
         values['CUDA_VISIBLE_DEVICES'] = a.gpu
     before = {key: os.environ.get(key) for key in values}

@@ -116,7 +116,7 @@ def one(job: CompileJob):
     return str(job.name), time.perf_counter() - started
 
 
-def resolve_inputs(a, settings):
+def resolve_inputs(a, settings: SolverSettings) -> tuple[int, int, float, top.Domain]:
     """Resolve settings with the runner; explicitly conflicting CLI values are errors."""
     from sosfuse2.atmosphere import spectral
     from sosfuse2.solve.configuration import SH_L, validate_settings
@@ -124,7 +124,7 @@ def resolve_inputs(a, settings):
     raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
     cfg = validate_settings(raw, reduced=False, settings=settings) if a.settings_json else {}
 
-    def choose(name, cli, setting, explicit, default):
+    def choose(name: str, cli: int | None, setting, explicit: bool, default: int) -> int:
         if cli is not None and explicit and cli != setting:
             raise ValueError(f'E_PRECOMPILE_CONFLICT: {name}: CLI {cli!r} disagrees with settings {setting!r}')
         return cli if cli is not None else setting if explicit else default
@@ -139,7 +139,7 @@ def resolve_inputs(a, settings):
 
 
 def parser():
-    p = argparse.ArgumentParser(prog='python -m sosfuse2 precompile', description=__doc__.split('\n\n')[0])
+    p = argparse.ArgumentParser(prog='python -m sosfuse2 precompile', description=__doc__ and __doc__.split('\n\n')[0])
     p.add_argument('--cache', help='NVRTC cache root (deployment)')
     p.add_argument(
         '--jobs',
@@ -186,10 +186,10 @@ def _ray_limit(option, settings, visible):
     return bool(split) or settings.transport.fl_project
 
 
-def compile_specs(config, L, ray_limit, transport):
+def compile_specs(config, L: int, ray_limit, transport: Transport) -> list[str | tuple]:
     """List the specializations in dispatch order and reject invalid modes before spawning."""
 
-    names = list(SPECS)
+    names: list[str | tuple] = list(SPECS)
     if config.strato:
         names.append('strato_lut_build')
     if ray_limit and config.split_first:

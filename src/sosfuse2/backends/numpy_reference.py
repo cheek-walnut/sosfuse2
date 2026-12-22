@@ -6,6 +6,7 @@ in FP64, in ray order. See numpy_harmonics.py for the corner cache.
 """
 
 import math
+from typing import Any
 
 import numpy as np
 
@@ -264,7 +265,7 @@ def _point_frame(angle, cx, sx, d, B, dloc):
     return Q, local, tensor
 
 
-def sample(g, segment, step, constants, st=None):
+def sample(g: dict, segment: int, step: int, constants: dict, st: np.ndarray | None = None) -> dict[str, Any]:
     """Generate a quadrature point from endpoints with double-single FP32."""
     a = split(g['edges'][:, segment])
     b = split(g['edges'][:, segment + 1])

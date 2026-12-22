@@ -11,6 +11,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, replace
 from functools import partial
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -21,6 +22,9 @@ from .geometry_lease import register_geometry
 from .run_inputs import RunInputs, create_configured, create_cached
 from .run_session import RunResources, configure_compile_cache
 from .solve_worker import chunk_summary, phase, solve_chunk
+
+if TYPE_CHECKING:
+    from ..solve.engine_core import Solver
 
 
 @dataclass(frozen=True)
@@ -60,7 +64,7 @@ class Chunk:
 
     index: int
     waves: np.ndarray
-    s: object
+    s: "Solver"
     scope: object
     prepared: dict | None = None
 
@@ -96,7 +100,7 @@ class SolvedRun:
     `tables` holds a ChunkTable per chunk, or for a queued run a DeferredTable that finish_tables replays.
     """
 
-    s: object
+    s: "Solver"
     geometry: object
     sources: list
     tables: deque

@@ -8,6 +8,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any, Literal
 
 import numpy as np
 
@@ -38,7 +39,7 @@ def _zstd_threads():
     return str(min(os.cpu_count() or 1, 4))
 
 
-def _zstd_backend():
+def _zstd_backend() -> tuple[Literal['cli', 'stdlib', 'zstandard'], Any]:
     binary = shutil.which('zstd')
     if binary:
         return ('cli', binary)
@@ -57,7 +58,7 @@ def _zstd_backend():
     raise RuntimeError('E_ZSTD_MISSING: install zstd')
 
 
-def _zstd_compress(data):
+def _zstd_compress(data: bytes) -> bytes:
     kind, impl = _zstd_backend()
     if kind == 'cli':
         proc = subprocess.run(
@@ -74,7 +75,7 @@ def _zstd_compress(data):
     return impl.ZstdCompressor(level=ZSTD_LEVEL).compress(data)
 
 
-def _zstd_decompress(data):
+def _zstd_decompress(data: bytes) -> bytes:
     kind, impl = _zstd_backend()
     if kind == 'cli':
         proc = subprocess.run([impl, '-q', '-d', '-c'], input=data, capture_output=True, check=False)

@@ -498,7 +498,7 @@ def render(record):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p = argparse.ArgumentParser(description=__doc__ and __doc__.split('\n')[0])
     p.add_argument(
         '--write',
         nargs='?',

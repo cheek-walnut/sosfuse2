@@ -152,7 +152,7 @@ def _cache_environment(a, environ):
         environ['STRATO_ATTACH_CACHE'] = str(a.geometry_cache / 'attach_cache')
 
 
-def prepare(a, parser, environ):
+def prepare(a: argparse.Namespace, parser: argparse.ArgumentParser, environ: dict[str, str]) -> argparse.Namespace:
     """Resolve a state command, writing its options into environ, and return them."""
     from ..backends.flags_env import apply_run_options
     from ..backends.transport_settings import Transport
@@ -186,7 +186,9 @@ def prepare(a, parser, environ):
     return a
 
 
-def _resolve_backend(a, parser, environ):
+def _resolve_backend(
+    a: argparse.Namespace, parser: argparse.ArgumentParser, environ: dict[str, str]
+) -> dict[str, str | bool]:
     """The backend and grid that will run, and whether the backend rather than the command chose the reduced grid."""
     from ..backends.flags_env import resolve_backend
 

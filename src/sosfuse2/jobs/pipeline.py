@@ -9,6 +9,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from typing import Any
 
 from sosfuse2.atmosphere import strato_options
 from sosfuse2.foundation.atomic_io import write_text as write_whole
@@ -116,12 +117,12 @@ class _QueueRun:
             interval_seconds=SAMPLE_INTERVAL,
         )
 
-    def summary(self, prep):
+    def summary(self, prep: dict) -> dict[str, Any]:
         """A late service exit is still recorded even if all states have already succeeded."""
         a = self.args
         success = self.reason is None and all(row['status'] == 'succeeded' for row in self.rows)
         code = 128 + self.interrupted if self.interrupted is not None else int(not success)
-        summary = dict(
+        summary: dict[str, Any] = dict(
             complete=success,
             exit_code=code,
             signal=self.interrupted,
@@ -146,7 +147,7 @@ class _QueueRun:
         return summary
 
 
-def run_queue(a, environ):
+def run_queue(a, environ) -> int:
     """Run an already validated queue, always retaining each child's outcome."""
     from ..atmosphere.components import production_only
 

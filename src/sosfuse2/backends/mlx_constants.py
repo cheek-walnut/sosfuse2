@@ -1,6 +1,7 @@
 """Device constants and bounded scattering-table caches for Metal transport."""
 
 import hashlib
+from typing import Any
 
 import mlx.core as mx
 import numpy as np
@@ -259,7 +260,7 @@ def _densities(c, combine):
     )
 
 
-def _base_constants(c, key):
+def _base_constants(c: dict, key: tuple) -> dict[str, Any]:
     from ..atmosphere.density import LEGACY, build
 
     domain = c['domain']
@@ -343,7 +344,7 @@ def _first_light(c, out):
         out['st_phase'] = _device([0.0])
 
 
-def constants(c, first=False, scheduling=None):
+def constants(c: dict, first: bool = False, scheduling: np.ndarray | None = None) -> dict[str, Any]:
     """Cache static optics only. The source and live layer mask can change every pass."""
     if ref.support_extended(c['domain']):
         _check_extended_profile(c)
