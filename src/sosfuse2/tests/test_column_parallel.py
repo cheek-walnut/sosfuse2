@@ -234,8 +234,8 @@ def test_partial_worker_then_serial_retry_keeps_global_cell_ownership(kind, tmp_
 
 
 def test_strato_table_threads_keep_irregular_cell_ownership(monkeypatch):
-    from sosfuse2.atmosphere import stratosphere
-    from sosfuse2.rays import column_table, shell_segments
+    from sosfuse2.atmosphere import column_sidecars, stratosphere
+    from sosfuse2.rays import shell_segments
 
     monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'table-v1')
     monkeypatch.setattr(column_parallel, 'MIN_RAYS', 1)
@@ -246,7 +246,7 @@ def test_strato_table_threads_keep_irregular_cell_ownership(monkeypatch):
     profile = stratosphere.profile_config({})
     serial = np.zeros(len(dirs), 'f4')
     parallel = np.full_like(serial, np.nan)
-    column_table.fill(serial, 'strato', starts, offsets, dirs, old, profile)
+    column_sidecars.fill(serial, 'strato', starts, offsets, dirs, old, profile)
     column_parallel.parallel_columns(parallel, 'strato', starts, offsets, dirs, old, profile, count=3)
     np.testing.assert_array_equal(parallel, serial)
 

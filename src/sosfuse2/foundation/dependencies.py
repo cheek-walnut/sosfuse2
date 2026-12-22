@@ -333,6 +333,17 @@ FILES = {
     'solve/bundle_queries.py': dict(query=3),
     'precompute/query_cache.py': dict(query=4),
     'foundation/dependencies.py': {},
+    'atmosphere/component_options.py': dict(
+        cell_extra=6, endpoint_upstream=19, worker=21, density_columns=13, column_name='component_options',
+    ),
+    'atmosphere/density_profiles.py': dict(
+        cell_extra=7, endpoint_upstream=20, shared_sun=True, sun_table=14, host_context=15,
+        worker=22, strato_geometry=16, density_columns=14, column_name='density_profiles',
+    ),
+    'atmosphere/column_sidecars.py': dict(
+        column_integral=7, sun_table=15, host_context=16, strato_geometry=17, worker=23,
+    ),
+    'atmosphere/fine_spectrum.py': {},
     **{part: {} for part in CUDA_PARTS},
     **{part: {} for part in METAL_SOURCES},
     NATIVE_SOURCE: dict(engine_extra=2),

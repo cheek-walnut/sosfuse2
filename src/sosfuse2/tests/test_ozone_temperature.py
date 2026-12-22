@@ -34,6 +34,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from sosfuse2.atmosphere import density_profiles
 from sosfuse2.atmosphere import spectral as SP, ozone_temperature as OT, density
 from sosfuse2.foundation import paths
 from sosfuse2.checks import testkit
@@ -689,7 +690,7 @@ def test_07_asset_sha_and_temperature_range(monkeypatch, tmp_path):
     raw_density = original(density.ASSET)
     target.write_bytes(raw_density)
     with monkeypatch.context() as patch:
-        patch.setattr(density, '_PACKAGED', target)
+        patch.setattr(density_profiles, '_PACKAGED', target)
         assert SP.spec_table(b, WL)
         for damaged in (raw_density + b' ', raw_density[:-1], b'{"version": 999}'):
             target.write_bytes(damaged)

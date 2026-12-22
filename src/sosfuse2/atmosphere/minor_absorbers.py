@@ -92,7 +92,7 @@ def hashes():
 
 def representative(block, wavelengths, *, o4=True):
     """Band means or the interpolant of 0.1 nm cell means; all arithmetic FP64."""
-    from .spectral import band_mean
+    from .fine_spectrum import band_mean
 
     result = {}
     for kind in ('no2', 'o4'):

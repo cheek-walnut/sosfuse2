@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from sosfuse2.atmosphere import density, minor_absorbers as minor, native_columns, stratosphere, tropo_profile
+from sosfuse2.atmosphere import density, density_profiles, minor_absorbers as minor, native_columns, stratosphere, tropo_profile
 from sosfuse2.foundation import content_identity as identity, top
 from sosfuse2.jobs.pipeline_payload import PreparedSegments
 from sosfuse2.precompute import column_parallel
@@ -141,7 +141,7 @@ def test_strato_geometry_provider(monkeypatch, form):
 
 @pytest.mark.parametrize('owner,name', [
     (shell, 'boundaries'), (shell, 'gl'), (shell, 'profiles'), (tropo_profile.ExponentialProfile, '__call__'),
-    (density, 'no2_profile'), (density, 'no2_asset'), (density, 'require_asset_range'),
+    (density_profiles, 'no2_profile'), (density_profiles, 'no2_asset'), (density_profiles, 'require_asset_range'),
     (stratosphere, 'density'),
 ])
 def test_strato_uses_geometry_bindings(monkeypatch, owner, name):
@@ -232,7 +232,7 @@ def test_segment_override_owns_edges_and_order(monkeypatch, optics):
     old.probe.boundaries = boundaries
     monkeypatch.setattr(density, 'exact_profile_columns', exact)
     old.profiles = lambda h: events.append('base') or np.ones((*h.shape, 5))
-    monkeypatch.setattr(density, 'molecular_profiles', lambda h, op: events.append('mol') or np.ones((*h.shape, 4)))
+    monkeypatch.setattr(density_profiles, 'molecular_profiles', lambda h, op: events.append('mol') or np.ones((*h.shape, 4)))
     monkeypatch.setattr(stratosphere, 'density', lambda h, cfg: events.append('strato') or np.ones_like(h))
     base, corr, st = rays.integrate(p, d, old, optics=optics, profile={}, legacy=True)
     assert events == ['segments', 'base', 'mol', 'strato', 'boundaries', ('exact', 9., (2, 3))]
@@ -263,13 +263,13 @@ def test_molecular_end_reads_probe_again(monkeypatch, optics):
 
 
 @pytest.mark.parametrize('owner,name,mode', [
-    (shell, 'profiles', 'legacy'), (density, 'no2_asset', 'legacy'),
-    (density, 'no2_profile', 'legacy'), (density, 'require_asset_range', 'legacy'),
+    (shell, 'profiles', 'legacy'), (density_profiles, 'no2_asset', 'legacy'),
+    (density_profiles, 'no2_profile', 'legacy'), (density_profiles, 'require_asset_range', 'legacy'),
     (tropo_profile.ExponentialProfile, '__call__', 'legacy'),
     (tropo_profile.TwoLayerProfile, '__call__', 'two'), (tropo_profile, 'profile', 'two'),
-    (density, 'molecular_profiles', 'molecular'), (density, 'profiles', 'molecular'),
-    (density, 'grid', 'molecular'), (density, 'domain_of', 'molecular'),
-    (density, 'check_consumed', 'molecular'), (top, 'profile_n', 'molecular'),
+    (density_profiles, 'molecular_profiles', 'molecular'), (density_profiles, 'profiles', 'molecular'),
+    (density_profiles, 'grid', 'molecular'), (density_profiles, 'domain_of', 'molecular'),
+    (density_profiles, 'check_consumed', 'molecular'), (top, 'profile_n', 'molecular'),
     (np, 'interp', 'legacy'), (np, 'exp', 'molecular'),
 ])
 def test_profile_calls_per_segment(monkeypatch, optics, owner, name, mode):
@@ -286,7 +286,7 @@ def test_profile_calls_per_segment(monkeypatch, optics, owner, name, mode):
     expected = np.zeros((1, 4 if molecular else 5))
     for active, r, ds in rays.segments(p, d, old, 4, edges):
         h = r - 6371.
-        v = density.molecular_profiles(h, optics) if molecular else old.profiles(h)
+        v = density_profiles.molecular_profiles(h, optics) if molecular else old.profiles(h)
         expected[active] += np.sum(v * ds[..., None], axis=1)
     if molecular:
         expected[:, 2:] = 0
@@ -298,9 +298,9 @@ def test_profile_calls_per_segment(monkeypatch, optics, owner, name, mode):
 
 
 @pytest.mark.parametrize('owner,name', [
-    (ct, 'molecular'), (ct, '_molecular'), (ct, 'descriptor'), (density, 'profile_identity'),
+    (ct, 'molecular'), (ct, '_molecular'), (ct, 'descriptor'), (density_profiles, 'profile_identity'),
     (ct, 'exact_columns'), (ct, 'direct_columns'), (ct, 'linear_columns'), (ct, 'pieces'),
-    (ct, 'coordinates'), (ct, 'values'), (ct, '_values'), (density, 'grid'),
+    (ct, 'coordinates'), (ct, 'values'), (ct, '_values'), (density_profiles, 'grid'),
     (np.polynomial.legendre, 'leggauss'),
 ])
 @pytest.mark.parametrize('selected', [(2, 3), (1, 3, 2, 3)])
@@ -310,7 +310,7 @@ def test_exact_selected_protocol(monkeypatch, optics, owner, name, selected):
     events = []
     record(monkeypatch, owner, name, events)
     # This ray lies entirely within the profile. The endpoint corrections are zero.
-    density.molecular_profiles(np.array([0., 80.]), optics)
+    density_profiles.molecular_profiles(np.array([0., 80.]), optics)
     expected = np.zeros((1, 4))
     for k in selected:
         expected[:, k] = ct.exact_columns(ct.molecular(optics, k), p, d, end)
@@ -328,7 +328,7 @@ def test_build_table_preserves_rows(monkeypatch, name):
     monkeypatch.setattr(ct, 'NX', cols)
     if name == 'grid':
         spec = dict(kind='usstd76', values=np.ones(161))
-        owner = density
+        owner = density_profiles
     elif name == 'profile':
         spec = dict(kind='two_layer', vector=[1., 1., 2., 0., .3, 1., 1.])
         owner = tropo_profile
@@ -434,7 +434,7 @@ def test_domain_factory_lookup_count(monkeypatch, optics):
     edges = np.array([[0., 1., 3.]])
     expected = np.zeros((1, 4))
     for active, r, ds in rays.segments(p, d, old, 4, edges):
-        expected[active] += np.sum(density.molecular_profiles(r - 6371., optics) * ds[..., None], axis=1)
+        expected[active] += np.sum(density_profiles.molecular_profiles(r - 6371., optics) * ds[..., None], axis=1)
     expected[:, 2:] = 0
     expected_calls = calls.copy()
     calls.clear()
@@ -600,7 +600,7 @@ def test_profile_cutoffs_read_from_active_module(monkeypatch, optics, owner, nam
         expected = np.zeros((1, 5 if legacy else 4))
         for active, r, ds in rays.segments(p, d, old, 8, edges):
             h = r - 6371.
-            values = old.profiles(h) if legacy else density.molecular_profiles(h, optics)
+            values = old.profiles(h) if legacy else density_profiles.molecular_profiles(h, optics)
             expected[active] += np.sum(values * ds[..., None], axis=1)
         base, corrected, _ = rays.integrate(p, d, old, 8, legacy=legacy, optics=None if legacy else optics, edges=edges)
         if not legacy:

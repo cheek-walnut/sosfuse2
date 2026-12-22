@@ -142,7 +142,7 @@ def _event(kind, count, rays, tasks, result, reason, started):
 def _strato_table_columns(out, starts, cell_off, dirs, old, profile, count):
     """Apply the same interpolant on disjoint cell ranges with one shared table."""
     from concurrent.futures import ThreadPoolExecutor
-    from ..atmosphere import slant_columns
+    from ..atmosphere import column_sidecars, slant_columns
 
     # Build once before worker threads enter the lookup. The tables are read-only.
     slant_columns.tables(slant_columns.strato(profile))
@@ -152,7 +152,7 @@ def _strato_table_columns(out, starts, cell_off, dirs, old, profile, count):
     def fill(pair):
         first, last = pair
         lo, hi = cell_off[first], cell_off[last]
-        return slant_columns.fill(
+        return column_sidecars.fill(
             out[lo:hi], 'strato', starts[first:last], cell_off[first:last + 1] - lo,
             dirs[lo:hi], old, profile,
         )
@@ -169,7 +169,7 @@ def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count=No
     kind 'density': out = end_col copy; out[a:b] = correct_columns(..., out[a:b], ...); parameter = density optics.
     False: one worker, a bundle below MIN_RAYS, or a failure of the parallel machinery (reason printed;
     a numerical error then recurs in the serial loop and is raised there)."""
-    from ..atmosphere import slant_columns
+    from ..atmosphere import column_sidecars, slant_columns
 
     method = slant_columns.method()
     if method != 'gl24':
@@ -180,7 +180,7 @@ def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count=No
                 count = 1
             if count > 1 and len(starts) > 1:
                 return _strato_table_columns(out, starts, cell_off, dirs, old, parameter, count)
-        return slant_columns.fill(out, kind, starts, cell_off, dirs, old, parameter)
+        return column_sidecars.fill(out, kind, starts, cell_off, dirs, old, parameter)
     count = workers() if count is None else int(count)
     rays = len(dirs)
     if count <= 1 or rays < MIN_RAYS:

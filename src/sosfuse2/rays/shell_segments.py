@@ -72,7 +72,7 @@ def boundaries(p, d, *, domain=None):
 
 
 def profiles(aerosol, h, *, domain=None):
-    from sosfuse2.atmosphere.density import no2_profile
+    from sosfuse2.atmosphere.density_profiles import no2_profile
 
     domain = domain or Domain()
     values = np.stack(
@@ -167,7 +167,7 @@ def _standard_probe(old):
 
 
 def _standard_binding(bound, function):
-    from ..atmosphere import density, tropo_profile
+    from ..atmosphere import density_profiles as density, tropo_profile
 
     return (Domain is _DOMAIN and type(bound) is partial and bound.func is function and len(bound.args) == 1
             and bound.keywords.keys() <= {'domain'} and _standard_domain(bound.keywords.get('domain') or Domain())
@@ -176,7 +176,7 @@ def _standard_binding(bound, function):
 
 
 def _plain_geometry(bound):
-    from ..atmosphere import density
+    from ..atmosphere import density_profiles as density
 
     if (geometry_segments is not _GEOMETRY or boundaries is not _BOUNDARIES or gl is not _QUADRATURE
             or np.polynomial.legendre.leggauss is not _LEGGAUSS or not _standard_binding(bound, _GEOMETRY)):

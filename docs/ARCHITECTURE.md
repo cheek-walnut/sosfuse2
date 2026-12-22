@@ -98,10 +98,10 @@ each iteration, `Solver.solve` calls `Solver.apply` for ground reflection and on
 
 For external profiles, `atmosphere/profile_inputs.py` validates state options and copies
 the sampled table or shell arrays. The constructors remain available from `atmosphere.density`.
-`atmosphere/density.py::build` resolves the execution domain, adds the minor absorbers,
+`atmosphere/density_profiles.py::build` (also exported by `atmosphere.density`) resolves the execution domain, adds the minor absorbers,
 and computes the identity of the final table before making its arrays read-only.
 
-For column integration, `atmosphere/slant_columns.py`, `rays/ray_columns.py` and
+For column integration, `atmosphere/column_sidecars.py`, `atmosphere/slant_columns.py`, `rays/ray_columns.py` and
 `precompute/sun_parallel.py` use the C99 loops in `atmosphere/native_columns.c` for
 supported arrays and quadrature rules. `atmosphere/native_columns.py::load` binds the
 compiled library and handles fallback to NumPy. The source text and C compiler flags
@@ -381,6 +381,10 @@ the repository root:
 ```sh
 python -m pytest -q src/sosfuse2/tests/test_ozone_temperature.py::test_03c_v4_fixed_provenance_lists src/sosfuse2/tests/test_identity_caches.py
 ```
+
+Within `atmosphere/`, `density_profiles.py`, `component_options.py` and `column_sidecars.py` inherit the cache
+scopes of `density.py`, `components.py` and `slant_columns.py`, respectively. The shared band helpers in
+`fine_spectrum.py` use the same empty row as `spectral.py`.
 
 When moving a file, rename its path in the fixed lists of
 `tests/test_identity_caches.py::test_registered_source_order` while preserving position and column slots. Update imports

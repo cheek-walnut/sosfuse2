@@ -88,7 +88,7 @@ def _interpolation_table(values):
 
 
 def _legacy_profile(binding):
-    from ..atmosphere import density, tropo_profile
+    from ..atmosphere import density_profiles as density, tropo_profile
     from . import shell_segments as shell
 
     profile = binding.args[0]
@@ -122,7 +122,7 @@ def _legacy_profile(binding):
 
 
 def _molecular_profile(optics):
-    from ..atmosphere import density
+    from ..atmosphere import density_profiles as density
 
     rows = density.check_consumed(optics, where='profiles')
     domain = density.domain_of(optics)
@@ -154,7 +154,7 @@ def _standard_probe(old):
 
 def _profile_columns(p, d, edges, old, n, optics):
     """Try a standalone native integral. Custom hooks keep the Python walk."""
-    from ..atmosphere import density
+    from ..atmosphere import density_profiles as density
     from . import shell_segments as shell
 
     if not _standard_probe(old) or not _plain_rays(p, d) or NCOMP != 5 or not len(d):
@@ -326,7 +326,7 @@ def _try_strato_walk(p, d, old, n, edges, profile, out):
 
 def _quadrature_columns(p, d, old, n, edges, legacy, optics, profile):
     """Use a compiled loop for one standard profile or share the nodes between all requested profiles."""
-    from ..atmosphere.density import molecular_profiles
+    from ..atmosphere.density_profiles import molecular_profiles
     from ..atmosphere.stratosphere import density
 
     walk = segments

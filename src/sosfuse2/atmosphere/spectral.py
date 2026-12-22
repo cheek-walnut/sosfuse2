@@ -31,15 +31,14 @@ import numpy as np
 
 from ..foundation import paths, content_identity as source_identity
 
-ASSET = paths.ASSETS / 'spectra_fine.json'
+from .fine_spectrum import ASSET as ASSET, OZONE_COLUMNS, _CACHE as _CACHE, _fine_grid, asset, band_mean
+
 CMF_1NM = paths.ASSETS / 'cmf_1nm.json'  # Mitsuba 3.9.1 CIE 1931 XYZ 1 nm
 LEF = paths.ASSETS / 'lef_cie.json'  # colour-science 0.4.7 V_scotopic
 SPECTRA_48 = paths.ASSETS / 'spectra.json'  # 48-band legacy solar spectrum (engine SPEC dict)
 MODES = ('legacy', 'point', 'band')
-OZONE_COLUMNS = (213, 233, 253)
 KEYS = ('spectral_mode', 'bin_edges_nm', 'ozone_temperature_K', 'ozone_temperature', 'ozone_profile', 'ozone_column')
 KM, KS = 683.0, 1700.0
-_CACHE = {}
 # Product default: band BM45 = W40 bins with 489-501, 512.75-524.5, 524.5-536.25, 559.75-571.5 and
 # 642-653.75 nm halved, ozone A′ profile_mean since P2. Settings {} on the product grid mean this;
 # a settings file that changes the wavelengths must name its spectral_mode (legacy included).
@@ -113,21 +112,6 @@ def product_default(spectral_raw, raw):
     if 'ozone_temperature' not in spectral_raw and 'ozone_temperature_K' not in spectral_raw:
         spectral_raw['ozone_temperature'] = 'profile_mean'
     raw.update(wavelengths=PRODUCT['wavelengths'], wavelengths_nm=list(PRODUCT['wavelengths_nm']))
-
-
-def asset():
-    data = ASSET.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
-    if _CACHE.get('raw_sha256') != digest:
-        doc = json.loads(data)
-        _CACHE.update(
-            sha=source_identity.asset_identity(data, 'spectra_fine.json'),
-            raw_sha256=digest,
-            wl=np.asarray(doc['wavelength_nm'], float),
-            solar=np.asarray(doc['solar'], float),
-            **{f'ozone_{t}K': np.asarray(doc[f'ozone_{t}K'], float) for t in OZONE_COLUMNS},
-        )
-    return _CACHE
 
 
 def edges_sha(edges):
@@ -286,20 +270,6 @@ def asset_hashes(b):
     return {
         key: source_identity.asset_sha(p) for key, p in OT.asset_items(b['ozone_profile'].get('name'))
     }
-
-
-def _fine_grid(lo, hi, g=None):
-    """Fine nodes inside [lo, hi] plus the two ends (trapezoid of the linear interpolant, exact for non-grid edges)."""
-    if g is None:
-        g = asset()['wl']
-    return np.unique(np.r_[lo, g[(g > lo) & (g < hi)], hi])
-
-
-def band_mean(y, lo, hi, grid=None):
-    if grid is None:
-        grid = asset()['wl']
-    x = _fine_grid(lo, hi, grid)
-    return np.trapezoid(np.interp(x, grid, y), x) / (hi - lo)
 
 
 def representative(b, wavelengths, *, band_mean_of='band'):

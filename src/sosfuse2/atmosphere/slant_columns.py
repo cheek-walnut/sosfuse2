@@ -15,7 +15,7 @@ import numpy as np
 from ..foundation import array_cache, content_identity as source_identity, dependencies, numpy_primitives, paths
 from ..foundation.top import TOP_KM, COLUMN_TOP_MARGIN_KM, Domain
 from . import native_columns
-from .components import MOLECULAR_COLUMNS
+from .component_options import MOLECULAR_COLUMNS
 
 R, Z = 6371.0, TOP_KM
 NA, NX = 1024, 1024
@@ -63,7 +63,7 @@ def aerosol(old):
 def molecular(optics, k):
     spec = _molecular(optics, k)
     if optics is not None and 'domain' in optics:
-        from .density import domain_of
+        from .density_profiles import domain_of
 
         domain = domain_of(optics)
         spec.update(domain=domain.identity(), end_km=domain.air_end if k == 0 else domain.lower_end)
@@ -72,11 +72,11 @@ def molecular(optics, k):
 
 def _molecular(optics, k):
     if k == 2:
-        from .density import LEGACY, build
+        from .density_profiles import LEGACY, build
 
         if optics is None:
             optics = build(dict(density=dict(LEGACY)))
-        from .density import profile_identity
+        from .density_profiles import profile_identity
 
         ident = profile_identity(optics)
         return descriptor(
@@ -103,7 +103,7 @@ def _molecular(optics, k):
         return descriptor('exp', height=8.0) if k == 0 else descriptor('triangle')
     # 'usstd76' = piecewise-linear PROFILE column; grid and policy from the effective table, so the
     # table key separates node counts, origins (asset/external) and normalizations as well as values.
-    from .density import profile_identity
+    from .density_profiles import profile_identity
 
     ident = profile_identity(optics)
     return descriptor(
@@ -135,7 +135,7 @@ def _values(h, spec):
     if kind == 'triangle':
         return np.maximum(0, 1 - np.abs(h - 25) / 15)
     if kind in ('usstd76', 'air_squared'):
-        from .density import grid
+        from .density_profiles import grid
 
         g = spec.get('grid', {})
         q = np.interp(h, grid(len(spec['values']), step=g.get('step_km'), top_km=g.get('top_km')), spec['values'])
@@ -180,7 +180,7 @@ def build_table(spec, ground):
     rho = R * np.sqrt(1 - a**4) if ground else R + ztop * a * a
     hlo = np.zeros(NA) if ground else rho - R
     G = np.zeros((NA, NX), 'f8')
-    from . import density, tropo_profile
+    from . import density_profiles as density, tropo_profile
 
     # A callback can consume rows in sequence, or depend on the 2-D node array it receives.
     blocked = (values is _DEFAULT_VALUES and _values is _DEFAULT_PROFILE_VALUES
@@ -218,7 +218,7 @@ def build_table(spec, ground):
 
 def _fill_table(out, spec, ground, a, x, u, w, rho, hlo, ztop):
     """Integrate plain profiles, using the same grid and GL8 rule as the row loop."""
-    from . import density
+    from . import density_profiles as density
 
     end = spec.get('end_km', np.inf)
     if (len(a) < 2 or len(x) < 2 or u.shape != (8,) or w.shape != (8,)
@@ -353,7 +353,7 @@ def _linear_knots(col, spec, step):
 def pieces(spec):
     if spec['kind'] == 'triangle':
         return [(R + 10, R + 25, -(R + 10) / 15, 1 / 15), (R + 25, R + 40, (R + 40) / 15, -1 / 15)]
-    from .density import STEP_OF_N
+    from .density_profiles import STEP_OF_N
 
     col = np.asarray(spec['values'])
     step = spec['grid']['step_km'] if 'grid' in spec else STEP_OF_N[len(col)]
@@ -466,7 +466,7 @@ def direct_columns(spec, p, d, end, n=24):
         # Split at every air knot before quadrature: integrate the square of the
         # interpolant, never the interpolant of squared knots. Using local h in
         # the integrand avoids cancellation of Earth-radius-sized primitives.
-        from . import density
+        from . import density_profiles as density
 
         out = np.zeros(len(d))
         u, w = _shell_rule()
@@ -550,7 +550,7 @@ _EXACT_BINDINGS = tuple((name, globals()[name]) for name in (
 
 
 def _standard_minor_optics(optics):
-    from . import density
+    from . import density_profiles as density
 
     return (type(optics) is dict and type(optics.get('table')) is np.ndarray
             and type(optics.get('meta')) is dict and type(optics['meta'].get('no2')) is dict
@@ -561,7 +561,7 @@ def _standard_minor_optics(optics):
 
 
 def _minor_pair(optics, rho, sa, sb, describe, integrate):
-    from . import density
+    from . import density_profiles as density
 
     if (describe is not molecular or integrate is not exact_columns
             or not _standard_minor_optics(optics) or not _ray_vectors(rho, sa, sb)):
@@ -661,25 +661,3 @@ def integrate(p, d, old, *, legacy=False, optics=None, profile=None, edges=None)
     )
     st = column(strato(profile), p, d, end, c) if profile is not None else None
     return base, corrected, st
-
-
-def fill(out, kind, starts, cell_off, dirs, old, parameter):
-    """Sidecars from cached endpoints; also handles one worker and tiny bundles."""
-    for lo in range(0, len(dirs), 32768):
-        hi = min(lo + 32768, len(dirs))
-        owner = np.searchsorted(cell_off, np.arange(lo, hi), side='right') - 1
-        p = starts[owner]
-        d = dirs[lo:hi]
-        end = old.probe.boundaries(p, d)[:, -1]
-        c = coordinates(p, d, end, getattr(old, 'domain', Domain()).top_km)
-        if kind == 'density' and 'absorption_wavelength_nm' in parameter:
-            from .density import exact_profile_columns
-
-            out[lo:hi, list(MOLECULAR_COLUMNS)] = exact_profile_columns(p, d, end, parameter)
-        elif kind == 'strato':
-            out[lo:hi] = column(strato(parameter), p, d, end, c)
-        else:
-            for k, col in enumerate(MOLECULAR_COLUMNS):
-                if k >= 2 or parameter['mask'] & (1 << k):
-                    out[lo:hi, col] = column(molecular(parameter, k), p, d, end, c)
-    return True

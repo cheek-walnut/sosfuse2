@@ -12,7 +12,7 @@ import json
 
 import numpy as np
 
-from . import density, spectral as SP
+from . import density, fine_spectrum as SP
 from ..foundation import content_identity as source_identity
 
 FINE = SP.paths.ASSETS / 'spectra_fine_temperature.json'

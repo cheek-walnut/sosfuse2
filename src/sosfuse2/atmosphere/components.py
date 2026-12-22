@@ -13,8 +13,6 @@ Physics identity of a product (table meta, spectral block, source.npz, q16 heade
 """
 
 import copy
-from contextlib import contextmanager
-from contextvars import ContextVar
 import math
 import re
 
@@ -23,9 +21,14 @@ import numpy as np
 from ..foundation import paths
 from ..foundation.content_identity import raw_sha, state_identity
 
+from .component_options import (
+    MOLECULAR_COLUMNS as MOLECULAR_COLUMNS,
+    _s1_reference as _s1_reference,
+    no2_du, o4_enabled, reference_active,
+)
+
 COMPONENTS = ('air', 'tropo_aerosol', 'o3', 'no2', 'o4')
 NCOMP = len(COMPONENTS)
-MOLECULAR_COLUMNS = (0, 2, 3, 4)
 
 # KSPLIT stores one unit-basis wave per slot, with a separate control header.
 STRATO_COLUMN_SLOT = NCOMP
@@ -35,7 +38,6 @@ _COLUMN_HEADER_BYTES = 16 * 4
 
 LEGACY = dict(rayleigh='lambda4_v0', minor_absorbers='off')
 S1_REFERENCE = dict(rayleigh='lambda4_v0', components=list(COMPONENTS), minor_absorbers='off', fixture='s1_reference')
-_REFERENCE = ContextVar('sosfuse2_s1_reference', default=False)
 
 
 def column_record_bytes(points):
@@ -56,20 +58,6 @@ def column_record_chunk(buf, first, count):
     """Flat view of just the requested rows for a chunk dump."""
     data = buf.view('u1')[column_record_bytes(first) : column_record_bytes(first + count)]
     return data.view(COLUMN_VALUE_DTYPE)
-
-
-@contextmanager
-def _s1_reference():
-    """Private in-process test or reference fixture; never a production environment switch."""
-    token = _REFERENCE.set(True)
-    try:
-        yield
-    finally:
-        _REFERENCE.reset(token)
-
-
-def reference_active():
-    return _REFERENCE.get()
 
 
 def production_only():
@@ -139,20 +127,6 @@ def check_same(*values, what='products'):
 def check_current(value, what='product'):
     """A product used together with this code (a source re-queried by this solver): its identity must be physics()."""
     return check_same(value, physics(), what=f'{what} and this code')
-
-
-def no2_du(state):
-    value = state.get('parameters', {}).get('no2_du', 0.207)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-        raise ValueError('E_NO2_DU: finite non-negative no2_du required')
-    return float(value)
-
-
-def o4_enabled(state):
-    value = state.get('parameters', {}).get('o4', True)
-    if type(value) is not bool:
-        raise ValueError('E_O4_SWITCH: o4 must be a bool')
-    return value
 
 
 def optics_state(state, optics=None):

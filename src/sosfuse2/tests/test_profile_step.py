@@ -28,6 +28,7 @@ import pytest
 
 HERE = paths.PKG  # the package directory (kernel, configs, assets)
 from sosfuse2.rays import column_table
+from sosfuse2.atmosphere import density_profiles
 from sosfuse2.atmosphere import density
 from sosfuse2.solve import source_solver, ray_geometry
 from sosfuse2.precompute import host_cache
@@ -979,7 +980,7 @@ def test_omitted_density_is_explicit_default():
 def test_density_offline_legacy_and_default(tmp_path, monkeypatch):
     monkeypatch.setenv('SOSFUSE2_WORK_ROOT', str(tmp_path))
     monkeypatch.setenv('SOSFUSE2_OFFLINE', '1')
-    monkeypatch.setattr(density, '_PACKAGED', tmp_path / 'not-packaged.json')
+    monkeypatch.setattr(density_profiles, '_PACKAGED', tmp_path / 'not-packaged.json')
     old = density.build(dict(density=dict(density.LEGACY)))
     assert old['mask'] == 0 and old['meta']['asset_sha256'] is None
     assert not (tmp_path / 'assets').exists()

@@ -30,24 +30,3 @@ def sample(heights):
     if np.any(index != np.rint(index)):
         raise ValueError('E_PROFILE_GRID: upper-air samples must lie on the asset grid')
     return values[index.astype('i8')], data['metadata']
-
-
-def connection_metadata(s, optics):
-    """Measure the final, already scaled coefficient; do not apply normalization again."""
-    from . import rayleigh
-    from .density import load_asset
-
-    step = optics['domain'].step_km
-    boundary_value = optics['table'][int(80. / step), 0]
-    beta = np.asarray(s.ext[0], 'f8') * boundary_value
-    _, meta = sample([80.])
-    _, _, lower_air, _ = load_asset()
-    # sigma() is cm²/molecule; cm² -> m² and m^-1 -> km^-1.
-    absolute = rayleigh.sigma(rayleigh.vacuum_nm(s.wl)) * 1e-4 * meta['n_tot_80_m3'] * 1e3
-    return dict(policy='continuous Rayleigh coefficient at lower support boundary',
-                wavelength_nm=np.asarray(s.wl, 'f8').tolist(), beta_rayleigh_80_minus_per_km=beta.tolist(),
-                lower_profile_80=float(boundary_value), normalization_scale=float(optics['scale']),
-                lower_profile_normalization_factor=float(boundary_value / lower_air[-1]),
-                absolute_us76_ratio=(beta / absolute).tolist(),
-                absolute_cross_section='On Rayleigh Optical Depth Calculations, engine air-to-vacuum wavelength conversion',
-                n_tot_80_m3=meta['n_tot_80_m3'], asset_sha256=ASSET_SHA256)

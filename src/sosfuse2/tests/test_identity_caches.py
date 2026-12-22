@@ -13,7 +13,7 @@ import pytest
 
 from sosfuse2.precompute import column_cache, column_parallel, endpoint_identity
 from sosfuse2.rays import column_table
-from sosfuse2.atmosphere import density
+from sosfuse2.atmosphere import column_sidecars, density, density_profiles
 from sosfuse2.solve import ray_geometry
 from sosfuse2.solve import ray_geometry_cpu
 from sosfuse2.precompute import host_cache, sun_parallel
@@ -450,7 +450,7 @@ def test_cache_scope_matrix(tmp_path, monkeypatch):
 def test_column_method_selects_workers_after_table_path(monkeypatch):
     monkeypatch.setenv('SOSFUSE2_COLUMN_WORKERS', 'invalid')
     monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'table-v1')
-    monkeypatch.setattr(column_table, 'fill', lambda *args: 'table')
+    monkeypatch.setattr(column_sidecars, 'fill', lambda *args: 'table')
     assert column_parallel.parallel_columns(None, 'strato', None, None, None, None, None) == 'table'
     monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'gl24')
     with pytest.raises(ValueError, match='^E_COLUMN_WORKERS:'):
@@ -672,8 +672,8 @@ def test_concurrent_cache_writers(monkeypatch, tmp_path, kind):
         from sosfuse2.atmosphere import usstd76
 
         monkeypatch.setattr(paths, 'work_root', lambda: tmp_path)
-        monkeypatch.setattr(density, '_PACKAGED', tmp_path / 'missing')
-        monkeypatch.setattr(density, 'ASSET_SHA256', hashlib.sha256(b'{}').hexdigest())
+        monkeypatch.setattr(density_profiles, '_PACKAGED', tmp_path / 'missing')
+        monkeypatch.setattr(density_profiles, 'ASSET_SHA256', hashlib.sha256(b'{}').hexdigest())
         monkeypatch.setattr(usstd76, 'text', lambda offline: (ready.wait(), '{}')[1])
         write = density.asset_path
     else:

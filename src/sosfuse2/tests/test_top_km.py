@@ -32,7 +32,7 @@ def test_boundary_propagates_to_engine_grids_and_observer(tmp_path):
         from unittest.mock import patch
         import numpy as np
         import pytest
-        from sosfuse2.atmosphere import components, density
+        from sosfuse2.atmosphere import components, density, density_profiles
         from sosfuse2.checks import testkit
         from sosfuse2.jobs import run_state
         from sosfuse2.rays import shell_segments, column_table, incoming_quadrature
@@ -61,7 +61,7 @@ def test_boundary_propagates_to_engine_grids_and_observer(tmp_path):
         # A verified, synthetic extended NO2 loader isolates grid construction from the fixed v1 asset.
         z = np.arange(193) * .5
         state = dict(ray_geometry.normal_state(), density=dict(density.DEFAULTS))
-        with patch.object(density, 'no2_asset', return_value=(z, 1 + z / 100, 'synthetic')), components._s1_reference():
+        with patch.object(density_profiles, 'no2_asset', return_value=(z, 1 + z / 100, 'synthetic')), components._s1_reference():
             for mode in ('full', 'reduced', 'selftest'):
                 solver, ctx, _ = engine.create(state, work / mode, mode, 1, kernel_factory=lambda *a: None,
                                                 sun_geometry=lambda *a: None, prepare_ground=False, domain=domain,
@@ -271,7 +271,7 @@ def test_asset_ranges_and_extended_synthetic_inputs():
         from unittest.mock import patch
         import numpy as np
         import pytest
-        from sosfuse2.atmosphere import density, ozone_temperature as oz
+        from sosfuse2.atmosphere import density, density_profiles, ozone_temperature as oz
         z, _, _ = density.no2_asset()
         assert len(z) == 161 and z[-1] == 80 and density.no2_profile(80) >= 0
         with pytest.raises(ValueError, match='E_ASSET_RANGE: no2_afglus_profile.json'):
@@ -301,8 +301,8 @@ def test_asset_ranges_and_extended_synthetic_inputs():
         extended_air = np.exp(-extended / 8)
         extended_ozone = 1 + extended / 100
         assert np.all(np.diff(extended) > 0) and np.isfinite(extended_air).all() and np.all(extended_ozone > 0)
-        with (patch.object(density, 'no2_asset', return_value=(extended, 1 + extended/100, 'synthetic')),
-              patch.object(density, 'load_asset', return_value=(data, extended, extended_air, extended_ozone))):
+        with (patch.object(density_profiles, 'no2_asset', return_value=(extended, 1 + extended/100, 'synthetic')),
+              patch.object(density_profiles, 'load_asset', return_value=(data, extended, extended_air, extended_ozone))):
             optics = density.build(dict(density=dict(density.DEFAULTS)), domain)
             external = density.with_profile({}, z_km=extended[:161], table=np.column_stack([extended_air[:161], extended_ozone[:161]]),
                                             mask=3, normalize_ozone=True, air_surface_number_density_m3=2.5e25)
@@ -330,7 +330,7 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
         from types import SimpleNamespace
         from unittest.mock import patch
         import numpy as np
-        from sosfuse2.atmosphere import density, stratosphere
+        from sosfuse2.atmosphere import density_profiles, stratosphere
         from sosfuse2.foundation import content_identity, paths
         from sosfuse2.precompute import column_parallel, endpoint_identity, host_cache, sun_parallel
         from sosfuse2.rays import column_table, shell_segments
@@ -364,7 +364,7 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
                         strato=stratosphere._geometry_key(s, None, {'center': 21., 'sigma': 3., 'norm': 1.}),
                         package=content_identity.package_hashes()['sosfuse2/foundation/top.py'],
                         engine=engine.fingerprint()['sosfuse2/foundation/top.py'], folder=folders[0])
-        with patch.object(density, 'no2_asset', return_value=(z, 1 + z/100, 'synthetic')):
+        with patch.object(density_profiles, 'no2_asset', return_value=(z, 1 + z/100, 'synthetic')):
             before = keys()
             expected = column_parallel.source_hashes()
             with patch.object(Path, 'read_bytes', altered):

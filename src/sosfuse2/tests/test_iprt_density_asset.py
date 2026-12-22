@@ -15,6 +15,7 @@ import urllib.error
 
 import pytest
 
+from sosfuse2.atmosphere import density_profiles
 from sosfuse2.atmosphere import density
 from sosfuse2.asset_tools import iprt
 from sosfuse2.foundation import paths
@@ -101,7 +102,7 @@ def test_iprt_offline_mismatch_reports_the_digest_it_decided_on(tmp_path, monkey
     assert len(calls) == 1 and hashlib.sha256(b'corrupt').hexdigest() in str(exc.value)
 
 def test_load_asset_keeps_the_iprt_reason(work, monkeypatch):
-    monkeypatch.setattr(density, '_PACKAGED', work / 'absent.json')
+    monkeypatch.setattr(density_profiles, '_PACKAGED', work / 'absent.json')
     monkeypatch.setenv('SOSFUSE2_OFFLINE', '1')
     with pytest.raises(RuntimeError, match='E_IPRT_OFFLINE'):
         density.load_asset()
@@ -111,7 +112,7 @@ def test_packaged_asset_with_another_digest_is_refused(work, monkeypatch):
     fake = work / 'usstd76_profile.json'
     fake.write_text('{"not": "the pinned asset"}\n')
     assert hashlib.sha256(fake.read_bytes()).hexdigest() != density.ASSET_SHA256
-    monkeypatch.setattr(density, '_PACKAGED', fake)
+    monkeypatch.setattr(density_profiles, '_PACKAGED', fake)
     with pytest.raises(RuntimeError, match='E_DENSITY_ASSET_SHA256'):
         density.asset_path()
 
