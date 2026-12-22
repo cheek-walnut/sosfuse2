@@ -73,7 +73,7 @@ class _BatchSource:
     restored: dict | None
 
     @classmethod
-    def read(cls, stream, state, args, settings, environ=None):
+    def read(cls, stream, state, args, settings):
         from ..atmosphere.components import optics_table_hashes
         from ..outputs import radiance_table as tf
 
@@ -83,9 +83,7 @@ class _BatchSource:
         header = tf.read_source_header(stream)
         state = tf.with_source_density(header, state)
         external = optics_table_hashes(state, external_only=True)
-        restored = tf.restored_settings(
-            header, state, args.reduced, args.backend, external, settings=settings, environ=environ
-        )
+        restored = tf.restored_settings(header, state, args.reduced, args.backend, external, settings=settings)
         return cls(digest, header, state, external, restored)
 
     def signature(self, args):
@@ -178,7 +176,7 @@ def compare_first_order(archived, rebuilt):
         )
 
 
-def output_complete(out, pack, source=None, state=None, args=None, *, settings=None, environ=None):
+def output_complete(out, pack, source=None, state=None, args=None, *, settings=None):
     from ..outputs import radiance_table as tf
 
     if not (out / TABLE).is_file() or not pack.is_file():
@@ -191,7 +189,7 @@ def output_complete(out, pack, source=None, state=None, args=None, *, settings=N
             if state is None or args is None:
                 return False
             with source.open('rb') as stream:
-                check_identity(meta, _BatchSource.read(stream, state, args, settings, environ), args)
+                check_identity(meta, _BatchSource.read(stream, state, args, settings), args)
         tf.read_table(out / TABLE)
         check_pack(out, pack, meta)
     except (RuntimeError, *ARCHIVE_ERRORS):
@@ -415,7 +413,7 @@ def process_source(root, ident, source, stream, state, a, log, *, settings, envi
     started = time.monotonic()
     meta_path = out / 'meta.json'
     try:
-        info = _BatchSource.read(stream, state, a, settings, environ)
+        info = _BatchSource.read(stream, state, a, settings)
     except SourceArchiveError:
         raise
     except ValueError as exc:
@@ -545,7 +543,7 @@ def _run(a, settings, environ):
             failed = True
             continue
         state = matches[0] if matches else None
-        if state is not None and output_complete(out, pack, source, state, a, settings=settings, environ=environ):
+        if state is not None and output_complete(out, pack, source, state, a, settings=settings):
             continue
         if (str(root), ident) in live:
             log(f'SKIP {root.name}/{ident}: live worker owns it')
@@ -571,7 +569,7 @@ def _run(a, settings, environ):
                 except BlockingIOError:
                     log(f'SKIP {root.name}/{ident}: a worker owns the output (.worker.lock)')
                     continue
-                if output_complete(out, pack, source, state, a, settings=settings, environ=environ):
+                if output_complete(out, pack, source, state, a, settings=settings):
                     log(f'SKIP {root.name}/{ident}: finished while waiting for the locks')
                     continue
                 try:

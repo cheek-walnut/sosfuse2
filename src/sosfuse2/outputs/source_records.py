@@ -278,7 +278,7 @@ def _settings_input(cfg, state, reduced):
     return raw
 
 
-def restored_settings(path, state, reduced, backend, external_optics=None, *, settings=None, environ=None):
+def restored_settings(path, state, reduced, backend, external_optics=None, *, settings=None):
     """Validate a path, file or previously read header before choosing a solver grid."""
     header = path if isinstance(path, SourceHeader) else read_source_header(path)
     record, cfg, wl = header.record, header.settings, header.wavelengths
@@ -291,8 +291,7 @@ def restored_settings(path, state, reduced, backend, external_optics=None, *, se
     if settings is None:
         from ..solve.solver_settings import SolverSettings
 
-        environ = dict(os.environ) if environ is None else environ
-        settings = SolverSettings.from_environment(environ)
+        settings = SolverSettings.from_environment(os.environ)
     if cfg.get('solar_refraction') or cfg.get('observer_refraction'):
         check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=False)
     check_source_identity(record, state, backend)

@@ -551,7 +551,7 @@ def main():
     with a.source.open('rb') as snapshot:
         header = read_source_header(snapshot)
         state = with_source_density(header, matches[0])
-        cfg = restored_settings(header, state, a.reduced, a.backend, settings=solver_settings, environ=environ)
+        cfg = restored_settings(header, state, a.reduced, a.backend, settings=solver_settings)
         cfg = _observer_settings(cfg, a.observer_refraction)
         query_environment = numerical_environment('query', environ)
         first_order_name = _first_order_target(a, cfg, meta_path, p)
