@@ -27,7 +27,8 @@ antisolar views face 180°. View elevation measures angle above the local horizo
 ## 2. The eleven layers and the direction of imports
 
 Modules may import only from their own layer and the layers in `May import from`. `tests/test_layers.py` inspects all
-imports, including function-local imports, and rejects any upward import. `assets/` and `tests/` are not layers.
+imports, including function-local imports, and rejects any upward import. Modules of one layer may import each other in
+one direction only: the same file rejects import cycles. `assets/` and `tests/` are not layers.
 
 | Layer | Role | May import from |
 |---|---|---|

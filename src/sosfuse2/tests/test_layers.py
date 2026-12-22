@@ -110,6 +110,32 @@ def test_import_graph_has_no_upward_edges():
     assert not rows, where(found, paths.PKG, rows)
 
 
+def cycles(rows):
+    """Groups of modules that import each other, directly or through others; function-local imports count."""
+    graph = {}
+    for a, b, _, _ in rows:
+        if a != b:
+            graph.setdefault(a, set()).add(b)
+
+    def reach(start):
+        seen, stack = set(), [start]
+        while stack:
+            for name in graph.get(stack.pop(), ()):
+                if name not in seen:
+                    seen.add(name)
+                    stack.append(name)
+        return seen
+
+    reached = {name: reach(name) for name in graph}
+    return sorted({tuple(sorted(b for b in reached[a] if a in reached.get(b, ()))) for a in graph if a in reached[a]})
+
+
+def test_import_graph_has_no_cycles():
+    _, rows = imports(paths.PKG)
+    assert cycles(rows) == []
+    assert cycles([('a', 'b', '', 1), ('b', 'c', 'f', 1), ('c', 'a', '', 1), ('c', 'd', '', 1)]) == [('a', 'b', 'c')]
+
+
 def test_nothing_imports_the_night_sky_package():
     """nightsky is a post-processing step: no solver, table or job module depends on it."""
     users = [name for name, path in modules(paths.PKG).items()

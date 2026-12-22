@@ -15,7 +15,6 @@ import numpy as np
 from ..foundation import array_cache, content_identity as source_identity, dependencies, numpy_primitives, paths
 from ..foundation.top import TOP_KM, COLUMN_TOP_MARGIN_KM, Domain
 from . import native_columns
-from .component_options import MOLECULAR_COLUMNS
 
 R, Z = 6371.0, TOP_KM
 NA, NX = 1024, 1024
