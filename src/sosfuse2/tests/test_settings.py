@@ -13,7 +13,7 @@ from sosfuse2.backends import device_profile, flags, mlx_backend, vram_trace
 from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.foundation.host_limits import default_workers
 from sosfuse2.precompute import column_cache, column_parallel, ground_parallel, host_cache, sun_parallel
-from sosfuse2.solve import geometry_workers, ground_sh, ksplit_budget, ksplit_tolerance, source_iteration
+from sosfuse2.solve import geometry_workers, ground_sh, ksplit_tolerance, source_iteration
 from sosfuse2.solve.kernel_context import KernelContext
 from sosfuse2.solve.solver_settings import SolverSettings
 
@@ -33,8 +33,8 @@ def split_mode():
 
 
 def aerosol_mb():
-    points = ksplit_budget.aerosol_limit(15, os.environ.get('SOSFUSE2_KSPLIT_AERO_MB', '').strip())
-    return None if points is None else os.environ['SOSFUSE2_KSPLIT_AERO_MB'].strip()
+    text = os.environ.get('SOSFUSE2_KSPLIT_AERO_MB', '').strip()
+    return float(text) if text else None
 
 
 def fallback():
@@ -88,7 +88,7 @@ CASES = [
     ('GROUND_WORKERS', 'preparation.ground_workers', ' 4 ', '-1', ground_parallel.workers),
     ('GEOMETRY_WORKERS', 'preparation.geometry_workers', ' 4 ', 'bad', geometry_workers.workers),
     ('HOST_CACHE', 'preparation.host_cache', '0', ' 0 ', host_cache.enabled),
-    ('COLUMN_CACHE', 'preparation.column_cache', ' cache ', 'off', (None, '', '  ', ' cache ', 'off')),
+    ('COLUMN_CACHE', 'preparation.column_cache', ' cache ', 'off', (None, None, '  ', ' cache ', 'off')),
     ('COLUMN_TABLE_CACHE', 'preparation.table_cache', ' tables ', 'off', (None, None, '  ', ' tables ', 'off')),
     ('COLUMN_CACHE_JOB', 'preparation.job_root', ' job ', 'off', column_cache.job_root),
     ('STRATO_ATTACH_CACHE', 'preparation.attach_cache', ' dir ', 'off', (None, None, None, Path('dir'), Path('off'))),
@@ -106,11 +106,11 @@ CASES = [
     ('KSPLIT_VERIFY_RTOL', 'transport.verify_rtol', ' 0 ', 'nan', lambda: ksplit_tolerance.tolerances(os.environ)[0]),
     ('KSPLIT_VERIFY_ATOL', 'transport.verify_atol', ' 0.25 ', '-1', lambda: ksplit_tolerance.tolerances(os.environ)[1]),
     ('DEVICE_PROFILE', 'device.profile', ' split ', 'bad', profile),
-    ('LAUNCH_BUDGET_SECONDS', 'device.budget', ' 10 ', 'inf', lambda: seconds('launch_budget_seconds')),
-    ('LAUNCH_TARGET_SECONDS', 'device.target', ' 2 ', '-1', lambda: seconds('launch_target_seconds')),
-    ('LAUNCH_PAUSE_MS', 'device.pause', ' 0.5 ', 'off', lambda: device_profile.select()[1]['launch_pause_ms']),
+    ('LAUNCH_BUDGET_SECONDS', 'device.budget_seconds', ' 10 ', 'inf', lambda: seconds('launch_budget_seconds')),
+    ('LAUNCH_TARGET_SECONDS', 'device.target_seconds', ' 2 ', '-1', lambda: seconds('launch_target_seconds')),
+    ('LAUNCH_PAUSE_MS', 'device.pause_ms', ' 0.5 ', 'off', lambda: device_profile.select()[1]['launch_pause_ms']),
     ('LAUNCH_CELLS', 'device.cells', ' 0 ', '²', lambda: device_profile.select()[1]['launch_cells_fixed']),
-    ('POOL_LIMIT_GIB', 'device.pool_limit', ' 1.5 ', 'nan', pool_limit),
+    ('POOL_LIMIT_GIB', 'device.pool_limit_gib', ' 1.5 ', 'nan', pool_limit),
     ('FIELD_RESERVE', 'device.field_reserve', ' 2.5 ', '0', lambda: reserve('SOSFUSE2_FIELD_RESERVE', 30)),
     ('FIELD_RESERVE_MIN', 'device.field_reserve_min', ' 1 ', '-1', lambda: reserve('SOSFUSE2_FIELD_RESERVE_MIN', None)),
     ('COMPILE_CACHE', 'device.compile_cache', ' dir ', 'off', (None, None, None, Path('dir'), Path('off'))),
@@ -179,7 +179,7 @@ def test_disabled_launch_limits(value):
         'SOSFUSE2_LAUNCH_BUDGET_SECONDS': value,
         'SOSFUSE2_LAUNCH_TARGET_SECONDS': value,
     })
-    assert settings.device.budget == settings.device.target == 0.0
+    assert settings.device.budget_seconds == settings.device.target_seconds == 0.0
 
 
 def test_table_cache_fallback():

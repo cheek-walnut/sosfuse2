@@ -81,7 +81,7 @@ def _record_fixture(monkeypatch, mode):
     # 4 points per cell, 8 in total. Limit mode 1's otherwise large allocation.
     from sosfuse2.backends.transport_settings import Transport
 
-    kernel = Kernel(transport=Transport(ksplit_aero_mb=str(8 * 4 * aero_w(15) * 4 / 2**20)))
+    kernel = Kernel(transport=Transport(ksplit_aero_mb=8 * 4 * aero_w(15) * 4 / 2**20))
     kernel.K, kernel.ksplit_mode, kernel.ksplit_verify = 153, mode, False
     kernel.host = np.asarray
     kernel.config = lambda: SimpleNamespace(c3_fw15=True)

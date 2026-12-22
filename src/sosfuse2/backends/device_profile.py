@@ -34,7 +34,7 @@ def _number(name, value, allow_none=True):
 
 
 def launch_seconds(name: str, value: str | None) -> float | None:
-    # Missing uses the profile. An explicit zero, blank, 'none' or 'off' disables the limit.
+    # A blank, 'none' or 'off' also turns the limit off.
     return None if value is None else _number(name, value) or 0.0
 
 
@@ -89,7 +89,7 @@ def select(device_name=None, device=None):
         cells = parse_cells(env.get('SOSFUSE2_LAUNCH_CELLS', ''))
     else:
         forced = device.profile
-        budget, target, pause, cells = device.budget, device.target, device.pause, device.cells
+        budget, target, pause, cells = device.budget_seconds, device.target_seconds, device.pause_ms, device.cells
     if forced:
         name, reason = forced, 'env SOSFUSE2_DEVICE_PROFILE'
     elif device_name is None:
@@ -127,25 +127,23 @@ def cuda_device_name(xp):
     return name.decode() if isinstance(name, bytes) else str(name)
 
 
-def pool_limit_bytes(free, device=None, *, limit_text=None):
+def pool_limit_bytes(free, device=None):
     """Cap for the CuPy default memory pool, in bytes: the free device memory minus 1 GiB, or SOSFUSE2_POOL_LIMIT_GIB
     (GiB, a positive number) when that is smaller. Up to 1.3.4 the cap was min(20 GiB, free - 1 GiB) at every site, which
     refused a state that needed more than 20 GiB on any card (E_PERSISTENT_VRAM_ADMISSION, for example, a 24 GB state despite sufficient free memory)."""
     room = int(free) - 1024**3
     if device is None:
         # Until callers pass settings.
-        limit_text = os.environ.get('SOSFUSE2_POOL_LIMIT_GIB', '').strip()
-        gib = pool_limit_gib(limit_text)
+        gib = pool_limit_gib(os.environ.get('SOSFUSE2_POOL_LIMIT_GIB', ''))
     else:
-        gib = device.pool_limit
+        gib = device.pool_limit_gib
     if gib is None:
         return room
     if gib * 1024**3 >= room:  # float compare first: a huge value would overflow int()
         return room
     limit = int(gib * 1024**3)
     if limit < 1:  # set_limit(size=0) removes the limit in CuPy, the opposite of what was asked
-        value = limit_text if limit_text is not None else str(gib)
-        raise ValueError(f'E_DEVICE_PROFILE: invalid SOSFUSE2_POOL_LIMIT_GIB={value!r}')
+        raise ValueError(f'E_DEVICE_PROFILE: SOSFUSE2_POOL_LIMIT_GIB={gib:g} is below one byte')
     return limit
 
 
@@ -212,7 +210,7 @@ def first_light_split_error(flags, strato, profile_name, profile):
     )
 
 
-def apply_pool_limit(xp, device=None, *, limit_text=None):
+def apply_pool_limit(xp, device=None):
     """Apply the memory pool ceiling and return (limit, driver_free), in bytes."""
     pool = xp.get_default_memory_pool()
     driver_free, _ = xp.cuda.runtime.memGetInfo()
@@ -225,7 +223,7 @@ def apply_pool_limit(xp, device=None, *, limit_text=None):
             f'driver_free_bytes={driver_free}, pool_free_bytes={pool_free})'
         )
     # set_limit caps the whole pool, including live allocations such as resident geometry.
-    limit = pool_limit_bytes(free + pool.used_bytes(), device, limit_text=limit_text)
+    limit = pool_limit_bytes(free + pool.used_bytes(), device)
     pool.set_limit(size=limit)
     return limit, driver_free
 

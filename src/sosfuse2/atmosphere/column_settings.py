@@ -9,6 +9,7 @@ from typing import Literal, Self
 class ColumnSettings:
     main_method: Literal['gl24', 'table-v1', 'exact'] = 'table-v1'
     sun_method: Literal['gl', 'exact'] = 'gl'
+    # Native code, a plain loop over nodes, or the engine's segment sums.
     strato_walk: Literal['native', 'nodes', 'segments'] = 'native'
     strato_component_radius: bool = True
 

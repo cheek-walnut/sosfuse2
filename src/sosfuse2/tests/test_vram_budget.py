@@ -61,14 +61,12 @@ def test_warning_ranks_peak_and_reserve():
 
 
 def test_admission_sums():
-    from sosfuse2.jobs.pipeline_execution import _admission_items
-
     state = SimpleNamespace(W=15, strato=None, geo=SimpleNamespace(ns=3), kernel=SimpleNamespace(L=16))
     assert vram.admission_field_bytes(state) == 3 * 571 * 15 * 4
     state.strato = {}
     assert vram.admission_field_bytes(state) == 3 * 1132 * 15 * 4
     fields = int(1.5 * 3 * 1132 * 15 * 4)
     for split, floor in [(False, 0), (True, 5_100_000_000)]:
-        admission = _admission_items(state, 150, split, 1.5)
+        admission = vram.admission_items(state, 150, split, 1.5)
         assert admission == dict(payload_arrays=150, source_fields=fields, ksplit_floor=floor)
         assert admission.total() == 150 + fields + floor

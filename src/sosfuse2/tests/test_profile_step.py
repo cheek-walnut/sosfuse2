@@ -611,10 +611,14 @@ def test_g_consumption_checks_without_setup():
 
 
 def test_g_promotion_payload_restore_carry_step():
+    from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
     from sosfuse2.jobs import pipeline_payload as transfer
     from unittest import mock
 
     calls = []
+    settings = dict(transport=Transport(ground_sh=16), device=Device(), mlx=Mlx(), diagnostics=Diagnostics(nvtx=True))
+    attributes = dict(settings, transport_settings=settings['transport'])
+    del attributes['transport']
 
     class Recorder:
         def __init__(self, threads, height, g, backend, block_size, flags=None, L=32, **kw):
@@ -625,6 +629,7 @@ def test_g_promotion_payload_restore_carry_step():
             self.raw = {}
             self.attributes = {}
             self.constants = {}
+            self.__dict__.update(attributes)
             calls.append(kw)
 
         def sync(self):
@@ -633,7 +638,7 @@ def test_g_promotion_payload_restore_carry_step():
     for step in (0.5, 0.125):
         old = SimpleNamespace(
             height=1.2, g=0.8, flags=('STRATO',), block_size=256, L=16, constants={}, profile_step_km=step,
-            domain=top.Domain(step_km=step)
+            domain=top.Domain(step_km=step), **attributes
         )
         s = SimpleNamespace(kernel=old, W=15, ext=0, rf=0, af=0, asca=0, geo=SimpleNamespace(ns=1, h=0, chi=0))
         geo = SimpleNamespace(s=None, bundle=None, ground_bundle=None)
@@ -645,7 +650,8 @@ def test_g_promotion_payload_restore_carry_step():
             transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2))
         assert s.kernel.profile_step_km == payload['profile_step_km'] == restored.kernel.profile_step_km == step
         expected = dict(domain=top.Domain(step_km=step), **density.kernel_kwargs(step))
-        assert calls == [expected, expected]
+        # The service supplies its own device settings.
+        assert calls == [dict(expected, **settings), dict(expected, **{**settings, 'device': None})]
 
 
 def test_g_precompile_jobs_and_check_keys(monkeypatch, tmp_path):

@@ -16,7 +16,7 @@ GIB = 1024**3
 
 def cap(free, value=None):
     device = Device.from_environment({'SOSFUSE2_POOL_LIMIT_GIB': value or ''})
-    return device_profile.pool_limit_bytes(free, device, limit_text=(value or '').strip())
+    return device_profile.pool_limit_bytes(free, device)
 
 
 class PoolLimit(unittest.TestCase):
@@ -53,11 +53,6 @@ class PoolLimit(unittest.TestCase):
         for value in ('0', '-1', 'abc', 'inf', 'nan', 'off', '1e300'):  # 1e300 x field overflows to inf
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE'):
                 reserved(1_790_000_000, value)
-        source = (paths.PKG / 'jobs/pipeline_execution.py').read_text(encoding='utf-8')
-        self.assertNotIn('30 * field_bytes', source)
-        self.assertIn('reserved_field_bytes(field_bytes, requested)', source)
-        self.assertIn('admission_items(', source)
-        self.assertIn('reserved_field_bytes(field_bytes)', (paths.PKG / 'backends/vram_budget.py').read_text(encoding='utf-8'))
 
     def test_field_reserve_bounds(self):
         for raw, expected in [

@@ -176,14 +176,6 @@ def persistent_chunk(
             return receive_result(conn, name, emit, observe)
 
 
-def _admission_items(state, payload_bytes, ksplit, requested):
-    from ..backends.device_profile import reserved_field_bytes
-
-    items = admission_items(state, payload_bytes, ksplit)
-    items['source_fields'] = reserved_field_bytes(admission_field_bytes(state), requested)
-    return items
-
-
 def _admission_reservation(payload_bytes, field_bytes, requested, minimum, available, floor, *, alone):
     """Return a reservation and event fields, or None for the fields to wait.
 
@@ -292,12 +284,11 @@ class ResidentService:
     the per-thread timers and before the service reports ready.
     """
 
-    def __init__(self, root, backend, lock, active_limit, lib, device: Device, *, limit_text=None):
+    def __init__(self, root, backend, lock, active_limit, lib, device: Device):
         import threading
 
         self.root, self.backend, self.active_limit, self.lib = root, backend, active_limit, lib
         self.device = device
-        self.limit_text = limit_text  # Keep the original spelling for errors below one byte.
         self.output_lock = threading.Lock()
         self.compute_lock = threading.Condition(threading.RLock())
         self.reservations = {}
@@ -326,7 +317,7 @@ class ResidentService:
         if self.backend == 'cupy':
             from sosfuse2.backends.device_profile import apply_pool_limit
 
-            self.pool_limit, _ = apply_pool_limit(self.xp, self.device, limit_text=self.limit_text)
+            self.pool_limit, _ = apply_pool_limit(self.xp, self.device)
 
     def capacity(self):
         """Bytes the device pool can reach: its limit, or the free device memory plus what the pool holds less 1 GiB."""
@@ -488,7 +479,7 @@ class _ResidentChunk:
             )
             in ('1', '2', '3')
         )
-        self.items = _admission_items(state, self.payload_bytes, self.ksplit, self.reserve[0])
+        self.items = admission_items(state, self.payload_bytes, self.ksplit, self.reserve[0])
 
     def admit(self):
         """Wait for space and publish the effective reserve before any allocation."""
@@ -684,12 +675,7 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
         configure=configure,
         solve_chunk=solve_chunk,
     )
-    environ = dict(os.environ)
-    service = ResidentService(
-        root, backend, lock, active_limit, lib, Device.from_environment(environ),
-        limit_text=environ.get('SOSFUSE2_POOL_LIMIT_GIB', '').strip(),
-    )
-    del environ
+    service = ResidentService(root, backend, lock, active_limit, lib, Device.from_environment(os.environ))
     listener = Listener(str(root / 'socket'), backlog=64, authkey=bytes.fromhex(os.environ['SOS_PERSISTENT_KEY']))
     (root / 'ready').write_text(str(os.getpid()))
     service.emit('GPU_SERVICE', 'gpu_service_ready')

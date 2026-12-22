@@ -41,7 +41,7 @@ class Transport:
     fastmath: bool | None = None
     ksplit: int | None = None
     ksplit_fallback: bool = True
-    ksplit_aero_mb: str | None = None
+    ksplit_aero_mb: float | None = None
     fl_project: bool = False
     verify: bool = False
     verify_rtol: float = 1e-5
@@ -53,7 +53,7 @@ class Transport:
         mode = flags.parse_ksplit(environ.get('SOSFUSE2_KSPLIT', ''))
         aero = environ.get('SOSFUSE2_KSPLIT_AERO_MB', '').strip()
         if aero:
-            # Check the conversion now. The point count depends on the wavelength count.
+            # Reject values that do not convert to a byte count.
             vram_budget.aerosol_limit_bytes(aero)
         rtol = 'SOSFUSE2_KSPLIT_VERIFY_RTOL'
         atol = 'SOSFUSE2_KSPLIT_VERIFY_ATOL'
@@ -65,7 +65,7 @@ class Transport:
             fastmath=flags.stage1_override('FASTMATH', environ.get('SOSFUSE2_FASTMATH', '')),
             ksplit=int(mode) if mode else None,
             ksplit_fallback=split_fallback(environ.get('SOSFUSE2_KSPLIT_FALLBACK', '1')),
-            ksplit_aero_mb=aero or None,
+            ksplit_aero_mb=float(aero) if aero else None,
             fl_project=environ.get('SOSFUSE2_FL_PROJECT', '').strip() == '1',
             verify=environ.get('SOSFUSE2_KSPLIT_VERIFY', '').strip() == '1',
             verify_rtol=verify_tolerance(rtol, environ.get(rtol, '1e-5')),
@@ -76,11 +76,12 @@ class Transport:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Device:
     profile: str | None = None
-    budget: float | None = None
-    target: float | None = None
-    pause: float | None = None
+    # None keeps the value of the device profile. 0 turns a time limit off.
+    budget_seconds: float | None = None
+    target_seconds: float | None = None
+    pause_ms: float | None = None
     cells: int | None = None
-    pool_limit: float | None = None
+    pool_limit_gib: float | None = None
     field_reserve: float = 30
     field_reserve_min: float | None = None
     compile_cache: Path | None = None
@@ -95,11 +96,11 @@ class Device:
         cache = environ.get('SOSFUSE2_COMPILE_CACHE', '').strip()
         return cls(
             profile=device_profile.parse_profile(environ.get('SOSFUSE2_DEVICE_PROFILE', '')),
-            budget=device_profile.launch_seconds(budget, environ.get(budget)),
-            target=device_profile.launch_seconds(target, environ.get(target)),
-            pause=device_profile.launch_pause(environ.get('SOSFUSE2_LAUNCH_PAUSE_MS')),
+            budget_seconds=device_profile.launch_seconds(budget, environ.get(budget)),
+            target_seconds=device_profile.launch_seconds(target, environ.get(target)),
+            pause_ms=device_profile.launch_pause(environ.get('SOSFUSE2_LAUNCH_PAUSE_MS')),
             cells=device_profile.parse_cells(environ.get('SOSFUSE2_LAUNCH_CELLS', '')),
-            pool_limit=device_profile.pool_limit_gib(environ.get('SOSFUSE2_POOL_LIMIT_GIB', '')),
+            pool_limit_gib=device_profile.pool_limit_gib(environ.get('SOSFUSE2_POOL_LIMIT_GIB', '')),
             field_reserve=device_profile.parse_reserve(reserve, environ.get(reserve, '')) or 30,
             field_reserve_min=device_profile.parse_reserve(minimum, environ.get(minimum, '')),
             compile_cache=Path(cache) if cache else None,

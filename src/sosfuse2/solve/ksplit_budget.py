@@ -30,8 +30,8 @@ def source_bytes(state):
     return len(state.geo.h) * len(state.geo.chi) * source_size(state) * state.W * 4
 
 
-def aerosol_limit(waves, text):
-    return vram_budget.aerosol_cap(text, waves) if text else None
+def aerosol_limit(waves, mb):
+    return None if mb is None else vram_budget.aerosol_cap(mb, waves)
 
 
 def bundle_cost(context, state, bundle, phase):

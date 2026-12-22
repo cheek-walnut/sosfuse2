@@ -209,10 +209,10 @@ def admission_field_bytes(state):
     return state.geo.ns * source_size(state, order=32) * state.W * 4
 
 
-def admission_items(state, payload_bytes, ksplit):
+def admission_items(state, payload_bytes, ksplit, field_reserve):
     field_bytes = admission_field_bytes(state)
     return Counter(
         payload_arrays=payload_bytes,
-        source_fields=reserved_field_bytes(field_bytes),
+        source_fields=reserved_field_bytes(field_bytes, field_reserve),
         ksplit_floor=int(KSPLIT_STATE_VRAM_GB * 1e9) if ksplit else 0,
     )

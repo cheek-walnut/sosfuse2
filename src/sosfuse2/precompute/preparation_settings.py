@@ -38,7 +38,7 @@ class Preparation:
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str]) -> Self:
-        columns = environ.get('SOSFUSE2_COLUMN_CACHE')
+        columns = environ.get('SOSFUSE2_COLUMN_CACHE') or None
         job = environ.get('SOSFUSE2_COLUMN_CACHE_JOB', '').strip()
         attach = environ.get('STRATO_ATTACH_CACHE', '').strip()
         return cls(
