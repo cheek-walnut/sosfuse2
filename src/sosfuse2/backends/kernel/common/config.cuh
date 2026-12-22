@@ -47,9 +47,19 @@ typedef unsigned char uint8_t;
 #define K ((SH_L + 1) * (SH_L + 2) / 2)
 
 // Source and moment row counts (backends/sh_layout.py).
+#ifdef AEROSOL_POL
+// 12 E and 9 B modes per aerosol layer follow the scalar rows; see polarization.cuh.
+#define POL_E 12
+#define POL_MODES 21
+#define POL_SCRATCH_F 126
+#define SRC_ROWS (10 + K + POL_MODES)
+#define SRC_ROWS_ST (10 + 2 * (K + POL_MODES))
+#define NMOM (4 + K + POL_MODES)
+#else
 #define SRC_ROWS (10 + K)
 #define SRC_ROWS_ST (10 + 2 * K)
 #define NMOM (4 + K)
+#endif
 #define KPAD (((K + 31) / 32) * 32)
 // Per-warp Y scratch also holds 162 floats for fused first-light ground shading.
 #define YPAD (K > 162 ? K : 162)

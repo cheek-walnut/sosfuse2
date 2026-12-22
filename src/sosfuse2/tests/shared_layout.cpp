@@ -91,6 +91,9 @@ int main() {
             const bool fused = Policy::ground_fused && !Policy::split_rays && K_PHASE != 2;
             claim(t.ground_phase, fused ? 162 : 32, "ground scratch");
         }
+#ifdef AEROSOL_POL
+        claim(t.pol, 1, "polarization");
+#endif
         if constexpr (Policy::batched_points)
             claim(t.pts, Policy::batch_size, "points");
     }

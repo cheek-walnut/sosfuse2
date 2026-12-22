@@ -184,6 +184,9 @@ class KernelContext:
         ks, self._ksplit_zero_reason = _ksplit_request(self.backend, cfg, self.L, self.transport_settings)
         if hasattr(s, 'solar_beams'):
             ks, self._ksplit_zero_reason = '0', 'refraction'
+        if cfg.general_only:
+            self.check_general_transport()
+            ks, self._ksplit_zero_reason = '0', 'aerosol_polarization'
         if cfg.layered:
             if W != 1:
                 raise ValueError(f'E_LAYERS_BACKEND: homogeneous shells run one wavelength per solve (got {W})')
@@ -212,6 +215,18 @@ class KernelContext:
         self._W = W
         self.ksplit_mode = mode
         self.ksplit = bool(mode)
+
+    def check_general_transport(self):
+        """Polarized aerosols: refuse a transport that was asked for but would not run."""
+        transport = self.transport_settings
+        chosen = dict(
+            KSPLIT=transport.ksplit, KSPLIT_VERIFY=transport.verify, GROUND_SH_L=self.ground_sh_l,
+            MLX=self.mlx.enabled, EXPORT_MOMENT=self.diagnostics.export_moment,
+        )
+        if names := ['SOSFUSE2_' + name for name, value in chosen.items() if value]:
+            raise ValueError(
+                'E_POL_BACKEND: polarized aerosols use the general transport only; unset ' + ', '.join(names)
+            )
 
     def tile_width(self, W, first=False, phase=MOMENTS):
         return W

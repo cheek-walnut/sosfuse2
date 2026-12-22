@@ -160,7 +160,8 @@ def check_source_identity(record, state, backend):
     """Compare the physical state, solve backend and polarization model at each point of reuse."""
     if content_identity.state_identity(record['state']) != canonical_state(state):
         raise ValueError('E_SOURCE_RECORD: state differs')
-    if record.get('backend') != backend or record.get('polarization_model') != 'depolarizing':
+    model = (record.get('settings') or {}).get('polarization_model', 'depolarizing')
+    if record.get('backend') != backend or record.get('polarization_model') != model:
         raise ValueError('E_SOURCE_RECORD: backend or polarization differs')
 
 
@@ -240,7 +241,7 @@ def _uses_legacy_grid(cfg, state, wl, reduced, current_kernel, external_optics):
         and density.layers(state) is None
         and cfg.get('spectral') is None
         and cfg.get('kernel') == current_kernel
-        and not any(k in cfg for k in ('top_km', 'export_first_order', 'solar_refraction', 'query_n'))
+        and not any(k in cfg for k in ('top_km', 'export_first_order', 'solar_refraction', 'query_n', 'polarization_model'))
         and effective_tol(cfg) == effective_tol({})
         and cfg.get('view_shape') == defaults['view_shape']
         and np.array_equal(cfg.get('solar_elevation_deg'), defaults['solar_elevation_deg'])

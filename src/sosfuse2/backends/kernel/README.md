@@ -40,6 +40,9 @@ A default run uses `record`, then `slimray` for multiple scattering and `slim` f
 | `slim` | `SLIM` | `consumer` reads the corners and projects whole or split cells. |
 | `slimray` | `SLIM`, `WARM_RAYSPLIT`, `SLIM_RAYS` | `consumer` processes two samples at a time on each queued ray. `sos_slim_proj` projects them later. |
 
+A state with polarized aerosols compiles the same file with `AEROSOL_POL` and without KSPLIT. Its loops are
+`shade_polarization` there and `PolProjection` in [polarization.cuh](common/polarization.cuh).
+
 Outside KSPLIT, `FAST_WARM` selects `compact_warm` in `sos_fused`. The separate
 [fast_warm.cu](fast_warm.cu) entry is `sos_fast_slim`.
 

@@ -318,6 +318,13 @@ def _query_snapshot(snapshot, info, prepare, suns, views, batch, exact, geometry
 def _export_metadata(info, archive, exact, shape):
     from ..solve.configuration import refraction_metadata
 
+    polarized = bool(info.settings.get('polarization_model'))
+    aerosols = (
+        'Tropospheric and stratospheric aerosols scatter linear polarisation with the matrix elements P11, P12, '
+        'P22 and P33: P12 in full for direct sunlight, degrees 2 to 4 otherwise. '
+        if polarized
+        else 'Tropospheric and stratospheric aerosols fully depolarise. '
+    )
     return dict(
         **refraction_metadata(info.settings),
         axes=['solar_elevation_deg', 'view', 'wavelength_nm'],
@@ -328,7 +335,7 @@ def _export_metadata(info, archive, exact, shape):
         physics=info.physics,
         source_backend=info.source_backend,
         observer_backend=info.observer_backend,
-        observer_directions='exact' if exact or info.observer_backend != 'cupy' else 'tabulated',
+        observer_directions='exact' if exact or polarized or info.observer_backend != 'cupy' else 'tabulated',
         storage_format=archive.name,
         compression=archive.compression,
         dtype=archive.stored_dtype,
@@ -339,8 +346,8 @@ def _export_metadata(info, archive, exact, shape):
         angle='AoLP_deg = atan2(U,Q)/2 from x toward z, modulo 180 degrees. NaN at zero I or zero linear amplitude.',
         degree='DoLP = hypot(Q,U)/I, dimensionless and unclipped. NaN at zero I.',
         scattering='First plus multiple scattering. Rayleigh transports linear polarisation at every order '
-        'with a fixed depolarisation factor of 0.03. Tropospheric and stratospheric aerosols fully '
-        'depolarise. Lambertian reflection is unpolarised. Circular polarisation V is not modelled.',
+        'with a fixed depolarisation factor of 0.03. ' + aerosols
+        + 'Lambertian reflection is unpolarised. Circular polarisation V is not modelled.',
     )
 
 

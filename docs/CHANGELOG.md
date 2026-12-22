@@ -13,6 +13,10 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
 - **CUDA sources.** Each kernel family now has its own file in `backends/kernel/` and shares headers
   in `common/`. The [kernel map](../src/sosfuse2/backends/kernel/README.md) links timing rows to the
   loops that do the work.
+- **Linear polarisation by aerosols (optional).** `--polarization-model preserving` lets the packaged Mie
+  aerosols scatter linearly polarised light, to degree 4 beyond single scattering. Aerosols still depolarise by default. `docs/MODEL.md`
+  lists the supported states and grids. The option uses the general CUDA kernel; in one
+  measured state at `L = 16` the source solve took 2.5 to 2.9 times as long.
 - **Try a kernel edit.** `python tools/try_kernel.py` saves a baseline, and after an edit of a `.cu`
   file shows the time of each kernel before and after, and whether the output still agrees. On a
   10 GB card the first run took about a minute and later runs 15 to 25 seconds.

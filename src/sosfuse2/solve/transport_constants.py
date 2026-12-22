@@ -10,10 +10,11 @@ import numpy as np
 
 from ..atmosphere.tropo_mie import LUT_BINS as PHASE_BINS
 from .kernel_context import STRATO_COEFFICIENTS, sha_f4
-from ..backends import vram_trace
+from ..backends import numpy_polarization, vram_trace
 from ..backends.arithmetic import F, norm_constants
 
 _DEVICE_ARRAYS = ('h', 'chi', 'hr', 'ha', 'ext', 'asca', 'sun_h', 'sun_col', 'gm', 'goff', 'gdir', 'gval', 'u', 'wu')
+_POLARIZATION_ARRAYS = ('pol_beta', 'pol_angles', 'pol_p12', 'pol_ground')
 _STRATO_ARRAYS = ('strato_ext', 'strato_sca', 'strato_chi', 'strato_density', 'strato_sun_col')
 
 
@@ -48,6 +49,12 @@ def state_features(context, s):
         'AEROSOL_2L',
         aerosol is not None,
         'E_AEROSOL_2L_FLAG_DEFAULT: AEROSOL_2L is automatic for an enabled troposphere_profile',
+    )
+    polarization = getattr(s, 'aerosol_polarization', None)
+    enable(
+        'AEROSOL_POL',
+        polarization is not None,
+        'E_AEROSOL_POL_FLAG: AEROSOL_POL is automatic for the setting polarization_model "preserving"',
     )
     if layered and (strato is not None or tropo is not None or aerosol is not None):
         raise ValueError(
@@ -126,6 +133,13 @@ def host_constants(context, s, nq, features):
         constants.update(tropo_lut=np.ascontiguousarray(tropo['lut'], 'f4').ravel(), tropo_bins=int(tropo['bins']))
     if aerosol is not None:
         constants['aer2'] = np.ascontiguousarray(aerosol['kernel'], 'f4')
+    if getattr(s, 'aerosol_polarization', None) is not None:
+        constants.update(
+            pol_beta=s.aerosol_polarization['beta'],
+            pol_angles=s.aerosol_polarization['angles'],
+            pol_p12=s.aerosol_polarization['p12'],
+            pol_ground=numpy_polarization.ground_moments(s.goff, s.gdir, s.gval, s.geo.chi, len(s.geo.h)),
+        )
     return constants
 
 
@@ -138,7 +152,12 @@ def _packed_inputs(c, flags):
     if ('layer_buffer' in c) != ('LAYERED_AIR' in flags) or ('layer_buffer' in c and 'aer2' in c):
         raise RuntimeError('E_LAYERS_FLAGS: shell arrays and LAYERED_AIR must come together, without AEROSOL_2L')
 
+    if ('pol_beta' in c) != ('AEROSOL_POL' in flags):
+        raise RuntimeError('E_AEROSOL_POL_FLAGS: polarization tables and AEROSOL_POL must come together')
+
     arrays = {name: c[name] for name in _DEVICE_ARRAYS}
+    if 'pol_beta' in c:
+        arrays.update((name, c[name]) for name in _POLARIZATION_ARRAYS)
     if 'strato_ext' in c:
         arrays.update((name, c[name]) for name in _STRATO_ARRAYS)
     if 'tropo_lut' in c:

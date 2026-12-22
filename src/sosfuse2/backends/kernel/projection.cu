@@ -8,6 +8,7 @@
 
 #include "common/config.cuh"
 #include "common/harmonics.cuh"
+#include "common/polarization.cuh"
 #include "common/policy.cuh"
 #include "common/profiles.cuh"
 
@@ -59,6 +60,10 @@ extern "C" __global__ void __launch_bounds__(FLP_THREADS)
     const int mo = tid % 128, wbase = (tid / 128) * FLP_WAVES;
     __shared__ float y[FLP_RAYS][K], cd[FLP_RAYS][33];
     __shared__ float rad[FLP_RAYS][6 * FW], wg[FLP_RAYS];
+#ifdef AEROSOL_POL
+    __shared__ PolRay pol_ray[FLP_RAYS];
+    __shared__ PolProjection pol[FLP_RAYS];
+#endif
     const int64_t cb = cell_off[cell], ce = cell_off[cell + 1];
     const float *target = targets + 9 * cell;
     ProjectionSum acc[FLP_MOMENTS][FLP_WAVES] = {}, gsum{};
@@ -73,6 +78,9 @@ extern "C" __global__ void __launch_bounds__(FLP_THREADS)
                 projection_cosines<true>(cd[warp], d[0], st);
                 wg[warp] = ground_weight<true>(target, d, weights[rb + warp]);
             }
+#ifdef AEROSOL_POL
+            pol[warp].prepare(pol_ray[warp], d, target, lane);
+#endif
         }
         __syncthreads();
         projection_radiance<FLP_THREADS>(tid, nr, rb, ray_lo, ray_rads, weights, wg, rad);
@@ -80,6 +88,24 @@ extern "C" __global__ void __launch_bounds__(FLP_THREADS)
 #pragma unroll
         for (int j = 0; j < FLP_MOMENTS; j++) {
             const int moment = mo + j * 128, sk = moment - 4;
+#ifdef AEROSOL_POL
+            if (moment >= 4 + K && moment < NMOM) {
+                // The tile holds the four components already weighted.
+                float part[FLP_WAVES] = {};
+                for (int r = 0; r < nr; r++)
+#pragma unroll
+                    for (int q = 0; q < FLP_WAVES; q++)
+                        if (wbase + q < FW) {
+                            const float *v = rad[r] + wbase + q;
+                            const float light[4] = {v[0], v[FW], v[2 * FW], v[3 * FW]};
+                            part[q] += pol[r].moment(moment - (4 + K), light);
+                        }
+#pragma unroll
+                for (int q = 0; q < FLP_WAVES; q++)
+                    acc[j][q].add(part[q]);
+                continue;
+            }
+#endif
             if (moment < NMOM) {
                 float part[FLP_WAVES] = {};
                 const int m = moment >= 4 ? LM.m[sk] : 0;

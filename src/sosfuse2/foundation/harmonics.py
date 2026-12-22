@@ -1,5 +1,7 @@
 """Dimensions of the real spherical-harmonic expansion and its source field."""
 
+POLARIZED_MODES = 21  # E and B modes of degrees 2 to 4, listed in foundation/spin2.py
+
 
 def count(L=32):
     if type(L) is not int or L not in (16, 24, 32):
@@ -27,10 +29,15 @@ def eigen_by_sh(optics, L=32):
     return optics['eigen'][degrees]
 
 
+def polarized_modes(s):
+    """E and B modes per aerosol layer, zero unless the aerosols keep linear polarization."""
+    return 0 if getattr(s, 'aerosol_polarization', None) is None else POLARIZED_MODES
+
+
 def _slots(s, modes):
-    """Ten tensor entries plus one harmonic plane per aerosol layer."""
+    """Ten tensor entries plus one harmonic plane per aerosol layer, then the polarized modes of each layer."""
     planes = 2 if getattr(s, 'strato', None) is not None else 1
-    return 10 + modes * planes
+    return 10 + (modes + polarized_modes(s)) * planes
 
 
 def source_shape(s, wavelengths=None):

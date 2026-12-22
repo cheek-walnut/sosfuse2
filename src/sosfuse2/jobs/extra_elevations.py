@@ -188,7 +188,7 @@ def run_extra(a, environ):
         raise RuntimeError('E_ZSTD_MISSING: install zstd (required by pack and verify)')
     run_options.set_thread_env(a.threads, os.environ)
     if a.polarization_model != 'depolarizing':
-        raise RuntimeError('E_UNSUPPORTED_POL_MODEL')
+        raise RuntimeError('E_POL_SOURCE_REUSE: tables of polarized aerosols come from a solve, not from a stored source')
     inputs = resolve_inputs(a, environ, reuse_source=True)
     source = _source_job(a, inputs)
     with trace_state(a, inputs), locked_run(a, inputs) as held:

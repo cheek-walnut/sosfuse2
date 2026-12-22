@@ -174,6 +174,8 @@ def test_warm_ray_matches_radial_solution(tmp_path, role, width, phase, taps):
     (15, ('STRATO', 'WARM_RAYSPLIT'), False, 0, None),
     (15, ('STRATO',), False, 0, 'record'),
     (15, ('STRATO',), False, 0, 'slimray'),
+    (1, ('AEROSOL_POL', 'STRATO', 'TROPO_MIE'), False, 0, None),  # shared moment sums with E and B rows
+    (15, ('AEROSOL_POL', 'STRATO', 'TROPO_MIE'), True, 0, None),
 ])
 def test_dynamic_shared_layout(tmp_path, width, flags, first, phase, variant):
     kernel = Kernel(

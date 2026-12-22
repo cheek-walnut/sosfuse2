@@ -8,6 +8,7 @@
 #include "common/ground.cuh"
 #include "common/harmonics.cuh"
 #include "common/panels.cuh"
+#include "common/polarization.cuh"
 #include "common/policy.cuh"
 #include "common/profiles.cuh"
 
@@ -149,6 +150,11 @@ struct TransportInputs {
 #endif
     float *ray_rads = nullptr;
     int *ray_sync = nullptr;
+#ifdef AEROSOL_POL
+    // [layer, degree - 2, wave], [angle], [layer, angle, wave] and [cell, E mode, wave]
+    int pol_nodes = 0;
+    const float *pol_beta = nullptr, *pol_angles = nullptr, *pol_p12 = nullptr, *pol_ground = nullptr;
+#endif
 };
 
 template <class Record = Sample> struct Transport : TransportInputs {
@@ -165,6 +171,9 @@ template <class Record = Sample> struct Transport : TransportInputs {
 #endif
     Record *samples = nullptr;
     RayFrame *frame = nullptr;
+#ifdef AEROSOL_POL
+    PolScratch *pol = nullptr;  // this warp's row
+#endif
     float *ground_phase = nullptr;
     float *cell_B = nullptr, *warm_cm = nullptr, *warm_c32 = nullptr;
     using PtBatch = typename SelectType<
@@ -270,6 +279,18 @@ template <class Record = Sample> struct Transport : TransportInputs {
             frame->project(target, r.d, B);
         }
         SECTION_SYNC(__syncwarp());
+#ifdef AEROSOL_POL
+        if constexpr (K_PHASE == 0 && !TransportPolicy::split_rays) {
+            pol->projection.prepare(pol->ray, r.d, target, lane);
+        } else {
+            if (lane == 0) {
+                pol->ray.set(r.d, target);
+                if constexpr (first)
+                    pol->ray.locate(r.d, pol_angles, pol_nodes);
+            }
+            __syncwarp();
+        }
+#endif
         r.global_st = frame->global_st;
         r.pu_r[0] = frame->pu[0];
         r.pu_r[1] = frame->pu[1];
@@ -470,6 +491,9 @@ template <class Record = Sample> struct Transport : TransportInputs {
             shade_corners(r, scratch, ray, seg, step, ownership, view);
             SECTION_END(3)
             SECTION_SYNC(__syncwarp());
+#ifdef AEROSOL_POL
+            shade_polarization(r, ownership);
+#endif
             SECTION_BEGIN()
             attenuate_sample(r, scratch, ray, seg, step, step0, path, node, ownership, view);
             SECTION_END(4)
@@ -879,6 +903,100 @@ template <class Record = Sample> struct Transport : TransportInputs {
         }
     }
 
+#ifdef AEROSOL_POL
+    // ---- Polarized aerosols ----
+
+    // Q and U scattered into the ray from the E and B rows of the four corners. The two layers share the
+    // angular weights, so their densities join before the contraction.
+    __device__ __forceinline__ void warm_polarization(const Record &s, int w, float &q, float &u) const {
+        constexpr int layers = ProfilePolicy::strato ? 2 : 1;
+#pragma unroll 1
+        for (int corner = 0; corner < 4; ++corner) {
+            const int ir = s.ir + corner / 2;
+            // Leave out the same thin layers as the combined scalar plane, each by itself.
+            const bool low = !TransportPolicy::thin_layers || live_a.contains(ir);
+            const bool high = !TransportPolicy::thin_layers || live_s.contains(ir);
+            if (!low && !high)
+                continue;
+            const float *rows = src + ((int64_t)(s.cell[corner] + 1) * TransportPolicy::source_rows -
+                                       layers * POL_MODES) * FW + w;
+            const float tropo = low ? support_value(s.h, ha[ir], false) : 0.f;
+            float strato = 0.f;
+            if constexpr (ProfilePolicy::strato)
+                strato = high ? support_value(s.h, st_density[ir], false) : 0.f;
+            float sum_q = 0.f, sum_u = 0.f;
+#pragma unroll 1
+            for (int mode = 0; mode < POL_MODES; ++mode) {
+                float value = tropo * rows[mode * FW];
+                if constexpr (ProfilePolicy::strato)
+                    value += strato * rows[(POL_MODES + mode) * FW];
+                sum_q += pol->point.q[mode] * value;
+                sum_u += pol->point.u[mode] * value;
+            }
+            q += s.sw[corner] * sum_q;
+            u += s.sw[corner] * sum_u;
+        }
+    }
+
+    // Direct sunlight scatters with the full P12 in the plane of the ray and the solar axis, so it has no
+    // U. Ground light enters through the degree 2 to 4 moments of its radiance at the corners.
+    __device__ __forceinline__ void first_polarization(const Record &s, int w, float &q, float &u) const {
+        float ground_q[3] = {}, ground_u[3] = {};
+#pragma unroll 1
+        for (int corner = 0; corner < 4; ++corner) {
+            const float *light = pol_ground + (int64_t)s.cell[corner] * POL_E * FW + w;
+#pragma unroll
+            for (int mode = 0; mode < POL_E; ++mode) {
+                const float value = s.sw[corner] * light[mode * FW];
+                const int degree = mode < 3 ? 0 : mode < 7 ? 1 : 2;
+                ground_q[degree] += pol->point.q[mode] * value;
+                ground_u[degree] += pol->point.u[mode] * value;
+            }
+        }
+        float od = 0.f;
+        for (int k = 0; k < NCOMP; ++k)
+            od += s.sc[k] * ext[k * FW + w];
+#ifdef STRATO
+        od += s.st_sc * st_ext[w];
+#endif
+        const float sun = s.lit ? expf(-od) : 0.f;
+        const auto layer = [&](int index, float load) {
+            const float *beta = pol_beta + index * 3 * FW + w;
+            const float *row = pol_p12 + (index * pol_nodes + pol->ray.knot) * FW + w;
+            const float p12 = row[0] + pol->ray.fraction * (row[FW] - row[0]);
+            q += load * (sun * p12 +
+                         ((beta[0] * ground_q[0] + beta[FW] * ground_q[1]) + beta[2 * FW] * ground_q[2]));
+            u += load * ((beta[0] * ground_u[0] + beta[FW] * ground_u[1]) + beta[2 * FW] * ground_u[2]);
+        };
+        layer(0, s.prof[1] * asca[w]);
+#ifdef STRATO
+        layer(1, s.st_prof * st_sca[w]);
+#endif
+    }
+
+    // The added tensor has no trace, so it leaves the log-trace moments of the corner blend alone.
+    __device__ __forceinline__ void shade_polarization(RayState &r, const SampleLane &owner) {
+        if constexpr (phase != 1) {  // the flux needs only the trace
+            Record &s = samples[warp];
+            const PolRay &ray = pol->ray;
+            if (lane < POL_MODES)
+                pol->point.set(lane, ray.W, ray.X, ray.ex * s.cx + ray.ey * s.sx, ray.ey * s.cx - ray.ex * s.sx);
+            __syncwarp();
+            if (owner.active) {
+                float q = 0.f, u = 0.f;
+                if constexpr (first) {
+                    first_polarization(s, owner.wave, q, u);
+                    ray.add(s.val[owner.wave], q, u);
+                } else {
+                    warm_polarization(s, owner.wave, q, u);
+                    ray.add(r.lane_val, q, u);
+                }
+            }
+            __syncwarp();
+        }
+    }
+#endif // AEROSOL_POL
+
     // ---- Source and attenuation ----
 
     __device__ __forceinline__ void initialize_wave(RayState &r, int w) {
@@ -1082,6 +1200,9 @@ template <class Record = Sample> struct Transport : TransportInputs {
                 TransportPolicy::ground_fused && !TransportPolicy::split_rays && phase != 2;
             ground_phase = storage.per_warp<float>(fused_scratch ? 162 : 32);
         }
+#ifdef AEROSOL_POL
+        pol = storage.per_warp<PolScratch>(1);
+#endif
         if constexpr (TransportPolicy::batched_points)
             pts = storage.per_warp<PtBatch>(TransportPolicy::batch_size);
         if constexpr (TransportPolicy::sort_rays)
@@ -1150,12 +1271,21 @@ template <class Record = Sample> struct Transport : TransportInputs {
             if (lane == 0)
                 projection_cosines(cd, drow[0], st);
             __syncwarp();
+#ifdef AEROSOL_POL
+            pol->projection.prepare(pol->ray, drow, target, lane);
+#endif
             const float *rr = ray_rads + (r - ray_lo) * 4 * FW;
             const float weight = weights[r];
 #pragma unroll 1
             for (int k = lane; k < memory.nm; k += 32) {
                 const ProjectionRay<true> ray{rr + 4 * (k % FW)};
                 ProjectionSum a = r == cb ? ProjectionSum{} : ProjectionSum{mrow[k], error[k]};
+#ifdef AEROSOL_POL
+                if (k / FW >= 4 + K) {
+                    const float light[4] = {ray.read(0), ray.read(1), ray.read(2), ray.read(3)};
+                    a.add(weight * pol->projection.moment(k / FW - (4 + K), light));
+                } else
+#endif
                 a.add(ray.moment(k / FW, weight, y, cd));
                 error[k] = a.error;
                 mrow[k] = r + 1 == ce ? a.value() : a.sum;
@@ -1227,6 +1357,11 @@ template <class Record = Sample> struct Transport : TransportInputs {
             for (int wp = 0; wp < count; ++wp) {
                 const ProjectionRay<false> ray{memory.rads + 4 * (wp * FW + w)};
                 const float weight = weights[ordered_ray(round + wp, window)];
+#ifdef AEROSOL_POL
+                if (moment >= 4 + K)
+                    acc.add(weight * pol[wp - warp].projection.moment(moment - (4 + K), ray.components));
+                else
+#endif
                 acc.add(ray.moment(moment, weight, memory.Y + wp * YPAD, memory.cosdest + wp * 33));
             }
             memory.acc[k] = acc.sum;
@@ -1367,6 +1502,10 @@ extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
 #endif
     const float *profile_table, int profile_mask, float air_surface, float *moment_error,
     const RayGeometry *ray_geometry
+#ifdef AEROSOL_POL
+    , int pol_nodes, const float *pol_beta, const float *pol_angles, const float *pol_p12,
+    const float *pol_ground
+#endif
 #ifdef LPT_ACTIVE
     , const int *cell_order
 #endif
@@ -1448,6 +1587,13 @@ extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
     transport.profile_table = profile_table;
     transport.profile_mask = profile_mask;
     transport.air_surface = air_surface;
+#ifdef AEROSOL_POL
+    transport.pol_nodes = pol_nodes;
+    transport.pol_beta = pol_beta;
+    transport.pol_angles = pol_angles;
+    transport.pol_p12 = pol_p12;
+    transport.pol_ground = pol_ground;
+#endif
 #ifdef LPT_ACTIVE
     transport.cell_order = cell_order;
 #ifdef SPLIT_ACTIVE

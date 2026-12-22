@@ -6,7 +6,9 @@ from pathlib import Path
 
 from ..foundation.available_cpus import omp_threads
 from .solver_settings import SolverSettings
-from .configuration import check_layer_backend, check_refraction_backend, configured_grid, execution_domain
+from .configuration import (
+    check_layer_backend, check_polarization, check_refraction_backend, configured_grid, execution_domain,
+)
 
 # Solar column table resolution multiplier. 4 = production (measured:
 # scale 1 gives -2.38 % first order at -10 deg AOD .6, scale 4 +0.20 %); 1 = the accepted engine table.
@@ -53,7 +55,7 @@ def create_configured(
     from the settings for both self-test and full-size grids. block_size is the number of
     CUDA threads per block; settings.block_size is for commands and is not read here.
     """
-    from ..atmosphere import density, tropo_mie, tropo_profile
+    from ..atmosphere import aerosol_polarization, density, tropo_mie, tropo_profile
     from . import endpoint_cells as gm
     from .source_solver import Kernel, load_engine
 
@@ -71,6 +73,7 @@ def create_configured(
             raise ValueError("E_KERNEL_FLAGS: settings.transport disagrees with cfg['kernel']")
     check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=False)
     check_layer_backend(cfg, backend, state, settings.transport, settings.mlx, persistent=False)
+    check_polarization(cfg, backend, state, settings.transport, settings.mlx, persistent=False)
     domain = execution_domain(cfg, state)
     spec = _spectral_table(cfg, state, wavelengths)
     kernel_factory = partial(
@@ -108,6 +111,7 @@ def create_configured(
     refract_ground = bool(cfg.get('solar_refraction')) and state.get('parameters', {}).get('albedo', 0) > 0
     scope.attach_profiles(s, state, refract_ground=refract_ground)
     tropo_mie.attach(s)
+    aerosol_polarization.attach(s, cfg)
     if cfg.get('solar_refraction'):
         from ..rays.solar_refraction import build as build_beams
         from ..precompute.ground_parallel import prepare_refracted_ground

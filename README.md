@@ -218,7 +218,8 @@ against fixed references across refactors and hardware, not physical accuracy.
 - **Stratospheric aerosol:** Bundled states use a fixed Gaussian sulfate layer (centre 21 km, standard deviation
   σ = 3 km, 550 nm optical depth 0.002–0.006), which does not track observed stratospheric loading.
 - **Polarisation:** Default tables store total radiance only. Optional Stokes spectra propagate Rayleigh polarisation at
-  every order and treat aerosols as completely depolarising.
+  every order and treat aerosols as completely depolarising. For the packaged Mie aerosols,
+  `--polarization-model preserving` adds linear polarisation by aerosols up to degree 4 ([docs/MODEL.md](docs/MODEL.md)).
 - **Atmospheric refraction:** Rays are straight by default. The opt-in `solar_refraction` bends direct sunlight and
   `observer_refraction` also bends the observer's line of sight; paths between scattering points remain straight.
   For direct single scattering alone (point Sun, US Standard Atmosphere

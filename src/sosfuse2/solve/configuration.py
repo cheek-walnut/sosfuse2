@@ -28,7 +28,7 @@ def effective_tol(settings):
     return float(value)
 
 
-AUTO_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR')
+AUTO_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR', 'AEROSOL_POL')
 
 
 def numerical_environment(scope, environ=None):
@@ -294,12 +294,29 @@ def _validate_observer(cfg, domain):
         raise ValueError('E_SETTINGS_SOLAR: unique finite elevations including -3,-6 required')
 
 
+def _validate_polarization(cfg):
+    """The key exists only for polarized aerosols. Their modes need a direction set that integrates degree L + 4."""
+    if 'polarization_model' not in cfg:
+        return
+    if cfg['polarization_model'] != 'preserving':
+        raise ValueError('E_SETTINGS_VALUE: polarization_model')
+    if cfg['nmu'] < 6 or 2 * cfg['nphi'] <= cfg['L'] + 4:
+        raise ValueError(
+            f"E_POL_QUADRATURE: polarized aerosols need nmu >= 6 and 2 nphi > L + 4 "
+            f"(got nmu {cfg['nmu']}, nphi {cfg['nphi']}, L {cfg['L']})"
+        )
+
+
 def _read_json(path):
     return json.loads(path.read_text())
 
 
 def settings_for(a, *, read_json=_read_json, settings=None):
     raw = read_json(a.settings_json) if a.settings_json else {}
+    if isinstance(raw, dict) and 'polarization_model' in raw:
+        raise ValueError('E_SETTINGS_KEYS: select polarization_model with --polarization-model')
+    if getattr(a, 'polarization_model', 'depolarizing') != 'depolarizing' and isinstance(raw, dict):
+        raw = dict(raw, polarization_model=a.polarization_model)
     return validate_settings(raw, reduced=a.reduced, block_size=getattr(a, 'block_size', None), settings=settings)
 
 
@@ -342,7 +359,7 @@ def validate_settings(raw, *, reduced, block_size=None, settings=None):
     spectral_raw = {k: raw.pop(k) for k in spectral.KEYS if k in raw}
     optional = {
         'chi_refine_deg', 'chi_day_step_deg', 'top_km', 'upper_heights_km', 'upper_air',
-        'export_first_order', 'solar_refraction', 'observer_refraction', 'query_n',
+        'export_first_order', 'solar_refraction', 'observer_refraction', 'query_n', 'polarization_model',
     }
     if set(raw) - set(cfg) - optional:
         raise ValueError('E_SETTINGS_KEYS: unknown settings')
@@ -354,6 +371,7 @@ def validate_settings(raw, *, reduced, block_size=None, settings=None):
     wl = _validate_axes_and_wavelengths(cfg, raw, reduced, domain)
     _resolve_grid_counts(cfg, raw, reduced, domain, day_step)
     _validate_observer(cfg, domain)
+    _validate_polarization(cfg)
     # After the settings_json key check, so a settings file can never set or override it.
     kernel = kernel_settings(block_size, settings=settings)
     if kernel is not None:
@@ -466,6 +484,36 @@ def check_layer_backend(cfg, backend, state, transport, mlx, *, persistent):
                          + ', '.join(reasons))
 
 
+def check_polarization(cfg, backend, state, transport, mlx, *, persistent):
+    """Refuse the states and transports that polarized aerosols do not support, before any preparation.
+
+    KernelContext.check_general_transport repeats the transport part for kernels built without these settings."""
+    from sosfuse2.atmosphere import aerosol_polarization, density
+
+    if not aerosol_polarization.enabled(cfg):
+        return
+    if density.layers(state) is not None:
+        raise ValueError('E_POL_LAYERS: polarized aerosols do not support homogeneous shells')
+    if cfg.get('solar_refraction'):
+        raise ValueError('E_POL_REFRACTION: polarized aerosols need straight solar and viewing paths')
+    aerosol_polarization.layers(state)
+    recorded = cfg.get('kernel') or {}
+    if not isinstance(recorded, dict):
+        raise ValueError('E_POL_BACKEND: unreadable kernel settings')
+    reasons = [] if backend in ('numpy', 'cupy') else [f'backend {backend}']
+    reasons += ['MLX transport'] if mlx.enabled else []
+    reasons += ['persistent service'] if persistent else []
+    if recorded.get('flags') or recorded.get('ground_sh') or transport.flags or transport.ground_sh:
+        reasons.append('kernel flags or ground SH')
+    if transport.ksplit:
+        reasons.append('SOSFUSE2_KSPLIT')
+    if transport.verify:
+        reasons.append('SOSFUSE2_KSPLIT_VERIFY')
+    if reasons:
+        raise ValueError('E_POL_BACKEND: polarized aerosols need the NumPy or the general CUDA transport; found '
+                         + ', '.join(reasons))
+
+
 def resolve_settings(cfg, state):
     """Per-state settings (A′ resolver): a profile_mean spectral block takes
     its q identity from this (effective) state; the shared cfg is never changed (a new copy is returned). Without a
@@ -515,6 +563,8 @@ def check_queue_transport(cfg, states, *, persistent, gpu_lock):
 
     if (persistent or gpu_lock) and any(density.layers(state) is not None for state in states):
         raise ValueError('E_LAYERS_BACKEND: layered states require --legacy --workers 1 without --persistent or --gpu-lock')
+    if persistent and cfg.get('polarization_model'):
+        raise ValueError('E_POL_BACKEND: polarized aerosols require a queue without --persistent')
     if persistent and cfg.get('solar_refraction'):
         raise ValueError('E_REFRACTION_BACKEND: refraction requires a queue without --persistent; use --legacy --workers 1')
 
@@ -650,6 +700,7 @@ def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, se
         backend = getattr(a, 'backend', 'numpy')
         check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=persistent)
         check_layer_backend(cfg, backend, state, settings.transport, settings.mlx, persistent=persistent)
+        check_polarization(cfg, backend, state, settings.transport, settings.mlx, persistent=persistent)
     if resolve is None:
         resolve = resolve_settings
     return state, resolve(cfg, state)

@@ -356,6 +356,9 @@ struct PointData {
 #ifdef STRATO
     float st_prof, st_sc;
 #endif
+#ifdef AEROSOL_POL
+    float cx, sx;  // solar azimuth of the point
+#endif
 };
 
 struct Sample : PointData {
@@ -366,7 +369,11 @@ struct Sample : PointData {
     float c32[4][FW], att[FW];
 };
 
+#ifdef AEROSOL_POL
+static_assert(sizeof(PointData) == 308 + 8 * ProfilePolicy::strato, "E_POINTDATA_LAYOUT");
+#else
 static_assert(sizeof(PointData) == 300 + 8 * ProfilePolicy::strato, "E_POINTDATA_LAYOUT");
+#endif
 static_assert(sizeof(Sample) == sizeof(PointData) + (36 + 16 * ProfilePolicy::strato) * FW,
               "E_SAMPLE_LAYOUT");
 
@@ -383,6 +390,10 @@ point(Record &s, const float *p, const float *d, const float *B, const float *dl
     point_frame(s, dot, pt, d, B, dl, hgrid, nh, chi, nc);
     s.cs = clip(pt.z / (6371.f + pt.h), -1.f, 1.f);
     point_azimuth(s, pt, d, st);
+#ifdef AEROSOL_POL
+    s.cx = pt.cx;
+    s.sx = pt.sx;
+#endif
     point_profile(s, profile);
     if (first) {
         s.mu = dot[2];

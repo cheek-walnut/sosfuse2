@@ -9,6 +9,7 @@ import hashlib
 import json
 import time
 
+from ..atmosphere import aerosol_polarization
 from ..atmosphere.components import canonical_state, optics_state, optics_table_hashes, physics
 from ..atmosphere.density import evidence as profile_evidence
 from ..atmosphere.stratosphere import computed_metadata
@@ -30,6 +31,8 @@ def _input_hashes(state, cfg, amounts):
         load('o4')
     hashes = package_hashes()
     hashes.update(optics_table_hashes(state))
+    if aerosol_polarization.enabled(cfg):
+        hashes.update(aerosol_polarization.asset_hashes(state))
     if density.build(state)['meta'].get('asset_sha256') is not None:
         hashes[density.ASSET_KEY] = hashlib.sha256(density.asset_path().read_bytes()).hexdigest()
     block = cfg.get('spectral')
@@ -97,6 +100,8 @@ def _record_troposphere(meta, s):
         meta['troposphere_phase_computed'] = s.tropo['meta']
     if getattr(s, 'aerosol_profile', None) is not None:
         meta['troposphere_profile_computed'] = s.aerosol_profile['meta']
+    if getattr(s, 'aerosol_polarization', None) is not None:
+        meta['aerosol_polarization_computed'] = s.aerosol_polarization['meta']
 
 
 def _provenance(inputs, a):

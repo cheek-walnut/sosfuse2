@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from ..atmosphere.components import NCOMP
+from ..foundation import spin2
 from ..foundation.harmonics import count, degree_slices
 from ..foundation.top import Domain
 from .arithmetic import (
@@ -33,7 +34,9 @@ from .arithmetic import (
     split,
     sub,
 )
+from . import numpy_polarization
 from .numpy_harmonics import CornerHarmonics, reuse_corners as reuse_corners
+from .sh_layout import without_thin
 from .numpy_layers import layer_arrays as layer_arrays, layer_sun_column, shell_profile as _shell_profile, split_layers
 
 PAIRS = ((0, 0), (1, 1), (2, 2), (0, 2))
@@ -546,6 +549,7 @@ class _FirstLight:
         return sun, self.direct, self.phase, self.strato_phase
 
     def shade(self, value, q, c):
+        """Fill the source tensor and return the solar irradiance at the nodes."""
         sun, direct, phase, st_phase = self.incident(q, c)
         ground, st_ground = _ground_light(q, c)
         aerosol = (q['prof'][:, 1, None] * c['asca']) * (sun * phase + ground)
@@ -563,6 +567,7 @@ class _FirstLight:
         for corner in range(4):
             source = c['gm'][q['cells'][:, corner]].transpose(0, 2, 1)
             _add_corner(value, q, corner, self.pu, mix, source, q['prof'][:, 0])
+        return sun
 
 
 def _add_corner(value, q, corner, pu, mix, source, density, aerosol=None, strato=None):
@@ -585,7 +590,7 @@ def _add_corner(value, q, corner, pu, mix, source, density, aerosol=None, strato
     return (tensor[:, :, 0] + tensor[:, :, 1]) + tensor[:, :, 2]
 
 
-def _warm_source(value, q, c, pu, field, harmonics, Y, layered, statistics):
+def _warm_source(value, q, c, pu, field, harmonics, Y, layered, statistics, polarization=None):
     """Contract four corners and apply the trace correction to their linear blend."""
     harmonics.prepare(q, statistics)
     domain = c.get('domain', Domain())
@@ -605,6 +610,14 @@ def _warm_source(value, q, c, pu, field, harmonics, Y, layered, statistics):
             strato = support_value(q['h'][:, None], strato, domain)
         trace = _add_corner(value, q, corner, pu, c['mix'], source, density, aerosol, strato)
         trace_accumulate(trace, q['sw'][:, corner, None], logs, weight, weighted_trace)
+    if polarization is not None:
+        layers = ('ha', 'strato_density') if 'strato_ext' in c else ('ha',)
+        # The scalar plane of a wide launch leaves out thin layers. Q and U follow it.
+        planes = [without_thin(c[name], c['hr']) if c.get('sh_combine_skip') else c[name] for name in layers]
+        densities = [
+            [support_value(q['h'], plane[q['ir'] + corner // 2], domain) for plane in planes] for corner in range(4)
+        ]
+        numpy_polarization.add_warm(value, q, densities, *polarization)
     return trace_scale(value, logs, weight, weighted_trace)
 
 
@@ -632,6 +645,7 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
         Y = None
     else:
         Y = basis(g['d'][:, 2], degree)
+    ray = numpy_polarization.RayPolarization(g) if 'pol_beta' in c else None
     if first:
         beam = _FirstLight(g, c, frame)
         if beam.refracted:
@@ -639,7 +653,11 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
 
             g = split_shadow(g, [g['view_beam']] if 'view_beam' in g else c['solar_beams'])
     else:
-        harmonics = CornerHarmonics(n, c, field, sh_source)
+        scalar, polarization = field, None
+        if ray is not None:
+            rows = 10 + count(degree) * len(c['pol_beta'])
+            scalar, polarization = field[:, :rows], (ray, field[:, rows:])
+        harmonics = CornerHarmonics(n, c, scalar, sh_source)
     if c.get('layer_buffer') is not None:
         g = split_layers(g, c['density_optics']['layers']['edges'], solar=first)
     if statistics is None:
@@ -661,11 +679,15 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
             attenuation = q['ds'][:, None] * np.exp(-prefix.node(q))
             value = np.zeros_like(total)
             if first:
-                beam.shade(value, q, c)
+                sun = beam.shade(value, q, c)
+                if ray is not None:
+                    numpy_polarization.add_first(value, q, c, ray, sun)
             else:
                 if 'target' in q:
                     Y = basis(q['d'][:, 2], degree)
-                value = _warm_source(value, q, c, pu, field, harmonics, Y, 'layer' in g, statistics)
+                value = _warm_source(
+                    value, q, c, pu, field, harmonics, Y, 'layer' in g, statistics, polarization
+                )
             total, correction = kahan(total, correction, value * attenuation[:, :, None])
         prefix.finish()
     if boundary is not None:
@@ -730,13 +752,17 @@ def _project(g, radiance, c, Y=None, ground_only=False):
     weight = g['weight'].astype('f4')
     trace = (radiance[:, :, 0] + radiance[:, :, 1]) + radiance[:, :, 2]
     weighted = trace * weight[:, None]
-    out = np.zeros((4 + count(degree), c['W']), 'f8')
+    scalar = 4 + count(degree)
+    polarized = 'pol_beta' in c
+    out = np.zeros((scalar + (spin2.MODE_COUNT if polarized else 0), c['W']), 'f8')
     if not ground_only:
         for k in range(4):
             out[k] = np.sum(radiance[:, :, k] * weight[:, None], axis=0, dtype='f8')
         for modes in degree_slices(degree):
             for m, k in enumerate(range(modes.start, modes.stop)):
                 out[4 + k] = np.sum(weighted * (Y[:, k] * cm[:, m])[:, None], axis=0, dtype='f8')
+        if polarized:
+            out[scalar:] = numpy_polarization.project(numpy_polarization.RayPolarization(g), radiance, weight)
     ground = (
         np.sum((trace * (weight * np.maximum(F(0), g['dloc'][:, 2].astype('f4')))[:, None]).astype('f8'), axis=0)
         * c['albedo']

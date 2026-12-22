@@ -118,7 +118,7 @@ def parser():
         '--polarization-model',
         choices=('depolarizing', 'preserving'),
         default='depolarizing',
-        help='depolarizing (default); a state stops with E_UNSUPPORTED_POL_MODEL for preserving',
+        help='depolarizing (default) or preserving, as for run_state; preserving excludes --persistent',
     )
     add_queue_profiles(p)
     from ..backends.flags_env import add_run_options  # standard library only
@@ -224,6 +224,8 @@ def _validate_queue_inputs(a, states):
                 raise ValueError('settings must be an object')
         except (OSError, ValueError) as exc:
             raise ValueError('E_PIPELINE_SETTINGS: invalid settings-json') from exc
+        if a.polarization_model != 'depolarizing':
+            queue_settings = dict(queue_settings, polarization_model=a.polarization_model)
         check_queue_transport(queue_settings, states, persistent=a.persistent, gpu_lock=not a.legacy)
 
 

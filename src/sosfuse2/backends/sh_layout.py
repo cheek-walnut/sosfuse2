@@ -8,6 +8,7 @@ from .flags import GROUND_FLUX, MOMENTS, QUERY
 from sosfuse2.backends import vram_trace
 from .cuda_source import kernel_source as kernel_source
 from sosfuse2.foundation.harmonics import count, source_size as source_size
+from sosfuse2.foundation.spin2 import MODE_COUNT
 
 
 def padded(L=32):
@@ -23,6 +24,7 @@ def workspace(L=32):
 # point array once per block. A sort window holds 256 keys and 256 permutation bytes.
 _RAY_FRAME = 15 * 4
 _ALIGN_POINT = 16
+_POL_SCRATCH = 126 * 4
 _SORT_WINDOW = 2 * 256
 
 
@@ -32,16 +34,17 @@ def general_shared_bytes(L, cfg, warps, phase, first, *, slim_rays=False):
     # Moment sums and their corrections are global in first light and wide or split warm launches.
     split = cfg.split_warm or slim_rays
     shared_moments = phase == MOMENTS and not (first or split or W == 15)
-    moments = 4 + count(L) if shared_moments else 0
+    polarized = cfg.general_only
+    moments = 4 + count(L) + (MODE_COUNT if polarized else 0) if shared_moments else 0
     block = (moments + 1) * W * 8  # include the ground projection
 
     projection = (workspace(L) + 8 * W + 33) * 4  # Y, radiance with correction, cosines
-    point = 300 + (8 if cfg.strato else 0)
+    point = 300 + (8 if cfg.strato else 0) + (8 if polarized else 0)  # solar azimuth of a polarized point
     sample = point + (9 + (4 if cfg.strato else 0)) * W * 4
     # In split first light the fused ground sum borrows the Y row.
     fused = cfg.strato and first and phase == MOMENTS and not cfg.split_first
     ground = (162 if fused else 32) * 4
-    per_warp = projection + sample + _RAY_FRAME + ground
+    per_warp = projection + sample + _RAY_FRAME + ground + (_POL_SCRATCH if polarized else 0)
 
     if cfg.strato and not first:
         per_warp += 16 * (112 if slim_rays else point)  # PointM2 or PointData
@@ -80,7 +83,7 @@ class FastTransport:
     @classmethod
     def select(cls, L, cfg, first, phase, boundary=False, ray_limit=False, split=False, ground_sh_l=0):
         role = 'none'
-        if cfg.role == 'transport' and not split:
+        if cfg.role == 'transport' and not split and not cfg.general_only:
             if not first and not cfg.split_warm and (not cfg.strato or (cfg.c3_fw15 and phase in (MOMENTS, GROUND_FLUX))):
                 role = 'warm'
             elif first and not boundary and not ground_sh_l and not cfg.layered and (
@@ -161,6 +164,13 @@ class FastTransport:
         return 0
 
 
+def without_thin(density, air, xp=np):
+    """Zero the layer density where it cannot carry a source, by the rule of the transport's live-layer masks."""
+    if len(density) > 128:  # the two mask words end here
+        return density
+    return xp.where(density > xp.float32(1e-7) * xp.asarray(air, dtype='f4'), density, xp.float32(0))
+
+
 def combined_coefficients(src, c, L=32, xp=None, skip_thin=False):
     """FP32, separate multiply/add operations; never mutate the solver source."""
     xp = np if xp is None else xp
@@ -169,10 +179,8 @@ def combined_coefficients(src, c, L=32, xp=None, skip_thin=False):
         raise ValueError('E_SH_COMBINE_SHAPE')
     ha = xp.asarray(c['ha'], dtype='f4')
     hs = xp.asarray(c['strato_density'], dtype='f4')
-    if skip_thin and len(ha) <= 128:  # Same height range as the transport's two-word live-layer mask and sos_vprod.
-        cutoff = xp.float32(1e-7) * xp.asarray(c['hr'], dtype='f4')
-        ha = xp.where(ha > cutoff, ha, xp.float32(0))
-        hs = xp.where(hs > cutoff, hs, xp.float32(0))
+    if skip_thin:
+        ha, hs = without_thin(ha, c['hr'], xp), without_thin(hs, c['hr'], xp)
     nc = len(c['chi'])
     a = src[:, 10 : 10 + K] * xp.repeat(ha, nc)[:, None, None]
     b = src[:, 10 + K :] * xp.repeat(hs, nc)[:, None, None]

@@ -40,6 +40,7 @@ GROUPS = (
         ('asset_tools.generate_density_profile', 'US 1976 density and ozone-shape profile asset'),
         ('asset_tools.generate_minor_absorbers', 'NO2 asset and O4 table from their source files'),
         ('asset_tools.generate_strato_optics', 'stratospheric sulfate Mie table'),
+        ('asset_tools.generate_aerosol_polarization', 'polarization tables of the two aerosol Mie tables'),
         ('asset_tools.generate_tropo_optics', 'tropospheric aerosol Mie table'),
         ('asset_tools.generate_upper_air', 'effective air density of the upper atmosphere'),
         ('asset_tools.strato_states', 'nine sulfate diagnostic states'),

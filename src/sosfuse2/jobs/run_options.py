@@ -123,7 +123,13 @@ def build_parser(*, description):
     p.add_argument('--gpu-lock', type=Path, help='CPU prepare first, exclusive GPU token, CPU finalize after release')
     p.add_argument('--keep-geometry', action='store_true')
     p.add_argument('--settings-json', type=Path)
-    p.add_argument('--polarization-model', choices=['depolarizing', 'preserving'], default='depolarizing')
+    p.add_argument(
+        '--polarization-model',
+        choices=['depolarizing', 'preserving'],
+        default='depolarizing',
+        help='preserving: Mie aerosols scatter linear polarization (degrees 2 to 4; docs/MODEL.md lists the supported '
+        'states and grids). Default depolarizing: light scattered by aerosols is unpolarized',
+    )
     from sosfuse2.backends.flags_env import add_run_options
 
     density_options.add_arguments(p)

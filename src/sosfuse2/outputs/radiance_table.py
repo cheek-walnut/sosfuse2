@@ -427,6 +427,8 @@ def evaluate_source(
     settings,
 ):
     """Query a stored source after restored_settings selected its grid."""
+    if (cfg or {}).get('polarization_model'):
+        raise ValueError('E_POL_SOURCE_REUSE: a stored source with polarized aerosols serves the stokes command only')
     if cfg is not None:
         result = restored_table(
             path,

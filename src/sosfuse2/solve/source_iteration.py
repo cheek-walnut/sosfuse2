@@ -1,6 +1,6 @@
 """Fixed-point iteration of the atmospheric source field."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import time
 
@@ -10,6 +10,7 @@ from ..backends.flags import GROUND_FLUX, MOMENTS
 from ..backends import numpy_reference, vram_trace
 from ..backends.arithmetic import F
 from ..backends.sh_layout import FastTransport, source_size
+from ..foundation import spin2
 from ..foundation.harmonics import eigen_by_sh
 from ..foundation.timers import TIMERS, stage
 from ..foundation import dependencies, paths, top
@@ -71,6 +72,8 @@ class _Scattering:
     rayleigh_phase: object
     rayleigh_extinction: object
     aerosol_layers: tuple
+    # Per layer: beta and alpha_e at the E modes, alpha_b at the B modes. None: aerosols depolarize.
+    polarized: tuple | None = None
 
     @classmethod
     def from_state(cls, s, xp):
@@ -83,15 +86,24 @@ class _Scattering:
         layers = [layer(getattr(s, 'tropo', None), s.asca)]
         if getattr(s, 'strato', None) is not None:
             layers.append(layer(s.strato, s.strato['sca']))
+        optics = getattr(s, 'aerosol_polarization', None)
+        polarized = None if optics is None else tuple(
+            tuple(xp.asarray(values[degree]) for values, degree in zip(
+                planes, (spin2.E_DEGREE, spin2.E_DEGREE, spin2.B_DEGREE), strict=True))
+            for planes in zip(optics['beta'], optics['alpha_e'], optics['alpha_b'], strict=True)
+        )
         return cls(
             xp.asarray(F(3 / (8 * math.pi)) * molecular),
             xp.asarray(s.rf.astype('f4')),
             xp.asarray(molecular),
             tuple(layers),
+            polarized,
         )
 
     def compose(self, moment, out):
         # Every row of the uninitialized output must be filled by a known plane.
+        if self.polarized is not None:
+            return self._compose_polarized(moment, out)
         cells, rows, waves = moment.shape
         expected = cells, 10 + (rows - 4) * len(self.aerosol_layers), waves
         if out.shape != expected:
@@ -108,6 +120,22 @@ class _Scattering:
             stop = start + modes.shape[1]
             out[:, start:stop] = (modes * eigen * scattering).astype('f4', copy=False)
             start = stop
+
+    def _compose_polarized(self, moment, out):
+        """The scalar planes, with E feeding their degrees 2 to 4, then the E and B rows of each layer."""
+        layers = len(self.aerosol_layers)
+        scalar = moment[:, : -spin2.MODE_COUNT]
+        e, b = moment[:, -spin2.MODE_COUNT :][:, : spin2.E_COUNT], moment[:, -spin2.MODE_COUNT :][:, spin2.E_COUNT :]
+        start = out.shape[1] - layers * spin2.MODE_COUNT
+        replace(self, polarized=None).compose(scalar, out[:, :start])
+        intensity = scalar[:, 4:][:, spin2.SCALAR_ROWS]
+        modes = scalar.shape[1] - 4
+        for layer, ((_, scattering), (beta, alpha_e, alpha_b)) in enumerate(zip(self.aerosol_layers, self.polarized)):
+            plane = out[:, 10 + layer * modes :][:, spin2.SCALAR_ROWS]
+            plane += (beta * e * scattering).astype('f4', copy=False)
+            rows = out[:, start + layer * spin2.MODE_COUNT :][:, : spin2.MODE_COUNT]
+            rows[:, : spin2.E_COUNT] = ((beta * intensity + alpha_e * e) * scattering).astype('f4', copy=False)
+            rows[:, spin2.E_COUNT :] = (alpha_b * b * scattering).astype('f4', copy=False)
 
 
 class Solver:

@@ -92,7 +92,7 @@ def computed_metadata(state, optics):
         layer.update(
             optics_table=optics['meta']['optics_table'],
             optics_sha256=optics['meta']['optics_sha256'],
-            polarization='fully depolarizing',
+            polarization=optics['meta'].get('polarization', 'fully depolarizing'),
         )
     return dict(
         parameters_requested=dict(state['parameters']),

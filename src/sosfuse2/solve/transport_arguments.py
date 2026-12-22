@@ -59,6 +59,9 @@ def _source_sidecar(context, launch, s, phase):
     cfg = context.config(launch.W)
     layout = FastTransport.select(context.L, cfg, False, phase, split=launch.ks)
     src, xp = launch.src, launch.xp
+    if cfg.general_only:
+        # The kernel reads the polarized rows from the source itself.
+        src = src[:, : 10 + context.K * (2 if cfg.strato else 1)]
     if 'strato_ext' not in launch.c or not cfg.strato:
         if layout.role == 'warm':
             return sh_aux_waves(src, layout, xp)
@@ -174,6 +177,9 @@ def assemble_transport_arguments(context, launch: LaunchOutputs, bundle, s) -> L
         moment_error=launch.xp.empty(1, 'f4'),  # replaced for global moment accumulation
         ray_geometry=rays['ray_geometry'],
     )
+    if 'pol_beta' in dc:
+        args.update(pol_nodes=np.int32(len(c['pol_angles'])))
+        args.update((name, dc[name]) for name in ('pol_beta', 'pol_angles', 'pol_p12', 'pol_ground'))
     return LaunchInputs(**vars(launch), args=args, ground_sh_l=ground_sh_l, metrics=LaunchMetrics())
 
 

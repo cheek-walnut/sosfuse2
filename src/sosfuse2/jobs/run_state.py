@@ -60,10 +60,6 @@ def _check_run_options(a):
     from ..atmosphere.components import production_only
 
     production_only()
-    if a.polarization_model == 'preserving':
-        raise RuntimeError(
-            'E_UNSUPPORTED_POL_MODEL: fused depolarizing HG only; sosfuse2 solve/source_solver.py and backends/kernel/ need a preserving tensor transport'
-        )
     if not shutil.which('zstd'):
         raise RuntimeError('E_ZSTD_MISSING: install zstd (required by pack and verify)')
 

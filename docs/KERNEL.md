@@ -81,6 +81,19 @@ tell the kernel which case applies.
   preprocessed CUDA declarations. `tests/test_fused_host.py` forwards actual `Kernel.launch`
   arguments to the compiled entry points on the CPU and compares against NumPy.
 
+### Polarized aerosols
+
+`AEROSOL_POL` is set by `solve/transport_constants.py::state_features` for a state solved with
+`--polarization-model preserving`. `KernelConfig.general_only` then keeps every pass on `sos_fused`
+and `fl_project`; `common/polarization.cuh` stops a build that combines the symbol with another transport.
+The symbol adds 21 rows per aerosol layer after the scalar rows of the source and 21 rows after the
+scalar moments, so the indices of the scalar rows do not change. A ray still has four components.
+`Transport::shade_polarization` in `fused_transport.cu` adds the tensor of the scattered Q and U at each node.
+`PolProjection` recovers Q and U of the finished ray and gives its E and B moments to all three
+projections: `accumulate_round`, `project_completed_cell` and `fl_project`. Compare
+`backends/numpy_polarization.py`. The polarized cases of `tests/test_fused_host.py` run these passes
+on CPU threads. Without the symbol the preprocessed source is the same as before the option existed.
+
 ### Following a refracted ray
 
 `solve/refracted_transport.py::ray_source` appends `backends/refracted.cu`. Start at
@@ -178,6 +191,7 @@ Paths are relative to `backends/kernel/`.
 | `common/profiles.cuh` | `clip`, `search`, `PROFILE_N`, support helpers, `profile_value`, `aerosol_two_layer`, `hg`, `strato_phase_node`, `PhaseKnot`, `mie_phase`, `tropo_phase`, `kah`, `LayerMask`, `ProfileParams`, `ExtinctionParams`, `profile_at`, `extinction_at` |
 | `common/geometry.cuh` | `RayGeometry`, `PathEdge`, `PathSegment`, `PathPoint`, `PathCell`, `RaySegments`, `point_stencil`, `rotation_tensor`, `point_frame`, `solar_columns`, `RayFrame`, `first_source`, `PointData`, `Sample`, `WarmPoint`, `PointM2` |
 | `common/harmonics.cuh` | `LMTable`/`LM`, `ProjectionSum`, `projection_column`, `sh_basis`, `projection_cosines`, `ground_weight`, `ProjectionRay`, `warm_sh_pair`, `contract_corner`, `contract_corner_paired`, `reduce_scatter_corner`, `reuse_corner` |
+| `common/polarization.cuh` | Only with `-DAEROSOL_POL`: `PolModeTable`, `PolWeights`, `PolRay`, `PolProjection`, `PolScratch` |
 | `common/panels.cuh` | `NodeWeights`, `quadrature_node`, `SampleLane`, `EndpointProfiles`, `PanelSample`, `PanelBounds`, `PairedPrefix`, `accumulate_pair`, `SharedStorage` |
 | `common/visitors.cuh` | `vp_visit`, `vp_fill`, `vp_contract`, `vp_publish_records`, `vp_record`, asynchronous copies |
 | `common/ground.cuh` | `tropo_pair`, `tropo_ground_sum`, `sum_ground_group`, `gf_sums`, `ground_sh_sums` |

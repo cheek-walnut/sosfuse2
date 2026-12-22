@@ -45,7 +45,7 @@ def parse_deterministic(value: str) -> bool:
     return value == "1"
 
 
-KERNEL_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT', 'LAYERED_AIR')
+KERNEL_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT', 'LAYERED_AIR', 'AEROSOL_POL')
 RETIRED_FLAGS = frozenset(
     (
         'ACC_F32SUM',
@@ -189,6 +189,11 @@ class KernelConfig:
     @property
     def layered(self):
         return 'LAYERED_AIR' in self.flags
+
+    @property
+    def general_only(self):
+        """Only the general transport kernel carries the E and B source rows of polarized aerosols."""
+        return 'AEROSOL_POL' in self.flags
 
     @property
     def defines(self):

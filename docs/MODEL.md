@@ -252,7 +252,7 @@ with constant depolarisation factor `δ = 0.03`, giving `Δ = 0.9557`. The solve
 symmetric 3×3 electric-field coherency tensor whose trace is the total radiance `I`. Reflection symmetry across the
 solar plane reduces this to four independent components per cell in a local orthogonal frame. Dipole scattering with
 depolarisation `δ` acts on the full tensor at every scattering order, so polarisation modifies intensity throughout.
-Only `--polarization-model depolarizing` is implemented; selecting `preserving` stops with `E_UNSUPPORTED_POL_MODEL`.
+Aerosols depolarise light by default; `--polarization-model preserving` is described under *Aerosol scattering*.
 
 For Stokes output, let **d** point from observer to sky (opposite photon propagation), **x** point toward increasing
 view elevation in the viewing meridian (at the zenith, the supplied azimuth selects the limiting meridian), and
@@ -263,14 +263,38 @@ observer projects direct and multiple-scattering
 terms into this basis before summing: `I = Jxx + Jzz`, `Q = Jxx − Jzz` (positive along the meridian), and `U = 2 Jxz`
 (positive for a linear analyser at +45° from **x** toward **z**). `DoLP = hypot(Q, U) / I`, and
 `AoLP = 0.5 * atan2(U, Q)` in degrees, in `[−90°, +90°]` (periodic modulo 180°). Both are `NaN` (not a number) when
-`I = 0`, and `AoLP` is `NaN` when `hypot(Q, U) = 0`. Circular polarisation is omitted; Lambertian ground reflection and
-aerosol scattering are unpolarised.
+`I = 0`, and `AoLP` is `NaN` when `hypot(Q, U) = 0`. Circular polarisation is omitted. Lambertian ground reflection is
+unpolarised, and so is aerosol scattering unless `--polarization-model preserving` is set.
 
 ### Aerosol scattering
 
 Tropospheric and stratospheric aerosols scatter with scalar phase functions (first Mie matrix element only) and depolarise
 completely: scattered intensity follows the scalar phase function as unpolarised light regardless of incident
 polarisation.
+
+`--polarization-model preserving` is an optional approximation for linear polarisation by Mie aerosols. The packaged
+rural and sulfate aerosols then scatter with the matrix elements P11, P12, P22 and P33. Single scattering of direct
+sunlight uses the tabulated P12. All other scattering, including that of ground-reflected light, exchanges intensity
+and linear polarisation through spherical-harmonic degrees 2 to 4. Circular polarisation and P34 are left out. The
+source then holds 21 more coefficients per aerosol layer (12 E and 9 B modes, symmetric about the solar plane), and
+Rayleigh scattering receives the polarised aerosol light in its tensor. Both the radiance table and the `stokes`
+command use the model the source was solved with.
+
+| Supported | Refused, with the error code |
+|---|---|
+| Packaged Mie troposphere, with or without the stratosphere; one or two aerosol layers; tops up to 200 km | Henyey–Greenstein troposphere that scatters (`E_POL_PHASE`), other optics tables (`E_POL_ASSET`) |
+| NumPy and the general CUDA kernel; a queue without `--persistent` | `--persistent`, MLX, `SOSFUSE2_KSPLIT` 1–3, its verification, kernel flags, ground convolution and moment export (`E_POL_BACKEND`); homogeneous shells (`E_POL_LAYERS`) |
+| `L` 16, 24 or 32 with `nmu ≥ 6` and `2 nphi > L + 4` | Coarser direction sets (`E_POL_QUADRATURE`), including the reduced grid's default |
+| Straight solar and viewing paths | Refraction (`E_POL_REFRACTION`) |
+| `stokes` from a stored source | New tables from a stored source (`E_POL_SOURCE_REUSE`) |
+
+The option runs on the general CUDA kernel. For one state on the full grid (15 wavelengths, `L = 16`, aerosol optical
+depth 0.6), the source solve took 2.5 and 2.9 times as long as the default one in two runs on one GPU; `L = 24` was not
+timed. A NumPy run on the reduced grid needs a settings file such as `{"nmu": 6, "nphi": 16}`. In Monte Carlo
+comparisons at an aerosol optical depth of 0.6 (550 nm) over a surface of albedo 0.3, cutting the series at degree 4
+changed the luminance by at most 0.08 % of its value for solar elevations from +3° to −6°, and Q/I at 555.8 nm by at
+most about 0.01 for +3° to −4°. In the same cases, treating the aerosol as depolarising changed Q/I by up to about 0.3.
+Brighter surfaces were not compared. Convergence is still tested on the intensity alone.
 
 ### Truncation of phase functions
 

@@ -225,6 +225,9 @@ def test_offline_cuda_programs_and_diagnostics(monkeypatch):
             elif case.role in ('direct', 'angular'):
                 assert 'backends/kernel/fast_warm.cu' in source
                 assert 'backends/kernel/fused_transport.cu' not in source
+            elif 'AEROSOL_POL' in case.flags:
+                assert 'backends/kernel/fused_transport.cu' in source
+                assert 'backends/kernel/first_light.cu' not in source
             elif case.first and case.ray_limit and not case.ground_sh and 'LAYERED_AIR' not in case.flags and 'EXP_SECTION_CLOCKS' not in case.flags:
                 assert 'backends/kernel/first_light.cu' in source
                 assert 'backends/kernel/fused_transport.cu' not in source

@@ -101,13 +101,14 @@ def test_direct_run_failing_early_leaves_pool_variables(monkeypatch):
     # run(a) itself never touches the pool variables, also when it stops on an option check.
     import argparse
 
-    a = argparse.Namespace(id='clear_34', out_name=None, backend='numpy', polarization_model='preserving', threads=1)
+    a = argparse.Namespace(id='clear_34', out_name=None, backend='numpy', polarization_model='depolarizing', threads=1)
     with mock.patch.dict(os.environ):
         for name in run_options.POOL_WORKER_ENV:
             os.environ.pop(name, None)
         os.environ['SOSFUSE2_SUN_WORKERS'] = ''
         before = {name: os.environ.get(name) for name in run_options.POOL_WORKER_ENV}
-        with pytest.raises(RuntimeError, match='E_UNSUPPORTED_POL_MODEL'):
+        monkeypatch.setattr(run_state.shutil, 'which', lambda name: None)
+        with pytest.raises(RuntimeError, match='E_ZSTD_MISSING'):
             run_state.run(a, dict(os.environ))
         assert {name: os.environ.get(name) for name in run_options.POOL_WORKER_ENV} == before
 

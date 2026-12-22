@@ -11,6 +11,7 @@ import numpy as np
 from ..atmosphere.components import MOLECULAR_COLUMNS
 from ..backends import numpy_reference
 from ..backends.flags import GROUND_FLUX, MOMENTS
+from ..foundation.harmonics import polarized_modes
 from ..foundation.timers import stage
 from ..foundation.top import Domain
 from ..precompute.packed_cache import SerialPackedCache
@@ -126,7 +127,7 @@ class TransientGeometry:
             result = mlx_backend.evaluate(self, s, field, first, phase, ground_only, boundary, mlx=s.kernel.mlx)
             if result is not None:
                 return result
-        moments = np.zeros((count, 4 + s.kernel.K, s.W), 'f8')
+        moments = np.zeros((count, 4 + s.kernel.K + polarized_modes(s), s.W), 'f8')
         flux = np.empty((count, s.W), 'f8')
         for i in range(count):
             g = self.cell(i)

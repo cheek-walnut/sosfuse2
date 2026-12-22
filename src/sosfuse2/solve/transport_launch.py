@@ -34,6 +34,7 @@ from ..backends import vram_budget, vram_trace
 from ..backends.device_profile import first_light_split_error
 from ..backends.sh_layout import FastTransport
 from ..backends.sh_layout import live_sh_cells as _live_sh_cells
+from ..foundation.harmonics import polarized_modes
 from ..foundation.timers import stage
 from .fast_transport import FastResourceError, transport_resource_error
 from .launch_budget import (
@@ -142,7 +143,7 @@ def allocate_transport_outputs(
         src = launch.xp.ascontiguousarray(field, dtype='f4')
     with vram_trace.item('moments.first' if first else 'moments.transport'):
         moments = (
-            launch.xp.empty((launch.ncell, 4 + context.K, launch.W), 'f4')
+            launch.xp.empty((launch.ncell, 4 + context.K + polarized_modes(s), launch.W), 'f4')
             if phase == MOMENTS
             else launch.xp.empty(1, 'f4')
         )
@@ -182,6 +183,7 @@ def _use_fast_vprod(context, first, phase, W, ks):
             and W == 15
             and cfg.role == 'transport'
             and not cfg.split_warm
+            and not cfg.general_only
         )
     layout = FastTransport.select(context.L, context.config(W), first, phase, split=ks)
     return context.backend == 'cupy' and phase in (MOMENTS, GROUND_FLUX) and layout.role == 'warm'
@@ -339,7 +341,7 @@ def _allocate_cell_split(context, launch):
     parts = 2
     xp = launch.xp
     with vram_trace.item('moments.split'):
-        words = 2 * (parts - 1) * launch.ncell * (4 + context.K) * launch.W
+        words = 2 * (parts - 1) * launch.moments.size
         scratch = xp.empty(max(1, words) if launch.phase == MOMENTS else 1, 'f4')
     flux = xp.empty(2 * parts * launch.ncell * launch.W, 'f4')
     return parts, scratch, flux, xp.zeros(launch.ncell, 'i4')

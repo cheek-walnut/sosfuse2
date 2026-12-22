@@ -20,10 +20,6 @@ def geometry_only(a, environ):
     # This entry point never selects a CUDA backend or constructs a fused Solver.
     run_options.set_thread_env(a.threads, os.environ)
 
-    if a.polarization_model != 'depolarizing':
-        raise RuntimeError(
-            'E_UNSUPPORTED_POL_MODEL: sosfuse2 solve/source_solver.py and backends/kernel/ have no preserving aerosol tensor transport'
-        )
     if a.lease_pid is not None and (a.lease_pid < 1 or a.lease_pid == os.getpid() or not alive(str(a.lease_pid))):
         raise RuntimeError('E_PREFETCH_LEASE_PID')
     settings = SolverSettings.from_environment(environ)

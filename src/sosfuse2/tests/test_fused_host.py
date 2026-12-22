@@ -14,17 +14,17 @@ import numpy as np
 import pytest
 
 from sosfuse2.atmosphere.stratosphere import source_size
-from sosfuse2.backends import numpy_reference
+from sosfuse2.backends import numpy_polarization, numpy_reference
 from sosfuse2.backends.sh_layout import FastTransport, count, pack_planes, pack_waves
 from sosfuse2.backends.transport_settings import Device, Transport
 from sosfuse2.checks import reference_checks, testkit
-from sosfuse2.foundation import paths
+from sosfuse2.foundation import paths, spin2
 from sosfuse2.solve import bundle_columns, bundle_queries, endpoint_cells, fast_transport, ksplit_plan, ray_bundle
 from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.transport_program import CompileTarget, TransportProgram
 from sosfuse2.tests import cuda_host
 from sosfuse2.tests.solver_fixture import serial as serial
-from sosfuse2.tests.solver_fixture import small_solver
+from sosfuse2.tests.solver_fixture import polarize, small_solver
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,13 @@ class Case:
     phase: int
     threads: int
     path: str = 'fused'
+    polarized: bool = False
+    waves: int = 15
+    order: int = 16
+    top_km: int = 80
+    strato: bool = True
+    two_layer: bool = False
+    chunked: bool = True
 
 
 CASES = {
@@ -44,6 +51,12 @@ CASES = {
     'angular_query': Case(False, 2, 128, path='angular'),
     'warm_query': Case(False, 2, 128, path='direct'),
     'direct_moments': Case(False, 0, 128, path='direct'),
+    'polarized_first_moments': Case(True, 0, 64, polarized=True),
+    'polarized_first_moments_whole': Case(True, 0, 64, polarized=True, waves=1, order=24, chunked=False),
+    'polarized_first_query': Case(True, 2, 32, polarized=True, top_km=200),
+    'polarized_warm_moments': Case(False, 0, 64, polarized=True, two_layer=True),
+    'polarized_warm_moments_1': Case(False, 0, 64, polarized=True, waves=1, order=32, top_km=200),
+    'polarized_warm_query': Case(False, 2, 32, polarized=True, order=24, strato=False),
 }
 
 
@@ -185,7 +198,7 @@ def _check_stages(launches, case):
             assert names[-4:] == ['sos_fast_slim', 'sh_project'] * 2
     elif case.path == 'direct':
         _check_direct(launches, phase)
-    elif case.first and phase == 0:
+    elif case.first and phase == 0 and case.chunked:
         # Two bounded queues share a radiance array. Projection reads the
         # whole array in two launches with different cell offsets.
         assert launches == [
@@ -197,17 +210,40 @@ def _check_stages(launches, case):
     else:
         assert all(block == (case.threads,) and grid[1] == 1 for _, grid, block in launches)
         chunks = [grid[0] for _, grid, _ in launches]
+        if not case.chunked:
+            assert chunks == [3], launches
+            return
+        if case.polarized:
+            # A wide warm cell runs as two blocks.
+            parts = 1 if case.first or case.waves == 1 else 2
+            assert chunks == [2 * parts, parts], launches
+            return
         assert chunks == ([2, 1] if case.first else [4, 2]), launches
+
+
+def mirrored_pair(cell):
+    """A ray in the solar plane, a ray far outside it and its mirror image, where U changes sign."""
+    side = abs(cell['dloc'][:, 1])
+    outside = np.flatnonzero((side > .3) & (side < .9) & (cell['dloc'][:, 2] > 0))[0]
+    group = bundle_queries.subset(cell, [0, outside, outside])
+    for name in ('d', 'dloc'):
+        group[name][2, 1] *= -1  # y is the normal of the solar plane in both frames
+    return group
 
 
 def _check(folder, case):
     first, phase = case.first, case.phase
-    waves = None if first else np.linspace(450., 650., 15)
+    waves = np.linspace(450., 650., case.waves) if case.polarized or not first else None
     dense = case.path == 'angular' and phase == 0
-    directions = (2, 4) if dense else (1, 2)
+    directions = (2, 4) if dense or case.polarized else (1, 2)
     profile = 'split' if case.path != 'fused' else 'mac'
-    settings = SolverSettings(device=Device(profile=profile, cells=2), transport=Transport(ksplit=0))
-    state, context = small_solver(folder / 'geo', T=80, wavelengths=waves, directions=directions, settings=settings)
+    settings = SolverSettings(
+        device=Device(profile=profile, cells=2 if case.chunked else 0), transport=Transport(ksplit=0))
+    state, context = small_solver(
+        folder / 'geo', T=case.top_km, wavelengths=waves, L=case.order, directions=directions,
+        two_layer=case.two_layer, settings=settings)
+    if case.polarized:
+        polarize(state, strato=case.strato)
     kernel = state.kernel
     kernel.block_size = case.threads
     geometry = endpoint_cells.TransientGeometry(state, context)
@@ -217,9 +253,14 @@ def _check(folder, case):
         # 54 rays per cell to reuse directions in a warm moment pass.
         cell = geometry.cell(i)
         index = np.linspace(0, len(cell['d']) - 1, 55, dtype=int) if dense else [0, 1, -1]
-        groups.append(bundle_queries.subset(cell, index))
+        groups.append(mirrored_pair(cell) if case.polarized else bundle_queries.subset(cell, index))
     bundle = ray_bundle.Bundle(groups)
     bundle_columns.prepare_bundle(kernel, kernel.setup(state, bundle.nq), bundle)
+    if case.polarized and first:
+        # Direct sunlight has no U about the solar axis and ground light very little. Moments of an uneven ground do.
+        # Cells without ground light stay dark.
+        moments = kernel.setup(state, bundle.nq)['pol_ground']
+        moments *= np.random.default_rng(8).normal(0, 300, moments.shape).astype('f4')
     bundle.host_coordinates = bundle.arrays
     bundle.arrays = ray_bundle.device_geometry(bundle.arrays)
 
@@ -232,17 +273,32 @@ def _check(folder, case):
     rng = np.random.default_rng(42)
     field = rng.normal(0., 1e-4, (state.geo.ns, source_size(state), state.W)).astype('f4')
     field[:, :3] += np.float32(.05)
+    if case.polarized and not first:
+        # E and B light of the size of the scalar light, so a lost row or sign shows.
+        rows = (2 if case.strato else 1) * spin2.MODE_COUNT
+        field[:, -rows:] = rng.normal(0., .02, (state.geo.ns, rows, state.W))
     boundary = (rng.random((len(state.geo.chi), state.W)) * .01).astype('f4')
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr('sosfuse2.solve.transport_constants.strato_lut_device', lambda ctx, coeff, w: phase_table(coeff, w))
-        if case.path != 'fused':
+        if case.path != 'fused' or case.polarized:
             patch.setattr('sosfuse2.backends.vram_budget.available_memory', lambda xp: 512 << 20)
+        if case.polarized:
+            kernel.backend = 'cupy'  # the choice between the fast and the general kernel
         moments, flux, query = kernel.launch(bundle, state, field, first, phase, boundary, table_query=case.path == 'angular')
     _check_stages(launches, case)
 
     kernel.backend = 'numpy'
     constants = kernel.setup(state, bundle.nq)
     rays = [numpy_reference.transport(g, constants, field, first, boundary) for g in groups]
+    if case.polarized:
+        ray = numpy_polarization.RayPolarization(groups[0])
+        u = np.einsum('nwk,nk->nw', rays[0], ray.recovery()[1]) / rays[0][..., :3].sum(-1)
+        assert np.all(abs(u[1]) > 1e-3) and np.all(u[1] * u[2] < 0), u
+    if phase == 2 and case.polarized:
+        # A component of a polarized ray can vanish. Its scale is the intensity of the ray.
+        want = np.concatenate(rays)
+        assert np.all(abs(query - want) <= 1e-4 * want[..., :3].sum(-1, keepdims=True))
+        return
     if phase == 2:
         np.testing.assert_allclose(query, np.concatenate(rays), rtol=1e-3, atol=0, equal_nan=False)
         return
@@ -253,6 +309,9 @@ def _check(folder, case):
         tensor, ground = numpy_reference.project(group, light, constants)
         error = reference_checks.l2_by_wavelength(moments[i], tensor)
         assert np.all(error <= 1e-5), (i, error)
+        if case.polarized and i == 0:  # the sunlit cell; E and B moments of the others are near zero in first light
+            error = reference_checks.l2_by_wavelength(moments[i][-21:], tensor[-21:])
+            assert np.any(tensor[-21:]) and np.all(error <= 1e-3), error
         np.testing.assert_allclose(flux[i], ground, rtol=1e-3, atol=0, equal_nan=False)
 
 

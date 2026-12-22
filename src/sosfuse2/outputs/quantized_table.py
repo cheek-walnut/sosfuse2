@@ -132,6 +132,8 @@ def save(table_npz, out_path):
     )
     if 'optics_state' in meta:
         header['optics_state'] = meta['optics_state']
+    if meta.get('polarization_model') == 'preserving':
+        header['polarization_model'] = meta['polarization_model']
     with atomic_output(out_path) as stream:
         np.savez(
             stream,
