@@ -32,7 +32,7 @@ def test_boundary_propagates_to_engine_grids_and_observer(tmp_path):
         from unittest.mock import patch
         import numpy as np
         import pytest
-        from sosfuse2.atmosphere import components, density, density_profiles
+        from sosfuse2.atmosphere import component_options, density, density_profiles
         from sosfuse2.checks import testkit
         from sosfuse2.jobs import run_state
         from sosfuse2.rays import shell_segments, column_table, incoming_quadrature
@@ -61,7 +61,7 @@ def test_boundary_propagates_to_engine_grids_and_observer(tmp_path):
         # A verified, synthetic extended NO2 loader isolates grid construction from the fixed v1 asset.
         z = np.arange(193) * .5
         state = dict(ray_geometry.normal_state(), density=dict(density.DEFAULTS))
-        with patch.object(density_profiles, 'no2_asset', return_value=(z, 1 + z / 100, 'synthetic')), components._s1_reference():
+        with patch.object(density_profiles, 'no2_asset', return_value=(z, 1 + z / 100, 'synthetic')), component_options.s1_reference():
             for mode in ('full', 'reduced', 'selftest'):
                 solver, ctx, _ = engine.create(state, work / mode, mode, 1, kernel_factory=lambda *a: None,
                                                 sun_geometry=lambda *a: None, prepare_ground=False, domain=domain,

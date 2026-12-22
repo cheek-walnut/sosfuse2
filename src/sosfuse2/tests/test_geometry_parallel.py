@@ -15,7 +15,7 @@ from unittest import mock
 
 import numpy as np
 
-from sosfuse2.atmosphere import components, density, stratosphere
+from sosfuse2.atmosphere import component_options, density, stratosphere
 from sosfuse2.foundation.top import resolve
 from sosfuse2.jobs.run_state import register_geometry
 from sosfuse2.rays import column_table
@@ -188,7 +188,7 @@ def test_extended_direct_callback_reuses_column_tables(tmp_path, monkeypatch, ca
 
     domain = resolve(dict(top_km=120, upper_air='vacuum'))
     state = dict(gm.normal_state(), density=dict(density.DEFAULTS))
-    with components._s1_reference():
+    with component_options.s1_reference():
         solver, scope, _ = engine.create(
             state,
             tmp_path / 'solver',

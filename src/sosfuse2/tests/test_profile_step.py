@@ -29,7 +29,7 @@ import pytest
 
 HERE = paths.PKG  # the package directory (kernel, configs, assets)
 from sosfuse2.rays import column_table
-from sosfuse2.atmosphere import density_profiles
+from sosfuse2.atmosphere import density_profiles, profile_inputs
 from sosfuse2.atmosphere import density
 from sosfuse2.solve import source_solver, ray_geometry
 from sosfuse2.precompute import host_cache
@@ -1026,7 +1026,7 @@ def test_missing_density_optics_fall_back_to_exp8():
 def test_active_air_surface_must_survive_fp32():
     z = density.grid(161)
     table = np.ones((len(z), 2))
-    density._validated(z, table, 1, False, 1.)
+    profile_inputs.validated(z, table, 1, False, 1.)
     table[0, 0] = 1e-50
     with pytest.raises(ValueError, match='E_PROFILE_AIR'):
-        density._validated(z, table, 1, False, 1.)
+        profile_inputs.validated(z, table, 1, False, 1.)
