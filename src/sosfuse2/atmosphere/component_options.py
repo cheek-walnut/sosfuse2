@@ -9,7 +9,7 @@ _REFERENCE = ContextVar('sosfuse2_s1_reference', default=False)
 
 
 @contextmanager
-def _s1_reference():
+def s1_reference():
     """Private in-process test or reference fixture; never a production environment switch."""
     token = _REFERENCE.set(True)
     try:

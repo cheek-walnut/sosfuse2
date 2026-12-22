@@ -10,28 +10,28 @@ import numpy as np
 from ..foundation.top import Domain
 from . import numpy_reference as ref
 from .arithmetic import split
-from .mlx_boundary import _boundary_all, _boundary_key
-from .mlx_inputs import _domain_key
-from .mlx_runtime import _device
+from .mlx_boundary import boundary_all as _boundary_all, boundary_key as _boundary_key
+from .mlx_inputs import domain_key as _domain_key
+from .mlx_runtime import device as _device
 
 
 _MIN_SPAN = 1e-8
 
 
-def _live_segments(edges, lower):
+def live_segments(edges, lower):
     """Row-major order also defines the rank of each retained interval."""
     row, col = np.nonzero(np.diff(edges, axis=1) > _MIN_SPAN)
     return row, edges[row, col], edges[row, col + 1], lower[row, col]
 
 
-def _shadow_rank(quad, ascending, delta, side):
+def shadow_rank(quad, ascending, delta, side):
     """Rank a crossing measured from the nearer quadrature endpoint."""
     up = np.searchsorted(quad * quad, delta, side)
     down = np.searchsorted(-((1.0 - quad) ** 2), delta, side)
     return np.where(ascending, up, down)
 
 
-def _shadow_interval(p, d):
+def shadow_interval(p, d):
     """Open interval behind the Earth inside the solar cylinder along each ray (km)."""
     r_earth = 6371.0
     rho = np.hypot(p[0], p[1])
@@ -58,7 +58,7 @@ def _shadow_interval(p, d):
 
 def _shadow_nodes(p, d, edges, lower, quad, counts):
     """Encode the open cylinder interval as two ranks in each compact ray."""
-    lo, hi = _shadow_interval(p, d)
+    lo, hi = shadow_interval(p, d)
     nq = len(quad)
     qu = np.asarray(quad, dtype=np.float64)
 
@@ -73,7 +73,7 @@ def _shadow_nodes(p, d, edges, lower, quad, counts):
             a, b = edge[np.arange(len(j)), j], edge[np.arange(len(j)), j + 1]
             asc = lower[mid, j]
             x = (t[mid] - np.where(asc, a, b)) / (b - a)
-            k = _shadow_rank(qu, asc, x, side)
+            k = shadow_rank(qu, asc, x, side)
             before = (np.diff(edge, axis=1) > _MIN_SPAN) & (np.arange(edge.shape[1] - 1) < j[:, None])
             result[mid] = before.sum(axis=1) * nq + np.where(b - a > _MIN_SPAN, k, 0)
         return result
@@ -81,7 +81,7 @@ def _shadow_nodes(p, d, edges, lower, quad, counts):
     return np.column_stack((rank(lo, 'right'), rank(hi, 'left')))
 
 
-def _segment_heights(p, d, e0, e1, anchor_h, domain_key):
+def segment_heights(p, d, e0, e1, anchor_h, domain_key):
     """Local radial origin for interior samples, and FP32 Simpson boundary geometry."""
     top, _, lower_end, air_end = domain_key
     # Measure radial displacement from a nearby shell before casting the anchor
@@ -175,7 +175,7 @@ class CompactRays:
         ray[:, 8] = g['weight'][index]
         self.mu[lo:hi] = d[:, 2]
 
-        _, start, end, lower = _live_segments(g['edges'][index], g['lower'][index])
+        _, start, end, lower = live_segments(g['edges'][index], g['lower'][index])
         width = end - start
         self.segments[a:b, 0] = np.where(lower, start, end)
         self.segments[a:b, 1] = np.where(lower, width, -width)
@@ -282,7 +282,7 @@ class CompactRays:
                 continue
             d = np.asarray(g['d'][index], 'f8')
             edges = np.asarray(g['edges'][index], 'f8')
-            row, lo_e, hi_e, asc = _live_segments(edges, g['lower'][index])
+            row, lo_e, hi_e, asc = live_segments(edges, g['lower'][index])
             m = len(row)
             if not m:
                 continue
@@ -297,7 +297,7 @@ class CompactRays:
             sl[:, 4] = np.sum(pos * dr, axis=1)
             sl[:, 5] = (rho - R) * (rho + R)
             sl[:, 6] = np.sum(pos[:, :2] * dr[:, :2], axis=1)
-            sl[:, 3], sl[:, 7], sl[:, 8], sl[:, 9], sl[:, 10] = _segment_heights(p, dr, lo_e, hi_e, r - R, domain_key)
+            sl[:, 3], sl[:, 7], sl[:, 8], sl[:, 9], sl[:, 10] = segment_heights(p, dr, lo_e, hi_e, r - R, domain_key)
             pos_off += m
         d_ext = _device(ext)
         if ext.nbytes <= (8 << 20) and len(self._ext_seg_cache) < 4:

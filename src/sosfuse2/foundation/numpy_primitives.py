@@ -5,7 +5,7 @@ import numpy as np
 from .top import Domain
 
 _LEGENDRE = np.polynomial.legendre
-_LEGGAUSS = _LEGENDRE.leggauss if getattr(_LEGENDRE.leggauss, '__globals__', None) is vars(_LEGENDRE) else None
+LEGGAUSS = _LEGENDRE.leggauss if getattr(_LEGENDRE.leggauss, '__globals__', None) is vars(_LEGENDRE) else None
 
 
 # Native loops replace these numerical operations only for the ordinary NumPy backend.
@@ -31,16 +31,21 @@ _NUMPY_BINDINGS = tuple((name, _numpy_export(name)) for name in (
     'max', 'maximum', 'minimum',
     'any', 'ndim', 'shape', 'sort', 'sqrt', 'square', 'stack', 'sum', 'where', 'zeros', 'zeros_like',
 ))
-_DOMAIN = Domain
+DOMAIN = Domain
 _DOMAIN_PROPERTIES = (Domain.extra_shells, Domain.air_end, Domain.lower_end, Domain.identity)
 
 
-def _standard_numpy(module):
+def standard_numpy(module):
+    """Check that native integration can assume the built-in numpy behavior."""
     return (module is _NUMPY and np.inf == float('inf')
             and all(fn is not None and getattr(module, name) is fn for name, fn in _NUMPY_BINDINGS))
 
 
-def _standard_domain(domain):
-    return (type(domain) is _DOMAIN and Domain is _DOMAIN
+def standard_domain(domain):
+    """Check that native integration can assume the built-in domain behavior."""
+    return (type(domain) is DOMAIN and Domain is DOMAIN
             and all(a is b for a, b in zip((Domain.extra_shells, Domain.air_end, Domain.lower_end, Domain.identity),
                                         _DOMAIN_PROPERTIES)))
+
+
+_standard_domain = standard_domain

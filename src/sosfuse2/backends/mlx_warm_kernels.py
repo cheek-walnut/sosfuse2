@@ -1,4 +1,4 @@
-"""MLX transport kernel signatures. The input order matches mlx_runtime._launch.
+"""MLX transport kernel signatures. The input order matches mlx_runtime.launch.
 
 MLX adds the Metal signature and template constants to each function body.
 Each name below also names its file in backends/metal/.

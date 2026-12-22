@@ -5,6 +5,8 @@ depth. MLX contracts the source, rotates and interpolates the four corner tensor
 and integrates the attenuated field and Lambert boundary along each ray.
 """
 
+from dataclasses import dataclass
+
 import mlx.core as mx
 import numpy as np
 
@@ -16,6 +18,32 @@ from .sh_layout import count
 def _ftz(x):
     """Match the reference's FP32 flush at underflow-sensitive products and sums."""
     return mx.where(mx.abs(x) < float(ref.TRACE_MIN), 0.0, x)
+
+
+@dataclass(frozen=True, slots=True)
+class _SunSamples:
+    sun_columns: mx.array
+    lit: mx.array
+    profile: mx.array
+
+
+@dataclass(frozen=True, slots=True)
+class _Nodes:
+    steps: int
+    pair_cell: mx.array
+    pair_basis: mx.array
+    lookup: mx.array
+    index: mx.array
+    rays: mx.array
+    cell: mx.array
+    weights: mx.array
+    rotation: mx.array
+    cosines: mx.array
+    hr: mx.array
+    ha: mx.array
+    ds: mx.array
+    depth: mx.array
+    sun: _SunSamples | None
 
 
 class WarmTransport:
@@ -43,7 +71,7 @@ class WarmTransport:
                 self.phase = mx.array(ref.hg(g["d"][:, 2].astype("f4"), c["g"]))
                 self.ext = mx.array(c["ext"])
                 self.asca = mx.array(c["asca"])
-            self._nodes(g, c, first_light)
+            self.nodes = self._nodes(g, c, first_light)
             end_col = ref.boundary_end_columns(g, c, False)[0]
             depth = np.zeros((self.nrays, c['W']), 'f4')
             for col, ext in zip(end_col.T, c['ext'], strict=True):
@@ -53,7 +81,7 @@ class WarmTransport:
             self.end_fraction = mx.array(g['end_fraction'].astype('f4'))[:, None]
             self.hits = mx.array(g['hits_ground'])[:, None]
 
-    def _nodes(self, g, c, first_light):
+    def _nodes(self, g, c, first_light) -> _Nodes | None:
         # Compact valid nodes. The dense index restores the reference path order
         # for the compensated sum without constructing a source tensor per ray step.
         depths, lengths = [], []
@@ -85,77 +113,80 @@ class WarmTransport:
                 heights.append(q['ir'][rays, None] + np.array([0, 0, 1, 1]))
                 steps += 1
             prefix.finish()
-        self.steps = steps
         if not steps:
-            return
+            return None
         index = np.concatenate(indices)
         ray = index % self.nrays
         cell = np.concatenate(cells)
         ncell = self.field_shape[0]
         pairs, inverse = np.unique(ray[:, None] * ncell + cell, return_inverse=True)
-        self.pair_cell = mx.array((pairs % ncell).astype('i4'))
-        self.pair_basis = mx.array(self.basis[pairs // ncell])
-        self.lookup = mx.array(inverse.reshape(cell.shape).astype('i4'))
-        self.index = mx.array(index.astype('i4'))
-        self.rays = mx.array(ray.astype('i4'))
-        self.cell = mx.array(cell.astype('i4'))
-        self.weights = mx.array(np.concatenate(weights))
-        self.rotation = mx.array(np.concatenate(rotations))
-        self.cosines = mx.array(np.concatenate(cosines))
         height = np.concatenate(heights)
-        self.hr = mx.array(c['hr'][height])
-        self.ha = mx.array(c['ha'][height])
-        self.ds = mx.array(np.concatenate(lengths))
-        self.depth = mx.array(np.concatenate(depths))
-        if first_light:
-            self.sun_columns = mx.array(np.concatenate(columns))
-            self.lit = mx.array(np.concatenate(visibility))[:, None]
-            self.profile = mx.array(np.concatenate(profiles))
+        return _Nodes(
+            steps=steps,
+            pair_cell=mx.array((pairs % ncell).astype('i4')),
+            pair_basis=mx.array(self.basis[pairs // ncell]),
+            lookup=mx.array(inverse.reshape(cell.shape).astype('i4')),
+            index=mx.array(index.astype('i4')),
+            rays=mx.array(ray.astype('i4')),
+            cell=mx.array(cell.astype('i4')),
+            weights=mx.array(np.concatenate(weights)),
+            rotation=mx.array(np.concatenate(rotations)),
+            cosines=mx.array(np.concatenate(cosines)),
+            hr=mx.array(c['hr'][height]),
+            ha=mx.array(c['ha'][height]),
+            ds=mx.array(np.concatenate(lengths)),
+            depth=mx.array(np.concatenate(depths)),
+            sun=_SunSamples(
+                sun_columns=mx.array(np.concatenate(columns)),
+                lit=mx.array(np.concatenate(visibility))[:, None],
+                profile=mx.array(np.concatenate(profiles)),
+            ) if first_light else None,
+        )
 
-    def _first_scattered(self):
-        optical = mx.zeros_like(self.depth)
+    def _first_scattered(self, nodes):
+        optical = mx.zeros_like(nodes.depth)
         for k in range(self.ext.shape[0]):
-            optical = optical + self.sun_columns[:, k, None] * self.ext[k]
-        sun = mx.exp(-optical) * self.lit
-        beam = (self.profile[:, 1, None] * self.asca) * (sun * self.phase[self.rays, None])
-        ray = (sun * self.profile[:, 0, None]) * self.ext[0]
-        pu = self.pu[self.rays, None, :]
-        directional = self.mix * float(np.float32(3 / (8 * np.pi))) * self.direct[self.rays, None, :]
+            optical = optical + nodes.sun.sun_columns[:, k, None] * self.ext[k]
+        sun = mx.exp(-optical) * nodes.sun.lit
+        beam = (nodes.sun.profile[:, 1, None] * self.asca) * (sun * self.phase[nodes.rays, None])
+        ray = (sun * nodes.sun.profile[:, 0, None]) * self.ext[0]
+        pu = self.pu[nodes.rays, None, :]
+        directional = self.mix * float(np.float32(3 / (8 * np.pi))) * self.direct[nodes.rays, None, :]
         isotropic = (1 - self.mix) * float(np.float32(1 / (8 * np.pi))) * pu
         return ray[..., None] * (directional + isotropic) + beam[..., None] * pu / 2
 
-    def _scattered(self, field):
+    def _scattered(self, field, nodes):
         # Accumulate degrees in increasing order within each azimuthal order,
         # once per distinct (ray, source cell) pair.
-        source = field[self.pair_cell, 10:, :]
+        source = field[nodes.pair_cell, 10:, :]
         angular = mx.zeros((source.shape[0], 33, source.shape[-1]))
         for degree in range(self.order + 1):
             start = degree * (degree + 1) // 2
             band = slice(start, start + degree + 1)
-            term = self.pair_basis[:, band, None] * source[:, band, :]
+            term = nodes.pair_basis[:, band, None] * source[:, band, :]
             angular = mx.concatenate((angular[:, :degree + 1] + term, angular[:, degree + 1:]), axis=1)
-        modes = self.cosines[:, None, :, None] * angular[self.lookup]
+        modes = nodes.cosines[:, None, :, None] * angular[nodes.lookup]
         modes = mx.concatenate((modes[:, :, :1] + modes[:, :, 32:], modes[:, :, 1:32]), axis=2)
         for stride in (16, 8, 4, 2, 1):
             modes = modes[:, :, :stride] + modes[:, :, stride:]
-        aerosol = modes[:, :, 0] * self.ha[:, :, None]
+        aerosol = modes[:, :, 0] * nodes.ha[:, :, None]
 
-        src = field[self.cell, :4, :].transpose(0, 1, 3, 2)
-        rotated = _ftz(self.rotation[:, None, None, :, 0] * src[:, :, :, None, 0])
+        src = field[nodes.cell, :4, :].transpose(0, 1, 3, 2)
+        rotated = _ftz(nodes.rotation[:, None, None, :, 0] * src[:, :, :, None, 0])
         for k in range(1, 4):
-            term = _ftz(self.rotation[:, None, None, :, k] * src[:, :, :, None, k])
+            term = _ftz(nodes.rotation[:, None, None, :, k] * src[:, :, :, None, k])
             rotated = _ftz(rotated + term)
         trace = (src[..., 0] + src[..., 1]) + src[..., 2]
-        pu = self.pu[self.rays, None, None, :]
+        pu = self.pu[nodes.rays, None, None, :]
         isotropic = _ftz((1 - self.mix) / 3 * trace)
         polarized = _ftz(_ftz(self.mix * rotated) + _ftz(isotropic[..., None] * pu))
-        tensor = _ftz(self.hr[:, :, None, None] * polarized)
+        tensor = _ftz(nodes.hr[:, :, None, None] * polarized)
         tensor = _ftz(tensor + _ftz(_ftz(aerosol[..., None] * pu) / 2))
 
         trace = (tensor[..., 0] + tensor[..., 1]) + tensor[..., 2]
         valid = trace >= float(ref.TRACE_MIN)
         safe = mx.where(valid, trace, 1.0)
-        w = mx.where(valid, self.weights[:, :, None], 0.0)
+        w = mx.where(valid, nodes.weights[:, :, None], 0.0)
 
         def corners(x):
             return ((x[:, 0] + x[:, 1]) + x[:, 2]) + x[:, 3]
@@ -165,7 +196,7 @@ class WarmTransport:
         good = (wg > 0) & (am >= float(ref.TRACE_MIN))
         mean = mx.where(good, am, 1.0) / mx.where(good, wg, 1.0)
         scale = mx.exp(mx.where(good, corners(w * mx.log(safe)) - wg * mx.log(mean), 0.0))
-        linear = corners(_ftz(self.weights[:, :, None, None] * tensor))
+        linear = corners(_ftz(nodes.weights[:, :, None, None] * tensor))
         return _ftz(linear * scale[..., None])
 
     def __call__(self, field, boundary=None, *, first=False):
@@ -175,14 +206,15 @@ class WarmTransport:
             raise ValueError(f"expected source shape {self.field_shape}, received {field.shape}")
         waves = field.shape[-1]
         total = mx.zeros((self.nrays, waves, 4))
-        if self.steps:
-            attenuation = _ftz(self.ds[:, None] * _ftz(mx.exp(-self.depth)))
-            scattered = self._first_scattered() if first else self._scattered(field)
+        nodes = self.nodes
+        if nodes is not None:
+            attenuation = _ftz(nodes.ds[:, None] * _ftz(mx.exp(-nodes.depth)))
+            scattered = self._first_scattered(nodes) if first else self._scattered(field, nodes)
             weighted = _ftz(scattered * attenuation[..., None])
-            dense = mx.zeros((self.steps * self.nrays, waves, 4))
-            dense[self.index] = weighted
+            dense = mx.zeros((nodes.steps * self.nrays, waves, 4))
+            dense[nodes.index] = weighted
             correction = mx.zeros_like(total)
-            for panel in dense.reshape(self.steps, self.nrays, waves, 4):
+            for panel in dense.reshape(nodes.steps, self.nrays, waves, 4):
                 y = _ftz(panel - correction)
                 updated = _ftz(total + y)
                 correction = _ftz(_ftz(updated - total) - y)

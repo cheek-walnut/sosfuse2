@@ -7,8 +7,8 @@ import numpy as np
 
 from . import numpy_reference as ref
 from .arithmetic import norm_constants
-from .mlx_inputs import _check_extended_profile, _domain_key
-from .mlx_runtime import DeviceCache, _device, _launch
+from .mlx_inputs import check_extended_profile as _check_extended_profile, domain_key as _domain_key
+from .mlx_runtime import DeviceCache, device as _device, launch as _launch
 
 
 _HG_TABLE_CACHE = DeviceCache(max_entries=4)
@@ -343,7 +343,7 @@ def _first_light(c, out):
         out['st_phase'] = _device([0.0])
 
 
-def _constants(c, first=False, scheduling=None):
+def constants(c, first=False, scheduling=None):
     """Cache static optics only. The source and live layer mask can change every pass."""
     if ref.support_extended(c['domain']):
         _check_extended_profile(c)

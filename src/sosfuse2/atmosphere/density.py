@@ -27,7 +27,7 @@ from .profile_inputs import (
     MIN_LAYER_KM as MIN_LAYER_KM,
     PROFILE_STEPS as PROFILE_STEPS,
     STEP_OF_N as STEP_OF_N,
-    _validated as _validated,
+    validated as _validated,
     check_number_density as check_number_density,
     domain_for_layers as domain_for_layers,
     external as external,
@@ -148,7 +148,7 @@ def exact_profile_columns(p, d, end, optics, selected=(0, 1, 2, 3)):
     ):
         from . import slant_columns
 
-        pair = slant_columns._minor_pair(optics, rho, sa, sb, molecular, exact_columns)
+        pair = slant_columns.minor_pair(optics, rho, sa, sb, molecular, exact_columns)
         if pair is not None:
             out[:, 2] = pair[1] + t[0, 2] * below + t[-1, 2] * above
             out[:, 3] = pair[0] + t[0, 3] * below + t[-1, 3] * above
@@ -172,7 +172,7 @@ def exact_profile_columns(p, d, end, optics, selected=(0, 1, 2, 3)):
     return out
 
 
-_DEFAULT_EXACT_PROFILE_COLUMNS = exact_profile_columns
+DEFAULT_EXACT_PROFILE_COLUMNS = exact_profile_columns
 
 
 def correct_columns(p, d, base, old, optics, n=24, *, end=None):

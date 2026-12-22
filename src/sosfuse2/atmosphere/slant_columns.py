@@ -183,10 +183,10 @@ def build_table(spec, ground):
 
     # A callback can consume rows in sequence, or depend on the 2-D node array it receives.
     blocked = (values is _DEFAULT_VALUES and _values is _DEFAULT_PROFILE_VALUES
-               and density._standard_grid() and tropo_profile.profile is tropo_profile._TWO_LAYER_PROFILE
-               and numpy_primitives._standard_numpy(np) and np is density.np is tropo_profile.np
-               and np.polynomial.legendre.leggauss is numpy_primitives._LEGGAUSS and _plain_profile(spec))
-    if (values is _DEFAULT_VALUES and _values is _DEFAULT_PROFILE_VALUES and density._standard_grid()
+               and density.standard_grid() and tropo_profile.profile is tropo_profile.TWO_LAYER_PROFILE
+               and numpy_primitives.standard_numpy(np) and np is density.np is tropo_profile.np
+               and np.polynomial.legendre.leggauss is numpy_primitives.LEGGAUSS and _plain_profile(spec))
+    if (values is _DEFAULT_VALUES and _values is _DEFAULT_PROFILE_VALUES and density.standard_grid()
             and type(spec) is dict and spec.get('kind') in ('usstd76', 'air_squared')):
         data, grid = spec['values'], spec.get('grid', {})
         if type(grid) is dict and type(data) in (np.ndarray, tuple, list):
@@ -370,7 +370,7 @@ _DEFAULT_PROFILE_VALUES = _values
 def linear_columns(spec, rho, sa, sb):
     """Closed shell integrals, including both sides of the tangent."""
 
-    if (pieces is _DEFAULT_PIECES and _plain_profile(spec) and numpy_primitives._standard_numpy(np)
+    if (pieces is _DEFAULT_PIECES and _plain_profile(spec) and numpy_primitives.standard_numpy(np)
             and _ray_vectors(rho, sa, sb)):
         lib = native_columns.load()
         if lib is not None:
@@ -417,7 +417,7 @@ def _default_gl8():
 
 def _shell_rule():
 
-    if np.polynomial.legendre.leggauss is numpy_primitives._LEGGAUSS and numpy_primitives._standard_numpy(np):
+    if np.polynomial.legendre.leggauss is numpy_primitives.LEGGAUSS and numpy_primitives.standard_numpy(np):
         return _default_gl8()
     return np.polynomial.legendre.leggauss(8)
 
@@ -473,9 +473,9 @@ def direct_columns(spec, p, d, end, n=24):
         z = density.grid(len(spec['values']), step=g.get('step_km'), top_km=g.get('top_km'))
         if 'end_km' in spec:
             z = z[z <= spec['end_km']]
-        if (values is _DEFAULT_VALUES and _values is _DEFAULT_PROFILE_VALUES and density._standard_grid()
-                and density.np is np and numpy_primitives._standard_numpy(np)
-                and np.polynomial.legendre.leggauss is numpy_primitives._LEGGAUSS
+        if (values is _DEFAULT_VALUES and _values is _DEFAULT_PROFILE_VALUES and density.standard_grid()
+                and density.np is np and numpy_primitives.standard_numpy(np)
+                and np.polynomial.legendre.leggauss is numpy_primitives.LEGGAUSS
                 and _plain_profile(spec) and _ray_vectors(c['rho'], c['sa'], c['sb'])):
             loops = native_columns.load()
             if loops is not None:
@@ -548,22 +548,24 @@ _EXACT_BINDINGS = tuple((name, globals()[name]) for name in (
 ))
 
 
-def _standard_minor_optics(optics):
+def standard_minor_optics(optics):
+    """Check that native integration can assume the built-in minor optics behavior."""
     from . import density_profiles as density
 
     return (type(optics) is dict and type(optics.get('table')) is np.ndarray
             and type(optics.get('meta')) is dict and type(optics['meta'].get('no2')) is dict
             and all(globals()[name] is fn for name, fn in _EXACT_BINDINGS)
-            and density._standard_descriptors() and numpy_primitives._standard_numpy(np) and np is density.np
-            and np.polynomial.legendre.leggauss is numpy_primitives._LEGGAUSS
-            and numpy_primitives._standard_domain(density.domain_of(optics)))
+            and density.standard_descriptors() and numpy_primitives.standard_numpy(np) and np is density.np
+            and np.polynomial.legendre.leggauss is numpy_primitives.LEGGAUSS
+            and numpy_primitives.standard_domain(density.domain_of(optics)))
 
 
-def _minor_pair(optics, rho, sa, sb, describe, integrate):
+def minor_pair(optics, rho, sa, sb, describe, integrate):
+    """Integrate both minor absorbers together when supported."""
     from . import density_profiles as density
 
     if (describe is not molecular or integrate is not exact_columns
-            or not _standard_minor_optics(optics) or not _ray_vectors(rho, sa, sb)):
+            or not standard_minor_optics(optics) or not _ray_vectors(rho, sa, sb)):
         return None
     loops = native_columns.load()
     if loops is None:

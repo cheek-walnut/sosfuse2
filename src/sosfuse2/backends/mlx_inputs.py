@@ -25,18 +25,21 @@ def tile_samples():
     raise ValueError(f'E_MLX_TILE_SAMPLES: {TILE_ENV} must be a positive integer, got {value!r}')
 
 
-def _domain_key(domain):
+def domain_key(domain):
+    """Identify the atmospheric bounds used by the device."""
     return (domain.top_km, domain.step_km, domain.lower_end, domain.air_end)
 
 
-def _validate_source(c, field):
+def validate_source(c, field):
+    """Check source dimensions against the transport grid."""
     planes = 2 if 'strato_ext' in c else 1
     expected = (len(c['h']) * len(c['chi']), 10 + harmonic_count(c['L']) * planes, c['W'])
     if np.shape(field) != expected:
         raise ValueError(f"expected source shape {expected}, received {np.shape(field)}")
 
 
-def _check_extended_profile(c):
+def check_extended_profile(c):
+    """Reject unsupported extended profiles."""
     from ..atmosphere.density import check_consumed
 
     optics = c.get('density_optics')

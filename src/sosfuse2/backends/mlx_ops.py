@@ -3,7 +3,7 @@
 import numpy as np
 
 from .flags import GROUND_FLUX, MOMENTS
-from .mlx_inputs import _check_extended_profile
+from .mlx_inputs import check_extended_profile as _check_extended_profile
 
 
 def _refuse_layers(constants):

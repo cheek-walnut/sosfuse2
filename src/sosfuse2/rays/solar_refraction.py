@@ -14,6 +14,7 @@ import math
 import numpy as np
 
 from ..atmosphere import air_wavelength, density, rayleigh, stratosphere, tropo_profile
+from .observer_refraction import split_shadow as split_shadow
 from .shell_segments import R
 
 
@@ -374,41 +375,3 @@ def build(s, strength=1.0):
         fields[:, :, 2:] -= vacuum_columns
         beams[wave] = SolarBeam(h, n, limb - vacuum_limb(h), fields, sun.h, base)
     return [beams[wave] for wave in s.wl]
-
-
-def split_shadow(g, beams):
-    """Split straddling panels on the straight transport ray at each spectral solar limb."""
-    p, d, edges = g['p'], g['d'], g['edges']
-    # The cylinder intersections and radial turning point are already endpoints.
-    # Interior probes also cover an interval with two opposite-sense crossings.
-    t = edges[:, :-1, None] + np.diff(edges, axis=1)[:, :, None] * np.arange(16) / 16
-    t = np.column_stack((t.reshape(len(d), -1), edges[:, -1]))
-
-    def gap(beam, t, p, d):
-        q = g['observer_path'].point(t) if 'observer_path' in g else p + t[..., None] * d
-        r = np.linalg.norm(q, axis=-1)
-        return q[..., 2] / r - beam.limb(r - R)
-
-    additions = [[] for _ in d]
-    for beam in dict.fromkeys(beams):
-        bright = gap(beam, t, p[:, None], d[:, None]) >= 0
-        row, j = np.nonzero(bright[:, 1:] != bright[:, :-1])
-        if not len(row):
-            continue
-        lo, hi = t[row, j], t[row, j + 1]
-        for _ in range(35):
-            mid = (lo + hi) / 2
-            same = (gap(beam, mid, p[row], d[row]) >= 0) == bright[row, j]
-            lo, hi = np.where(same, mid, lo), np.where(same, hi, mid)
-        for i, root in zip(row, (lo + hi) / 2):
-            if np.min(np.abs(edges[i] - root)) > 1e-7:
-                additions[i].append(root)
-    count = max(map(len, additions), default=0)
-    if not count:
-        return g
-    more = np.broadcast_to(edges[:, -1:], (len(d), count)).copy()
-    for i, roots in enumerate(additions):
-        more[i, : len(roots)] = roots
-    edges = np.sort(np.column_stack([edges, more]), axis=1)
-    q = p[:, None] + edges[..., None] * d[:, None]
-    return dict(g, edges=edges, lower=np.diff(np.sum(q * q, axis=-1), axis=1) >= 0)

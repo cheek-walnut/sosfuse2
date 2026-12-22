@@ -27,7 +27,7 @@ def asset():
     return _CACHE
 
 
-def _fine_grid(lo, hi, g=None):
+def fine_grid(lo, hi, g=None):
     """Fine nodes inside [lo, hi] plus the two ends (trapezoid of the linear interpolant, exact for non-grid edges)."""
     if g is None:
         g = asset()['wl']
@@ -37,5 +37,5 @@ def _fine_grid(lo, hi, g=None):
 def band_mean(y, lo, hi, grid=None):
     if grid is None:
         grid = asset()['wl']
-    x = _fine_grid(lo, hi, grid)
+    x = fine_grid(lo, hi, grid)
     return np.trapezoid(np.interp(x, grid, y), x) / (hi - lo)

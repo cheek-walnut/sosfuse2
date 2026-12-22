@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 from sosfuse2.foundation import content_identity as source_identity, dependencies, paths
-from ..foundation.numpy_primitives import _DOMAIN, _LEGGAUSS, _standard_domain, _standard_numpy
+from ..foundation.numpy_primitives import DOMAIN, LEGGAUSS, standard_domain, standard_numpy
 from sosfuse2.foundation.top import TOP_KM, SUN_HEIGHT_INTERVALS, Domain
 
 R = 6371.0
@@ -24,7 +24,7 @@ def _gl(n):
 
 
 def gl(n):
-    if np.polynomial.legendre.leggauss is not _LEGGAUSS or not _standard_numpy(np):
+    if np.polynomial.legendre.leggauss is not LEGGAUSS or not standard_numpy(np):
         x, w = np.polynomial.legendre.leggauss(n)
         return (x + 1) / 2, w / 2
     u, w = _gl(n)
@@ -155,31 +155,34 @@ def geometry_segments(aerosol, p, d, n, *, domain=None):
 _BOUNDARIES, _QUADRATURE, _PROFILES, _GEOMETRY = boundaries, gl, profiles, geometry_segments
 
 
-def _standard_probe(old):
-    if (Domain is not _DOMAIN or type(old) is not SimpleNamespace or type(getattr(old, 'probe', None)) is not SimpleNamespace
+def standard_probe(old):
+    """Check that native integration can assume the built-in probe behavior."""
+    if (Domain is not DOMAIN or type(old) is not SimpleNamespace or type(getattr(old, 'probe', None)) is not SimpleNamespace
             or getattr(old.probe, 'gl', None) is not _QUADRATURE or gl is not _QUADRATURE
-            or np.polynomial.legendre.leggauss is not _LEGGAUSS or boundaries is not _BOUNDARIES):
+            or np.polynomial.legendre.leggauss is not LEGGAUSS or boundaries is not _BOUNDARIES):
         return False
     bound = getattr(old.probe, 'boundaries', None)
     return (bound is _BOUNDARIES or
             (type(bound) is partial and bound.func is _BOUNDARIES and not bound.args
-             and bound.keywords.keys() <= {'domain'} and _standard_domain(bound.keywords.get('domain') or Domain())))
+             and bound.keywords.keys() <= {'domain'} and standard_domain(bound.keywords.get('domain') or Domain())))
 
 
-def _standard_binding(bound, function):
+def standard_binding(bound, function=_PROFILES):
+    """Check a bound profile or geometry function before using native integration."""
     from ..atmosphere import density_profiles as density, tropo_profile
 
-    return (Domain is _DOMAIN and type(bound) is partial and bound.func is function and len(bound.args) == 1
-            and bound.keywords.keys() <= {'domain'} and _standard_domain(bound.keywords.get('domain') or Domain())
-            and profiles is _PROFILES and density._standard_no2() and tropo_profile._standard_aerosol(bound.args[0])
-            and np is density.np is tropo_profile.np and _standard_numpy(np))
+    return (Domain is DOMAIN and type(bound) is partial and bound.func is function and len(bound.args) == 1
+            and bound.keywords.keys() <= {'domain'} and standard_domain(bound.keywords.get('domain') or Domain())
+            and profiles is _PROFILES and density.standard_no2() and tropo_profile.standard_aerosol(bound.args[0])
+            and np is density.np is tropo_profile.np and standard_numpy(np))
 
 
-def _plain_geometry(bound):
+def plain_geometry(bound):
+    """Return whether the geometry binding supports native integration."""
     from ..atmosphere import density_profiles as density
 
     if (geometry_segments is not _GEOMETRY or boundaries is not _BOUNDARIES or gl is not _QUADRATURE
-            or np.polynomial.legendre.leggauss is not _LEGGAUSS or not _standard_binding(bound, _GEOMETRY)):
+            or np.polynomial.legendre.leggauss is not LEGGAUSS or not standard_binding(bound, _GEOMETRY)):
         return False
     # The full geometry validates NO2 when it computes its first optical prefix.
     # A cold asset, or support outside its validated grid, must still run that code.

@@ -10,10 +10,15 @@ import numpy as np
 
 from . import mlx_inputs, numpy_reference as ref
 from .arithmetic import basis
-from .mlx_constants import _constants, optical_key
-from .mlx_inputs import _domain_key, _validate_source
-from .mlx_rays import _live_segments, _segment_heights, _shadow_interval, _shadow_rank
-from .mlx_runtime import DeviceCache, _device, compile_kernel
+from .mlx_constants import constants as _constants, optical_key
+from .mlx_inputs import domain_key as _domain_key, validate_source as _validate_source
+from .mlx_rays import (
+    live_segments as _live_segments,
+    segment_heights as _segment_heights,
+    shadow_interval as _shadow_interval,
+    shadow_rank as _shadow_rank,
+)
+from .mlx_runtime import DeviceCache, device as _device, compile_kernel
 
 
 _NODES_CACHE = DeviceCache(max_bytes=16 << 20)

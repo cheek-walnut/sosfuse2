@@ -566,21 +566,25 @@ _DESCRIPTOR_BINDINGS = (profile_identity, _sha)
 _NO2_BINDINGS = (no2_profile, no2_asset, require_asset_range)
 
 
-def _standard_grid():
+def standard_grid():
+    """Check that native integration can assume the built-in grid behavior."""
     return grid is _GRID and top.profile_n is _PROFILE_N
 
 
-def _standard_molecular():
+def standard_molecular():
+    """Check that native integration can assume the built-in molecular behavior."""
     return (
-        _standard_grid()
+        standard_grid()
         and top.Domain is _DOMAIN
         and all(a is b for a, b in zip((molecular_profiles, profiles, check_consumed, domain_of), _MOLECULAR_BINDINGS))
     )
 
 
-def _standard_descriptors():
-    return _standard_molecular() and profile_identity is _DESCRIPTOR_BINDINGS[0] and _sha is _DESCRIPTOR_BINDINGS[1]
+def standard_descriptors():
+    """Check that native integration can assume the built-in descriptors behavior."""
+    return standard_molecular() and profile_identity is _DESCRIPTOR_BINDINGS[0] and _sha is _DESCRIPTOR_BINDINGS[1]
 
 
-def _standard_no2():
+def standard_no2():
+    """Check that native integration can assume the built-in no2 behavior."""
     return all(a is b for a, b in zip((no2_profile, no2_asset, require_asset_range), _NO2_BINDINGS))

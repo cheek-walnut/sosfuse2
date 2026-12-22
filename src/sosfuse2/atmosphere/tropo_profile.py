@@ -280,15 +280,16 @@ class ExponentialProfile:
 
 _EXPONENTIAL_CALL = ExponentialProfile.__call__
 _TWO_LAYER_CALL = TwoLayerProfile.__call__
-_TWO_LAYER_PROFILE = profile
+TWO_LAYER_PROFILE = profile
 
 
-def _standard_aerosol(aerosol):
+def standard_aerosol(aerosol):
+    """Check that native integration can assume the built-in aerosol behavior."""
     if type(aerosol) is ExponentialProfile:
         return (type(aerosol).__call__ is _EXPONENTIAL_CALL and aerosol.clamp is True
                 and type(aerosol.height) in (int, float, np.float64) and 0 < aerosol.height < float('inf'))
     return (type(aerosol) is TwoLayerProfile and type(aerosol).__call__ is _TWO_LAYER_CALL
-            and profile is _TWO_LAYER_PROFILE and type(aerosol.vector) is np.ndarray
+            and profile is TWO_LAYER_PROFILE and type(aerosol.vector) is np.ndarray
             and aerosol.vector.dtype == np.float64 and aerosol.vector.shape == (7,))
 
 

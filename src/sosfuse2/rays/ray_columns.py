@@ -11,6 +11,7 @@ import numpy as np
 from ..atmosphere import native_columns
 from ..atmosphere.components import MOLECULAR_COLUMNS, NCOMP  # noqa: F401  (sun_parallel checks the column layout)
 from ..atmosphere.density import replace
+from ..foundation import numpy_primitives
 from ..foundation.top import Domain
 
 # Altitude origin of the consuming profiles, independent of a custom probe's geometry.
@@ -145,10 +146,10 @@ def _standard_probe(old):
     from . import shell_segments as shell
 
     return (
-        Domain is shell._DOMAIN
-        and shell._standard_numpy(np)
-        and shell._standard_probe(old)
-        and shell._standard_domain(getattr(old, 'domain', Domain()))
+        Domain is numpy_primitives.DOMAIN
+        and numpy_primitives.standard_numpy(np)
+        and shell.standard_probe(old)
+        and numpy_primitives.standard_domain(getattr(old, 'domain', Domain()))
     )
 
 
@@ -161,13 +162,13 @@ def _profile_columns(p, d, edges, old, n, optics):
         return None
     if optics is None:
         binding = getattr(old, 'profiles', None)
-        if not shell._standard_binding(binding, shell._PROFILES):
+        if not shell.standard_binding(binding):
             return None
     elif (
         type(optics) is not dict
-        or not density._standard_molecular()
-        or not shell._standard_numpy(density.np)
-        or not shell._standard_domain(density.domain_of(optics))
+        or not density.standard_molecular()
+        or not numpy_primitives.standard_numpy(density.np)
+        or not numpy_primitives.standard_domain(density.domain_of(optics))
     ):
         return None
     loops = native_columns.load()
@@ -237,8 +238,8 @@ def _strato_columns(p, d, binding, profile, n, out, backend):
     if (
         backend is not np
         or not _plain_layer(p, d, profile)
-        or not shell._standard_numpy(np)
-        or not shell._plain_geometry(binding)
+        or not numpy_primitives.standard_numpy(np)
+        or not shell.plain_geometry(binding)
     ):
         return False
     loops = native_columns.load()
@@ -279,7 +280,7 @@ def segments(p, d, old, n, edges=None):
         yield active, np.sqrt(radius2), ds
 
 
-_DEFAULT_SEGMENTS = segments
+DEFAULT_SEGMENTS = segments
 
 
 def _check_directions(d):
@@ -309,7 +310,7 @@ def _try_strato_walk(p, d, old, n, edges, profile, out):
     from ..atmosphere import stratosphere
 
     if (
-        stratosphere.density is not stratosphere._COLUMN_DENSITY
+        stratosphere.density is not stratosphere.COLUMN_DENSITY
         or stratosphere.np is not np
         or not _plain_layer(p, d, profile)
         or not _standard_probe(old)
@@ -330,7 +331,7 @@ def _quadrature_columns(p, d, old, n, edges, legacy, optics, profile):
     from ..atmosphere.stratosphere import density
 
     walk = segments
-    if walk is _DEFAULT_SEGMENTS:
+    if walk is DEFAULT_SEGMENTS:
         _check_edges(edges, len(d))
         legacy_only = legacy is True and optics is None
         molecular_only = legacy is False and optics is not None
@@ -343,7 +344,7 @@ def _quadrature_columns(p, d, old, n, edges, legacy, optics, profile):
     corrected = np.zeros((len(d), 4)) if optics is not None else None
     strato = np.zeros(len(d)) if profile is not None else None
     strato_only = legacy is False and optics is None and strato is not None
-    if walk is _DEFAULT_SEGMENTS and strato_only and _try_strato_walk(p, d, old, n, edges, profile, strato):
+    if walk is DEFAULT_SEGMENTS and strato_only and _try_strato_walk(p, d, old, n, edges, profile, strato):
         return None, None, strato
 
     for active, r, ds in walk(p, d, old, n, edges):
@@ -363,7 +364,7 @@ def _profile_integrals(p, d, old, n, *, legacy, optics, profile, edges, main):
 
         if slant_columns.method() != 'gl24':
             return slant_columns.integrate(p, d, old, legacy=legacy, optics=optics, profile=profile, edges=edges)
-    if segments is _DEFAULT_SEGMENTS:
+    if segments is DEFAULT_SEGMENTS:
         _check_directions(d)
     p = np.broadcast_to(p, np.shape(d))
     base, corrected, strato = _quadrature_columns(p, d, old, n, edges, legacy, optics, profile)
@@ -396,4 +397,4 @@ def integrate(p, d, old, n=24, *, legacy=False, optics=None, profile=None, edges
     return _profile_integrals(p, d, old, n, legacy=legacy, optics=optics, profile=profile, edges=edges, main=main)
 
 
-_DEFAULT_INTEGRATE, _DEFAULT_REPLACE = integrate, replace
+DEFAULT_INTEGRATE, DEFAULT_REPLACE = integrate, replace

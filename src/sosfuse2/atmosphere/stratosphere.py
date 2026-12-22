@@ -244,7 +244,7 @@ def _column_nodes(p, d, old, n):
         yield active, r, ds
 
 
-_COLUMN_DENSITY = density
+COLUMN_DENSITY = density
 
 
 def columns(p, d, old, profile, n=24):
@@ -257,7 +257,7 @@ def columns(p, d, old, profile, n=24):
             out[active] += np.sum(density(r - 6371.0, profile) * ds, axis=1)
         return out
     geometry = old.geometry_segments
-    if mode is None and density is _COLUMN_DENSITY and type(old) is SimpleNamespace:
+    if mode is None and density is COLUMN_DENSITY and type(old) is SimpleNamespace:
         native = vars(old).get('_strato_quadrature')
         if (type(native) is tuple and len(native) == 2 and native[0] is geometry
                 and native[1](p, d, geometry, profile, n, out, np)):
@@ -366,7 +366,7 @@ def _sun_method(s):
     return getattr(s, 'density_sun_method', None) or sun_method()
 
 
-def _ground_geometry(s, scope, old, profile):
+def ground_geometry(s, scope, old, profile):
     """(suncol, per-cell [loc,w,sc,lit,col,st,ssc,ec,re]): the state-independent, expensive part of attach.
     Memoized by _geometry_key for recent grids. STRATO_ATTACH_CACHE=<dir> adds the on-disk copy."""
 
@@ -421,7 +421,7 @@ def attach(s, scope, defer_ground=False):
     optics['meta']['source_stride'] = 10 + 2 * count(getattr(s.kernel, 'L', 32))
     old = scope.b.sh.old
     profile = optics['profile']
-    suncol, geom = _ground_geometry(s, scope, old, profile)
+    suncol, geom = ground_geometry(s, scope, old, profile)
     if not defer_ground:
         # Recompute first-ground values with additional sun->ground and ground->cell
         # extinction. Preserve accepted angular rule and Rayleigh tensor contraction.
@@ -443,3 +443,6 @@ def source_size(s):
     from ..foundation.harmonics import source_size as size
 
     return size(s)
+
+
+_ground_geometry = ground_geometry

@@ -22,7 +22,7 @@ import numpy as np
 
 # Moved to host_limits (stdlib only, so pipeline.py can use it); re-exported for sun/ground/ray_geometry_parallel.
 from ..foundation.events import worker_phase
-from ..foundation.host_limits import _quota_limits, default_workers  # noqa: F401
+from ..foundation.host_limits import quota_limits as _quota_limits, default_workers  # noqa: F401
 from ..foundation import dependencies, paths
 
 GL_ORDER = 24

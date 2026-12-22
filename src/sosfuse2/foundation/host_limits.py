@@ -187,6 +187,7 @@ def default_workers():
 
 
 def _quota_limits(groups, mounts):
+    """Return finite CPU quotas along the cgroup v2 ancestry in whole cores."""
     group = next((line[3:] for line in groups.splitlines() if line.startswith('0::')), None)
     if group is None:
         return []
@@ -281,3 +282,6 @@ def monitor(stop, limit):
         if time.monotonic() - last >= 60:
             print(f'SOSFUSE HEARTBEAT RSS_peak={rss / 1e9:.3f}GB', flush=True)
             last = time.monotonic()
+
+
+quota_limits = _quota_limits

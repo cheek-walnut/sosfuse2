@@ -385,7 +385,8 @@ python -m pytest -q src/sosfuse2/tests/test_ozone_temperature.py::test_03c_v4_fi
 
 Within `atmosphere/`, `density_profiles.py`, `component_options.py` and `column_sidecars.py` inherit the cache
 scopes of `density.py`, `components.py` and `slant_columns.py`, respectively. The shared band helpers in
-`fine_spectrum.py` use the same empty row as `spectral.py`.
+`fine_spectrum.py` use the same empty row as `spectral.py`. In `backends/`, `numpy_layers.py` and `mlx_source.py`
+inherit the empty rows of `numpy_reference.py` and `mlx_warm.py`, respectively.
 
 When moving a file, rename its path in the fixed lists of
 `tests/test_identity_caches.py::test_registered_source_order` while preserving position and column slots. Update imports

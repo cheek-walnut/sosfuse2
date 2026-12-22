@@ -142,7 +142,7 @@ def _quadrature(radius, height, b, end, delta, top):
         yield np.clip(height + dr2 / (r + radius), 0.0, top), weight
 
 
-def _boundary_all(cells, order, constants):
+def boundary_all(cells, order, constants):
     """Pack five optical columns, interpolation fraction and stratosphere by ray."""
     strat = 'strato_ext' in constants
     needs_columns = constants.get('density_optics') is not None or strat
@@ -169,7 +169,8 @@ def _boundary_all(cells, order, constants):
     return data, indices
 
 
-def _boundary_key(constants):
+def boundary_key(constants):
+    """Identify boundary data for reuse."""
     opt = constants.get('density_optics')
     strat = 'strato_ext' in constants
     st_key = None
@@ -189,3 +190,6 @@ def _boundary_key(constants):
         hashlib.blake2b(np.ascontiguousarray(opt['table']).tobytes(), digest_size=16).digest(),
         st_key,
     )
+
+
+_boundary_all = boundary_all

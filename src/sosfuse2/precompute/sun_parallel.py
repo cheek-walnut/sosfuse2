@@ -8,6 +8,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
+from ..foundation import numpy_primitives
 from ..foundation.events import worker_phase
 from . import column_parallel as cp
 from .column_parallel import default_workers, freeze, thaw
@@ -63,14 +64,14 @@ def _native_rows(old, h, x, radius, n, out, optics, method):
     from ..atmosphere import density, native_columns, slant_columns
     from ..rays import ray_columns, shell_segments
 
-    if (_row is not _DEFAULT_ROW or method != 'gl' or not shell_segments._standard_numpy(np)
+    if (_row is not _DEFAULT_ROW or method != 'gl' or not numpy_primitives.standard_numpy(np)
             or np is not ray_columns.np or np is not density.np or np is not slant_columns.np
-            or ray_columns.integrate is not ray_columns._DEFAULT_INTEGRATE
-            or ray_columns.Domain is not shell_segments._DOMAIN
-            or ray_columns.segments is not ray_columns._DEFAULT_SEGMENTS
+            or ray_columns.integrate is not ray_columns.DEFAULT_INTEGRATE
+            or ray_columns.Domain is not numpy_primitives.DOMAIN
+            or ray_columns.segments is not ray_columns.DEFAULT_SEGMENTS
             or type(ray_columns.MOLECULAR_COLUMNS) is not tuple or ray_columns.NCOMP != 5
-            or not shell_segments._standard_probe(old)
-            or not shell_segments._standard_domain(getattr(old, 'domain', shell_segments.Domain()))
+            or not shell_segments.standard_probe(old)
+            or not numpy_primitives.standard_domain(getattr(old, 'domain', shell_segments.Domain()))
             or type(radius) not in (int, float, np.float64) or not np.isfinite(radius) or radius <= 0
             or type(n) not in (int, np.int64) or n <= 0
             or any(type(v) is not np.ndarray or v.dtype != np.float64 or v.ndim != 1
@@ -79,10 +80,10 @@ def _native_rows(old, h, x, radius, n, out, optics, method):
             or np.any(h < 0) or np.any(x < 0) or np.any(x > 1)):
         return False
     if optics is None:
-        if not shell_segments._standard_binding(getattr(old, 'profiles', None), shell_segments._PROFILES):
+        if not shell_segments.standard_binding(getattr(old, 'profiles', None)):
             return False
-    elif ('absorption_wavelength_nm' in optics or ray_columns.replace is not ray_columns._DEFAULT_REPLACE or not slant_columns._standard_minor_optics(optics)
-          or density.exact_profile_columns is not density._DEFAULT_EXACT_PROFILE_COLUMNS
+    elif ('absorption_wavelength_nm' in optics or ray_columns.replace is not ray_columns.DEFAULT_REPLACE or not slant_columns.standard_minor_optics(optics)
+          or density.exact_profile_columns is not density.DEFAULT_EXACT_PROFILE_COLUMNS
           or type(optics.get('mask')) is not int or not optics['mask'] & 1 or optics['table'].dtype != np.float64):
         return False
     lib = native_columns.load()

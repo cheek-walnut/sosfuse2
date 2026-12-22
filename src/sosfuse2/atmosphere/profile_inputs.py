@@ -87,7 +87,7 @@ def normalization_integral(z, values):
     return np.trapezoid(np.r_[values[:count], np.interp(boundary, z, values)], np.r_[z[:count], boundary])
 
 
-def _validated(z_km, table, mask, normalize_ozone, scale):
+def validated(z_km, table, mask, normalize_ozone, scale):
     """Checked FP64 copies of an injected profile; every failure is a stable E_PROFILE_* code."""
     try:
         z = np.asarray(z_km)
@@ -267,7 +267,7 @@ def external(state):
         raise ValueError(
             'E_PROFILE_PAYLOAD: external_profile needs exactly ' + ', '.join(EXTERNAL_KEYS) + ' (version 1)'
         )
-    z, t, mask, normalize, scale = _validated(
+    z, t, mask, normalize, scale = validated(
         ext['z_km'], ext['table'], ext['mask'], ext['normalize_ozone'], ext['scale']
     )
     return dict(
@@ -338,7 +338,7 @@ def with_profile(state, *, z_km, table, mask, normalize_ozone=False, scale=1.0, 
     The grid fixes profile_step_km; an explicitly different step already in the state is E_PROFILE_STEP_CONFLICT.
     normalize_ozone=False uses column 2 as given (q_eff); True scales the lower normalization range to 15.
     scale is the Rayleigh factor applied to ext[0] (build()['scale'] of the adapted state keeps it)."""
-    z, t, mask, normalize, scale = _validated(z_km, table, mask, normalize_ozone, scale)
+    z, t, mask, normalize, scale = validated(z_km, table, mask, normalize_ozone, scale)
     if normalize and not normalization_integral(z, t[:, 1]) > 0:
         raise ValueError('E_PROFILE_OZONE_ZERO: normalize_ozone needs a positive ozone integral')
     state = copy.deepcopy(state)

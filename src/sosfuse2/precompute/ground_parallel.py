@@ -164,9 +164,9 @@ def refracted_ground_geometry(s, scope, layer):
     geometry that the layer already holds; otherwise one state keeps its own copy in this process.
     """
     if layer and scope.b.R == 6371.0:
-        from ..atmosphere.stratosphere import _ground_geometry
+        from ..atmosphere.stratosphere import ground_geometry
 
-        _, held = _ground_geometry(s, scope, scope.b.sh.old, layer['profile'])
+        _, held = ground_geometry(s, scope, scope.b.sh.old, layer['profile'])
         return [(loc, w, col, st, np.cos(ec), re < 6371.0 + 1e-5) for loc, w, _, _, col, st, _, ec, re in held]
     import hashlib
 

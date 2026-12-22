@@ -1,6 +1,6 @@
 """Disposable, content-addressed column arrays; no geometry/cache schema changes."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fcntl
 import hashlib
 import json
@@ -82,7 +82,7 @@ def direct(build, shape):
 _READ_ERRORS = (OSError, ValueError, EOFError, zipfile.BadZipFile)
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class _Access:
     """One column_cache event. Preserve the read result while checking a new publication."""
 
@@ -117,22 +117,20 @@ def _load_array(stream):
 def _read(path, shape, access):
     """Read and hash the same open file while holding the per-key lock."""
     if not path.exists():
-        return None
+        return None, access
     try:
         with path.open('rb') as stream:
             value = _load_array(stream)
             if value.shape != shape or value.dtype != np.dtype('f4') or not np.isfinite(value).all():
                 raise ValueError('E_COLUMN_CACHE_ARRAY')
             stream.seek(0)
-            access.payload = hashlib.file_digest(stream, 'sha256').hexdigest()
+            access = replace(access, payload=hashlib.file_digest(stream, 'sha256').hexdigest())
         if access.payload != path.with_suffix('.sha256').read_text():
             raise ValueError('E_COLUMN_CACHE_CHECKSUM')
     except _READ_ERRORS as exc:
-        access.result = 'invalid'
-        access.reason = str(exc) if str(exc).startswith('E_COLUMN_CACHE_') else 'E_COLUMN_CACHE_READ'
-        return None
-    access.result = 'hit'
-    return value
+        reason = str(exc) if str(exc).startswith('E_COLUMN_CACHE_') else 'E_COLUMN_CACHE_READ'
+        return None, replace(access, result='invalid', reason=reason)
+    return value, replace(access, result='hit')
 
 
 def _publish(path, value):
@@ -155,12 +153,9 @@ def _first_use(job, access, value, build, shape, *, reference=None):
         except (FileNotFoundError, ValueError, TypeError, AttributeError):
             status = None  # Missing or unreadable evidence requires a fresh comparison.
         if status == 'match':
-            access.verify = 'compare_skip'
-            return value
+            return value, replace(access, verify='compare_skip')
         if status == 'mismatch':
-            access.result = access.verify = 'disabled'
-            access.reason = 'E_COLUMN_CACHE_MISMATCH'
-            return direct(build, shape)
+            return None, replace(access, result='disabled', verify='disabled', reason='E_COLUMN_CACHE_MISMATCH')
     fresh = direct(build, shape) if reference is None else reference
     # Compare the FP32 bits, including the sign of zero, without copying
     # both arrays to byte strings. np.array_equal also checks shape.
@@ -168,13 +163,10 @@ def _first_use(job, access, value, build, shape, *, reference=None):
     marker.parent.mkdir(parents=True, exist_ok=True)
     with atomic_output(marker, mode=0o600) as stream:
         stream.write(json.dumps(dict(status='match' if equal else 'mismatch')).encode())
-    access.verify = 'first_compare' if reference is None else 'reload_compare'
+    access = replace(access, verify='first_compare' if reference is None else 'reload_compare')
     if equal:
-        return value
-    access.result = 'invalid'
-    access.reason = 'E_COLUMN_CACHE_MISMATCH'
-    warnings.warn('E_COLUMN_CACHE_MISMATCH: ' + access.key[:16], RuntimeWarning)
-    return fresh
+        return value, access
+    return fresh, replace(access, result='invalid', reason='E_COLUMN_CACHE_MISMATCH')
 
 
 def _check_publication(job, access, path, build, shape, reference):
@@ -183,11 +175,10 @@ def _check_publication(job, access, path, build, shape, reference):
         with path.open('rb') as stream:
             reloaded = _load_array(stream)
     except _READ_ERRORS:
-        access.verify = 'reload_failed'
-        access.result = 'invalid'
-        access.reason = 'E_COLUMN_CACHE_RELOAD' if access.reason is None else access.reason + ';E_COLUMN_CACHE_RELOAD'
-        return
-    _first_use(job, access, reloaded, build, shape, reference=reference)
+        reason = 'E_COLUMN_CACHE_RELOAD' if access.reason is None else access.reason + ';E_COLUMN_CACHE_RELOAD'
+        return replace(access, result='invalid', verify='reload_failed', reason=reason)
+    _, checked = _first_use(job, access, reloaded, build, shape, reference=reference)
+    return checked
 
 
 def cached_columns(kernel, bundle, c, kind, build):
@@ -199,28 +190,31 @@ def cached_columns(kernel, bundle, c, kind, build):
     try:
         if not folder:
             return build()
-        access.result = 'miss'
-        access.key = cache_key(kernel, bundle, c, kind)
+        access = _Access(result='miss')
+        access = replace(access, key=cache_key(kernel, bundle, c, kind))
         job = job_root()
         root = Path(folder)
         root.mkdir(parents=True, exist_ok=True)
         path = root / (access.key + '.npy')
         with path.with_suffix('.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            value = _read(path, shape, access)
-            if value is not None:
-                if job is None:
-                    return value
-                return _first_use(job, access, value, build, shape)
-            fresh = direct(build, shape)
-            access.payload = _publish(path, fresh)
-            if job is not None:
-                _check_publication(job, access, path, build, shape, fresh)
-            return fresh
+            value, access = _read(path, shape, access)
+            if value is None:
+                value = direct(build, shape)
+                access = replace(access, payload=_publish(path, value))
+                if job is not None:
+                    access = _check_publication(job, access, path, build, shape, value)
+            elif job is not None:
+                value, access = _first_use(job, access, value, build, shape)
+                if value is None:
+                    return direct(build, shape)
+            if access.reason == 'E_COLUMN_CACHE_MISMATCH':
+                warnings.warn('E_COLUMN_CACHE_MISMATCH: ' + access.key[:16], RuntimeWarning)
+            return value
     except OSError as exc:
         if not folder:
             raise
-        access.reason = 'E_COLUMN_CACHE_IO'
+        access = replace(access, reason='E_COLUMN_CACHE_IO')
         raise RuntimeError(access.reason) from exc
     finally:
         access.report(kind, bundle.rays, started)

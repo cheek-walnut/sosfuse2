@@ -41,7 +41,8 @@ class DeviceCache:
             self._bytes -= cost
 
 
-def _device(x, dtype='f4'):
+def device(x, dtype='f4'):
+    """Convert host data to an MLX array."""
     return mx.array(np.ascontiguousarray(x, dtype))
 
 
@@ -52,7 +53,7 @@ def _flushes_subnormals():
     )
     values = np.asarray([0x00800000, 0x00400000], 'u4').view('f4')
     (output,) = probe(
-        inputs=[_device(values)],
+        inputs=[device(values)],
         grid=(1, 1, 1),
         threadgroup=(1, 1, 1),
         output_shapes=[(2,)],
@@ -99,7 +100,8 @@ def _kernel(name, const_L=None):
     return compile_kernel(kname, msl.KERNELS[name], header)
 
 
-def _launch(name, inputs, templates, grid, group, outputs):
+def launch(name, inputs, templates, grid, group, outputs):
+    """Launch a compiled Metal kernel with the given output layout."""
     const_L = templates['L'] if name == 'vp_vprod_f4_w64' else None
     return _kernel(name, const_L)(
         inputs=inputs,

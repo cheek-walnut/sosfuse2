@@ -274,16 +274,20 @@ def prepare_ground(s, scope, optics, method=None):
 
 
 def _ground_values(s, scope, z, aerosol):
+    s.gm = np.zeros((s.geo.ns, 4, s.W), 'f4')
+    s.goff, s.gdir, s.gval = _ground_rows(s.geo, s.ext, s.gm, scope, z, aerosol)
+
+
+def _ground_rows(g, ext, moments, scope, z, aerosol):
     # The cache's candidate mask collects illuminated, positive-weight ground
     # rays in cell order. Re-evaluate the wavelength-dependent take mask below.
-    g = s.geo
+    width = moments.shape[-1]
     b = scope.b
     ray = np.flatnonzero(z['candidate'])
     cell_off = np.searchsorted(ray, z['off'])
     directions = []
     spectra = []
     counts = np.zeros(g.ns, 'i8')
-    s.gm = np.zeros((g.ns, 4, s.W), 'f4')
     for first in range(0, g.ns, 64):
         last = min(first + 64, g.ns)
         begin, end = cell_off[first], cell_off[last]
@@ -301,7 +305,7 @@ def _ground_values(s, scope, z, aerosol):
         sc, lit = g.sun.lookup(q, np.maximum(b.R, r))
         ch = np.arccos(np.clip(q[:, 2] / r, -1, 1))
         value = reflected_sun(
-            b.sh.NORMAL['albedo'], ch, np.exp(-(sc + col) @ s.ext), lit, r < b.R + 1e-5, w
+            b.sh.NORMAL['albedo'], ch, np.exp(-(sc + col) @ ext), lit, r < b.R + 1e-5, w
         )
         take = np.any(value > 0, axis=1)
         directions.append(loc[take].astype('f4'))
@@ -310,7 +314,8 @@ def _ground_values(s, scope, z, aerosol):
         for cell in range(first, last):
             lo, hi = cell_off[cell : cell + 2] - begin
             counts[cell] = np.count_nonzero(take[lo:hi])
-            s.gm[cell] = (factor[lo:hi].T @ value[lo:hi]) * (2 * scope.C * s.ext[0])[None, :]
-    s.goff = np.r_[0, np.cumsum(counts)]
-    s.gdir = np.concatenate(directions) if directions else np.empty((0, 3), 'f4')
-    s.gval = np.concatenate(spectra) if spectra else np.empty((0, s.W), 'f4')
+            moments[cell] = (factor[lo:hi].T @ value[lo:hi]) * (2 * scope.C * ext[0])[None, :]
+    offsets = np.r_[0, np.cumsum(counts)]
+    directions = np.concatenate(directions) if directions else np.empty((0, 3), 'f4')
+    spectra = np.concatenate(spectra) if spectra else np.empty((0, width), 'f4')
+    return offsets, directions, spectra

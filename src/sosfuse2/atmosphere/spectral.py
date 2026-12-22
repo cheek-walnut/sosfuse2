@@ -31,7 +31,7 @@ import numpy as np
 
 from ..foundation import paths, content_identity as source_identity
 
-from .fine_spectrum import ASSET as ASSET, OZONE_COLUMNS, _CACHE as _CACHE, _fine_grid, asset, band_mean
+from .fine_spectrum import ASSET as ASSET, OZONE_COLUMNS, fine_grid, asset, band_mean
 
 CMF_1NM = paths.ASSETS / 'cmf_1nm.json'  # Mitsuba 3.9.1 CIE 1931 XYZ 1 nm
 LEF = paths.ASSETS / 'lef_cie.json'  # colour-science 0.4.7 V_scotopic
@@ -322,7 +322,7 @@ def spec_table(b, wavelengths, state=None):
 
 def _samples(lo, hi):
     """Integration nodes: the fine grid plus integer nm (CMF and V' are tabulated at 1 nm and linear in between)."""
-    return np.unique(np.r_[_fine_grid(lo, hi), np.arange(np.ceil(lo), hi)])
+    return np.unique(np.r_[fine_grid(lo, hi), np.arange(np.ceil(lo), hi)])
 
 
 def _product_integral(x, f, g):
