@@ -7,7 +7,6 @@ so the service can install per-thread timers before loading them.
 """
 
 import copy
-from dataclasses import replace
 from types import SimpleNamespace
 
 from ..backends import vram_trace
@@ -62,8 +61,7 @@ def _transport_payload(bundle):
 def _kernel_fields(kernel):
     """Parameters fixed by the CPU solver, independent of the launch size."""
     return dict(
-        # state_features adds automatic flags after the initial settings are read.
-        transport=replace(kernel.transport_settings, flags=kernel.flags),
+        transport=kernel.transport_settings,
         mlx=kernel.mlx,
         diagnostics=kernel.diagnostics,
         height=kernel.height,

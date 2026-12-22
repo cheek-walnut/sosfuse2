@@ -308,14 +308,14 @@ class FlagAdversarial(unittest.TestCase):
         with patch.object(source_solver, 'stage', lambda *a, **k: contextlib.nullcontext()):
             off_first = kernel.raw_kernel(15, first=1, phase=0)
             self.assertNotIn('-D' + FLAG, off_first.options)
-            kernel.flags = tuple(sorted(flags + (FLAG,)))
+            kernel.transport_settings = Transport(flags=tuple(sorted(flags + (FLAG,))))
             on_first = kernel.raw_kernel(15, first=1, phase=0)
             self.assertIn('-D' + FLAG, on_first.options)
             self.assertIsNot(on_first, off_first)
             on_apply = kernel.raw_kernel(15, first=0, phase=0)
             self.assertIn('-D' + FLAG, on_apply.options)
             self.assertIsNot(on_apply, on_first)
-            kernel.flags = tuple(sorted(flags))
+            kernel.transport_settings = Transport(flags=tuple(sorted(flags)))
             self.assertIs(kernel.raw_kernel(15, first=1, phase=0), off_first)
         self.assertEqual(len(compiled), 3)
 
@@ -423,7 +423,7 @@ class LaunchAdversarial(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = launch_fixture(transport=Transport(flags=A + (FLAG,)), diagnostics=Diagnostics(section_clocks=Path(directory)))
             _, first = run_launch(fixture, directory)
-            fixture[0].flags = tuple(sorted(A))
+            fixture[0].transport_settings = Transport(flags=tuple(sorted(A)))
             fixture[2].clocks = False
             _, off = run_launch(fixture, directory)
             self.assertEqual(off, [])
@@ -433,7 +433,7 @@ class LaunchAdversarial(unittest.TestCase):
             self.assertFalse(any(isinstance(arg, np.ndarray) and arg.dtype == np.uint64 for arg in args))
             self.assertEqual(fixture[2].calls[-1][2][47].dtype, np.dtype('f4'))  # SH sidecar
             self.assertEqual(fixture[2].calls[-1][2][-1].dtype, np.dtype('i4'))  # split completion counters
-            fixture[0].flags = tuple(sorted(A + (FLAG,)))
+            fixture[0].transport_settings = Transport(flags=tuple(sorted(A + (FLAG,))))
             fixture[2].clocks = True
             _, last = run_launch(fixture, directory)
             self.assertEqual(first[0]['observer_cycles'], last[0]['observer_cycles'])

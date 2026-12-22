@@ -366,7 +366,7 @@ def test_precompile_uses_resolved_cache_over_environment(tmp_path, monkeypatch):
     monkeypatch.setenv('SOSFUSE2_COMPILE_CACHE', str(env_cache))
     runtime = NS(getDeviceProperties=lambda device: {'name': b'test'}, getDevice=lambda: 0,
                  runtimeGetVersion=lambda: 1, driverGetVersion=lambda: 1)
-    cuda = NS(runtime=runtime, nvrtc=NS(getVersion=lambda: (1, 0)))
+    cuda = NS(runtime=runtime, nvrtc=NS(getVersion=lambda: (1, 0)), compiler=NS())
     monkeypatch.setitem(sys.modules, 'cupy', NS(cuda=cuda, __version__='test'))
     monkeypatch.setattr(source_solver, 'Kernel', lambda *a, **kw: NS(raw_kernel=lambda *a: None))
     monkeypatch.setenv('CUPY_CACHE_DIR', '')

@@ -33,7 +33,7 @@ class Recorder:
 @pytest.mark.parametrize('L', (16, 24, 32))
 def test_promote_and_payload_keep_L(L):
     old = SimpleNamespace(height=1.2, g=0.8, block_size=256, L=L, constants={}, domain=Domain(),
-                          transport_settings=Transport(), flags=('STRATO',), device_settings=Device(),
+                          transport_settings=Transport(flags=('STRATO',)), device_settings=Device(),
                           mlx=Mlx(), diagnostics=Diagnostics())
     s = SimpleNamespace(kernel=old, W=15, ext=0, rf=0, af=0, asca=0, geo=SimpleNamespace(ns=1, h=0, chi=0))
     geometry_instance = SimpleNamespace(s=None, bundle=None, ground_bundle=None)
@@ -42,7 +42,7 @@ def test_promote_and_payload_keep_L(L):
         assert s.kernel.L == L
         payload = transfer.device_payload(s, geometry_instance)
         assert payload['L'] == L
-        assert payload['transport'].flags == old.flags and 'flags' not in payload
+        assert payload['transport'] == old.transport_settings and 'flags' not in payload
         restored = payload['solver']
         transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2, device=Device()))
         assert restored.kernel.L == L

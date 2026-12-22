@@ -17,7 +17,8 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
   for `SOSFUSE2_DETERMINISTIC`, `SOSFUSE2_GROUND_SH_L`, the `SOSFUSE2_KSPLIT` variables and `SOSFUSE2_ANDERSON_HISTORY`,
   while `meta.json` recorded the values of the request. A plain queue uses one environment and gives the same tables.
 - **Compile cache.** A single run, the queue and `precompile` now share one folder under
-  `SOSFUSE2_COMPILE_CACHE`. The folder name changes, so kernels are compiled once more.
+  `SOSFUSE2_COMPILE_CACHE`. The folder name changes, so kernels are compiled once more. With CuPy 14 the
+  folder was created but stayed empty, and the kernels went to CuPy's own cache. They now go to the chosen folder.
 - **Modules by task.** No two Python modules import each other any more, and a test keeps it
   that way. The solver has three levels: `solve/kernel_context.py` holds device state and compiled
   programs, the launch stages work on it, and `Kernel` in `solve/source_solver.py` assembles them.

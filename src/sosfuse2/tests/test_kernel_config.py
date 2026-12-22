@@ -154,7 +154,7 @@ def test_compile_settings_are_fixed_for_a_pass():
     kernel.stage1_flags = lambda: ()
     initial = kernel.transport_spec(15)
     key, label = initial.key(), initial.attribute_name()
-    kernel.flags = ()
+    kernel.transport_settings = Transport(flags=())
     kernel.deterministic = True
     changed = kernel.transport_spec(15)
 

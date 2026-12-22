@@ -65,6 +65,10 @@ def configure(root, backend='cupy', block_size=None, *, honor_env=True, device=N
     path = Path(root) / cache_key(name, compiler, block_size, transport=transport)
     path.mkdir(parents=True, exist_ok=True)
     os.environ['CUPY_CACHE_DIR'] = str(path.resolve())
+    # CuPy 13 reads the variable at each compile, CuPy 14 only once, when it is imported.
+    compiler_module = cupy.cuda.compiler
+    if hasattr(compiler_module, '_set_kernel_cache_backend'):
+        compiler_module._set_kernel_cache_backend(compiler_module._DiskKernelCacheBackend(str(path.resolve())))
     print('COMPILE_CACHE ' + json.dumps(dict(path=str(path.resolve()), gpu=name, compiler=compiler)), flush=True)
     return path
 

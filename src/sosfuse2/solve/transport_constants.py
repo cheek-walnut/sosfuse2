@@ -4,6 +4,7 @@ Kernel owns the caches. A prepared service payload may supply the host constants
 directly, so the same device packing and validation apply on both entry paths.
 """
 
+from dataclasses import replace
 
 import numpy as np
 
@@ -53,7 +54,7 @@ def state_features(context, s):
             'E_LAYERS_COMPONENTS: homogeneous shells exclude the stratospheric layer and '
             'the tropospheric phase and profile options'
         )
-    context.flags = tuple(sorted(flags))
+    context.transport_settings = replace(context.transport_settings, flags=tuple(sorted(flags)))
     return air, strato, tropo, aerosol
 
 

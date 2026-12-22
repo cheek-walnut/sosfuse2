@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -397,6 +398,21 @@ def test_compile_cache_tracks_exact_cuda_sources():
     for name in dependencies.COMPILED_SOURCES:
         with patch_source(paths.PKG / name, lambda data: data + b'\n// edited\n'):
             assert (cache_key('mock', {}, 128, transport=transport) != baseline) == name.endswith('.cu'), name
+
+
+def test_compiled_kernels_land_in_the_chosen_folder(tmp_path):
+    cp = pytest.importorskip('cupy', reason='CuPy is unavailable')
+    if not cp.is_available():
+        pytest.skip('CUDA device is unavailable')
+    code = """if True:
+        import sys, cupy
+        from sosfuse2.backends.compile_cache import configure
+        configure(sys.argv[1], 'cupy', 128, honor_env=False)
+        cupy.RawKernel('extern "C" __global__ void one(float *x) { x[0] = 1; }', 'one')((1,), (1,), (cupy.zeros(1, 'f4'),))
+    """
+    env = dict(os.environ, CUPY_CACHE_DIR=str(tmp_path / 'other'))
+    subprocess.run([sys.executable, '-c', code, str(tmp_path / 'chosen')], env=env, check=True, timeout=120)
+    assert [p for p in (tmp_path / 'chosen').rglob('*') if p.is_file()]
 
 
 def test_cache_scope_matrix(tmp_path, monkeypatch):

@@ -1,5 +1,6 @@
 """Physical settings, common device operations and compiled programs for transport."""
 
+from dataclasses import replace
 import hashlib
 from functools import cached_property
 import os
@@ -87,7 +88,6 @@ class KernelContext:
             device = device or Device.from_environment(environ)
             mlx = mlx or Mlx.from_environment(environ)
             diagnostics = diagnostics or Diagnostics.from_environment(environ)
-        self.transport_settings = transport
         self.device_settings = device
         self.mlx = mlx
         self.diagnostics = diagnostics
@@ -103,7 +103,7 @@ class KernelContext:
         self.profile_n = self.domain.n
         self.profile_step_km = self.domain.step_km
         config = resolve_config(transport.flags)
-        self.flags = config.flags
+        self.transport_settings = replace(transport, flags=config.flags)
         self.ground_sh_l = transport.ground_sh
         # Production default:
         # unset means KSPLIT=3 (VPROD + warm ray consumer + projection) where it applies (CuPy, STRATO/FW15, L<=16)
@@ -142,6 +142,11 @@ class KernelContext:
         self.attributes = {}
         self.cuda_events = []
         self.pool_peaks = dict(used_bytes_sampled=0, reserved_bytes_sampled=0)
+
+    @property
+    def flags(self):
+        """The requested kernel flags and those the state added (state_features)."""
+        return self.transport_settings.flags
 
     def config(self, W=None):
         return resolve_config(self.flags, W=W if W is not None else getattr(self, '_W', 15))
