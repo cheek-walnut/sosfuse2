@@ -73,7 +73,7 @@ class _BatchSource:
     restored: dict | None
 
     @classmethod
-    def read(cls, stream, state, args):
+    def read(cls, stream, state, args, settings, environ=None):
         from ..atmosphere.components import optics_table_hashes
         from ..outputs import radiance_table as tf
 
@@ -83,7 +83,9 @@ class _BatchSource:
         header = tf.read_source_header(stream)
         state = tf.with_source_density(header, state)
         external = optics_table_hashes(state, external_only=True)
-        restored = tf.restored_settings(header, state, args.reduced, args.backend, external)
+        restored = tf.restored_settings(
+            header, state, args.reduced, args.backend, external, settings=settings, environ=environ
+        )
         return cls(digest, header, state, external, restored)
 
     def signature(self, args):
@@ -176,7 +178,7 @@ def compare_first_order(archived, rebuilt):
         )
 
 
-def output_complete(out, pack, source=None, state=None, args=None):
+def output_complete(out, pack, source=None, state=None, args=None, *, settings=None, environ=None):
     from ..outputs import radiance_table as tf
 
     if not (out / TABLE).is_file() or not pack.is_file():
@@ -189,7 +191,7 @@ def output_complete(out, pack, source=None, state=None, args=None):
             if state is None or args is None:
                 return False
             with source.open('rb') as stream:
-                check_identity(meta, _BatchSource.read(stream, state, args), args)
+                check_identity(meta, _BatchSource.read(stream, state, args, settings, environ), args)
         tf.read_table(out / TABLE)
         check_pack(out, pack, meta)
     except (RuntimeError, *ARCHIVE_ERRORS):
@@ -287,12 +289,12 @@ def candidates(roots, ids):
     return rows
 
 
-def process(root, ident, source, state, a, log):
+def process(root, ident, source, state, a, log, settings, environ):
     from .run_storage import output_identity_message
 
     try:
         with source.open('rb') as stream:
-            return process_source(root, ident, source, stream, state, a, log)
+            return process_source(root, ident, source, stream, state, a, log, settings=settings, environ=environ)
     except (EOFError, zipfile.BadZipFile, zlib.error) as exc:
         reason = f'unreadable archive {source}: {type(exc).__name__}: {exc}'
         raise ValueError(output_identity_message(root / 'out' / ident, reason)) from exc
@@ -300,7 +302,7 @@ def process(root, ident, source, state, a, log):
         raise ValueError(f'E_OUTPUT_PROCESS: {type(exc).__name__}: {exc}') from exc
 
 
-def _handle_existing_output(root, ident, out, meta_path, stream, info, a, log):
+def _handle_existing_output(root, ident, out, meta_path, stream, info, a, log, settings):
     from sosfuse2.outputs import radiance_table as tf
     from .run_storage import output_identity_message, pack_output, verify_pack
 
@@ -343,6 +345,7 @@ def _handle_existing_output(root, ident, out, meta_path, stream, info, a, log):
                         a.batch,
                         log,
                         first_order_out=scratch,
+                        settings=settings,
                     )
                     compare_first_order(archived, scratch / first.name)
                     archived.chmod(0o644)
@@ -366,7 +369,7 @@ def _handle_existing_output(root, ident, out, meta_path, stream, info, a, log):
     return None
 
 
-def _batch_metadata(result, state, a, environment, *, source, source_sha, settings, signature, hashes, started):
+def _batch_metadata(result, state, a, environment, *, source, source_sha, settings, signature, hashes, started, gpu):
     from ..outputs.radiance_table import UNITS
     from .run_metadata import table_method
 
@@ -386,7 +389,7 @@ def _batch_metadata(result, state, a, environment, *, source, source_sha, settin
         table_seconds=result.table_seconds,
         solver_create_seconds=result.create_seconds,
         elapsed_seconds=time.monotonic() - started,
-        gpu=os.environ.get('CUDA_VISIBLE_DEVICES'),
+        gpu=gpu,
         threads=a.threads,
         folding='mirror azimuth around solar plane; cell centers 0.5..179.5 in full mode',
         units=UNITS,
@@ -397,7 +400,7 @@ def _batch_metadata(result, state, a, environment, *, source, source_sha, settin
     return meta
 
 
-def process_source(root, ident, source, stream, state, a, log):
+def process_source(root, ident, source, stream, state, a, log, *, settings, environ):
     from sosfuse2.outputs import radiance_table as tf
     from .run_storage import output_identity_message, pack_output, verify_pack
     from sosfuse2.atmosphere.components import production_only
@@ -406,13 +409,13 @@ def process_source(root, ident, source, stream, state, a, log):
 
     production_only()
     # Read the switches first: the pack recovery below may replay a table before the new-table branch.
-    query_environment = numerical_environment('query')
+    query_environment = numerical_environment('query', environ)
     out = root / 'out' / ident
     out.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     meta_path = out / 'meta.json'
     try:
-        info = _BatchSource.read(stream, state, a)
+        info = _BatchSource.read(stream, state, a, settings, environ)
     except SourceArchiveError:
         raise
     except ValueError as exc:
@@ -420,7 +423,7 @@ def process_source(root, ident, source, stream, state, a, log):
             raise ValueError(output_identity_message(out, str(exc))) from exc
         raise
     signature, hashes = info.signature(a)
-    existing = _handle_existing_output(root, ident, out, meta_path, stream, info, a, log)
+    existing = _handle_existing_output(root, ident, out, meta_path, stream, info, a, log, settings)
     if existing is not None:
         return existing
     stream.seek(0)
@@ -435,6 +438,7 @@ def process_source(root, ident, source, stream, state, a, log):
         group=a.group,
         batch=a.batch,
         log=log,
+        settings=settings,
     )
     result.save(out / TABLE)
     meta = _batch_metadata(
@@ -448,6 +452,7 @@ def process_source(root, ident, source, stream, state, a, log):
         signature=signature,
         hashes=hashes,
         started=started,
+        gpu=environ.get('CUDA_VISIBLE_DEVICES'),
     )
     write_json(meta_path, meta)
     pack_output(out, root / 'pack', started, signature, verify=verify_pack)
@@ -507,7 +512,11 @@ def main():
     before = {key: os.environ.get(key) for key in values}
     os.environ.update(values)
     try:
-        return _run(a)
+        from ..solve.solver_settings import SolverSettings
+
+        environ = dict(os.environ)
+        settings = SolverSettings.from_environment(environ)
+        return _run(a, settings, environ)
     finally:
         for key, value in before.items():
             if value is None:
@@ -516,7 +525,7 @@ def main():
                 os.environ[key] = value
 
 
-def _run(a):
+def _run(a, settings, environ):
     from ..solve.configuration import read_states, runnable_by_id
 
     states = runnable_by_id(read_states(a.states, True))
@@ -536,7 +545,7 @@ def _run(a):
             failed = True
             continue
         state = matches[0] if matches else None
-        if state is not None and output_complete(out, pack, source, state, a):
+        if state is not None and output_complete(out, pack, source, state, a, settings=settings, environ=environ):
             continue
         if (str(root), ident) in live:
             log(f'SKIP {root.name}/{ident}: live worker owns it')
@@ -562,11 +571,14 @@ def _run(a):
                 except BlockingIOError:
                     log(f'SKIP {root.name}/{ident}: a worker owns the output (.worker.lock)')
                     continue
-                if output_complete(out, pack, source, state, a):
+                if output_complete(out, pack, source, state, a, settings=settings, environ=environ):
                     log(f'SKIP {root.name}/{ident}: finished while waiting for the locks')
                     continue
                 try:
-                    log(f'TABLES {root.name}/{ident} {process(root, ident, source, state, a, log)}')
+                    log(
+                        f'TABLES {root.name}/{ident} '
+                        f'{process(root, ident, source, state, a, log, settings, environ)}'
+                    )
                 except (OSError, ValueError, RuntimeError) as e:
                     failed = True
                     log(f'FAIL {root.name}/{ident}: {e}')

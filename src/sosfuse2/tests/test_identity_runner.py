@@ -153,16 +153,18 @@ def test_source_header_reused_without_loading_field(tmp_path, state, monkeypatch
         reads.append(name)
         return get(archive, name)
 
+    from sosfuse2.solve.solver_settings import SolverSettings
+
     monkeypatch.setattr(np.lib.npyio.NpzFile, '__getitem__', record)
     with path.open('rb') as stream:
         args = SimpleNamespace(reduced=True, backend='numpy')
-        info = tables_from_sources._BatchSource.read(stream, state, args)
+        info = tables_from_sources._BatchSource.read(stream, state, args, SolverSettings())
         assert info.header.settings == cfg
     assert sorted(reads) == ['source_record', 'wavelength_nm']
 
     reads.clear()
     with path.open('rb') as stream:
-        snapshot = stokes._read_snapshot(stream, 'numpy')
+        snapshot = stokes._read_snapshot(stream, 'numpy', SolverSettings())
         assert snapshot.settings == cfg and stream.tell() == 0
     assert sorted(reads) == ['physics', 'source_record', 'wavelength_nm']
 
@@ -292,7 +294,7 @@ def test_cli_states_default_and_parent(tmp_path, state, monkeypatch, module):
         class ReadComplete(Exception):
             pass
 
-        def restored(path, selected, *args):
+        def restored(path, selected, *args, **kwargs):
             assert selected == parent
             raise ReadComplete
 

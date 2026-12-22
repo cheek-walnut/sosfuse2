@@ -522,11 +522,11 @@ def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkey
     # Legacy path (restored_settings -> None) also separates source_backend and observer_backend.
     legacy_calls = []
 
-    def fake_build(st, prep, red, backend_arg):
+    def fake_build(st, prep, red, backend_arg, solver_settings):
         legacy_calls.append(('build', backend_arg))
         return s, None, cfg
 
-    def fake_load(snap, solver, wls, *, settings=None, backend=None, full_settings=False):
+    def fake_load(snap, solver, wls, *, settings=None, backend=None, full_settings=False, transport=None):
         legacy_calls.append(('load', backend))
         return field
 

@@ -44,12 +44,12 @@ jobs/run_state.py _prepare_run_grid
 jobs/run_state.py main
 jobs/run_state.py run
 jobs/solve_worker.py solve_chunk
-jobs/tables_from_sources.py _batch_metadata
 jobs/tables_from_sources.py main
 jobs/walkthrough.py _run_example
 jobs/walkthrough.py example_environment
+outputs/radiance_table.py main
 outputs/source_records.py restored_settings
-outputs/stokes.py _read_snapshot
+outputs/stokes.py export_stokes
 outputs/stokes.py main
 outputs/stokes_archive.py _zstd_threads
 solve/build.py create_configured

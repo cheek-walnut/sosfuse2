@@ -9,6 +9,7 @@ table queries can interpolate an angular table for the warm contribution.
 
 import argparse
 from dataclasses import dataclass
+from functools import partial
 import json
 import os
 import sys
@@ -302,6 +303,7 @@ def restored_table(
     first_order_out=None,
     first_order_name='first_order.npz',
     table_path=None,
+    settings,
 ):
     """Replay the production source in the same FW=15 chunks as run_extra()."""
     from ..solve.build import create_configured
@@ -318,8 +320,9 @@ def restored_table(
 
     table_density = None
     external_optics = None
+    create = partial(create_configured, settings=settings)
     for s, field, chunk, elapsed, external_optics in source_chunks(
-        path, state, cfg, prepare, backend, backend, create_configured
+        path, state, cfg, prepare, backend, backend, create
     ):
         count = len(chunk)
         create_seconds += elapsed
@@ -358,12 +361,12 @@ def restored_table(
     )
 
 
-def build_solver(state, prepare, reduced, backend):
+def build_solver(state, prepare, reduced, backend, settings):
     """Same constructor call as run_state (optics, ground pool, sun columns)."""
     from sosfuse2.solve import ray_geometry as geometry_module
 
     wl, _, _, _ = axes(reduced)
-    return geometry_module.create(prepare, 'selftest' if reduced else 'full', wl, backend, 128, state)
+    return geometry_module.create(prepare, 'selftest' if reduced else 'full', wl, backend, 128, state, settings=settings)
 
 
 @dataclass(frozen=True)
@@ -409,14 +412,26 @@ class SourceTable:
 
 
 def evaluate_source(
-    path, state, settings, prepare, *, output, backend, reduced, group, batch, log, first_order_name='first_order.npz'
+    path,
+    state,
+    cfg,
+    prepare,
+    *,
+    output,
+    backend,
+    reduced,
+    group,
+    batch,
+    log,
+    first_order_name='first_order.npz',
+    settings,
 ):
     """Query a stored source after restored_settings selected its grid."""
-    if settings is not None:
+    if cfg is not None:
         result = restored_table(
             path,
             state,
-            settings,
+            cfg,
             prepare,
             backend,
             group,
@@ -425,18 +440,19 @@ def evaluate_source(
             first_order_out=output.parent,
             first_order_name=first_order_name,
             table_path=output,
+            settings=settings,
         )
-        return SourceTable(*result, settings, restored_axes(settings))
+        return SourceTable(*result, cfg, restored_axes(cfg))
 
     from ..atmosphere.stratosphere import computed_metadata
     from ..atmosphere.density import metadata as density_metadata
 
     start = time.monotonic()
-    solver, _, legacy = build_solver(state, prepare, reduced, backend)
+    solver, _, legacy = build_solver(state, prepare, reduced, backend, settings)
     create_seconds = time.monotonic() - start
     coordinates = axes(reduced)
     wl, hs, el, az = coordinates
-    field = load_source(path, solver, wl, settings=legacy, backend=backend)
+    field = load_source(path, solver, wl, settings=legacy, backend=backend, transport=settings.transport)
     start = time.monotonic()
     table, seconds = make_table(solver, field, hs, el, az, group, batch, log)
     elapsed = time.monotonic() - start
@@ -520,7 +536,10 @@ def main():
     if _same_file(a.out, a.source) or _same_file(meta_path, a.source):
         p.error('E_TABLE_OUTPUT_IS_SOURCE: output path is the --source file; choose a different --out')
     from ..solve.configuration import numerical_environment, read_states
+    from ..solve.solver_settings import SolverSettings
 
+    environ = dict(os.environ)
+    solver_settings = SolverSettings.from_environment(environ)
     # This command can replay an archived state even if it is no longer runnable.
     matches = [s for s in read_states(a.states, True) if s['id'] == a.id]
     if not matches:
@@ -532,15 +551,15 @@ def main():
     with a.source.open('rb') as snapshot:
         header = read_source_header(snapshot)
         state = with_source_density(header, matches[0])
-        settings = restored_settings(header, state, a.reduced, a.backend)
-        settings = _observer_settings(settings, a.observer_refraction)
-        query_environment = numerical_environment('query')
-        first_order_name = _first_order_target(a, settings, meta_path, p)
+        cfg = restored_settings(header, state, a.reduced, a.backend, settings=solver_settings, environ=environ)
+        cfg = _observer_settings(cfg, a.observer_refraction)
+        query_environment = numerical_environment('query', environ)
+        first_order_name = _first_order_target(a, cfg, meta_path, p)
         snapshot.seek(0)
         result = evaluate_source(
             snapshot,
             state,
-            settings,
+            cfg,
             a.prepare,
             output=a.out,
             backend=a.backend,
@@ -549,6 +568,7 @@ def main():
             batch=a.batch,
             log=lambda m: print(m, flush=True),
             first_order_name=first_order_name,
+            settings=solver_settings,
         )
     result.save(a.out)
     meta = result.metadata(state, a.backend, query_environment)

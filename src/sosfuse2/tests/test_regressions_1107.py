@@ -43,12 +43,14 @@ def test_batch_reads_the_switches_before_any_replay(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from sosfuse2.jobs import tables_from_sources
     from sosfuse2.outputs import radiance_table
+    from sosfuse2.solve.solver_settings import SolverSettings
 
-    monkeypatch.setenv('SOSFUSE2_MLX', 'yes')
     monkeypatch.setattr(radiance_table, 'restored_table', lambda *args, **kw: pytest.fail('replayed before the check'))
     with pytest.raises(ValueError, match='E_MLX'):
-        tables_from_sources.process_source(tmp_path, 'one', tmp_path / 'source.npz', io.BytesIO(b'x'), {}, SimpleNamespace(),
-                                           print)
+        tables_from_sources.process_source(
+            tmp_path, 'one', tmp_path / 'source.npz', io.BytesIO(b'x'), {}, SimpleNamespace(), print,
+            settings=SolverSettings(), environ={'SOSFUSE2_MLX': 'yes'},
+        )
     assert not (tmp_path / 'out').exists()  # refused before the output folder or any existing output was touched
 
 

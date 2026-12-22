@@ -197,7 +197,7 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     original_first = table.read_bytes()
     table.unlink()
     with monkeypatch.context() as patch:
-        def rebuild(*args, first_order_out):
+        def rebuild(*args, first_order_out, settings):
             rt.save_first_order(first_order_out, [data * 1.125], *axes)
 
         replay = Mock(side_effect=rebuild)
@@ -212,7 +212,7 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
         assert total.read_bytes() == original_table and meta_file.read_bytes() == original_meta
         replay.assert_called_once()
 
-        def interrupted_rebuild(*args, first_order_out):
+        def interrupted_rebuild(*args, first_order_out, settings):
             rt.save_first_order(first_order_out, [data], *axes)
             raise RuntimeError('E_FIRST_ORDER_ARRAY: simulated replay failure')
 
@@ -225,7 +225,7 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
         assert {path.name: path.read_bytes() for path in out.iterdir()} == original_output
         assert pack.read_bytes() == archive_bytes
 
-        def rebuild_within_tolerance(*args, first_order_out):
+        def rebuild_within_tolerance(*args, first_order_out, settings):
             rt.save_first_order(first_order_out, [data * 1.0005], *axes)
             assert (first_order_out / table.name).read_bytes() != original_first
 

@@ -165,7 +165,7 @@ def check_source_identity(record, state, backend):
         raise ValueError('E_SOURCE_RECORD: backend or polarization differs')
 
 
-def _check_solver_settings(stored, requested, full_settings):
+def _check_solver_settings(stored, requested, full_settings, transport):
     grid = ('nr', 'nchi', 'nmu', 'nphi', 'path_n', 'L', 'interpolation', 'observer_km')
     if any(k not in stored or k not in requested for k in grid):
         raise ValueError('solver settings missing')
@@ -184,24 +184,24 @@ def _check_solver_settings(stored, requested, full_settings):
             raise ValueError('solver settings differ')
         if stored.get('spectral') is not None:
             raise ValueError('spectral settings unsupported')
-        if stored.get('kernel') != kernel_settings(recorded_block(requested)):
+        if stored.get('kernel') != kernel_settings(recorded_block(requested), transport=transport):
             raise ValueError('kernel settings differ')
 
 
-def _check_solver(record, state, settings, backend, full_settings):
+def _check_solver(record, state, settings, backend, full_settings, transport):
     stored = record.get('settings')
     if not isinstance(stored, dict):
         raise ValueError('E_SOURCE_RECORD: settings missing')  # sources from older versions
     check_source_identity(record, state, backend)
     try:
-        _check_solver_settings(stored, settings, full_settings)
+        _check_solver_settings(stored, settings, full_settings, transport)
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError('E_SOURCE_RECORD: ' + str(exc)) from exc
     check_source_tol(record, settings)
     check_source_refraction(record, settings)
 
 
-def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False):
+def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False, transport=None):
     """Check stored coefficients against the assembled solver before any slicing or upload."""
     data = _read_archive(path)
     # A source without the physical model is a legacy input to check_current.
@@ -217,7 +217,7 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     amounts = json.loads(str(data['optics_state'])) if 'optics_state' in data else None
     check_optics(amounts, optics_state(s.fuse_state))
     _check_arrays(data, s, wl)
-    _check_solver(record, s.fuse_state, settings, backend, full_settings)
+    _check_solver(record, s.fuse_state, settings, backend, full_settings, transport)
     return data['source']
 
 
@@ -279,7 +279,7 @@ def _settings_input(cfg, state, reduced):
     return raw
 
 
-def restored_settings(path, state, reduced, backend, external_optics=None):
+def restored_settings(path, state, reduced, backend, external_optics=None, *, settings=None, environ=None):
     """Validate a path, file or previously read header before choosing a solver grid."""
     header = path if isinstance(path, SourceHeader) else read_source_header(path)
     record, cfg, wl = header.record, header.settings, header.wavelengths
@@ -289,17 +289,19 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
     check_external_optics(record.get('external_optics_sha256', {}), external_optics)
     check_source_tol(record, cfg)
     check_source_refraction(record, cfg)
-    if cfg.get('solar_refraction') or cfg.get('observer_refraction'):
-        from ..backends.transport_settings import Mlx, Transport
+    if settings is None:
+        from ..solve.solver_settings import SolverSettings
 
-        environ = dict(os.environ)
-        transport = backend_checks(Transport.from_environment(environ), environ)
-        check_refraction_backend(cfg, backend, transport, Mlx.from_environment(environ), persistent=False)
+        environ = dict(os.environ) if environ is None else environ
+        settings = SolverSettings.from_environment(environ)
+    if cfg.get('solar_refraction') or cfg.get('observer_refraction'):
+        transport = backend_checks(settings.transport, environ) if environ is not None else settings.transport
+        check_refraction_backend(cfg, backend, transport, settings.mlx, persistent=False)
     check_source_identity(record, state, backend)
     try:
         # The legacy grid is rebuilt with the kernel of the environment, so it serves only a source recorded with that
         # kernel; one recorded with another block size (--block-size alone) is restored from its own settings below.
-        current_kernel = kernel_settings()
+        current_kernel = kernel_settings(transport=settings.transport)
     except ValueError as exc:
         raise ValueError('E_SOURCE_RECORD: ' + str(exc)) from exc
     try:
@@ -310,7 +312,7 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
         # A recorded --block-size can override the environment. Validate the
         # decoded settings directly and require finite values throughout.
         json.dumps(raw, allow_nan=False)
-        inputs = validate_settings(raw, reduced=reduced, block_size=recorded_block(cfg))
+        inputs = validate_settings(raw, reduced=reduced, block_size=recorded_block(cfg), transport=settings.transport)
         expected = resolve_settings(inputs, state)
         from ..atmosphere.spectral import same_settings
 

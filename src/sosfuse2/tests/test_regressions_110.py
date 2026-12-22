@@ -537,7 +537,9 @@ def test_replay_refuses_optics_replaced_between_wavelength_chunks(tmp_path, monk
     record.update(state=canonical_state(state), external_optics_sha256={key: hashlib.sha256(b'original').hexdigest()})
     np.savez(source, **arrays, source_record=json.dumps(record))
 
-    def create(output, settings, waves, backend, state, block):
+    from sosfuse2.solve.solver_settings import SolverSettings
+
+    def create(output, cfg_arg, waves, backend, state, block, *, settings=None):
         return SimpleNamespace(W=len(waves), fuse_state=state,
                                geo=SimpleNamespace(h=arrays['h'], chi=arrays['chi'], ns=1),
                                kernel=SimpleNamespace(K=1, constants={}, device_constants={}),
@@ -551,7 +553,9 @@ def test_replay_refuses_optics_replaced_between_wavelength_chunks(tmp_path, monk
     monkeypatch.setattr(build, 'create_configured', create)
     monkeypatch.setattr(radiance_table, 'make_table', query)
     with pytest.raises(ValueError, match='E_SOURCE_OPTICS'):
-        radiance_table.restored_table(source, state, cfg, tmp_path, 'cupy', 1, 1, lambda message: None)
+        radiance_table.restored_table(
+            source, state, cfg, tmp_path, 'cupy', 1, 1, lambda message: None, settings=SolverSettings()
+        )
     assert table.read_bytes() == b'replacement'
 
 
@@ -573,12 +577,13 @@ def test_restored_source_rejects_changed_settings_and_shape(tmp_path, monkeypatc
 
 def test_restored_source_rejects_field_shape_before_slicing(tmp_path, monkeypatch):
     from sosfuse2.solve import build
+    from sosfuse2.solve.solver_settings import SolverSettings
 
     state, cfg, arrays, record, path = _multispectral_source(tmp_path, monkeypatch, 45)
     arrays['source'] = arrays['source'][..., :-1]
     np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
 
-    def create(output, settings, waves, backend, state, block_size):
+    def create(output, cfg_arg, waves, backend, state, block_size, *, settings=None):
         return SimpleNamespace(
             W=len(waves),
             geo=SimpleNamespace(h=arrays['h'], chi=arrays['chi'], ns=1),
@@ -588,7 +593,9 @@ def test_restored_source_rejects_field_shape_before_slicing(tmp_path, monkeypatc
 
     monkeypatch.setattr(build, 'create_configured', create)
     with pytest.raises(ValueError, match='E_SOURCE_SHAPE'):
-        radiance_table.restored_table(path, state, cfg, tmp_path / 'prepare', 'cupy', 1, 1, lambda message: None)
+        radiance_table.restored_table(
+            path, state, cfg, tmp_path / 'prepare', 'cupy', 1, 1, lambda message: None, settings=SolverSettings()
+        )
 
 
 @pytest.mark.parametrize(
@@ -602,8 +609,8 @@ def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, c
     state, cfg, arrays, _, source = _multispectral_source(tmp_path, monkeypatch, count, block_size, strato)
     seen = []
 
-    def create(output, settings, waves, backend, state, requested_block):
-        assert settings == cfg and backend == 'cupy' and requested_block == block_size
+    def create(output, cfg_arg, waves, backend, state, requested_block, *, settings=None):
+        assert cfg_arg == cfg and backend == 'cupy' and requested_block == block_size
         seen.append(np.array(waves))
         kernel = SimpleNamespace(K=1, constants={}, device_constants={})
         optics = (
@@ -646,8 +653,12 @@ def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, c
     monkeypatch.setattr(
         pm, 'pack_state', lambda out, pack, compression, started=None: real_pack(out, pack, 'gzip', started=started)
     )
+    from sosfuse2.solve.solver_settings import SolverSettings
+
     args = SimpleNamespace(reduced=False, backend='cupy', group=1, batch=2, threads=1)
-    assert batch.process(tmp_path, 'state', source, state, args, lambda message: None).startswith('done ')
+    assert batch.process(tmp_path, 'state', source, state, args, lambda message: None, SolverSettings(), {}).startswith(
+        'done '
+    )
     meta = json.loads((tmp_path / 'out/state/meta.json').read_text())
     assert meta['source_file'] == str(source.relative_to(tmp_path))
     with tarfile.open(tmp_path / 'pack/state.tar.gz') as archive:
@@ -663,7 +674,10 @@ def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, c
         assert np.all(seen[-1][count % 15 :] == seen[-1][count % 15 - 1])
     assert (tmp_path / 'pack/state.tar.gz').is_file() and len(rendered) == 2
     common_previews = list(rendered)
-    assert batch.process(tmp_path, 'state', source, state, args, lambda message: None) == 'packed-existing'
+    assert (
+        batch.process(tmp_path, 'state', source, state, args, lambda message: None, SolverSettings(), {})
+        == 'packed-existing'
+    )
     for first, repacked in zip(common_previews, rendered[2:]):
         np.testing.assert_array_equal(first, repacked)
     monkeypatch.setattr(pm, 'previews', pm.previews)
@@ -731,7 +745,7 @@ def test_batch_failure_status_and_continue(tmp_path, monkeypatch, capsys):
         source.write_bytes(b'not an npz')
     seen = []
 
-    def process(root, ident, source, state, args, log):
+    def process(root, ident, source, state, args, log, settings, environ):
         seen.append(ident)
         if ident == 'bad1':
             raise ValueError('invalid')
@@ -975,7 +989,7 @@ def test_batch_holds_worker_lock_through_process(tmp_path, monkeypatch):
     argv = _batch_roots(tmp_path, ['fine', 'broken'])
     seen = {}
 
-    def process(root, ident, source, state, args, log):
+    def process(root, ident, source, state, args, log, settings, environ):
         with (root / 'out' / ident / '.worker.lock').open('a') as probe:
             try:
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1065,8 +1079,10 @@ def test_legacy_batch_records_computed_stratosphere(tmp_path, monkeypatch, compu
     wl, hs, el, az = tf.axes(True)
     source = tmp_path / 'source.npz'
     np.savez(source, wavelength_nm=wl, source_record=json.dumps(dict(settings={'legacy': True})))
+    from sosfuse2.solve.solver_settings import SolverSettings
+
     monkeypatch.setattr(components, 'production_only', lambda: None)
-    monkeypatch.setattr(tf, 'restored_settings', lambda *args: None)
+    monkeypatch.setattr(tf, 'restored_settings', lambda *args, **kw: None)
     monkeypatch.setattr(batch, 'signature_of', lambda *args: ('sig', {}))
     monkeypatch.setattr(tf, 'build_solver', lambda *args: (SimpleNamespace(strato=optics), {}, {'legacy': True}))
     monkeypatch.setattr(tf, 'load_source', lambda *args, **kw: None)
@@ -1074,7 +1090,9 @@ def test_legacy_batch_records_computed_stratosphere(tmp_path, monkeypatch, compu
     monkeypatch.setattr(tf, 'save_table', lambda *args: None)
     monkeypatch.setattr(run_storage, 'pack_output', lambda *args, **kw: None)  # no table file to pack and compare
     args = SimpleNamespace(reduced=True, backend='numpy', group=1, batch=1, threads=1)
-    assert batch.process(tmp_path, 'legacy', source, state, args, lambda message: None).startswith('done ')
+    assert batch.process(tmp_path, 'legacy', source, state, args, lambda message: None, SolverSettings(), {}).startswith(
+        'done '
+    )
     meta = json.loads((tmp_path / 'out/legacy/meta.json').read_text())
     assert meta['unsupported_parameters'] == []
     assert meta['stratosphere']['status'] == ('enabled' if computed else 'disabled')
@@ -1105,7 +1123,7 @@ def test_replay_first_order_outputs_and_connection_lanes(tmp_path, monkeypatch, 
     states.write_text(json.dumps({'states': [state]}))
     recorded = []
 
-    def create(path, cfg, wl, backend, state, block):
+    def create(path, cfg, wl, backend, state, block, *, settings=None):
         return SimpleNamespace(W=len(wl), wl=wl, fuse_state=state,
                                geo=SimpleNamespace(h=arrays['h'], chi=arrays['chi'], ns=1),
                                kernel=SimpleNamespace(K=1, constants={}, device_constants={})), None

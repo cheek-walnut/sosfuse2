@@ -249,37 +249,53 @@ class _Snapshot:
     restored: dict | None
 
 
-def _read_snapshot(snapshot, observer_backend):
+def _read_snapshot(snapshot, observer_backend, solver_settings):
     """Read the original settings for the record and the restored settings for replay."""
     header = source_records.read_source_header(snapshot, include_physics=True)
     state, backend = header.record['state'], header.record['backend']
     settings = header.settings
     reduced = settings['nr'] == 4
-    cfg = source_records.restored_settings(header, state, reduced, backend)
+    cfg = source_records.restored_settings(header, state, reduced, backend, settings=solver_settings)
     chosen_backend = resolve_observer_backend(backend, settings if cfg is None else cfg, observer_backend)
-    if chosen_backend == 'cupy' and os.environ.get('SOSFUSE2_COMPILE_CACHE', '').strip():
+    if chosen_backend == 'cupy' and solver_settings.device.compile_cache is not None:
         from ..backends import compile_cache
 
         block_size = ((cfg or {}).get('kernel') or {}).get('block_size', 128)
-        compile_cache.configure(os.environ['SOSFUSE2_COMPILE_CACHE'].strip(), 'cupy', block_size, honor_env=False)
+        compile_cache.configure(
+            solver_settings.device.compile_cache,
+            'cupy',
+            block_size,
+            honor_env=False,
+            device=solver_settings.device,
+            transport=solver_settings.transport,
+        )
     snapshot.seek(0)
     return _Snapshot(state, settings, header.physics, header.wavelengths, backend, chosen_backend, cfg)
 
 
-def _query_snapshot(snapshot, info, prepare, suns, views, batch, exact, geometry_cache, archive):
+def _query_snapshot(snapshot, info, prepare, suns, views, batch, exact, geometry_cache, archive, solver_settings):
     """Keep the source backend for validation even when a different observer runs the query."""
     if info.restored is None:
         t = time.monotonic()
         reduced = info.settings['nr'] == 4
-        s, _, legacy = radiance_table.build_solver(info.state, prepare, reduced, info.observer_backend)
+        s, _, legacy = radiance_table.build_solver(
+            info.state, prepare, reduced, info.observer_backend, solver_settings
+        )
         create_seconds = time.monotonic() - t
-        field = source_records.load_source(snapshot, s, info.wavelengths, settings=legacy, backend=info.source_backend)
+        field = source_records.load_source(
+            snapshot,
+            s,
+            info.wavelengths,
+            settings=legacy,
+            backend=info.source_backend,
+            transport=solver_settings.transport,
+        )
         t = time.monotonic()
         values = query_stokes(s, field, suns, views, batch=batch, table_query=not exact, geometry=None)
         return values, create_seconds, time.monotonic() - t
 
     cache_root = host_cache.default_root() if geometry_cache is None else Path(geometry_cache)
-    create = partial(create_configured, geometry_cache=cache_root)
+    create = partial(create_configured, geometry_cache=cache_root, settings=solver_settings)
     chunks = radiance_table.source_chunks(
         snapshot,
         info.state,
@@ -351,6 +367,7 @@ def export_stokes(
     dtype='f4',
     compress=None,
     log=None,
+    settings=None,
 ):
     """Query one source snapshot and publish one self-describing archive at a new path.
 
@@ -361,8 +378,12 @@ def export_stokes(
     """
     source, prepare, out = Path(source), Path(prepare), Path(out)
     archive = _export_options(out, observer_backend, batch, storage, dtype, compress)
+    if settings is None:
+        from ..solve.solver_settings import SolverSettings
+
+        settings = SolverSettings.from_environment(dict(os.environ))
     with source.open('rb') as snapshot:
-        info = _read_snapshot(snapshot, observer_backend)
+        info = _read_snapshot(snapshot, observer_backend, settings)
         values, create_seconds, query_seconds = _query_snapshot(
             snapshot,
             info,
@@ -373,6 +394,7 @@ def export_stokes(
             exact,
             geometry_cache,
             archive,
+            settings,
         )
 
     started = time.monotonic()
@@ -485,29 +507,34 @@ def main():
         views = listed.tolist() + views
     if not views:
         parser.error('E_STOKES_VIEW: give --view or --view-file')
-    with flags_env.run_options_environment(args, os.environ):
-        if os.environ.get('STRATO_ATTACH_CACHE', '').strip().lower() == 'off':
-            os.environ.pop('STRATO_ATTACH_CACHE')
-        try:
-            export_stokes(
-                args.source,
-                args.prepare,
-                args.out,
-                args.sun,
-                views,
-                observer_backend=args.observer_backend,
-                geometry_cache=args.geometry_cache,
-                batch=args.batch,
-                exact=args.exact,
-                storage=args.storage,
-                dtype=args.dtype,
-                compress=args.compress,
-                log=lambda message: print(message, flush=True),
-            )
-        except ValueError as e:
-            if str(e).startswith('E_BACKEND_AUTO:'):
-                parser.error(str(e))
-            raise
+    from ..solve.solver_settings import SolverSettings
+
+    environ = dict(os.environ)
+    flags_env.apply_run_options(args, environ)
+    if environ.get('STRATO_ATTACH_CACHE', '').strip().lower() == 'off':
+        environ.pop('STRATO_ATTACH_CACHE')
+    settings = SolverSettings.from_environment(environ)
+    try:
+        export_stokes(
+            args.source,
+            args.prepare,
+            args.out,
+            args.sun,
+            views,
+            observer_backend=args.observer_backend,
+            geometry_cache=args.geometry_cache,
+            batch=args.batch,
+            exact=args.exact,
+            storage=args.storage,
+            dtype=args.dtype,
+            compress=args.compress,
+            log=lambda message: print(message, flush=True),
+            settings=settings,
+        )
+    except ValueError as e:
+        if str(e).startswith('E_BACKEND_AUTO:'):
+            parser.error(str(e))
+        raise
 
 
 if __name__ == '__main__':
