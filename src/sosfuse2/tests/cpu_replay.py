@@ -81,7 +81,7 @@ def replay(fx, chunk, applies, out, cache):
     chunk = _check_chunk(chunk)
     F = reference_checks.load_fixtures()
     out = Path(out)
-    with controls(reference_checks.fixture_env(F, fx)):
+    with controls(reference_checks.fixture_env(F, fx, os.environ)):
         block = int(os.environ['SOSFUSE2_BLOCK_SIZE'])
         out.mkdir(parents=True, exist_ok=True)
         settings = reference_checks.fixture_settings(F, fx)

@@ -41,7 +41,7 @@ def test_repeat_rejects_layout():
 def test_repeat_rejects_empty_samples():
     for data in ({'radiance': np.empty(0), 'source': np.empty(0)},
                  {'radiance': np.ones(1), 'source': np.empty(0)}):
-        result = reference_checks.repeat_run(data, data)
+        result = reference_checks.repeat_run(data, data, deterministic=False)
         assert not result['pass_']
         assert result['comparisons']['source']['reason'].startswith('E_REPEAT_EMPTY')
 

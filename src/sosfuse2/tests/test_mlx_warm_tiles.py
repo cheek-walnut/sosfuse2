@@ -4,6 +4,7 @@ Collect the device measurements explicitly with
 `pytest -o 'python_functions=bench_*' --pyargs sosfuse2.tests.test_mlx_warm_tiles`.
 """
 
+import os
 from collections import defaultdict
 from time import perf_counter
 from types import SimpleNamespace as NS
@@ -12,6 +13,7 @@ import warnings
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Mlx
 from sosfuse2.backends import numpy_reference as ref
 from sosfuse2.backends.sh_layout import count
@@ -236,7 +238,7 @@ def test_first_light_tiled(tmp_path):
     from sosfuse2.solve.ray_geometry import create
 
     waves = np.linspace(380.0, 760.0, 15).tolist()
-    s, scope, _ = create(tmp_path / 'first15', 'selftest', waves, 'numpy', 128, state=_black_state())
+    s, scope, _ = create(tmp_path / 'first15', wavelengths=waves, state=_black_state(), settings=SolverSettings.from_environment(os.environ))
     geo = TransientGeometry(s, scope)
     cells = [geo.cell(i) for i in range(s.geo.ns)]
     c = s.kernel.setup(s, cells[0]['nq'])
@@ -273,7 +275,7 @@ def test_first_light_long_and_boundary(tmp_path):
     # Exercise NQ > 16 (NQ = 36), judge-like aerosol, and a nonzero boundary.
     waves = np.linspace(370.0, 810.0, 15).tolist()
     state = _black_state(aod550=0.22, angstrom=1.4, ssa=0.96, scale_height_km=2.0, g=0.74)
-    s, scope, _ = create(tmp_path / 'first36', 'selftest', waves, 'numpy', 128, state=state)
+    s, scope, _ = create(tmp_path / 'first36', wavelengths=waves, state=state, settings=SolverSettings.from_environment(os.environ))
     geo = TransientGeometry(s, scope)
     g = dict(geo.cell(25))
     g['nq'] = 36
@@ -382,7 +384,7 @@ def test_albedo_first_ground_and_warm(tmp_path):
     for albedo in (0.24, 0.36):
         state = copy.deepcopy(normal_state())
         state['parameters']['albedo'] = albedo
-        s, scope, _ = create(tmp_path / f'alb_{albedo}', 'selftest', waves, 'numpy', 128, state=state)
+        s, scope, _ = create(tmp_path / f'alb_{albedo}', wavelengths=waves, state=state, settings=SolverSettings.from_environment(os.environ))
         geo = TransientGeometry(s, scope)
         cells = [geo.cell(i) for i in range(s.geo.ns)]
         c = s.kernel.setup(s, cells[0]['nq'])
@@ -448,7 +450,7 @@ def test_strato_albedo_first_ground_and_warm(tmp_path):
         state['parameters']['albedo'] = albedo
         state['parameters']['stratosphere_tau550'] = tau
         state['stratosphere'] = {'status': 'enabled', 'profile': 'gaussian', 'center_km': 21.0, 'sigma_km': 3.0}
-        s, scope, _ = create(tmp_path / f'st_alb_{albedo}', 'selftest', waves, 'numpy', 128, state=state)
+        s, scope, _ = create(tmp_path / f'st_alb_{albedo}', wavelengths=waves, state=state, settings=SolverSettings.from_environment(os.environ))
         geo = TransientGeometry(s, scope)
         cells = [geo.cell(i) for i in range(s.geo.ns)]
         c = s.kernel.setup(s, cells[0]['nq'])

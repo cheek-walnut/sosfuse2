@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.atmosphere.components import canonical_state, optics_state, physics
 from sosfuse2.jobs.run_storage import write_source
@@ -465,7 +466,6 @@ def test_refraction_backend_and_settings(tmp_path, monkeypatch):
 
     from sosfuse2.backends.transport_settings import Mlx, Transport
     check_refraction_backend(cfg, 'cupy', Transport(), Mlx(), persistent=False)
-    from sosfuse2.solve.solver_settings import SolverSettings
     with pytest.raises(ValueError, match='E_REFRACTION_BACKEND'):
         create_configured(tmp_path, cfg, [550.0], 'numpy', {}, settings=SolverSettings(mlx=Mlx(enabled=True)))
 
@@ -492,7 +492,7 @@ def test_legacy_source_needs_complete_records(tmp_path, molecular):
     path, cfg = stored_source(tmp_path, molecular)
     s = molecular
     def load():
-        return radiance_table.load_source(path, s, s.wl, settings=cfg, backend='numpy', full_settings=True)
+        return radiance_table.load_source(path, s, s.wl, cfg=cfg, backend='numpy', full_settings=True, solver_settings=SolverSettings())
     assert load().shape == (s.geo.ns, 10 + s.kernel.K, 1)
     with np.load(path) as data:
         original = dict(data)
@@ -514,8 +514,8 @@ def test_source_rejects_different_solar_setting(tmp_path, molecular):
         request = dict(cfg, solar_refraction=not enabled)
         for full in (False, True):
             with pytest.raises(ValueError, match='E_SOURCE_RECORD: .*solar refraction differs'):
-                radiance_table.load_source(path, molecular, molecular.wl, settings=request, backend='numpy',
-                                           full_settings=full)
+                radiance_table.load_source(path, molecular, molecular.wl, cfg=request, backend='numpy',
+                                           full_settings=full, solver_settings=SolverSettings())
 
 
 def test_view_override_requeries_one_source(tmp_path, molecular, monkeypatch):

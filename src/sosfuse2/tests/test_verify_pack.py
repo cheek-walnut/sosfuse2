@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.jobs import run_storage
 from sosfuse2.solve import configuration
 from sosfuse2.checks import testkit
@@ -173,10 +174,10 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
         assert batch.main() == 1
         assert 'E_PACK_VERIFY: archived radiance table differs' in capsys.readouterr().out
     assert batch.main() == 0  # a missing pack is recoverable
-    assert batch.output_complete(out, pack)
+    assert batch.output_complete(out, pack, settings=SolverSettings())
     for version, accepted in (('v5', True), ('v7', False), (None, False)):
         meta_file.write_text(json.dumps(dict(meta, record_format=version)))
-        assert batch.output_complete(out, pack) is accepted
+        assert batch.output_complete(out, pack, settings=SolverSettings()) is accepted
     meta_file.write_text(json.dumps(meta))
     archive_bytes = pack.read_bytes()
     original_source = source.read_bytes()
@@ -243,7 +244,7 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     assert pack.read_bytes() == b'bad archive'
     pack.write_bytes(archive_bytes)
     rt.save_first_order(out, [data * 2], *axes)
-    assert not batch.output_complete(out, pack)
+    assert not batch.output_complete(out, pack, settings=SolverSettings())
     with monkeypatch.context() as patch:
         patch.setattr(run_storage, 'verify_pack', Mock(side_effect=PermissionError('archive read denied')))
         repack = Mock(wraps=pack_state.pack_state)
@@ -257,9 +258,9 @@ def test_exported_batch_checks_loose_and_archived_first_order(tmp_path, monkeypa
     with tarfile.open(pack) as archive, np.load(io.BytesIO(archive.extractfile(table.name).read())) as saved:
         np.testing.assert_allclose(saved['radiance'], data, rtol=1e-6, atol=0)
     table.write_bytes(b'')
-    assert not batch.output_complete(out, pack)
+    assert not batch.output_complete(out, pack, settings=SolverSettings())
     meta_file.write_text('[]')
-    assert not batch.output_complete(out, pack)
+    assert not batch.output_complete(out, pack, settings=SolverSettings())
 
 
 @pytest.mark.parametrize('inside_tolerance', [True, False])

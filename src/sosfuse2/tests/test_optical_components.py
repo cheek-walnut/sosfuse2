@@ -5,6 +5,7 @@ import json
 
 import numpy as np
 import pytest
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.checks.testkit import sun_scope
 
@@ -393,9 +394,9 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
         ),
     )
     with pytest.raises(ValueError, match='E_PHYSICS_MIXED'):
-        radiance_table.load_source(tmp_path / 'source_old.npz', s, [550.0])
+        radiance_table.load_source(tmp_path / 'source_old.npz', s, [550.0], solver_settings=SolverSettings())
     assert radiance_table.load_source(
-        tmp_path / 'source_new.npz', s, [550.0], settings=cfg, backend='numpy', full_settings=True
+        tmp_path / 'source_new.npz', s, [550.0], cfg=cfg, backend='numpy', full_settings=True, solver_settings=SolverSettings()
     ).shape == (1, 1, 1)
 
 

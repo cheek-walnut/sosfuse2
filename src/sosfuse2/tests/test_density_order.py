@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual PROFILE C++ helper/sample path vs operation-matched NumPy; lane parity."""
 
+import os
 import argparse, copy, ctypes, itertools, json, subprocess, sys
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import numpy as np
 from sosfuse2.backends import numpy_reference
 from sosfuse2.checks import testkit
 from sosfuse2.atmosphere.density import interpolate32
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.ray_geometry import create, normal_state
 from sosfuse2.solve.endpoint_cells import TransientGeometry
 from sosfuse2.solve.sh_sidecar import sh_aux
@@ -71,7 +73,7 @@ def run(out):
             ozone_profile='usstd76' if mask & 2 else 'triangle',
             rayleigh_column='keep',
         )
-        s, scope, _ = create(out / name / 'geometry', 'selftest', 360 + (np.arange(15) + 0.5) * 470 / 15, state=state)
+        s, scope, _ = create(out / name / 'geometry', 'selftest', 360 + (np.arange(15) + 0.5) * 470 / 15, state=state, settings=SolverSettings.from_environment(os.environ))
         geometry = TransientGeometry(s, scope)
         g = geometry.cell(12)
         c = s.kernel.setup(s, g['nq'])

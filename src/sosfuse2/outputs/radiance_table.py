@@ -9,7 +9,6 @@ table queries can interpolate an angular table for the warm contribution.
 
 import argparse
 from dataclasses import dataclass
-from functools import partial
 import json
 import os
 import sys
@@ -256,11 +255,12 @@ def interleaved_source(field):
     return data
 
 
-def source_chunks(path, state, cfg, prepare, source_backend, query_backend, create):
+def source_chunks(path, state, cfg, prepare, source_backend, query_backend, settings, geometry_cache=None):
     """Restore and check a configured source once, yielding padded fields and their unpadded wavelength axes.
 
     The last item of each tuple is the external optics table hashes of the first chunk: every later chunk is checked
     against that same dictionary, and callers record it rather than looking the tables up again."""
+    from ..solve.build import create_configured
     from ..solve.configuration import kernel_wavelengths, wavelength_chunks
 
     wl = np.asarray(cfg['wavelengths_nm'])
@@ -270,11 +270,14 @@ def source_chunks(path, state, cfg, prepare, source_backend, query_backend, crea
     for index, chunk in enumerate(chunks):
         waves = kernel_wavelengths(chunk, single_chunk=len(chunks) == 1)
         t = time.monotonic()
-        s, _ = create(prepare / f'prepare_{index}', cfg, waves, query_backend, state, block_size)
+        s, _ = create_configured(
+            prepare / f'prepare_{index}', cfg, waves, query_backend, state, block_size,
+            geometry_cache=geometry_cache, settings=settings,
+        )
         seconds = time.monotonic() - t
         loaded_optics = optics_table_hashes(state, external_only=True, solver=s)
         if start == 0:
-            full = load_source(path, s, wl, settings=cfg, backend=source_backend, full_settings=True)
+            full = load_source(path, s, wl, cfg=cfg, backend=source_backend, full_settings=True, solver_settings=settings)
             first_optics = loaded_optics
             if full.shape != source_shape(s, len(wl)):
                 raise ValueError(f'E_SOURCE_SHAPE: {full.shape}')
@@ -306,8 +309,6 @@ def restored_table(
     settings,
 ):
     """Replay the production source in the same FW=15 chunks as run_extra()."""
-    from ..solve.build import create_configured
-
     if cfg.get('export_first_order') and first_order_out is None:
         raise ValueError('E_FIRST_ORDER_MISSING: restored output requires first_order_out')
     wl, hs, el, az = restored_axes(cfg)
@@ -320,9 +321,8 @@ def restored_table(
 
     table_density = None
     external_optics = None
-    create = partial(create_configured, settings=settings)
     for s, field, chunk, elapsed, external_optics in source_chunks(
-        path, state, cfg, prepare, backend, backend, create
+        path, state, cfg, prepare, backend, backend, settings
     ):
         count = len(chunk)
         create_seconds += elapsed
@@ -452,7 +452,7 @@ def evaluate_source(
     create_seconds = time.monotonic() - start
     coordinates = axes(reduced)
     wl, hs, el, az = coordinates
-    field = load_source(path, solver, wl, settings=legacy, backend=backend, solver_settings=settings)
+    field = load_source(path, solver, wl, cfg=legacy, backend=backend, solver_settings=settings)
     start = time.monotonic()
     table, seconds = make_table(solver, field, hs, el, az, group, batch, log)
     elapsed = time.monotonic() - start

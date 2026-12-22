@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends import device_profile
 from sosfuse2.foundation import host_limits, content_identity, paths
@@ -153,7 +154,6 @@ def test_source_header_reused_without_loading_field(tmp_path, state, monkeypatch
         reads.append(name)
         return get(archive, name)
 
-    from sosfuse2.solve.solver_settings import SolverSettings
 
     monkeypatch.setattr(np.lib.npyio.NpzFile, '__getitem__', record)
     with path.open('rb') as stream:
@@ -193,7 +193,7 @@ def test_table_query_pins_archive_across_solver_build(tmp_path, state, monkeypat
         replacement = tmp_path / 'new.npz'
         np.savez(replacement, replacement=True)
         replacement.replace(path)
-        field = radiance_table.load_source(snapshot, solver, [550.], settings=cfg, backend='numpy')
+        field = radiance_table.load_source(snapshot, solver, [550.], cfg=cfg, backend='numpy', solver_settings=SolverSettings())
         np.testing.assert_array_equal(field, 1.)
         raise ReadComplete
 
@@ -211,13 +211,13 @@ def test_stored_labels_and_legacy_order(tmp_path, state, version, order):
     solver = source(path, state, cfg, version)
     restored = radiance_table.restored_settings(path, state, True, 'numpy')
     assert restored == (None if order == 32 else cfg)
-    assert radiance_table.load_source(path, solver, [550.0], settings=cfg, backend='numpy',
-                                  full_settings=order == 16).shape == (1, 571, 1)
+    assert radiance_table.load_source(path, solver, [550.0], cfg=cfg, backend='numpy',
+                                  full_settings=order == 16, solver_settings=SolverSettings()).shape == (1, 571, 1)
     changed = copy.deepcopy(state)
     changed['parameters']['aod550'] += 0.1
     solver.fuse_state = changed
     with pytest.raises(ValueError, match='E_SOURCE_RECORD: state differs'):
-        radiance_table.load_source(path, solver, [550.0], settings=cfg, backend='numpy', full_settings=True)
+        radiance_table.load_source(path, solver, [550.0], cfg=cfg, backend='numpy', full_settings=True, solver_settings=SolverSettings())
     if order == 16:
         with pytest.raises(ValueError, match='E_SOURCE_RECORD: state differs'):
             radiance_table.restored_settings(path, changed, True, 'numpy')

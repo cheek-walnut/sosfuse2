@@ -200,7 +200,7 @@ def _check_solver(record, state, cfg, backend, full_settings, solver_settings):
     check_source_refraction(record, cfg)
 
 
-def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False, solver_settings=None):
+def load_source(path, s, wl, *, cfg=None, backend=None, full_settings=False, solver_settings):
     """Check stored coefficients against the assembled solver before any slicing or upload."""
     data = _read_archive(path)
     # A source without the physical model is a legacy input to check_current.
@@ -216,7 +216,7 @@ def load_source(path, s, wl, *, settings=None, backend=None, full_settings=False
     amounts = json.loads(str(data['optics_state'])) if 'optics_state' in data else None
     check_optics(amounts, optics_state(s.fuse_state))
     _check_arrays(data, s, wl)
-    _check_solver(record, s.fuse_state, settings, backend, full_settings, solver_settings)
+    _check_solver(record, s.fuse_state, cfg, backend, full_settings, solver_settings)
     return data['source']
 
 

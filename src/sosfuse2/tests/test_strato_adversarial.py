@@ -4,6 +4,7 @@
 Run: python -B -m sosfuse2.tests.test_strato_adversarial --out <dir>
 """
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.foundation import paths
 import argparse
@@ -313,7 +314,7 @@ class TransportChecks(unittest.TestCase):
         cfg = copy.deepcopy(normal_state())
         cfg['stratosphere']['status'] = 'enabled'
         cfg['parameters'].update(stratosphere_tau550=0.03)
-        cls.s, cls.scope, _ = create(OUT / 'geometry', 'selftest', [550.0], state=cfg)
+        cls.s, cls.scope, _ = create(OUT / 'geometry', state=cfg, settings=SolverSettings.from_environment(os.environ))
         cls.solver = Solver(cls.s, TransientGeometry(cls.s, cls.scope))
         cls.old = cls.scope.b.sh.old
         cls.c = cls.s.kernel.setup(cls.s, cls.s.geo.query_n)
@@ -553,7 +554,7 @@ class TransportChecks(unittest.TestCase):
                 density, 'attach', side_effect=lambda s, scope, **kw: attach_density(s, scope, defer_ground=False)
             ),
         ):
-            return create(OUT / folder, 'selftest', [550.0], state=cfg)
+            return create(OUT / folder, state=cfg, settings=SolverSettings.from_environment(os.environ))
 
     def test_A15_Rayleigh_ground_recomputed_with_layer(self):
         # Zero extinction with unchanged scattering must recover the original ground tensor.

@@ -1,10 +1,12 @@
 """Live-worker detection for old and current state runner commands."""
 
+import os
 from functools import partial
 from pathlib import Path
 
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.jobs import tables_from_sources
 from sosfuse2.solve import build
 
@@ -46,7 +48,6 @@ def test_live_workers_accepts_old_and_current_runner_paths(tmp_path, monkeypatch
 
 def test_numerical_environment_in_solve_and_stored_source_tables(tmp_path, monkeypatch):
     import json
-    import os
     import shutil
     import sys
     from unittest.mock import patch
@@ -246,7 +247,6 @@ def test_block_size_option_alone_source_is_restored_by_both_table_commands(tmp_p
 def test_external_optics_reuse_through_both_table_commands(tmp_path, monkeypatch, capsys):
     import hashlib
     import json
-    import os
     import shutil
     import sys
     from unittest.mock import patch
@@ -378,7 +378,6 @@ def test_live_workers_resolve_defaults_and_relative_roots_from_process_cwd(tmp_p
 def test_table_output_is_source_is_refused_before_the_source_is_read(tmp_path, monkeypatch, capsys):
     """`--out` is replaced by the table, so naming the source there (directly, through a link, or as a second name of
     the same file) stops with exit status 2 before the source, the states file or a solver is touched."""
-    import os
     import sys
 
     import pytest
@@ -512,7 +511,6 @@ def test_radiance_table_protects_source_from_sidecar_and_temp_outputs(tmp_path, 
 def test_batch_restores_source_density_for_bundled_state(tmp_path, monkeypatch):
     """tables_from_sources restores non-default density from source.npz for a bundled state without a density block."""
     import json
-    import os
     import shutil
     import sys
     from unittest.mock import patch
@@ -554,7 +552,7 @@ def test_batch_restores_source_density_for_bundled_state(tmp_path, monkeypatch):
     assert meta['complete'] is True and meta['density'] == expected
     args = tables_from_sources.parser().parse_args(['--work-roots', str(batch), '--reduced', '--backend', 'numpy'])
     assert tables_from_sources.output_complete(batch / 'out/sample_alt', batch / 'pack/sample_alt.tar.zst',
-                                               batch_source, state, args)
+                                               batch_source, state, args, settings=SolverSettings())
 
 
 def test_tables_from_sources_checks_zstd_unless_dry_run(tmp_path, monkeypatch):
@@ -593,7 +591,6 @@ def test_batch_command_refuses_unusable_options(tmp_path, monkeypatch, capsys, o
 
 @pytest.mark.parametrize('fails', [False, True])
 def test_batch_command_gives_the_environment_back(tmp_path, monkeypatch, fails):
-    import os
     import sys
 
     monkeypatch.setenv('OMP_NUM_THREADS', '7')

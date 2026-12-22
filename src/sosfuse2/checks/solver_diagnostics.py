@@ -165,21 +165,15 @@ def _device_report(kernel, total):
     )
 
 
-def probe_state(args, output, wavelengths, state=None, cache=None, *, settings=None):
-    from dataclasses import replace
+def probe_state(args, output, wavelengths, state=None, cache=None, *, settings):
     import numpy as np
     from sosfuse2.atmosphere.density import metadata, with_options
     from sosfuse2.atmosphere.stratosphere import computed_metadata
     from sosfuse2.foundation.timers import TIMERS
     from sosfuse2.solve.ray_geometry import ResidentGeometry, TwoLayerGeometry, create, normal_state
     from sosfuse2.solve.endpoint_cells import TransientGeometry
-    from sosfuse2.solve.solver_settings import SolverSettings
     from sosfuse2.solve.source_iteration import Solver
 
-    if settings is None:
-        settings = SolverSettings()
-        if args.benchmark:
-            settings = replace(settings, transport=replace(settings.transport, ksplit_fallback=False))
     TIMERS.reset()
     state = with_options(normal_state() if state is None else state, args)
     started = time.perf_counter()
@@ -260,6 +254,8 @@ def main(argv=None):
     threading.Thread(target=monitor, args=(stop, args.rss_gb * 1e9), daemon=True).start()
     tt = time.perf_counter()
     try:
+        from sosfuse2.solve.solver_settings import SolverSettings
+
         if args.selftest or args.validate_mac:
             from sosfuse2.atmosphere.density import LEGACY, with_options
 
@@ -271,7 +267,6 @@ def main(argv=None):
                     'run enabled density profiles through jobs/run_state.py or checks/reference_checks.py'
                 )
             from sosfuse2.checks.validate import validate
-            from sosfuse2.solve.solver_settings import SolverSettings
 
             if args.validate_mac and args.backend != 'numpy':
                 raise ValueError('E_MAC_BACKEND: Mac final checkpoint uses numpy')
@@ -281,9 +276,8 @@ def main(argv=None):
                 args.backend,
                 full=args.validate_mac,
                 block_size=args.block_size,
-                full_source=args.full_source,
+                full_source=args.full_source or environ.get('SOSFUSE2_FULL_SOURCE'),
                 settings=solver_settings,
-                environ=environ,
             )
             report.update(peak_rss_bytes=peak(), seconds=time.perf_counter() - tt)
             save(output / 'validation.json', report)
@@ -302,8 +296,6 @@ def main(argv=None):
             raise ValueError(
                 'E_GEOMETRY_SELECTION: choose --geometry-mode endpoints only after reviewing the ~0.87 GB geometry budget'
             )
-        from sosfuse2.solve.solver_settings import SolverSettings
-
         solver_settings = SolverSettings.from_environment(environ)
         if args.states:
             if args.grid != 'full' or args.wavelengths != '15':

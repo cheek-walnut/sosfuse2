@@ -7,6 +7,7 @@ Writes the JSON log given on the command line and the working folders
 a2_selftest_geometry and a2_full_geometry next to it.
 """
 
+import os
 import json
 import sys
 import time
@@ -29,6 +30,7 @@ sys.path.append(
 import sosfuse.geometry as _old_geometry  # read-only oracle
 assert Path(_old_geometry.__file__).resolve().is_relative_to(_ORACLE_DIR.resolve()), _old_geometry.__file__
 OldBundle = _old_geometry.Bundle
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.ray_bundle import Bundle
 from sosfuse2.solve.ray_geometry import create
 from sosfuse2.solve.endpoint_cells import TransientGeometry
@@ -143,11 +145,11 @@ def overflow_case():
 
 def main(log):
     rows = [compare(synthetic(), 'synthetic_100k')]
-    s, scope, _ = create(Path(log).parent / 'a2_selftest_geometry', 'selftest', [550.0], 'numpy', 128)
+    s, scope, _ = create(Path(log).parent / 'a2_selftest_geometry', settings=SolverSettings.from_environment(os.environ))
     geo = TransientGeometry(s, scope)
     cells = [geo.cell(i) for i in range(s.geo.ns)]
     rows.append(compare(cells, 'selftest_grid_all_cells'))
-    s, scope, _ = create(Path(log).parent / 'a2_full_geometry', 'full', [550.0], 'numpy', 128)
+    s, scope, _ = create(Path(log).parent / 'a2_full_geometry', 'full', settings=SolverSettings.from_environment(os.environ))
     geo = TransientGeometry(s, scope)
     pick = np.linspace(0, s.geo.ns - 1, 40).astype(int)
     cells = [geo.cell(int(i)) for i in pick]

@@ -26,15 +26,14 @@ from ..atmosphere.stratosphere import source_size
 from .validate import moment_comparison, reduced, relative
 
 
-def controls(name, approximate=False, settings=None):
+def controls(name, approximate=False, *, settings):
     flags = tuple(json.loads((paths.CONFIGS / f'{name}.json').read_text())['kernel_flags'])
-    base = SolverSettings() if settings is None else settings
-    transport = replace(base.transport, flags=flags, fmad=bool(approximate), fastmath=bool(approximate))
-    return replace(base, transport=transport)
+    transport = replace(settings.transport, flags=flags, fmad=bool(approximate), fastmath=bool(approximate))
+    return replace(settings, transport=transport)
 
 
-def evaluate(out, name, backend, approximate=False, check=False, *, settings=None):
-    run_settings = controls(name, approximate, settings)
+def evaluate(out, name, backend, approximate=False, check=False, *, settings):
+    run_settings = controls(name, approximate, settings=settings)
     state = copy.deepcopy(normal_state())
     if name == 'C3':
         state['stratosphere']['status'] = 'enabled'
@@ -132,7 +131,7 @@ def main(argv=None):
         return 2
 
 
-def finish(out, report, args, settings=None):
+def finish(out, report, args, settings):
     # The historical fixture uses disabled stratosphere and one wavelength.
     fixture = out / 'fixture'
     fixture.mkdir(exist_ok=True)

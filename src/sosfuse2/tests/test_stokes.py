@@ -17,6 +17,7 @@ from sosfuse2.jobs import run_storage, walkthrough
 from sosfuse2.outputs import radiance_table, source_records, stokes, stokes_archive
 from sosfuse2.precompute import host_cache
 from sosfuse2.solve import build
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.build import create_configured
 from sosfuse2.solve.configuration import resolve_settings, settings_for
 
@@ -64,7 +65,7 @@ def test_rayleigh_spectra_and_saved_source(tmp_path, monkeypatch):
     cfg = resolve_settings(settings_for(SimpleNamespace(reduced=True, settings_json=None)), state)
     wl = np.array(cfg['wavelengths_nm'])
     create = partial(create_configured, sun_scale=1)
-    monkeypatch.setattr(stokes, 'create_configured', create)
+    monkeypatch.setattr(build, 'create_configured', create)
     prepare = tmp_path / 'prepare'
     s, _ = create(prepare / 'prepare_0', cfg, wl, 'numpy', state, geometry_cache=host_cache.default_root())
     field = np.zeros((s.geo.ns, 10 + s.kernel.K, s.W), 'f4')
@@ -172,7 +173,7 @@ def test_storage_formats_and_legacy_roundtrip(tmp_path, monkeypatch):
     cfg = resolve_settings(settings_for(SimpleNamespace(reduced=True, settings_json=None)), state)
     wl = np.array(cfg['wavelengths_nm'])
     create = partial(create_configured, sun_scale=1)
-    monkeypatch.setattr(stokes, 'create_configured', create)
+    monkeypatch.setattr(build, 'create_configured', create)
     prepare = tmp_path / 'prepare'
     s, _ = create(prepare / 'prepare_0', cfg, wl, 'numpy', state, geometry_cache=tmp_path / 'cache')
     field = np.zeros((s.geo.ns, 10 + s.kernel.K, s.W), 'f4')
@@ -355,7 +356,6 @@ def test_replay_with_attach_cache_off(tmp_path, monkeypatch):
     cfg = settings_for(SimpleNamespace(reduced=True, settings_json=None))
     prepare = tmp_path / 'prepare'
     create = partial(create_configured, sun_scale=1)
-    monkeypatch.setattr(stokes, 'create_configured', create)
     monkeypatch.setattr(build, 'create_configured', create)
     for pool in ('GROUND', 'COLUMN', 'SUN', 'GEOMETRY'):
         monkeypatch.setenv(f'SOSFUSE2_{pool}_WORKERS', '1')
@@ -456,7 +456,7 @@ def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkey
         seen_cache.append(kwargs.get('geometry_cache'))
         return create_configured(*args, sun_scale=1, **kwargs)
 
-    monkeypatch.setattr(stokes, 'create_configured', tracking_create)
+    monkeypatch.setattr(build, 'create_configured', tracking_create)
     prepare = tmp_path / 'prepare'
     s, _ = create_configured(prepare / 'prepare_0', cfg, wl, 'numpy', state, sun_scale=1,
                              geometry_cache=tmp_path / 'seed_cache')
@@ -526,7 +526,7 @@ def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkey
         legacy_calls.append(('build', backend_arg))
         return s, None, cfg
 
-    def fake_load(snap, solver, wls, *, settings=None, backend=None, full_settings=False, solver_settings=None):
+    def fake_load(snap, solver, wls, *, cfg, backend, solver_settings):
         legacy_calls.append(('load', backend))
         return field
 
@@ -658,7 +658,7 @@ def test_cuda_stokes_equivalence(tmp_path, monkeypatch):
     cfg = resolve_settings(settings_for(SimpleNamespace(reduced=True, settings_json=None)), state)
     wl = np.array(cfg['wavelengths_nm'])
     create = partial(create_configured, sun_scale=1)
-    monkeypatch.setattr(stokes, 'create_configured', create)
+    monkeypatch.setattr(build, 'create_configured', create)
     cache_dir = tmp_path / 'geo_cache'
     s_np, _ = create(tmp_path / 'prep_np' / 'prepare_0', cfg, wl, 'numpy', state, geometry_cache=cache_dir)
     s_gpu, _ = create(tmp_path / 'prep_gpu' / 'prepare_0', cfg, wl, 'cupy', state, geometry_cache=cache_dir)
@@ -750,7 +750,7 @@ def test_table_query_takes_density_from_source(tmp_path):
     plain = {'id': 'clear_89'}
     assert radiance_table.with_source_density(damaged, plain) is plain
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.load_source(damaged, None, [550.0])
+        radiance_table.load_source(damaged, None, [550.0], solver_settings=SolverSettings())
 
 
 def test_export_stokes_strips_external_optics_paths(tmp_path, monkeypatch):
@@ -774,7 +774,7 @@ def test_export_stokes_strips_external_optics_paths(tmp_path, monkeypatch):
     cfg = resolve_settings(settings_for(SimpleNamespace(reduced=True, settings_json=None)), state)
     wl = np.array(cfg['wavelengths_nm'])
     create = partial(create_configured, sun_scale=1)
-    monkeypatch.setattr(stokes, 'create_configured', create)
+    monkeypatch.setattr(build, 'create_configured', create)
     prepare = tmp_path / 'prepare'
     s, _ = create(prepare / 'prepare_0', cfg, wl, 'numpy', state, geometry_cache=tmp_path / 'cache')
     field = np.zeros((s.geo.ns, 10 + 2 * s.kernel.K, s.W), 'f4')

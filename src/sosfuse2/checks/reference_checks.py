@@ -122,7 +122,7 @@ def inject(kind, runs, golden, F, anchors):
         raise RuntimeError('injected exception (negative control)')
 
 
-def dispatch(args, report, *, environ=None, deterministic=None):
+def dispatch(args, report, *, environ):
     F = load_fixtures()
     names = selected(F, args)
     M = manifest()
@@ -134,13 +134,13 @@ def dispatch(args, report, *, environ=None, deterministic=None):
     if args.bless:
         if args.inject or args.reuse:
             raise CheckError('E_CHECK_CONFIG', 'an injected or reused run cannot be blessed')
-        return bless(F, names, args, report, environ=environ, deterministic=deterministic)
+        return bless(F, names, args, report, environ=environ)
     if args.stage:
         if args.runs < 2:
             raise CheckError('E_CHECK_CONFIG', '--stage requires --runs >= 2')
-        return stage(F, names, args, report, environ=environ, deterministic=deterministic)
+        return stage(F, names, args, report, environ=environ)
     if args.gf:
-        return gf(args, F, report, environ=environ, deterministic=deterministic)
+        return gf(args, F, report, environ=environ)
     golden = golden_set(M, goldens(F, names))
     anchors = load_anchors()
     runs = run_all(F, names, args.out, 'cupy', True, environ, reuse=args.reuse)
@@ -205,11 +205,10 @@ def main(argv=None):
     environ = dict(os.environ)
     environ.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
     with recording(None if (args.bless or args.bless_numpy or args.record_baselines) else args.out / 'records'):
-        return run_main(p, args, argv, environ=environ)
+        return run_main(args, argv, environ)
 
 
-def run_main(p, args, argv, environ=None):
-    environ = {} if environ is None else environ
+def run_main(args, argv, environ):
     valid_atol = np.isfinite(args.atol) and args.atol >= 0
     if args.worker and valid_atol:
         return worker(args.worker, args.fixture, args.out, args.backend, environ=environ)
@@ -241,10 +240,9 @@ def run_main(p, args, argv, environ=None):
         if not valid_atol:
             raise CheckError('E_CHECK_CONFIG', '--atol must be finite and nonnegative')
         try:
-            mode = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
+            report['deterministic'] = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
         except ValueError as e:
             raise CheckError('E_DETERMINISTIC', str(e)) from e
-        report['deterministic'] = mode
         if reference_store.RECORDS is None and not source_checkout():
             raise CheckError('E_CHECK_CONFIG', 'baseline updates require a source checkout')
         if (
@@ -254,7 +252,7 @@ def run_main(p, args, argv, environ=None):
                 'E_CHECK_CONFIG',
                 f'package baselines not writable: {reference_store.REFERENCE_DATA / "baselines"} (use a writable checkout, or drop --bless/--bless-numpy/--record-baselines)',
             )
-        ok = dispatch(args, report, environ=environ, deterministic=mode)
+        ok = dispatch(args, report, environ=environ)
         report['code'] = report['code'] or first_code(report['checks'])
         rc = 0 if ok else 1
     except CheckError as e:

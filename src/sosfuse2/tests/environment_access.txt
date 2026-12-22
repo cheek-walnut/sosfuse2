@@ -48,6 +48,5 @@ solve/build.py create_configured
 solve/configuration.py kernel_settings
 solve/configuration.py numerical_environment
 solve/configuration.py state_settings
-solve/ray_geometry.py _create
 solve/strato_sh_aux.py async_enabled
 solve/transport_launch.py _record_transport_clocks

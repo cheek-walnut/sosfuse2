@@ -29,7 +29,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.backends.flags import GROUND_FLUX, MOMENTS, QUERY, ksplit_request, resolve_config
 from sosfuse2.foundation import top
 from sosfuse2.solve.solver_settings import SolverSettings
@@ -49,10 +49,7 @@ class CompileJob(NamedTuple):
     """All inputs for one worker. Only the worker creates a CUDA context."""
 
     name: str | tuple
-    transport: Transport
-    device: Device
-    mlx: Mlx
-    diagnostics: Diagnostics
+    settings: SolverSettings
     block_size: int
     cache: str
     L: int
@@ -105,10 +102,11 @@ def one(job: CompileJob):
     from sosfuse2.backends.compile_cache import configure
     from sosfuse2.solve.source_solver import Kernel
 
-    configure(job.cache, 'cupy', job.block_size, honor_env=False, transport=job.transport)
+    settings = job.settings
+    configure(job.cache, 'cupy', job.block_size, honor_env=False, transport=settings.transport)
     k = Kernel(
-        1, backend='cupy', block_size=job.block_size, transport=job.transport, L=job.L, profile_step_km=job.step,
-        device=job.device, mlx=job.mlx, diagnostics=job.diagnostics,
+        1, backend='cupy', block_size=job.block_size, transport=settings.transport, L=job.L, profile_step_km=job.step,
+        device=settings.device, mlx=settings.mlx, diagnostics=settings.diagnostics,
         domain=job.domain or top.Domain(step_km=job.step),
     )
     started = time.perf_counter()
@@ -230,9 +228,9 @@ def main():
     transport = replace(transport, flags=config.flags)
     block_size = settings.block_size or 128
     ray = _ray_limit(a.ray_limit, settings, environ.get('CUDA_VISIBLE_DEVICES'))
+    settings = replace(settings, transport=transport)
     jobs = [
-        CompileJob(name, transport, settings.device, settings.mlx, settings.diagnostics,
-                   block_size, a.cache, L, W, step, domain)
+        CompileJob(name, settings, block_size, a.cache, L, W, step, domain)
         for name in compile_specs(config, L, ray, transport)
     ]
     started = time.perf_counter()

@@ -176,7 +176,7 @@ def compare_first_order(archived, rebuilt):
         )
 
 
-def output_complete(out, pack, source=None, state=None, args=None, *, settings=None):
+def output_complete(out, pack, source=None, state=None, args=None, *, settings):
     from ..outputs import radiance_table as tf
 
     if not (out / TABLE).is_file() or not pack.is_file():

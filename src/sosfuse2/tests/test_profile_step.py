@@ -12,6 +12,8 @@ Eight groups:
 The independent references are test-local; column_table.linear_columns is never used as one. About 30 s without a GPU.
 """
 
+import os
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve.bundle_columns import end_columns
@@ -91,7 +93,7 @@ def env():
 
 
 def create(tmp_path, st):
-    return ray_geometry.create(tmp_path, 'selftest', [550.0], 'numpy', state=st)
+    return ray_geometry.create(tmp_path, state=st, settings=SolverSettings.from_environment(os.environ))
 
 
 # ------------------------------------------------------------------------------------------------ independent reference
@@ -1033,7 +1035,7 @@ def test_source_density_precedes_optics(tmp_path, saved):
     path = tmp_path / 'source.npz'
     np.savez(path, physics=json.dumps(physics()), source_record=json.dumps(dict(state=st, settings={})), wavelength_nm=[550.])
     with pytest.raises(ValueError, match='E_SOURCE_DENSITY'):
-        tf.load_source(path, SimpleNamespace(fuse_state={}), [550.])
+        tf.load_source(path, SimpleNamespace(fuse_state={}), [550.], solver_settings=SolverSettings())
     with pytest.raises(ValueError, match='E_SOURCE_DENSITY'):
         tf.restored_settings(path, {}, True, 'numpy')
 

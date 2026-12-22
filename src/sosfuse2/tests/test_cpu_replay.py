@@ -27,6 +27,7 @@ import warnings
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.checks import reference_checks
 from sosfuse2.atmosphere import minor_absorbers
 from sosfuse2.foundation import paths
@@ -126,7 +127,7 @@ def test_comparison_rejects_other_fixture(runs):
 def test_thin_stratosphere_limit_and_column(tmp_path):
     from sosfuse2.checks import stratosphere_checks
 
-    report, _, scope, _ = stratosphere_checks.thin_case(tmp_path)
+    report, _, scope, _ = stratosphere_checks.thin_case(tmp_path, SolverSettings())
     assert report['pass_'], report  # single scattering of a thin layer against an independent quadrature, 1 %
     grid = stratosphere_checks.profile_grid(scope)
     assert grid['pass_'], grid  # column of the cell-averaged profile, 1e-6

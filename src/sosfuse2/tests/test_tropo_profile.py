@@ -9,11 +9,13 @@ the kernel without that flag. test_tropo_patches covers how an enabled block rea
 usage: python -B -m sosfuse2.tests.test_tropo_profile --host --out <dir>
 """
 
+import os
 import argparse, copy, json, math, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.checks import testkit as T
 
 ROOT = T.sky_sos_root()  # Optional research data for two-layer states and legacy entry points.
@@ -113,7 +115,7 @@ def host(out):
     # The engine profile integral and the solver's own column quadrature.
     st = copy.deepcopy(base)
     st['troposphere_profile'] = good
-    s, scope, _ = create(out / 'host_integral', 'selftest', (550.0,), 'numpy', 128, state=st)
+    s, scope, _ = create(out / 'host_integral', state=st, settings=SolverSettings.from_environment(os.environ))
     old = scope.b.sh.old
     aer = old.NORMAL['aer']
     c = s.aerosol_profile['config']
@@ -139,12 +141,12 @@ def host(out):
             rows.append(dict(zenith_deg=zen, solver_gl24=solver, dense_trapezoid=dense, solver_rel=solver / dense - 1))
         return rows
 
-    _, scope_exp, _ = create(out / 'host_integral_exp', 'selftest', (550.0,), 'numpy', 128, state=copy.deepcopy(base))
+    _, scope_exp, _ = create(out / 'host_integral_exp', state=copy.deepcopy(base), settings=SolverSettings.from_environment(os.environ))
     by_width = {}
     for width in (0.1, 0.2, 0.3, 2.0):  # the default (1.0 km) is solver_columns
         sw = copy.deepcopy(base)
         sw['troposphere_profile'] = dict(good, bl_transition_km=width)
-        _, scope_w, _ = create(out / f'host_integral_w{width}', 'selftest', (550.0,), 'numpy', 128, state=sw)
+        _, scope_w, _ = create(out / f'host_integral_w{width}', state=sw, settings=SolverSettings.from_environment(os.environ))
         by_width[str(width)] = [
             round(r['solver_rel'], 6) for r in columns(scope_w.b.sh.old, scope_w.b.sh.NORMAL['aer'])
         ]

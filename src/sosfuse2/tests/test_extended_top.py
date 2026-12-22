@@ -385,7 +385,7 @@ def test_precompile_uses_resolved_cache_over_environment(tmp_path, monkeypatch):
     monkeypatch.setenv('CUPY_CACHE_DIR', '')
     monkeypatch.delenv('CUPY_CACHE_DIR', raising=False)
     precompile.one(precompile.CompileJob(
-        (1, 0, 0), Transport(), Device(compile_cache=env_cache), Mlx(), Diagnostics(), 128, str(cli_cache), 16, 1, 0.5
+        (1, 0, 0), SolverSettings(device=Device(compile_cache=env_cache)), 128, str(cli_cache), 16, 1, 0.5
     ))
     assert cli_cache.is_dir()
     assert not env_cache.exists()

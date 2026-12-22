@@ -1,7 +1,9 @@
 """D1 host serialization/partition checks; not CUDA execution or emulation."""
 
+import os
 import numpy as np
 from sosfuse2.rays.shell_segments import R
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.ray_geometry import create, ResidentGeometry
 from sosfuse2.solve.endpoint_cells import TransientGeometry
 from sosfuse2.solve.ray_bundle import Bundle
@@ -22,7 +24,7 @@ class ArrayDevice:
 
 
 def checks(output):
-    s, scope, _ = create(output / 'prepare', 'selftest', [550.0], 'numpy')
+    s, scope, _ = create(output / 'prepare', settings=SolverSettings.from_environment(os.environ))
     direct = TransientGeometry(s, scope)
     groups = [direct.cell(i) for i in range(s.geo.ns)]
     s.kernel.xp = ArrayDevice()

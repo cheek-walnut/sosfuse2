@@ -1,5 +1,6 @@
 """Compare a warm source application on the fixed reduced diagnostic grid."""
 
+import os
 from time import perf_counter
 
 import numpy as np
@@ -8,6 +9,7 @@ import pytest
 from sosfuse2.atmosphere.density import LEGACY
 from sosfuse2.backends import numpy_reference as ref
 from sosfuse2.checks import reference_checks, validate
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.ray_geometry import create, normal_state
 from sosfuse2.solve.endpoint_cells import TransientGeometry
 from sosfuse2.solve.source_iteration import Solver
@@ -23,7 +25,7 @@ def relative_error(actual, reference):
 def reference_case(tmp_path_factory):
     mx = pytest.importorskip("mlx.core", exc_type=ImportError)
     state = dict(normal_state(), density=dict(LEGACY))
-    s, scope, _ = create(tmp_path_factory.mktemp("geometry"), 'selftest', [550.0], 'numpy', 128, state=state)
+    s, scope, _ = create(tmp_path_factory.mktemp("geometry"), state=state, settings=SolverSettings.from_environment(os.environ))
     geo = TransientGeometry(s, scope)
     solver = Solver(s, geo)
     seed = solver.apply(np.zeros((s.geo.ns, 571, 1), 'f4'))

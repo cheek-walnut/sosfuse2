@@ -74,7 +74,7 @@ def test_example_gives_the_environment_back(tmp_path, monkeypatch, fails):
         changed.append(env != before)
         if fails:
             raise RuntimeError('E_NOT_CONVERGED: injected')
-        command[-1].write_text('{}')
+        (command[-1] / 'record.json').write_text('{}')
 
     monkeypatch.setattr(walkthrough.subprocess, 'run', run)
     if fails:

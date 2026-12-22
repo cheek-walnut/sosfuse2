@@ -105,7 +105,7 @@ def test_instrumented_precompile_does_not_schedule_split_kernels(tmp_path, monke
     precompile.main()
     assert len(jobs) == len(precompile.SPECS) + 1  # unsplit specializations and LUT only
     assert jobs[-1].name == 'strato_lut_build'
-    assert all(not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(job.transport.flags) for job in jobs)
+    assert all(not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(job.settings.transport.flags) for job in jobs)
 
 
 def test_retired_sigma_invocation_and_fw1_preprocess():

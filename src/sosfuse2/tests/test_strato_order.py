@@ -6,6 +6,7 @@ stubbed. No GPU transport is executed. Per-wave NumPy compares first, warm,
 SH_AUX and boundary operations including tensor/SH/ground projections.
 """
 
+import os
 import argparse
 import ctypes
 import json
@@ -16,6 +17,7 @@ sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.backends import numpy_reference
 from sosfuse2.atmosphere.stratosphere import source_size
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.flags import resolve_config
 from sosfuse2.solve.ray_geometry import create
 from sosfuse2.solve.endpoint_cells import TransientGeometry
@@ -36,7 +38,7 @@ def run(out):
     native.phase_c.restype = ctypes.c_float
     wl = 360 + (np.arange(15) + 0.5) * 470 / 15
     state = build()['states'][5]
-    s, scope, _ = create(out / 'geometry', 'selftest', wl, state=state)
+    s, scope, _ = create(out / 'geometry', 'selftest', wl, state=state, settings=SolverSettings.from_environment(os.environ))
     sv = Solver(s, TransientGeometry(s, scope))
     g = sv.geometry.cell(12)
     c = s.kernel.setup(s, g['nq'])

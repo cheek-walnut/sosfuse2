@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 import unittest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device
 from sosfuse2.foundation import paths
 from sosfuse2.jobs import (
@@ -525,7 +526,7 @@ def test_planner_records_the_ground_keys_the_producer_asks_for(tmp_path, monkeyp
     from sosfuse2.solve import ray_geometry
     from sosfuse2.precompute import host_cache
 
-    s, scope, _ = ray_geometry.create(tmp_path, 'selftest', [550.0], 'numpy')
+    s, scope, _ = ray_geometry.create(tmp_path, settings=SolverSettings.from_environment(os.environ))
     optics = density.build(dict(density=dict(density_profile='usstd76', ozone_profile='usstd76', rayleigh_column='keep')))
     real_cached = host_cache.cached
 

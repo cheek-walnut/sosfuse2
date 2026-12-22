@@ -22,14 +22,14 @@ def test_missing_mlx_is_an_explicit_error(monkeypatch):
 
 
 def test_mlx_switch():
-    assert not mlx_backend.enabled(Mlx())
+    assert not Mlx().enabled
     for value, expected in ((' 1 ', True), ('', False), ('0', False)):
-        assert mlx_backend.enabled(Mlx.from_environment({mlx_backend.ENV: value})) is expected
+        assert Mlx.from_environment({mlx_backend.ENV: value}).enabled is expected
     with pytest.raises(ValueError, match='E_MLX: SOSFUSE2_MLX'):
         Mlx.from_environment({mlx_backend.ENV: 'yes'})
 
 
 def test_settings_argument_wins_over_environment(monkeypatch):
     monkeypatch.setenv(mlx_backend.ENV, '1')
-    assert not mlx_backend.enabled(Mlx(enabled=False))
+    assert not Mlx(enabled=False).enabled
     assert mlx_backend.query([], [], None, mlx=Mlx(enabled=False)) is None

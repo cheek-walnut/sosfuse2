@@ -6,7 +6,6 @@ import json
 import os
 import time
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import numpy as np
@@ -14,7 +13,6 @@ import numpy as np
 from ..backends import flags_env, numpy_reference, vram_trace
 from ..foundation import paths
 from ..precompute import host_cache
-from ..solve.build import create_configured
 from ..solve.bundle_queries import launch_query as _launch, query_bundle
 from ..solve.engine_core import observer_rays
 from ..foundation.harmonics import source_shape
@@ -286,7 +284,7 @@ def _query_snapshot(snapshot, info, prepare, suns, views, batch, exact, geometry
             snapshot,
             s,
             info.wavelengths,
-            settings=legacy,
+            cfg=legacy,
             backend=info.source_backend,
             solver_settings=solver_settings,
         )
@@ -295,15 +293,9 @@ def _query_snapshot(snapshot, info, prepare, suns, views, batch, exact, geometry
         return values, create_seconds, time.monotonic() - t
 
     cache_root = host_cache.default_root() if geometry_cache is None else Path(geometry_cache)
-    create = partial(create_configured, geometry_cache=cache_root, settings=solver_settings)
     chunks = radiance_table.source_chunks(
-        snapshot,
-        info.state,
-        info.restored,
-        prepare,
-        info.source_backend,
-        info.observer_backend,
-        create,
+        snapshot, info.state, info.restored, prepare, info.source_backend, info.observer_backend,
+        solver_settings, geometry_cache=cache_root,
     )
     parts, geometry = [], {}
     create_seconds = query_seconds = 0.0

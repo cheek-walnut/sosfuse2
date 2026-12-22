@@ -88,12 +88,12 @@ def _strato_async(env, kernel):
     return bool(profile.get('strato_async'))
 
 
-def worker(kind, fx, out, backend, environ=None):
+def worker(kind, fx, out, backend, environ):
     from sosfuse2.jobs import run_state as v3
     from sosfuse2.backends.compile_cache import configure
     from sosfuse2.solve.solver_settings import SolverSettings
 
-    env = dict(os.environ if environ is None else environ)
+    env = dict(environ)
     env.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
     env.pop('STRATO_ATTACH_CACHE', None)  # cold attach inside every fixture run
     solver_settings = SolverSettings.from_environment(env)
@@ -263,7 +263,7 @@ def log_launch(paths):
     return m
 
 
-def run_fixture(F, fx, d, backend, solve, base=None):
+def run_fixture(F, fx, d, backend, solve, base):
     """Run fixed applies, then a CuPy solve on the reduced or extended fixture grid."""
     d.mkdir(parents=True, exist_ok=True)
     env = fixture_env(F, fx, base)
@@ -366,14 +366,14 @@ def load_run(d, fx):
     return r
 
 
-def run_all(F, names, out, backend, solve, base=None, reuse=None):
+def run_all(F, names, out, backend, solve, base, reuse=None):
     if reuse is None:
         for fx in names:
             run_fixture(F, fx, out / fx, backend, solve, base)
     return {fx: load_run(reuse or out, fx) for fx in names}
 
 
-def historical(out, environ=None):
+def historical(out, environ):
     """G-H: cupy reduced selftest vs the record checks/fixtures/selftest_ref_simpson.npz (1e-5);
     the old CPU-engine fixture is only the informational historical_delta (validate.reduced)."""
     if not (paths.FIXTURES / 'selftest_ref_simpson.npz').is_file():
@@ -410,8 +410,8 @@ def historical(out, environ=None):
     )
 
 
-def persistent(out, environ=None):
-    env = {k: v for k, v in (environ or {}).items() if k not in CONTROLS}
+def persistent(out, environ):
+    env = {k: v for k, v in environ.items() if k not in CONTROLS}
     env.update(PERSISTENT_TEST_BACKEND='cupy', PERSISTENT_TEST_DEADLINE='900', PYTHONDONTWRITEBYTECODE='1')
     runner = '''
 import sys

@@ -149,7 +149,7 @@ def repeat_arrays(a, b, rtol=1e-5):
     return dict(pass_=bool(np.all(delta <= rtol * denom)), max_rel=float(np.max(rel, initial=0.0)))
 
 
-def repeat_run(a, b, *, deterministic=False):
+def repeat_run(a, b, *, deterministic):
     mode = bool(deterministic)
     fields = ('radiance', 'source', 'table', 'solve_source')
     comparisons = {

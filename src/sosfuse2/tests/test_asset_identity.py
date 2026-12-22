@@ -6,6 +6,7 @@ import json
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.atmosphere import components, density, minor_absorbers as MA
 from sosfuse2.foundation import content_identity as I
 from sosfuse2.atmosphere import ozone_temperature as OT, spectral as SP
@@ -242,8 +243,8 @@ def test_saved_source_restores_registered_assets(tmp_path, version):
                    optics_state=json.dumps(components.optics_state(state)))
     np.savez(path, **payload, source_record=json.dumps(record))
     assert radiance_table.restored_settings(path, state, True, 'numpy') == old
-    np.testing.assert_array_equal(radiance_table.load_source(path, solver, cfg['wavelengths_nm'], settings=cfg,
-                                                       backend='numpy', full_settings=True), payload['source'])
+    np.testing.assert_array_equal(radiance_table.load_source(path, solver, cfg['wavelengths_nm'], cfg=cfg,
+                                                       backend='numpy', full_settings=True, solver_settings=SolverSettings()), payload['source'])
     assert SP.same_settings(old, cfg)
     changed = copy.deepcopy(old)
     changed['spectral']['unexpected_input'] = 1

@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.jobs import cache_pull, cache_store, cache_transfer, cache_units
 from sosfuse2.precompute import column_parallel
 from sosfuse2.atmosphere.column_settings import ColumnSettings
@@ -169,37 +170,37 @@ def test_source_record_rejects_wrong_state_settings_and_missing(tmp_path, monkey
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / 'source.npz'
     solver, settings, arrays, record = _source_fixture(path)
-    assert radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy').shape == (1, 571, 1)
+    assert radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings()).shape == (1, 571, 1)
     for key, value in [('ozone_du', 600.0), ('aod550', 0.4)]:
         changed = json.loads(json.dumps(solver.fuse_state))
         changed['parameters'][key] = value
         with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
             radiance_table.load_source(
-                path, SimpleNamespace(fuse_state=changed, geo=solver.geo), [550.0], settings=settings, backend='numpy'
+                path, SimpleNamespace(fuse_state=changed, geo=solver.geo), [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings()
             )
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.load_source(path, solver, [550.0], settings=dict(settings, nphi=64), backend='numpy')
+        radiance_table.load_source(path, solver, [550.0], cfg=dict(settings, nphi=64), backend='numpy', solver_settings=SolverSettings())
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.load_source(path, solver, [550.0], settings=settings, backend='cupy')
+        radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='cupy', solver_settings=SolverSettings())
     assert radiance_table.load_source(
-        path, solver, [550.0], settings=settings, backend='numpy', full_settings=True
+        path, solver, [550.0], cfg=settings, backend='numpy', full_settings=True, solver_settings=SolverSettings()
     ).shape == (1, 571, 1)
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.load_source(
             path,
             solver,
             [550.0],
-            settings=dict(settings, spectral={'mode': 'different'}),
+            cfg=dict(settings, spectral={'mode': 'different'}),
             backend='numpy',
-            full_settings=True,
+            full_settings=True, solver_settings=SolverSettings(),
         )
     record['settings']['spectral'] = {'mode': 'different'}
     np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
+        radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings())
     np.savez(path, **arrays)
     with pytest.raises(ValueError, match='E_SOURCE_RECORD: source record missing'):
-        radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
+        radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings())
 
 
 @pytest.mark.parametrize('name, sibling', [('table.npz', False), ('sky.npz', False), ('sky.npz', True)])
@@ -483,7 +484,7 @@ def test_source_wavelength_shape_and_values_are_checked(tmp_path, stored, reques
     arrays['wavelength_nm'] = stored
     np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
     with pytest.raises(ValueError, match='^E_SOURCE_WAVELENGTH$'):
-        radiance_table.load_source(path, solver, requested, settings=settings, backend='numpy')
+        radiance_table.load_source(path, solver, requested, cfg=settings, backend='numpy', solver_settings=SolverSettings())
 
 
 def _multispectral_source(tmp_path, monkeypatch, count, block_size=128, strato=False, export_first_order=False):
@@ -537,9 +538,8 @@ def test_replay_refuses_optics_replaced_between_wavelength_chunks(tmp_path, monk
     record.update(state=canonical_state(state), external_optics_sha256={key: hashlib.sha256(b'original').hexdigest()})
     np.savez(source, **arrays, source_record=json.dumps(record))
 
-    from sosfuse2.solve.solver_settings import SolverSettings
 
-    def create(output, cfg_arg, waves, backend, state, block, *, settings=None):
+    def create(output, cfg_arg, waves, backend, state, block, *, geometry_cache, settings):
         return SimpleNamespace(W=len(waves), fuse_state=state,
                                geo=SimpleNamespace(h=arrays['h'], chi=arrays['chi'], ns=1),
                                kernel=SimpleNamespace(K=1, constants={}, device_constants={}),
@@ -577,13 +577,12 @@ def test_restored_source_rejects_changed_settings_and_shape(tmp_path, monkeypatc
 
 def test_restored_source_rejects_field_shape_before_slicing(tmp_path, monkeypatch):
     from sosfuse2.solve import build
-    from sosfuse2.solve.solver_settings import SolverSettings
 
     state, cfg, arrays, record, path = _multispectral_source(tmp_path, monkeypatch, 45)
     arrays['source'] = arrays['source'][..., :-1]
     np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
 
-    def create(output, cfg_arg, waves, backend, state, block_size, *, settings=None):
+    def create(output, cfg_arg, waves, backend, state, block_size, *, geometry_cache, settings):
         return SimpleNamespace(
             W=len(waves),
             geo=SimpleNamespace(h=arrays['h'], chi=arrays['chi'], ns=1),
@@ -609,7 +608,7 @@ def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, c
     state, cfg, arrays, _, source = _multispectral_source(tmp_path, monkeypatch, count, block_size, strato)
     seen = []
 
-    def create(output, cfg_arg, waves, backend, state, requested_block, *, settings=None):
+    def create(output, cfg_arg, waves, backend, state, requested_block, *, geometry_cache, settings):
         assert cfg_arg == cfg and backend == 'cupy' and requested_block == block_size
         seen.append(np.array(waves))
         kernel = SimpleNamespace(K=1, constants={}, device_constants={})
@@ -653,7 +652,6 @@ def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, c
     monkeypatch.setattr(
         pm, 'pack_state', lambda out, pack, compression, started=None: real_pack(out, pack, 'gzip', started=started)
     )
-    from sosfuse2.solve.solver_settings import SolverSettings
 
     args = SimpleNamespace(reduced=False, backend='cupy', group=1, batch=2, threads=1)
     assert batch.process(tmp_path, 'state', source, state, args, lambda message: None, SolverSettings(), {}).startswith(
@@ -1079,7 +1077,6 @@ def test_legacy_batch_records_computed_stratosphere(tmp_path, monkeypatch, compu
     wl, hs, el, az = tf.axes(True)
     source = tmp_path / 'source.npz'
     np.savez(source, wavelength_nm=wl, source_record=json.dumps(dict(settings={'legacy': True})))
-    from sosfuse2.solve.solver_settings import SolverSettings
 
     monkeypatch.setattr(components, 'production_only', lambda: None)
     monkeypatch.setattr(tf, 'restored_settings', lambda *args, **kw: None)
@@ -1123,7 +1120,7 @@ def test_replay_first_order_outputs_and_connection_lanes(tmp_path, monkeypatch, 
     states.write_text(json.dumps({'states': [state]}))
     recorded = []
 
-    def create(path, cfg, wl, backend, state, block, *, settings=None):
+    def create(path, cfg, wl, backend, state, block, *, geometry_cache, settings):
         return SimpleNamespace(W=len(wl), wl=wl, fuse_state=state,
                                geo=SimpleNamespace(h=arrays['h'], chi=arrays['chi'], ns=1),
                                kernel=SimpleNamespace(K=1, constants={}, device_constants={})), None
@@ -1180,12 +1177,12 @@ def test_source_rejects_extra_wavelength_and_corrupt_archive(tmp_path):
     arrays['source'] = np.ones((1, 571, 2), 'f4')
     np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
     with pytest.raises(ValueError, match='E_SOURCE_SHAPE'):
-        radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
+        radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings())
     path.write_bytes(b'not an archive')
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.restored_settings(path, solver.fuse_state, True, 'numpy')
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
+        radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings())
 
 
 def test_source_npy_is_not_an_archive(tmp_path):
@@ -1193,7 +1190,7 @@ def test_source_npy_is_not_an_archive(tmp_path):
     np.save(path, np.ones(1))
     solver = SimpleNamespace(fuse_state={})
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.load_source(path, solver, [550.])
+        radiance_table.load_source(path, solver, [550.], solver_settings=SolverSettings())
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.restored_settings(path, {}, True, 'numpy')
 
@@ -1218,10 +1215,10 @@ def test_old_source_and_new_key_priority(tmp_path, monkeypatch):
     solver, settings, arrays, record = _source_fixture(path)
     arrays['source_contract'] = json.dumps(record)
     np.savez(path, **arrays)
-    assert radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy').shape == (1, 571, 1)
+    assert radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings()).shape == (1, 571, 1)
     np.savez(path, **arrays, source_record='{}')
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy')
+        radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings())
     arrays['source_contract'] = '{}'
     np.savez(path, **arrays, source_record=json.dumps(record))
-    assert radiance_table.load_source(path, solver, [550.0], settings=settings, backend='numpy').shape == (1, 571, 1)
+    assert radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings()).shape == (1, 571, 1)

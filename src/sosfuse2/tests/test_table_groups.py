@@ -22,6 +22,7 @@ if __name__ == '__main__':
 import numpy as np
 from sosfuse2.checks import validate
 from sosfuse2.outputs import radiance_table as tf
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.bundle_queries import query_groups
 from sosfuse2.solve.endpoint_cells import TransientGeometry
 from sosfuse2.solve.ray_bundle import Bundle
@@ -42,7 +43,8 @@ def main(out, source_npz, full_source=None):
     with np.load(source_npz) as z:
         src = z['source']
     # 1. table, reduced axes (550 nm, 2 solar elevations, 4x6 view grid)
-    s, scope, _ = tf.build_solver(normal_state(), work / 'table_prepare', True, 'numpy')
+    settings = SolverSettings.from_environment(os.environ)
+    s, scope, _ = tf.build_solver(normal_state(), work / 'table_prepare', True, 'numpy', settings)
     wl, hs, el, az = tf.axes(True)
     tables = {}
     for group in (4, 32, 64):
@@ -68,9 +70,9 @@ def main(out, source_npz, full_source=None):
     # 3. boxes: fixed bundle path vs accepted path
     cases = []
     for grid, field in (('selftest', src), ('full', None)):
-        s, scope, _ = create(work / f'boxes_{grid}', grid, [550.0], 'numpy', 128)
+        s, scope, _ = create(work / f'boxes_{grid}', grid, [550.0], 'numpy', 128, settings=settings)
         if field is None:
-            with np.load(validate.full_source_path(full_source, os.environ), allow_pickle=False) as z:
+            with np.load(validate.full_source_path(full_source or os.environ.get('SOSFUSE2_FULL_SOURCE')), allow_pickle=False) as z:
                 full = z['source']
             field = np.ascontiguousarray(full[..., ::2], 'f4')
         solver = Solver(s, TransientGeometry(s, scope), fixed_boxes=True)

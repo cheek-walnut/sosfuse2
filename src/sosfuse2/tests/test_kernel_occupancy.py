@@ -5,6 +5,7 @@ No full-grid mode. GPU exceptions propagate: do not retry them. Occupancy is
 CUDA's resource-based resident-block limit, not measured achieved occupancy.
 """
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.foundation import paths
 import argparse
@@ -86,7 +87,7 @@ def benchmark(out, repeats=3, all_cells=False, seed=None):
 
     # Three real selftest destination cells. Baseline official parity already
     # exercises one of these; the fixture is intentionally short, never full.
-    s, scope, _ = create(out / 'geometry', 'selftest', (360 + (np.arange(15) + 0.5) * 470 / 15).tolist(), 'cupy', 256)
+    s, scope, _ = create(out / 'geometry', 'selftest', (360 + (np.arange(15) + 0.5) * 470 / 15).tolist(), 'cupy', 256, settings=SolverSettings.from_environment(os.environ))
     geometry = TransientGeometry(s, scope)
     cell_ids = list(range(s.geo.ns)) if all_cells else [0, 12, 25]
     groups = [geometry.cell(c) for c in cell_ids]

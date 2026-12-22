@@ -20,6 +20,7 @@ Slow (SOSFUSE2_APRIME_RUNS=1; CPU-heavy, skipped otherwise):
 No GPU; the research modules are imported read-only.
 """
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve import source_iteration
 import copy
 import importlib.util
@@ -546,7 +547,6 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
     monkeypatch.setattr(V3, 'create_configured', capture)  # reference worker
     snapshot = copy.deepcopy(loose)
     with pytest.raises(Stop):
-        from sosfuse2.solve.solver_settings import SolverSettings
         plan_survey.probe(st, loose, tmp_path / 'geo', tmp_path / 'probe', SolverSettings())
     cfg, _ = captured.pop()
     assert loose == snapshot and cfg['spectral'] == SP.resolve(loose['spectral'], st)
@@ -566,7 +566,7 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
     monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)
     for fx in ('FX-AP', 'FX-C3'):
         with pytest.raises(Stop):
-            reference_checks.worker('fixed', fx, tmp_path / f'check_{fx}', 'numpy')
+            reference_checks.worker('fixed', fx, tmp_path / f'check_{fx}', 'numpy', environ=os.environ)
         cfg, s = captured.pop()
         assert json.loads((tmp_path / f'check_{fx}/settings.json').read_text()) == reference_checks.fixture_settings(F, fx)
         if fx == 'FX-AP':
@@ -590,7 +590,7 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
     monkeypatch.setattr(reference_runs, 'child', fake_child)
     for fx in ('FX-AP', 'FX-N'):
         with pytest.raises(OSError):
-            reference_checks.run_fixture(F, fx, tmp_path / f'solve_{fx}', 'numpy', True)  # no pipeline output: stops after the call
+            reference_checks.run_fixture(F, fx, tmp_path / f'solve_{fx}', 'numpy', True, os.environ)  # no pipeline output: stops after the call
     assert calls == [reference_checks.fixture_settings(F, 'FX-AP'), shared]
     # check_config / evaluate refuse a run whose recorded block is not the fixture's ozone treatment (D for FX-AP, A′ for FX-C3).
     mean, fixed = block('usstd76'), settings(FIXED)['spectral']

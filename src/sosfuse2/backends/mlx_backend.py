@@ -24,10 +24,6 @@ ENV = 'SOSFUSE2_MLX'
 coverage = {}
 
 
-def enabled(mlx: Mlx) -> bool:
-    return mlx.enabled
-
-
 def mode_name(first, phase, ground_only):
     return 'first' if first else 'ground' if (phase == GROUND_FLUX or ground_only) else 'warm'
 

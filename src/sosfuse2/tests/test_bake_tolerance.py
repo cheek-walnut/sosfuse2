@@ -1,5 +1,6 @@
 """Probe solver arguments in the real state and persistent-service processes."""
 from sosfuse2.solve import endpoint_cells
+from sosfuse2.solve.solver_settings import SolverSettings
 import json
 import os
 from pathlib import Path
@@ -52,10 +53,10 @@ def test_source_and_derived_cache_require_original_tolerance(tmp_path):
             record['anderson_tol'] = original
         np.savez(path, **arrays, source_record=json.dumps(record))
         with pytest.raises(ValueError, match='E_SOURCE_TOL'):
-            radiance_table.load_source(path, solver, [550.], settings=record['settings'], backend='numpy')
+            radiance_table.load_source(path, solver, [550.], cfg=record['settings'], backend='numpy', solver_settings=SolverSettings())
         with pytest.raises(ValueError, match='E_SOURCE_TOL'):
             radiance_table.restored_settings(path, solver.fuse_state, True, 'numpy')
-        assert not output_complete(tmp_path, pack, path, solver.fuse_state, SimpleNamespace(reduced=True, backend='numpy'))
+        assert not output_complete(tmp_path, pack, path, solver.fuse_state, SimpleNamespace(reduced=True, backend='numpy'), settings=SolverSettings())
 
 
 # Replace only the numerical iteration, inside the process actually importing the solver.

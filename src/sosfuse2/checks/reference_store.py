@@ -112,11 +112,11 @@ def fixture_reduced(settings):
     return settings.get('top_km', default_top) == default_top
 
 
-def fixture_env(F, fx, base=None):
+def fixture_env(F, fx, base):
     """The caller's env (profile, LAUNCH_CELLS, caches) with every kernel control written explicitly."""
     spec = F['fixtures'][fx]
     c = config(spec['config'])
-    e = {k: v for k, v in (base or {}).items() if k not in CONTROLS}
+    e = {k: v for k, v in base.items() if k not in CONTROLS}
     e.update(
         SOSFUSE2_KERNEL_FLAGS=','.join(c['kernel_flags']),
         SOSFUSE2_BLOCK_SIZE=str(c['block_size']),
@@ -189,14 +189,13 @@ def log_line(text):
         f.write(f'- {text}\n')
 
 
-def commit(environ=None):
+def commit(environ):
     """Source commit recorded with a run: CHECK_SOURCE_COMMIT, else the package's own commit (content_identity.package_info:
     SOSFUSE2_PACKAGE_COMMIT, direct_url.json, or the git checkout that IS this package; never a consumer checkout that merely
     holds an installed copy). None is a valid answer."""
     from sosfuse2.foundation.content_identity import package_info
 
-    env = environ or {}
-    return env.get('CHECK_SOURCE_COMMIT', env.get('GATE_SOURCE_COMMIT')) or package_info()['package_commit']
+    return environ.get('CHECK_SOURCE_COMMIT', environ.get('GATE_SOURCE_COMMIT')) or package_info()['package_commit']
 
 
 def portable(path):

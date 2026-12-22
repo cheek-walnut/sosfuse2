@@ -1,5 +1,6 @@
 """Calculation identities and reference records, without GPU execution."""
 
+import os
 import copy
 import json
 import shutil
@@ -81,7 +82,7 @@ def test_reference_required_even_when_manifest_file_exists(inputs):
         'gf': {'reference': str(ref), 'radiance_sha256': 'a' * 64},
     })
     with pytest.raises(reference_checks.CheckError, match='E_CHECK_BASELINE_MISSING') as exc:
-        reference_checks.gf(NS(reference=None), reference_checks.load_fixtures(), {})
+        reference_checks.gf(NS(reference=None), reference_checks.load_fixtures(), {}, environ=os.environ)
     assert 'fixed.npz' in str(exc.value) and 'a' * 16 in str(exc.value)
     assert str(ref.parent) not in str(exc.value)
 
@@ -139,7 +140,7 @@ def test_stage_toolkey_fields_and_old_staged_rejection(tmp_path, monkeypatch):
     args = NS(flagsets=None, fixtures='FX-C3', inject=None, bless_numpy=False, bless=False,
               stage=True, runs=2, out=tmp_path, no_historical=True, no_persistent=True)
     report = dict(checks={})
-    assert reference_checks.dispatch(args, report)
+    assert reference_checks.dispatch(args, report, environ=os.environ)
     result = report['fixtures']['FX-C3']
     key, fields = reference_checks.toolkey(meta)
     assert result['toolkey'] == key and isinstance(result['toolkey'], str)
@@ -148,7 +149,7 @@ def test_stage_toolkey_fields_and_old_staged_rejection(tmp_path, monkeypatch):
     for old in (None, 'raw-byte-identity'):
         meta['code_identity'] = old
         with pytest.raises(reference_checks.CheckError, match='E_CHECK_CONFIG: .*code_identity.*stage again'):
-            reference_checks.bless(F, ['FX-C3'], NS(staged=tmp_path, out=tmp_path), {})
+            reference_checks.bless(F, ['FX-C3'], NS(staged=tmp_path, out=tmp_path), {}, environ=os.environ)
 
 
 def test_density_asset_keeps_raw_hash(inputs):

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Independent round-3 bounded DELTA tests; no production writes or CUDA claim."""
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.foundation import paths
 import argparse
@@ -234,7 +235,7 @@ class Delta(unittest.TestCase):
     def test_D13_D14_independent_FP32_ray_additivity(self):
         from sosfuse2.backends import numpy_reference
 
-        s, scope, _ = create(OUT / 'fp32_geometry', 'selftest', [550.0], state=state(1e-6))
+        s, scope, _ = create(OUT / 'fp32_geometry', state=state(1e-6), settings=SolverSettings.from_environment(os.environ))
         Solver(s, TransientGeometry(s, scope))
         old = scope.b.sh.old
         p, up, ex = old.probe.frame(np.array(6371.1), np.deg2rad(87.0))
@@ -348,7 +349,7 @@ class Delta(unittest.TestCase):
         solvers = []
         for label, s in [('zero', state(0.0, 'enabled')), ('disabled_positive', state(0.003, 'disabled'))]:
             s['stratosphere']['optics_table'] = '/invalid/unused/table.json'
-            solver, scope, _ = create(OUT / label, 'selftest', [550.0], state=s)
+            solver, scope, _ = create(OUT / label, state=s, settings=SolverSettings.from_environment(os.environ))
             sv = Solver(solver, TransientGeometry(solver, scope))
             source = np.zeros((solver.geo.ns, 571, 1), 'f4')
             result = sv.apply(source)

@@ -18,9 +18,9 @@ import zipfile
 from types import SimpleNamespace
 
 import numpy as np
+from sosfuse2.solve.solver_settings import SolverSettings
 import pytest
 
-from sosfuse2.backends.transport_settings import Mlx
 
 
 def baseline_pair(folder, full=2.0):
@@ -187,7 +187,7 @@ def test_runs_on_one_output_take_turns(tmp_path, monkeypatch):
 
     def run(name):
         who.name = name
-        reports[name] = v.check_zero(current, baseline, None, mlx=Mlx())
+        reports[name] = v.check_zero(current, baseline, None, settings=SolverSettings())
 
     a = threading.Thread(target=run, args=('A',))
     a.start()
@@ -224,7 +224,7 @@ def test_comparison_runs_under_the_lock(tmp_path, monkeypatch):
         return compare(*args)
 
     monkeypatch.setattr(v, 'zero_bytes', zero_bytes)
-    assert v.check_zero(current, baseline, None, mlx=Mlx())['pass_'] is True and held == [True]
+    assert v.check_zero(current, baseline, None, settings=SolverSettings())['pass_'] is True and held == [True]
 
 
 def test_explicit_full_source_content_is_part_of_reuse(tmp_path, monkeypatch):
@@ -245,10 +245,10 @@ def test_explicit_full_source_content_is_part_of_reuse(tmp_path, monkeypatch):
 
     monkeypatch.setattr(validate, 'full_queries', full_queries)
     monkeypatch.setattr(validate, 'reduced', lambda out, *args: np.savez(out / 'selftest_values.npz', radiance=[1.0]))
-    assert v.check_zero(current, baseline, old, mlx=Mlx())['pass_'] is True and calls == ['old.npz']
-    assert v.check_zero(current, baseline, old, mlx=Mlx())['pass_'] is True and calls == ['old.npz']  # same content: reused
-    assert v.check_zero(current, baseline, new, mlx=Mlx())['pass_'] is False and calls == ['old.npz', 'new.npz']
-    assert v.check_zero(current, baseline, None, mlx=Mlx())['pass_'] is False and len(calls) == 2  # no source named: reused
+    assert v.check_zero(current, baseline, old, settings=SolverSettings())['pass_'] is True and calls == ['old.npz']
+    assert v.check_zero(current, baseline, old, settings=SolverSettings())['pass_'] is True and calls == ['old.npz']  # same content: reused
+    assert v.check_zero(current, baseline, new, settings=SolverSettings())['pass_'] is False and calls == ['old.npz', 'new.npz']
+    assert v.check_zero(current, baseline, None, settings=SolverSettings())['pass_'] is False and len(calls) == 2  # no source named: reused
 
 
 def test_full_source_without_its_arrays_fails_v1_rows(tmp_path, monkeypatch):
@@ -337,7 +337,7 @@ def test_baseline_folder_named_in_other_letter_case_is_refused(tmp_path):
     baseline = tmp_path / 'out' / 'VAL_ZERO'
     if not baseline.exists():
         pytest.skip('the file system tells letter case apart')
-    assert v.check_zero(current, baseline, None, mlx=Mlx())['reason'].startswith('E_BASELINE_SAME_PATH')
+    assert v.check_zero(current, baseline, None, settings=SolverSettings())['reason'].startswith('E_BASELINE_SAME_PATH')
 
 
 def contested_lock(monkeypatch, v):
@@ -381,7 +381,7 @@ def test_a_run_waits_for_the_folder_lock_up_to_a_limit(tmp_path, monkeypatch, li
     monkeypatch.setattr(validate, 'reduced', lambda out, *args: calls.append('selftest'))
     attempts, clock = contested_lock(monkeypatch, v)
     with v.zero_lock(current):
-        report = v.check_zero(path, baseline, None, mlx=Mlx())
+        report = v.check_zero(path, baseline, None, settings=SolverSettings())
     assert calls == [] and report['reason'].startswith('E_ZERO_LOCK: waited 3600 s')
     assert clock == [v.ZERO_LOCK_WAIT] and len(attempts) > 2  # the holder's attempt, then several of this run
 
@@ -394,8 +394,8 @@ def test_baseline_errors_come_before_the_lock(tmp_path, monkeypatch):
     empty.mkdir()
     contested_lock(monkeypatch, v)
     with v.zero_lock(current):
-        missing = v.check_zero(current, empty, None, mlx=Mlx())
-        same = v.check_zero(current, current, None, mlx=Mlx())
+        missing = v.check_zero(current, empty, None, settings=SolverSettings())
+        same = v.check_zero(current, current, None, settings=SolverSettings())
     assert [row['reason'] for row in missing['files'].values()] == ['E_BASELINE_MISSING'] * 2
     assert same['reason'].startswith('E_BASELINE_SAME_PATH')
 
@@ -435,16 +435,16 @@ def test_full_measurement_records_the_hash_of_the_bytes_it_read(tmp_path, monkey
 
     monkeypatch.setattr(validate, 'full_queries', full_queries)
     monkeypatch.setattr(validate, 'reduced', lambda out, *args: np.savez(out / 'selftest_values.npz', radiance=[1.0]))
-    assert v.check_zero(current, baseline, source, mlx=Mlx())['pass_'] is True and set(queries) == {2.0}
+    assert v.check_zero(current, baseline, source, settings=SolverSettings())['pass_'] is True and set(queries) == {2.0}
     assert json.loads((current / 'zero_identity.json').read_text())['full_source_sha256'] == measured
     queries.clear()
-    assert v.check_zero(current, baseline, source, mlx=Mlx())['pass_'] is False and set(queries) == {3.0}
+    assert v.check_zero(current, baseline, source, settings=SolverSettings())['pass_'] is False and set(queries) == {3.0}
     queries.clear()
     for bad in (np.zeros(shape[::-1]), np.zeros(shape, complex), np.zeros(shape, int),
                 np.full(shape, np.nan), np.full(shape, 1e100)):
         np.savez(source, source=bad, h=[1.0], chi=[1.0])
         with pytest.raises(RuntimeError, match='E_FULL_SOURCE_INPUT'):
-            validate.full_queries_values(current, 'numpy', 128, source)
+            validate.full_queries_values(current, 'numpy', 128, source, SolverSettings())
     assert not queries
 
 

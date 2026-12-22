@@ -126,18 +126,8 @@ def _reusable(current, code):
     return keep, record
 
 
-def prepare_zero(current, baseline, full_source, regenerate=False, *, mlx, settings=None, environ=None, locked=False):
-    """Compute the zero-layer measurements for comparison with the fixed pair, under `zero_lock(current)` (`locked`:
-    the caller holds it, as `check_zero` does to compare under the same lock).
-
-    A measurement in `current` is reused only when the record there names this code identity and its bytes and, for
-    the full measurement, the content of an explicit `full_source`; any other file is computed again. `regenerate`
-    computes both. A baseline that is the measurement folder or shares a file with it fails before any write."""
-    if not locked:
-        with zero_lock(current) as folder:
-            return prepare_zero(
-                folder, baseline, full_source, regenerate, mlx=mlx, settings=settings, environ=environ, locked=True
-            )
+def prepare_zero(current, baseline, full_source, regenerate, settings, default_source):
+    """Under zero_lock, refresh measurements whose code, files or explicit source changed."""
     reason = _aliased(current, baseline)
     if reason is not None:
         raise RuntimeError(reason)
@@ -146,11 +136,11 @@ def prepare_zero(current, baseline, full_source, regenerate=False, *, mlx, setti
         return
     from . import validate
 
-    code = zero_identity(mlx)
+    code = zero_identity(settings.mlx)
     keep, record = (set(), {}) if regenerate else _reusable(current, code)
     source_sha = record.get('full_source_sha256') if FULL_VALUES in keep else None
     if FULL_VALUES in keep and full_source is not None:
-        if source_sha != validate.full_source_sha256(validate.full_source_path(full_source, environ)):
+        if source_sha != validate.full_source_sha256(validate.full_source_path(full_source)):
             keep.discard(FULL_VALUES)  # recorded for other content than the explicit full source
             source_sha = None
     missing = [name for name in names if name not in keep]
@@ -160,7 +150,7 @@ def prepare_zero(current, baseline, full_source, regenerate=False, *, mlx, setti
     with TemporaryDirectory(dir=current) as tmp:
         stage = Path(tmp)
         if FULL_VALUES in missing:
-            source = full_source if full_source is not None else (environ or {}).get('SOSFUSE2_FULL_SOURCE')
+            source = full_source or default_source
             result = validate.full_queries(stage, 'numpy', 128, source, settings)
             if isinstance(result, dict) and result.get('source_sha256'):
                 source_sha = result['source_sha256']  # the source it read, also from SOSFUSE2_FULL_SOURCE
@@ -233,7 +223,7 @@ def zero_bytes(current, baseline, error=None):
     return dict(pass_=all(v['pass_'] for v in report.values()), files=report)
 
 
-def check_zero(current, baseline, full_source, regenerate=False, *, mlx, settings=None, environ=None):
+def check_zero(current, baseline, full_source, regenerate=False, *, settings, default_source=None):
     """V1 under `zero_lock`: reuse or compute the measurements in `current`, then compare them with the fixed pair.
 
     The checks that need no lock come first: a baseline that is the measurement fails V1 and every file row with
@@ -248,9 +238,7 @@ def check_zero(current, baseline, full_source, regenerate=False, *, mlx, setting
         if not all((baseline / name).is_file() for name in (SELFTEST_VALUES, FULL_VALUES)):
             return zero_bytes(current, baseline)
         with zero_lock(current) as folder:
-            prepare_zero(
-                folder, baseline, full_source, regenerate, mlx=mlx, settings=settings, environ=environ, locked=True
-            )
+            prepare_zero(folder, baseline, full_source, regenerate, settings, default_source)
             return zero_bytes(folder, baseline)
     except RuntimeError as exc:
         error = str(exc)
@@ -304,7 +292,7 @@ def independent_first(g, optics, n=16001):
     return value
 
 
-def thin_case(out, settings=None):
+def thin_case(out, settings):
     state = copy.deepcopy(normal_state())
     state.setdefault('stratosphere', {})['status'] = 'enabled'
     state['parameters'].update(aod550=0.0, stratosphere_tau550=1e-6, albedo=0.0, ozone_du=0.0)
@@ -446,7 +434,7 @@ def profile_grid(scope):
     )
 
 
-def timing(out, repeats=3, settings=None):
+def timing(out, repeats=3, *, settings):
     rows = []
     for tau in (0.0, 0.003):
         st = copy.deepcopy(normal_state())
@@ -509,7 +497,8 @@ def main(argv=None):
     current = a.out / 'val_zero'
     report = dict(
         V1=check_zero(
-            current, a.baseline, a.full_source, a.regenerate_zero, mlx=settings.mlx, settings=settings, environ=environ
+            current, a.baseline, a.full_source, a.regenerate_zero, settings=settings,
+            default_source=environ.get('SOSFUSE2_FULL_SOURCE'),
         )
     )
     report['V2'], s, scope, g = thin_case(a.out, settings)

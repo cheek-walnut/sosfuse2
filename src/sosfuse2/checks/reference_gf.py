@@ -30,7 +30,7 @@ def bake_template_path():
     return template
 
 
-def gf(args, F, report, *, environ=None, deterministic=None):
+def gf(args, F, report, *, environ):
     """Product state on the full grid with bake common() arguments and one cache root: cold, then warm."""
     M = manifest()
     fixed = M.get('gf') or {}
@@ -120,7 +120,7 @@ def gf(args, F, report, *, environ=None, deterministic=None):
                 host_cache=sorted({f"{e.get('kind')}|{e.get('result')}" for e in ev if e.get('phase') == 'host_cache'}),
             )
     c, w = rows['cold'], rows['warm']
-    mode = parse_deterministic((environ or {}).get('SOSFUSE2_DETERMINISTIC', '0')) if deterministic is None else deterministic
+    mode = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
     comparisons = {}
     for filename, key in (('table.npz', 'radiance'), ('source.npz', 'source')):
         with np.load(root / 'cold' / filename) as a, np.load(root / 'warm' / filename) as b:

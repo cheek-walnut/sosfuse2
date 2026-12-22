@@ -102,7 +102,7 @@ def _load_source(a, inputs, source, meta, s, wl, started):
     # Read and fingerprint the same snapshot without a second archive-sized allocation.
     with source.path.open('rb') as snapshot:
         full = radiance_table.load_source(
-            snapshot, s, wl, settings=inputs.cfg, backend=a.backend, full_settings=True
+            snapshot, s, wl, cfg=inputs.cfg, backend=a.backend, full_settings=True, solver_settings=inputs.settings
         )
         snapshot.seek(0)
         sha = hashlib.file_digest(snapshot, 'sha256').hexdigest()

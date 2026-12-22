@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.checks import reference_checks, reference_runs, testkit, validate as v
 
 from sosfuse2.checks.numerical_checks import within_tol
@@ -42,12 +43,12 @@ def computed(tmp_path_factory):
         pytest.skip(
             'record made with the real O4 asset (HITRAN 2024 CIA); this session uses the synthetic O4 test fixture'
         )
-    return v.reduced_values(tmp_path_factory.mktemp('reduced'), 'numpy', 128)
+    return v.reduced_values(tmp_path_factory.mktemp('reduced'), 'numpy', 128, SolverSettings())
 
 
 def judge(tmp_path, monkeypatch, computed):
     monkeypatch.setattr(v, 'reduced_values', lambda *a: copy.deepcopy(computed))
-    report, _ = v.reduced(tmp_path, 'numpy', 128)
+    report, _ = v.reduced(tmp_path, 'numpy', 128, SolverSettings())
     return report
 
 
@@ -144,7 +145,7 @@ def test_reference_checks_historical_reports_delta_and_old_engine_fixture_unchan
         return 0, [], None
 
     monkeypatch.setattr(reference_runs, 'child', child)
-    g = reference_checks.historical(tmp_path)
+    g = reference_checks.historical(tmp_path, environ=os.environ)
     assert g['pass_'] and g['code'] is None and g['historical_delta'] == dict(blocking=False, max_relative=5.39e-2)
     # The historical selftest keeps the old fixture.
     assert (

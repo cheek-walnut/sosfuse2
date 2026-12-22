@@ -10,6 +10,7 @@ SPECIALIZE / PHASE2_NOBARRIER / block 256: no arithmetic change (see doc);
              covered by preprocess identity + syntax log, not by NumPy.
 """
 
+import os
 import json
 import sys
 from pathlib import Path
@@ -28,6 +29,7 @@ if __name__ == '__main__' and '--host-only' in sys.argv:
     raise SystemExit(0 if run_strato_host(option.out, occupancy_only=False)['pass_'] else 1)
 
 import numpy as np
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.ray_geometry import create
 from sosfuse2.solve.endpoint_cells import TransientGeometry
 from sosfuse2.solve.sh_sidecar import sh_aux
@@ -189,7 +191,7 @@ def verdict(r):
 def main(out, source_npz):
     with np.load(source_npz) as z:
         src = z['source']
-    s, scope, _ = create(Path(out).parent / 'a6_geometry', 'selftest', [550.0], 'numpy', 128)
+    s, scope, _ = create(Path(out).parent / 'a6_geometry', settings=SolverSettings.from_environment(os.environ))
     r = dict(
         SH_AUX=dict(layout=check_sh_aux(src), transport_within_tol=check_transport(s, scope, src)),
         LANE_GROUND=check_lane_ground(s, scope),

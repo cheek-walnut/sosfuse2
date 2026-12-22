@@ -34,9 +34,9 @@ from .reference_store import (
 )
 
 
-def stage(F, names, args, report, *, environ=None, deterministic=None):
+def stage(F, names, args, report, *, environ):
     """Fresh runs for a later --bless --staged (no golden needed): complete solves, repeated at rtol 1e-5."""
-    det = parse_deterministic((environ or {}).get('SOSFUSE2_DETERMINISTIC', '0')) if deterministic is None else deterministic
+    det = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
     rs = []
     for i in range(1, args.runs + 1):
         label = f'run{i}'
@@ -83,9 +83,9 @@ def stage(F, names, args, report, *, environ=None, deterministic=None):
     return ok
 
 
-def bless(F, names, args, report, *, environ=None, deterministic=None):
+def bless(F, names, args, report, *, environ):
     """Two repeat runs passing fixed numerical checks update execution records only."""
-    det = parse_deterministic((environ or {}).get('SOSFUSE2_DETERMINISTIC', '0')) if deterministic is None else deterministic
+    det = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
     base = args.staged or args.out
     runs = run_all(F, names, base / 'run1', 'cupy', True, environ, reuse=args.staged and base / 'run1')
     again = run_all(F, names, base / 'run2', 'cupy', True, environ, reuse=args.staged and base / 'run2')
@@ -174,7 +174,7 @@ def bless(F, names, args, report, *, environ=None, deterministic=None):
     return True
 
 
-def bless_numpy(F, args, report, *, environ=None):
+def bless_numpy(F, args, report, *, environ):
     """Mac golden: E6 validate-mac PASS first; unchanged arrays keep their files."""
     try:
         e6 = json.loads(Path(args.e6).read_text()) if args.e6 else {}

@@ -262,7 +262,7 @@ def test_anchor_above_stop_is_refused(home, monkeypatch):
         reason='t',
     )
     report = dict(fixtures={}, checks={}, code=None)
-    assert reference_checks.bless(F, list(F['fixtures']), args, report) is False and report['code'] == 'E_CHECK_ANCHOR_HIGH'
+    assert reference_checks.bless(F, list(F['fixtures']), args, report, environ=os.environ) is False and report['code'] == 'E_CHECK_ANCHOR_HIGH'
     assert not (reference_store.REFERENCE_DATA / 'anchors.json').exists() and 'FX-C3|golden' in report['anchor_high']
 
 
@@ -439,7 +439,7 @@ def test_log_blend_removes_one_ulp_sensitivity(tmp_path, monkeypatch, perturbati
     from sosfuse2.backends import numpy_reference as ref
 
     F = reference_checks.load_fixtures()
-    env = reference_checks.fixture_env(F, 'FX-N')
+    env = reference_checks.fixture_env(F, 'FX-N', os.environ)
     for k in ('COLUMN', 'SUN', 'GROUND', 'GEOMETRY'):
         env[f'SOSFUSE2_{k}_WORKERS'] = '2'
     reference_checks.worker('fixed', 'FX-N', tmp_path / 'base', 'numpy', environ=env)
@@ -529,7 +529,7 @@ def test_automatic_bless_cannot_move_fixed_baseline(home, monkeypatch, cc):
     for n in range(1, 101):
         loaded['FX-A']['radiance'] = original * 1.0005**n
         report = dict(fixtures={}, checks={})
-        passed.append(reference_checks.bless(F, ['FX-A'], args, report))
+        passed.append(reference_checks.bless(F, ['FX-A'], args, report, environ=os.environ))
         if not passed[-1]:
             assert report['checks']['CUDA']['FX-A']['code'] == 'E_CHECK_CROSS_TOL'
     assert passed[0] and not any(passed[1:])
@@ -586,7 +586,7 @@ def test_gf_fixed_tolerance_and_decision_no_bypass(home, monkeypatch, delta, dec
     monkeypatch.setattr(reference_gf, 'child', fake_child)
     report = dict(checks={})
     args = NS(out=out, reference=ref, decision=decision, reason='test')
-    assert reference_checks.gf(args, F, report) == expected
+    assert reference_checks.gf(args, F, report, environ=os.environ) == expected
     assert report['checks']['F']['pass_'] == expected
     assert report['checks']['F']['change']['pass_'] == expected
     assert all(row['attach'] == ['hit'] for row in report['checks']['F']['runs'].values())
@@ -655,7 +655,7 @@ def test_gf_template_import_error_is_coded(home, monkeypatch, tmp_path):
     np.savez(ref, radiance=np.ones((2, 3)))
     args = NS(out=home / 'gf_test', reference=ref, decision=None, reason='test')
     with pytest.raises(reference_checks.CheckError, match='ImportError') as caught:
-        reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}))
+        reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}), environ=os.environ)
     assert caught.value.code == 'E_CHECK_TEMPLATE'
 
 
@@ -682,7 +682,7 @@ def test_bless_refuses_staged_runs_that_compare_nothing(home, monkeypatch, chang
     monkeypatch.setattr(reference_bless, 'run_all', load)
     before = reference_checks.manifest()
     with pytest.raises(reference_checks.CheckError, match=message) as stop:
-        reference_checks.bless(F, ['FX-A'], bless_arguments(home), dict(fixtures={}, checks={}))
+        reference_checks.bless(F, ['FX-A'], bless_arguments(home), dict(fixtures={}, checks={}), environ=os.environ)
     assert stop.value.code == 'E_CHECK_CONFIG' and reference_checks.manifest() == before
 
 
@@ -803,11 +803,11 @@ def test_complete_anchor_measurement(home, monkeypatch, selection):
     path = reference_store.REFERENCE_DATA / 'anchors.json'
     original = json.loads(path.read_text())
     if selection == 'all':
-        assert reference_checks.bless(F, list(F['fixtures']), args, report)
+        assert reference_checks.bless(F, list(F['fixtures']), args, report, environ=os.environ)
         assert set(json.loads(path.read_text())['anchors']) == set(original['anchors'])
     else:
         with pytest.raises(reference_checks.CheckError) as error:
-            reference_checks.bless(F, [selection], args, report)
+            reference_checks.bless(F, [selection], args, report, environ=os.environ)
         assert error.value.code == 'E_CHECK_CONFIG'
         assert json.loads(path.read_text()) == original
 
@@ -900,9 +900,9 @@ def test_child_log_reason(home, monkeypatch, mode, tail, code, want):
     np.savez(ref, radiance=np.ones((1,) * 4), **{k: [1] for k in reference_checks.TABLE_AXES})
     with pytest.raises(reference_checks.CheckError, match=want) as error:
         if mode == 'gf':
-            reference_checks.gf(NS(out=home, reference=ref, decision='initial'), reference_checks.load_fixtures(), {})
+            reference_checks.gf(NS(out=home, reference=ref, decision='initial'), reference_checks.load_fixtures(), {}, environ=os.environ)
         else:
-            reference_checks.historical(home)
+            reference_checks.historical(home, environ=os.environ)
     assert error.value.code == 'E_CHECK_WORKER'
 
 

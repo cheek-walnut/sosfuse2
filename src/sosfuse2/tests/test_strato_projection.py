@@ -6,12 +6,14 @@ kernel's FP32 product and sequential per-ray FP64 accumulation rules as host
 C++; compare NumPy loop and lane decomposition. GPU execution remains untested.
 """
 
+import os
 import argparse, ctypes, json, subprocess, sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.backends import numpy_reference
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.ray_geometry import create
 from sosfuse2.solve.endpoint_cells import TransientGeometry
 from sosfuse2.solve.source_iteration import Solver
@@ -71,7 +73,7 @@ def run(out):
     fn = ctypes.CDLL(str(lib)).project_seq
     fn.argtypes = [ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 5
     wl = 360 + (np.arange(15) + 0.5) * 470 / 15
-    s, scope, _ = create(out / 'geometry', 'selftest', wl, state=build()['states'][5])
+    s, scope, _ = create(out / 'geometry', 'selftest', wl, state=build()['states'][5], settings=SolverSettings.from_environment(os.environ))
     sv = Solver(s, TransientGeometry(s, scope))
     g = sv.geometry.cell(12)
     c = s.kernel.setup(s, g['nq'])

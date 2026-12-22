@@ -215,17 +215,8 @@ def run_example(root):
     """Run with a private work root and set the BLAS variables before NumPy loads."""
     root = Path(root).resolve()
     env = paths.child_env(example_environment(root))
-    code = """from pathlib import Path
-import json, sys
-from sosfuse2.jobs.walkthrough import _run_example
-
-record = _run_example(Path(sys.argv[1]))
-Path(sys.argv[2]).write_text(json.dumps(record))
-"""
-    with tempfile.TemporaryDirectory() as folder:
-        result = Path(folder) / 'record.json'
-        subprocess.run([sys.executable, '-B', '-c', code, root, result], env=env, check=True)
-        return json.loads(result.read_text())
+    subprocess.run([sys.executable, '-B', '-m', 'sosfuse2.jobs.walkthrough', '--example', root], env=env, check=True)
+    return json.loads((root / 'record.json').read_text())
 
 
 def _example_options(root, environ):
@@ -512,7 +503,11 @@ def main(argv=None):
         type=Path,
         help='empty folder to run in and keep, with table.npz (default: a temporary folder, removed after)',
     )
+    p.add_argument('--example', type=Path, help=argparse.SUPPRESS)
     a = p.parse_args(argv)
+    if a.example is not None:
+        (a.example / 'record.json').write_text(json.dumps(_run_example(a.example)))
+        return 0
     if a.write is not None:
         target = a.write.resolve()
         if not target.parent.is_dir() or target.is_relative_to(paths.PKG):

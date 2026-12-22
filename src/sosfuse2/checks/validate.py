@@ -252,7 +252,7 @@ def legacy_selftest():
         )
 
 
-def reduced_values(output, backend, block_size, settings=None):
+def reduced_values(output, backend, block_size, settings):
     """Reduced selftest values (two applies, legacy query directions); no comparison."""
     tt = time.perf_counter()
     s, scope, grid_settings = create(
@@ -301,7 +301,7 @@ def legacy_identity(settings):
     ], meta
 
 
-def reduced(output, backend, block_size, settings=None):
+def reduced(output, backend, block_size, settings):
     tt = time.perf_counter()
     m = reduced_values(output, backend, block_size, settings)
     value, L = m['value'], m['legacy']
@@ -347,8 +347,7 @@ def reduced(output, backend, block_size, settings=None):
     return report, m['packed']
 
 
-def full_source_path(path=None, environ=None):
-    selected = path if path is not None else (environ or {}).get('SOSFUSE2_FULL_SOURCE')
+def full_source_path(selected):
     if not selected:
         raise RuntimeError('E_FULL_SOURCE_INPUT: set --full-source or SOSFUSE2_FULL_SOURCE')
     try:
@@ -401,9 +400,9 @@ def read_full_source(artifact):
     return arrays, sha256
 
 
-def full_queries_values(output, backend, block_size, full_source=None, settings=None, environ=None):
+def full_queries_values(output, backend, block_size, full_source, settings):
     """35 queries on the accepted converged source: fused values and the original CPU transport (historical); no comparison."""
-    artifact = full_source_path(full_source, environ)
+    artifact = full_source_path(full_source)
     tt = time.perf_counter()
     arrays, source_sha256 = read_full_source(artifact)  # before the geometry is built
     s, scope, grid_settings = create(
@@ -452,9 +451,9 @@ def full_queries_values(output, backend, block_size, full_source=None, settings=
     )
 
 
-def full_queries(output, backend, block_size, full_source=None, settings=None, environ=None):
+def full_queries(output, backend, block_size, full_source, settings):
     tt = time.perf_counter()
-    m = full_queries_values(output, backend, block_size, full_source, settings, environ)
+    m = full_queries_values(output, backend, block_size, full_source, settings)
     actual, cpu = m['actual'], m['cpu']
     rec = load_record()
     ident = record_identity(
@@ -498,7 +497,7 @@ def full_queries(output, backend, block_size, full_source=None, settings=None, e
     )
 
 
-def spectral_values(output, field, block_size, settings=None):
+def spectral_values(output, field, block_size, settings):
     """The 15-lane log operator at an actual varying spectral optical depth: fused values and the original CPU transport."""
     wavelengths = SPECTRAL_WAVELENGTHS
     s, scope, grid_settings = create(
@@ -525,7 +524,7 @@ def spectral_values(output, field, block_size, settings=None):
     return dict(actual=actual, cpu=expected, settings=grid_settings, wavelength_nm=wavelengths, el=el, az=az, hs=-6.0)
 
 
-def spectral(output, field, block_size, settings=None):
+def spectral(output, field, block_size, settings):
     """The 15-lane log operator at an actual varying spectral optical depth."""
     m = spectral_values(output, field, block_size, settings)
     rec = load_record()
@@ -581,7 +580,7 @@ def spectral(output, field, block_size, settings=None):
     return dict(pass_=ident['pass_'] and all(bool(r['pass_']) for r in reports), record=ident, cases=reports)
 
 
-def parity(output, block_size, field, settings=None):
+def parity(output, block_size, field, settings):
     """CUDA hardware: actual CUDA vs same-operation NumPy, STRATO off/on, both 1 and 15 lanes."""
     reports = []
     for enabled, W in ((False, 1), (False, 15), (True, 1), (True, 15)):
@@ -634,11 +633,11 @@ def parity(output, block_size, field, settings=None):
     return dict(pass_=all(r['pass_'] for r in reports), cases=reports)
 
 
-def validate(output, backend='numpy', full=True, block_size=128, *, full_source=None, settings=None, environ=None):
+def validate(output, backend='numpy', full=True, block_size=128, *, full_source=None, settings):
     from .validation_evidence import capture, same
 
     load_record()  # E_SELFTEST_RECORD_MISSING before any work
-    source = full_source_path(full_source, environ) if full else None
+    source = full_source_path(full_source) if full else None
     before = capture(source, (LEGACY, LEGACY_META) if legacy_available() else ())
     report = dict(backend=backend, risk_class='D1', arithmetic_cases=cases())
     TIMERS.reset()

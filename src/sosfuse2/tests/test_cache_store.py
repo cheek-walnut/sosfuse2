@@ -404,7 +404,7 @@ def test_gf_cold_does_not_use_the_mirror(tmp_path, monkeypatch, br):
     monkeypatch.setattr(reference_gf, 'manifest', lambda: dict(gf=dict(radiance_sha256=reference_checks.sha(np.ones(1)))))
     args = NS(out=tmp_path / 'reference_checks', reference=reference, decision=None)
     with pytest.raises(reference_checks.CheckError, match='E_CHECK_WORKER'):
-        reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}))
+        reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}), environ=os.environ)
     ((cmd, env),) = seen
     work = tmp_path / 'reference_checks/gf/work'
     assert cmd[cmd.index('--geometry-cache') + 1] == str(work / 'cache/geometry') and cmd[
@@ -415,7 +415,7 @@ def test_gf_cold_does_not_use_the_mirror(tmp_path, monkeypatch, br):
     )
     work.mkdir(parents=True, exist_ok=True)  # the E_CHECK_CONFIG cold check still stands
     with pytest.raises(reference_checks.CheckError, match='E_CHECK_CONFIG'):
-        reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}))
+        reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}), environ=os.environ)
 
 
 def test_planner_cache_paths(tmp_path, monkeypatch, br, planner):

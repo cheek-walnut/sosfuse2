@@ -5,7 +5,6 @@ of production geometry residency. All mutable paths are under the caller's cache
 """
 
 import hashlib
-import os
 import json
 import shutil
 import time
@@ -33,12 +32,8 @@ def normal_state():
     return next(s for s in json.loads((paths.ASSETS / 'states_v1.json').read_text())['states'] if s['id'] == 'normal')
 
 
-def create(output, grid='selftest', wavelengths=(550.0,), backend='numpy', block_size=128, state=None, *, settings=None):
-    with stage('solver_create'):
-        return _create(output, grid, wavelengths, backend, block_size, state, settings)
-
-
-def _create(output, grid, wavelengths, backend, block_size, state, settings):
+@stage('solver_create')
+def create(output, grid='selftest', wavelengths=(550.0,), backend='numpy', block_size=128, state=None, *, settings):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     engine = load_engine()
@@ -47,10 +42,6 @@ def _create(output, grid, wavelengths, backend, block_size, state, settings):
 
     from ..atmosphere.density import profile_step_km, kernel_kwargs
 
-    if settings is None:
-        from .solver_settings import SolverSettings
-
-        settings = SolverSettings.from_environment(os.environ)
     kw = kernel_kwargs(profile_step_km(state))  # Kernel compiles the state's PROFILE node count (none at 0.5).
     s, scope, grid_settings = engine.create(
         state,

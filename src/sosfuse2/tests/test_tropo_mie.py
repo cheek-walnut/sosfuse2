@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.checks import testkit
 from sosfuse2.checks.numerical_checks import within_tol
 from sosfuse2.foundation import paths
@@ -316,7 +317,7 @@ def host(out):
     )
     # 2. reference with an HG table == HG reference; Kernel.setup of a Mie state
     state = copy.deepcopy(normal_state())
-    s, scope, _ = create(out / 'host_geometry', 'selftest', WL15, 'numpy', 128, state=state)
+    s, scope, _ = create(out / 'host_geometry', wavelengths=WL15, state=state, settings=SolverSettings.from_environment(os.environ))
     geo = TransientGeometry(s, scope)
     g = geo.cell(12)
     c = s.kernel.setup(s, g['nq'])
@@ -327,7 +328,7 @@ def host(out):
     rel = float(np.max(abs(b - a)) / np.max(abs(a)))
     mstate = copy.deepcopy(normal_state())
     mstate['troposphere_phase'] = dict(MIE)
-    sm, scope_m, _ = create(out / 'host_geometry_mie', 'selftest', WL15, 'numpy', 128, state=mstate)
+    sm, scope_m, _ = create(out / 'host_geometry_mie', wavelengths=WL15, state=mstate, settings=SolverSettings.from_environment(os.environ))
     gm_ = TransientGeometry(sm, scope_m).cell(12)
     cmie = sm.kernel.setup(sm, gm_['nq'])
     mie = numpy_reference.transport(gm_, cmie, field, True)
@@ -412,7 +413,7 @@ def gpu(out, only=None):
         if mie:
             state['troposphere_phase'] = dict(MIE)
         t0 = time.perf_counter()
-        s, scope, _ = create(out / f'gpu_{name}', 'selftest', WL15, 'cupy', 256, state=state)
+        s, scope, _ = create(out / f'gpu_{name}', 'selftest', WL15, 'cupy', 256, state=state, settings=SolverSettings.from_environment(os.environ))
         g = TransientGeometry(s, scope).cell(12)
         c = s.kernel.setup(s, g['nq'])
         rng = np.random.default_rng(7)
