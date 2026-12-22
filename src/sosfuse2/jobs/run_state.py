@@ -33,7 +33,13 @@ from .run_storage import atomic_json, verify_pack
 from .solve_worker import phase
 
 # Names that existing callers and the documentation import from here.
-from ..foundation.content_identity import package_hashes  # noqa: F401
+from ..foundation.content_identity import (  # noqa: F401
+    ACCEPTED_SOURCES,
+    DATA_ASSETS,
+    HOST_MODULES,
+    package_hashes,
+    package_info,
+)
 from ..solve.configuration import (  # noqa: F401
     ANDERSON_TOLERANCE,
     RECORD_FORMAT,

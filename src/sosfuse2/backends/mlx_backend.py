@@ -17,7 +17,7 @@ than the bound is one tile by itself.
 import os
 
 from .flags import GROUND_FLUX, MOMENTS
-from .mlx_inputs import TILE_ENV, tile_samples  # noqa: F401
+from .mlx_inputs import DEFAULT_TILE_SAMPLES, TILE_ENV, tile_samples  # noqa: F401
 
 ENV = 'SOSFUSE2_MLX'
 coverage = {}

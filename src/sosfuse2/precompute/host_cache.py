@@ -23,6 +23,8 @@ from ..foundation.array_cache import (
     array_hash as array_hash,
     cached,
     digest as digest,
+    housekeeping as housekeeping,
+    unavailable as unavailable,
 )
 from ..foundation import content_identity as source_identity, dependencies, paths
 

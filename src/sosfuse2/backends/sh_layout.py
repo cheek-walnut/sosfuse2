@@ -6,7 +6,7 @@ import numpy as np
 
 from .flags import GROUND_FLUX, MOMENTS, QUERY
 from sosfuse2.backends import vram_trace
-from .cuda_source import kernel_source as kernel_source
+from .cuda_source import kernel_location as kernel_location, kernel_source as kernel_source
 from sosfuse2.foundation.harmonics import count, source_size as source_size
 
 

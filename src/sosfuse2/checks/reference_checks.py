@@ -17,6 +17,7 @@ from . import reference_store
 # directory and the record destination live in reference_store only: patch them there.
 from .reference_bless import bless, bless_numpy, stage
 from .reference_compare import (
+    LEGACY_PROFILE_N as LEGACY_PROFILE_N,
     RATCHET_FACTOR,
     RATCHET_FLOOR,
     RTOL,
@@ -41,7 +42,7 @@ from .reference_compare import (
     tolerance as tolerance,
     toolkey as toolkey,
 )
-from .reference_gf import gf, plan_check as plan_check
+from .reference_gf import first_state as first_state, gf, plan_check as plan_check
 from .reference_runs import (
     child as child,
     child_reason as child_reason,

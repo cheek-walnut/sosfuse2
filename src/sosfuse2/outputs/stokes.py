@@ -22,6 +22,7 @@ from . import radiance_table, source_records
 # load_stokes is the public reader of this module (1.x); the other names stay importable for their existing users.
 from .quantized_stokes import (
     STOKES_Q_FORMAT as STOKES_Q_FORMAT,
+    STOKES_Q_MAX_WIDTH as STOKES_Q_MAX_WIDTH,
     decode_stokes_q as decode_stokes_q,
     encode_stokes_q as encode_stokes_q,
 )

@@ -25,10 +25,13 @@ from ..solve.bundle_queries import capture, evaluate_query, replay, state_bundle
 from ..atmosphere.components import check_external_optics, optics_table_hashes
 from ..solve.configuration import default_table_settings
 from .source_records import (
+    check_source_density as check_source_density,
+    check_source_refraction as check_source_refraction,
     check_source_tol as check_source_tol,
     load_source,
     read_source_header,
     read_source_record as read_source_record,
+    recorded_block as recorded_block,
     restored_settings,
     with_source_density,
 )

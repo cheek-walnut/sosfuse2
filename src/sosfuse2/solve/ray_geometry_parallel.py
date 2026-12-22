@@ -13,8 +13,8 @@ from types import SimpleNamespace as NS
 from ..precompute import column_parallel as cp
 from ..precompute.packed_cache import SerialPackedCache as SerialPackedCache
 from ..foundation.top import Domain
-from .endpoint_cells import EndpointCells
-from .geometry_workers import ENV as ENV, worker_event, workers
+from .endpoint_cells import EndpointCells, PackedCache as PackedCache
+from .geometry_workers import ENV as ENV, worker_event, worker_setting as worker_setting, workers
 
 _GEOMETRY = None
 _SOURCE_DRIFT = None
