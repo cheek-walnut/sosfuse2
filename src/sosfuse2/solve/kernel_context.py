@@ -12,13 +12,12 @@ from ..backends.arithmetic import projection_cosines
 from ..backends.cuda_source import kernel_source
 from ..backends.flags import (
     MOMENTS,
-    default_flags,
-    deterministic,
     ksplit_request as _ksplit_request,
     resolve_config,
     stage1_flags,
 )
 from ..backends.sh_layout import FastTransport, count, general_shared_bytes
+from ..backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from ..foundation import top
 from ..foundation.harmonics import degree_slices
 from ..foundation.timers import TIMERS
@@ -73,12 +72,30 @@ class KernelContext:
         *,
         profile_step_km=0.5,
         domain=None,
+        transport: Transport | None = None,
+        device: Device | None = None,
+        mlx: Mlx | None = None,
+        diagnostics: Diagnostics | None = None,
     ):
         if backend not in ('numpy', 'cupy'):
             raise ValueError('E_BACKEND: select numpy or cupy explicitly')
         if block_size not in (32, 64, 128, 256):
             raise ValueError('E_BLOCK_SIZE: select 32,64,128,256')
-        self.deterministic = deterministic()
+        if transport is None or device is None or mlx is None or diagnostics is None:
+            # Until callers pass settings.
+            environ = dict(os.environ)
+            if transport is None:
+                if flags is not None:
+                    environ.pop('SOSFUSE2_KERNEL_FLAGS', None)
+                transport = Transport.from_environment(environ)
+            device = device or Device.from_environment(environ)
+            mlx = mlx or Mlx.from_environment(environ)
+            diagnostics = diagnostics or Diagnostics.from_environment(environ)
+        self.transport_settings = transport
+        self.device = device
+        self.mlx = mlx
+        self.diagnostics = diagnostics
+        self.deterministic = transport.deterministic
         self.L = L
         self.K = count(L)
         self.height, self.g, self.backend, self.block_size = height, g, backend, block_size
@@ -89,24 +106,22 @@ class KernelContext:
         self.domain = domain or top.Domain(step_km=float(profile_step_km))
         self.profile_n = self.domain.n
         self.profile_step_km = self.domain.step_km
-        config = resolve_config(default_flags() if flags is None else flags)
+        config = resolve_config(transport.flags if flags is None else flags)
         self.flags = config.flags
-        from .ground_sh import configured_order
-
-        self.ground_sh_l = configured_order()
+        self.ground_sh_l = transport.ground_sh
         # Production default:
         # unset means KSPLIT=3 (VPROD + warm ray consumer + projection) where it applies (CuPy, STRATO/FW15, L<=16)
         # and the unsplit kernel elsewhere; SOSFUSE2_KSPLIT=0 forces the unsplit kernel, and an
         # explicit 1-3 still fails loudly on an unsupported configuration.
-        ks_text, self._ksplit_zero_reason = _ksplit_request(backend, config, L)
+        ks_text, self._ksplit_zero_reason = _ksplit_request(backend, config, L, transport)
         self.ksplit_mode = int(ks_text)
         self.ksplit = self.ksplit_mode > 0
         if self.ksplit_mode >= 2 and self.L > 16:
             raise ValueError(
                 'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT=2 or 3 (VPROD) is compiled for SH order L<=16 only (kernel.cu sos_vprod)'
             )
-        self.ksplit_verify = os.environ.get('SOSFUSE2_KSPLIT_VERIFY', '').strip() == '1'
-        if self.ksplit_verify and self.ksplit_mode not in (2, 3) and os.environ.get('SOSFUSE2_KSPLIT', '').strip():
+        self.ksplit_verify = transport.verify
+        if self.ksplit_verify and self.ksplit_mode not in (2, 3) and transport.ksplit is not None:
             raise ValueError(
                 'E_KSPLIT_VERIFY: SOSFUSE2_KSPLIT_VERIFY=1 compares PROD and VPROD and needs SOSFUSE2_KSPLIT=2 or 3'
             )
@@ -156,7 +171,7 @@ class KernelContext:
 
     @cached_property
     def budget(self):
-        return LaunchBudget(self.xp)
+        return LaunchBudget(self.xp, self.device)
 
     def basis(self, dirs, L):
         count(L)
@@ -173,7 +188,7 @@ class KernelContext:
         cfg = self.config(W)
         if self.ground_sh_l and not cfg.ground_sh_supported:
             raise ValueError('E_GROUND_SH_FLAGS: requires fused strato ground, split first light and HG')
-        ks, self._ksplit_zero_reason = _ksplit_request(self.backend, cfg, self.L)
+        ks, self._ksplit_zero_reason = _ksplit_request(self.backend, cfg, self.L, self.transport_settings)
         if hasattr(s, 'solar_beams'):
             ks, self._ksplit_zero_reason = '0', 'refraction'
         if cfg.layered:
@@ -225,7 +240,7 @@ class KernelContext:
         return general_shared_bytes(self.L, cfg, warps, phase, first, slim_rays=variant == 'slimray')
 
     def stage1_flags(self):
-        return stage1_flags(self.budget.device()[1])
+        return stage1_flags(self.budget.device()[1], self.transport_settings)
 
     def kernel_key(
         self,

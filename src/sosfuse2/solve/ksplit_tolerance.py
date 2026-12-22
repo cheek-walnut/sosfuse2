@@ -4,7 +4,6 @@ Call compare_tol with complete semantic groups, or compare_chunks with all piece
 of those groups. Missing/unwritten valid slots fail even when both sides agree.
 """
 
-import os
 from fractions import Fraction
 
 import numpy as np
@@ -12,8 +11,7 @@ import numpy as np
 from ..backends.transport_settings import verify_tolerance
 
 
-def tolerances(environ=None):
-    env = os.environ if environ is None else environ
+def tolerances(env):
     values = []
     for name, default in (('RTOL', '1e-5'), ('ATOL', '1e-7')):
         key = 'SOSFUSE2_KSPLIT_VERIFY_' + name

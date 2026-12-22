@@ -114,10 +114,18 @@ class _Scattering:
 
 class Solver:
     def __init__(
-        self, accepted, geometry, fixed_boxes=False, box_group=32, prepared=False, observer=None, box_evaluate=None
+        self, accepted, geometry, fixed_boxes=False, box_group=32, prepared=False, observer=None, box_evaluate=None,
+        *, anderson_history=None, export_moment=None,
     ):
         from ..atmosphere.stratosphere import attach
 
+        # Until callers pass settings.
+        if anderson_history is None:
+            anderson_history = os.environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device')
+        if export_moment is None:
+            export_moment = os.environ.get('SOSFUSE2_EXPORT_MOMENT') == '1'
+        self.anderson_history = parse_history(anderson_history)
+        self.export_moment = export_moment
         if not prepared:
             attach(accepted, accepted.ctx)
         self.s = accepted
@@ -186,7 +194,7 @@ class Solver:
         with stage('apply_warm'):
             moment, _ = self.geometry.evaluate(s, field, phase=MOMENTS, boundary=boundary)
         moment += self.first_moments
-        if os.environ.get('SOSFUSE2_EXPORT_MOMENT') == '1':
+        if self.export_moment:
             self.last_moment = moment  # incident-radiance SH moments of this evaluation
         if self._scattering is None:
             with vram_trace.item('source.coefficients'):
@@ -335,8 +343,8 @@ class Solver:
         return evaluated, _Evaluation(before, after, relative, change, recorded, apply_seconds, observer_seconds)
 
     def _new_history(self):
-        """Read the storage request once. The first mix can refine device placement."""
-        history_storage = parse_history(os.environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device'))
+        """The first mix can refine device placement."""
+        history_storage = self.anderson_history
         self.timings['anderson_history'] = history_storage
         anderson = AndersonHistory(
             self.kernel, self.s.W, history_storage == 'host', getattr(self.s, 'strato', None) is not None

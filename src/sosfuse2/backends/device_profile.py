@@ -76,10 +76,20 @@ def parse_cells(text: str) -> int | None:
     return int(cells)
 
 
-def select(device_name=None):
+def select(device_name=None, device=None):
     """Return (name, profile dict with overrides applied, reason)."""
     table = profiles()
-    forced = parse_profile(os.environ.get('SOSFUSE2_DEVICE_PROFILE', ''), table)
+    if device is None:
+        # Until callers pass settings.
+        env = os.environ
+        forced = parse_profile(env.get('SOSFUSE2_DEVICE_PROFILE', ''), table)
+        budget = launch_seconds('SOSFUSE2_LAUNCH_BUDGET_SECONDS', env.get('SOSFUSE2_LAUNCH_BUDGET_SECONDS'))
+        target = launch_seconds('SOSFUSE2_LAUNCH_TARGET_SECONDS', env.get('SOSFUSE2_LAUNCH_TARGET_SECONDS'))
+        pause = launch_pause(env.get('SOSFUSE2_LAUNCH_PAUSE_MS'))
+        cells = parse_cells(env.get('SOSFUSE2_LAUNCH_CELLS', ''))
+    else:
+        forced = device.profile
+        budget, target, pause, cells = device.budget, device.target, device.pause, device.cells
     if forced:
         name, reason = forced, 'env SOSFUSE2_DEVICE_PROFILE'
     elif device_name is None:
@@ -88,16 +98,13 @@ def select(device_name=None):
         name = next((k for k, v in table.items() if device_name in v.get('gpu_names', ())), 'cuda')
         reason = f'CUDA device {device_name!r}' + ('' if name != 'cuda' else ' (unlisted device, using default cuda profile)')
     p = dict(table[name])
-    budget = os.environ.get('SOSFUSE2_LAUNCH_BUDGET_SECONDS')
     if budget is not None:
-        p['launch_budget_seconds'] = _number('SOSFUSE2_LAUNCH_BUDGET_SECONDS', budget)
-    target = os.environ.get('SOSFUSE2_LAUNCH_TARGET_SECONDS')
+        p['launch_budget_seconds'] = budget
     if target is not None:
-        p['launch_target_seconds'] = _number('SOSFUSE2_LAUNCH_TARGET_SECONDS', target)
-    pause = launch_pause(os.environ.get('SOSFUSE2_LAUNCH_PAUSE_MS'))
+        p['launch_target_seconds'] = target
     if pause is not None:
         p['launch_pause_ms'] = pause
-    p['launch_cells_fixed'] = parse_cells(os.environ.get('SOSFUSE2_LAUNCH_CELLS', ''))
+    p['launch_cells_fixed'] = cells
     for key in ('launch_budget_seconds', 'launch_target_seconds'):
         p[key] = _number(key, p.get(key))
     if (
@@ -120,26 +127,26 @@ def cuda_device_name(xp):
     return name.decode() if isinstance(name, bytes) else str(name)
 
 
-def pool_limit_bytes(free):
+def pool_limit_bytes(free, device=None, *, limit_text=None):
     """Cap for the CuPy default memory pool, in bytes: the free device memory minus 1 GiB, or SOSFUSE2_POOL_LIMIT_GIB
     (GiB, a positive number) when that is smaller. Up to 1.3.4 the cap was min(20 GiB, free - 1 GiB) at every site, which
     refused a state that needed more than 20 GiB on any card (E_PERSISTENT_VRAM_ADMISSION, for example, a 24 GB state despite sufficient free memory)."""
     room = int(free) - 1024**3
-    value = os.environ.get('SOSFUSE2_POOL_LIMIT_GIB', '')
-    gib = pool_limit_gib(value)
+    if device is None:
+        # Until callers pass settings.
+        limit_text = os.environ.get('SOSFUSE2_POOL_LIMIT_GIB', '').strip()
+        gib = pool_limit_gib(limit_text)
+    else:
+        gib = device.pool_limit
     if gib is None:
         return room
     if gib * 1024**3 >= room:  # float compare first: a huge value would overflow int()
         return room
     limit = int(gib * 1024**3)
     if limit < 1:  # set_limit(size=0) removes the limit in CuPy, the opposite of what was asked
-        raise ValueError(f'E_DEVICE_PROFILE: invalid SOSFUSE2_POOL_LIMIT_GIB={value.strip()!r}')
+        value = limit_text if limit_text is not None else str(gib)
+        raise ValueError(f'E_DEVICE_PROFILE: invalid SOSFUSE2_POOL_LIMIT_GIB={value!r}')
     return limit
-
-
-def _reserve_factor(name, default):
-    factor = parse_reserve(name, os.environ.get(name, ''))
-    return default if factor is None else factor
 
 
 def parse_reserve(name: str, text: str) -> float | None:
@@ -152,19 +159,17 @@ def parse_reserve(name: str, text: str) -> float | None:
     return factor
 
 
-def field_reserve_factors():
+def field_reserve_factors(device):
     """Requested field reserve and optional lower bound for a lone state's admission."""
-    requested = _reserve_factor('SOSFUSE2_FIELD_RESERVE', 30)
-    minimum = _reserve_factor('SOSFUSE2_FIELD_RESERVE_MIN', None)
+    requested = device.field_reserve
+    minimum = device.field_reserve_min
     if minimum is not None and minimum > requested:
         raise ValueError('E_DEVICE_PROFILE: SOSFUSE2_FIELD_RESERVE_MIN exceeds SOSFUSE2_FIELD_RESERVE')
     return requested, minimum
 
 
-def reserved_field_bytes(field_bytes, factor=None):
+def reserved_field_bytes(field_bytes, factor=30):
     """Reserve whole bytes for a state's source fields, using integer arithmetic for the default."""
-    if factor is None:
-        factor = _reserve_factor('SOSFUSE2_FIELD_RESERVE', 30)
     size = factor * int(field_bytes)
     if isinstance(size, float) and not math.isfinite(size):
         raise ValueError(f'E_DEVICE_PROFILE: invalid SOSFUSE2_FIELD_RESERVE={factor!r}')
@@ -207,7 +212,7 @@ def first_light_split_error(flags, strato, profile_name, profile):
     )
 
 
-def apply_pool_limit(xp):
+def apply_pool_limit(xp, device=None, *, limit_text=None):
     """Apply the memory pool ceiling and return (limit, driver_free), in bytes."""
     pool = xp.get_default_memory_pool()
     driver_free, _ = xp.cuda.runtime.memGetInfo()
@@ -220,7 +225,7 @@ def apply_pool_limit(xp):
             f'driver_free_bytes={driver_free}, pool_free_bytes={pool_free})'
         )
     # set_limit caps the whole pool, including live allocations such as resident geometry.
-    limit = pool_limit_bytes(free + pool.used_bytes())
+    limit = pool_limit_bytes(free + pool.used_bytes(), device, limit_text=limit_text)
     pool.set_limit(size=limit)
     return limit, driver_free
 

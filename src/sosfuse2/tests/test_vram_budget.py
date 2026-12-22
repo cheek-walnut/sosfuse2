@@ -13,8 +13,9 @@ from sosfuse2.solve.source_solver import Kernel
 
 @pytest.mark.parametrize('mode', [0, 1, 2, 3])
 def test_decision_items(mode, monkeypatch):
-    monkeypatch.delenv('SOSFUSE2_KSPLIT_AERO_MB', raising=False)
-    k = Kernel()
+    from sosfuse2.backends.transport_settings import Transport
+
+    k = Kernel(transport=Transport())
     k.K, k.ksplit_mode, k.ksplit_verify = 153, mode, False
     k.host = np.asarray
     k.config = lambda: SimpleNamespace(c3_fw15=True)
@@ -59,14 +60,15 @@ def test_warning_ranks_peak_and_reserve():
     assert warning.endswith('largest: peak.column_records=120 B, reserve.source_fields=100 B')
 
 
-def test_admission_sums(monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_FIELD_RESERVE', '1.5')
+def test_admission_sums():
+    from sosfuse2.jobs.pipeline_execution import _admission_items
+
     state = SimpleNamespace(W=15, strato=None, geo=SimpleNamespace(ns=3), kernel=SimpleNamespace(L=16))
     assert vram.admission_field_bytes(state) == 3 * 571 * 15 * 4
     state.strato = {}
     assert vram.admission_field_bytes(state) == 3 * 1132 * 15 * 4
     fields = int(1.5 * 3 * 1132 * 15 * 4)
     for split, floor in [(False, 0), (True, 5_100_000_000)]:
-        admission = vram.admission_items(state, 150, split)
+        admission = _admission_items(state, 150, split, 1.5)
         assert admission == dict(payload_arrays=150, source_fields=fields, ksplit_floor=floor)
         assert admission.total() == 150 + fields + floor

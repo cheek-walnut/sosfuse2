@@ -5,7 +5,6 @@ of shorter ray launches may fill it before projection. Queue indices are local
 to the span, while cell offsets and the projection base stay bundle-relative.
 """
 
-import os
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -81,11 +80,11 @@ def _buffer_shape(launch, bundle, backend, to_host, ray_mode):
     return rays, cells, offsets, spans
 
 
-def prepare_ray_buffers(launch, bundle, backend, to_host) -> RayBuffers:
+def prepare_ray_buffers(launch, bundle, backend, to_host, fl_project) -> RayBuffers:
     """Configure the ray queue for phase zero. A single launch can also project in place."""
     if not launch.first and launch.mode != 'single':
         raise ValueError('E_FL_RAYSPLIT_LAUNCH_CELLS: WARM_RAYSPLIT needs one launch per cell grid')
-    ray_mode = launch.mode != 'single' or os.environ.get('SOSFUSE2_FL_PROJECT', '').strip() == '1'
+    ray_mode = launch.mode != 'single' or fl_project
     rays, cells, offsets, spans = _buffer_shape(launch, bundle, backend, to_host, ray_mode)
     # Queue head, one completion counter per cell and the ray limit.
     sync = launch.xp.zeros(cells + 2, 'i4')

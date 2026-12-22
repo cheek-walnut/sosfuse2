@@ -507,26 +507,20 @@ class Raw:
 
 def capture_kernel(step, W=15):
     from sosfuse2.backends.flags import resolve_config
+    from sosfuse2.backends.transport_settings import Transport
 
     runtime = SimpleNamespace(
         getDevice=lambda: 0,
         getDeviceProperties=lambda d: dict(sharedMemPerBlockOptin=1 << 30, sharedMemPerBlock=1 << 30),
     )
-    k = source_solver.Kernel(flags=resolve_config({'STRATO'}, W=W).flags, backend='numpy', L=16, **density.kernel_kwargs(step))
+    transport = Transport(flags=resolve_config({'STRATO'}, W=W).flags, ksplit=0, fmad=False, fastmath=False)
+    k = source_solver.Kernel(transport=transport, backend='numpy', L=16, **density.kernel_kwargs(step))
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=SimpleNamespace(runtime=runtime))
     k.budget.device = lambda: ('capture', {'stage1_defaults': ()}, 'test')
     return k
 
 
-def test_g_one_key_rule_and_profile_option(subtests, monkeypatch):
-    for name in (
-        'SOSFUSE2_KSPLIT',
-        'SOSFUSE2_KSPLIT_VERIFY',
-        'SOSFUSE2_GROUND_SH_L',
-        'SOSFUSE2_FMAD',
-        'SOSFUSE2_FASTMATH',
-    ):
-        monkeypatch.setenv(name, '0')
+def test_g_one_key_rule_and_profile_option(subtests):
     for W in (1, 15):
         for step, n in STEPS:
             with subtests.test(W=W, n=n):
@@ -561,10 +555,8 @@ def test_g_one_key_rule_and_profile_option(subtests, monkeypatch):
                     assert len(keys) == 4 and all(('PROFILE_N', n) in key for key in keys)
 
 
-def test_g_shared_raw_dict_161_641_161(monkeypatch):
+def test_g_shared_raw_dict_161_641_161():
     """At CPU level: one compiled (raw, attributes) pair shared like the persistent service."""
-    for name in ('SOSFUSE2_KSPLIT', 'SOSFUSE2_FMAD', 'SOSFUSE2_FASTMATH'):
-        monkeypatch.setenv(name, '0')
     shared = ({}, {})
     a, b, c = capture_kernel(0.5), capture_kernel(0.125), capture_kernel(0.5)
     for k in (a, b, c):

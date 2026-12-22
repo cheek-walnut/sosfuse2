@@ -23,15 +23,14 @@ def stage1_override(name: str, text: str) -> bool | None:
     return value == '1' if value else None
 
 
-def stage1_flags(profile):
+def stage1_flags(profile, transport):
     """Apply explicit arithmetic overrides to the selected device's defaults."""
     defaults = set(profile.get('stage1_defaults') or ())
     unknown = defaults.difference(STAGE1_FLAGS)
     if unknown:
         raise ValueError(f'E_DEVICE_PROFILE: unknown stage1_defaults {sorted(unknown)}')
     enabled = []
-    for name in STAGE1_FLAGS:
-        value = stage1_override(name, os.environ.get('SOSFUSE2_' + name, ''))
+    for name, value in zip(STAGE1_FLAGS, (transport.fmad, transport.fastmath)):
         if value or (value is None and name in defaults):
             enabled.append(name)
     return tuple(enabled)
@@ -240,12 +239,16 @@ def parse_ksplit(value: str) -> str:
     return text
 
 
-def ksplit_request(backend, config, L):
+def ksplit_request(backend, config, L, transport=None):
     """Return the requested mode and, for an unsplit pass, the reason for disabling it.
 
     Explicit orders and modes are validated by the caller once the kernel width is known.
     """
-    text = parse_ksplit(os.environ.get('SOSFUSE2_KSPLIT', ''))
+    if transport is None:
+        # Until callers pass settings.
+        text = parse_ksplit(os.environ.get('SOSFUSE2_KSPLIT', ''))
+    else:
+        text = '' if transport.ksplit is None else str(transport.ksplit)
     if config.instrumented:
         return '0', 'instrumented'
     if text:
@@ -261,8 +264,8 @@ def ksplit_request(backend, config, L):
     return KSPLIT_DEFAULT, None
 
 
-def ksplit_setting(backend, flags, L, W=15):
+def ksplit_setting(backend, flags, L, W=15, *, transport=None):
     """Resolve KSPLIT for the given wavelength count.
     The default needs CuPy, W=15, STRATO, L<=16 and uninstrumented transport.
     """
-    return ksplit_request(backend, resolve_config(flags, W=W), L)[0]
+    return ksplit_request(backend, resolve_config(flags, W=W), L, transport)[0]

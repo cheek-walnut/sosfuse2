@@ -385,15 +385,16 @@ def test_registered_source_order():
         ] + ([('components', 'atmosphere/components.py')] if density_mode else [])
 
 
-def test_compile_cache_tracks_exact_cuda_sources(monkeypatch):
+def test_compile_cache_tracks_exact_cuda_sources():
     from sosfuse2.backends.compile_cache import cache_key
+    from sosfuse2.backends.transport_settings import Transport
     from sosfuse2.foundation import dependencies
 
-    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', '')
-    baseline = cache_key('mock', {}, 128)
+    transport = Transport()
+    baseline = cache_key('mock', {}, 128, transport=transport)
     for name in dependencies.COMPILED_SOURCES:
         with patch_source(paths.PKG / name, lambda data: data + b'\n// edited\n'):
-            assert (cache_key('mock', {}, 128) != baseline) == name.endswith('.cu'), name
+            assert (cache_key('mock', {}, 128, transport=transport) != baseline) == name.endswith('.cu'), name
 
 
 def test_cache_scope_matrix(tmp_path, monkeypatch):

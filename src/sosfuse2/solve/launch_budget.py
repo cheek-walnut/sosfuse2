@@ -9,10 +9,11 @@ Run after editing: python -m pytest -q src/sosfuse2/tests/test_launch_split.py s
 """
 
 import math
-import os
 import time
 
 import numpy as np
+
+from ..backends.transport_settings import Device
 
 
 def budget_seconds(profile):
@@ -216,8 +217,9 @@ class LaunchBudget:
     # Optional profiler for calls inside a timed group, including the split basis.
     profile_entry = None
 
-    def __init__(self, xp):
+    def __init__(self, xp, settings: Device):
         self.xp = xp
+        self.settings = settings
 
     def freeze_sizing(self, observations=None):
         """Keep predicting from one warm-up while logging actual ranges and enforcing the device limit."""
@@ -228,19 +230,14 @@ class LaunchBudget:
         return self.__dict__.get('_launch_obs', {})
 
     def launch_cells(self):
-        text = os.environ.get('SOSFUSE2_LAUNCH_CELLS', '').strip()
-        if not text:
-            return 0
-        if not (text.isascii() and text.isdigit()):
-            raise ValueError('E_LAUNCH_CELLS: SOSFUSE2_LAUNCH_CELLS must be a non-negative integer')
-        return int(text)
+        return self.settings.cells or 0
 
     def device(self):
         """(name, profile, reason) from backends/configs/devices.json, read once per Kernel (device_profile.py)."""
         if getattr(self, '_device', None) is None:
             from ..backends.device_profile import select, cuda_device_name
 
-            self._device = select(cuda_device_name(self.xp) if self.xp is not np else None)
+            self._device = select(cuda_device_name(self.xp) if self.xp is not np else None, self.settings)
             self.launch_log = dict(
                 profile=self._device[0],
                 reason=self._device[2],

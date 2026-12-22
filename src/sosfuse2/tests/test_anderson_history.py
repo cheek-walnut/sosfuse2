@@ -65,9 +65,9 @@ class DeviceKernel:
 
 def solve(kernel, waves, storage, monkeypatch, *, free=None):
     """Solve x = forcing + contraction * x. free(reserve, source ring, residual ring) sets the free device bytes."""
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', storage)
     forcing, contraction = problem(waves)
-    solver = Solver(SimpleNamespace(W=waves, geo=SimpleNamespace(ns=NS), kernel=kernel), None, prepared=True)
+    state = SimpleNamespace(W=waves, geo=SimpleNamespace(ns=NS), kernel=kernel)
+    solver = Solver(state, None, prepared=True, anderson_history=storage)
     if kernel.xp is np:
         solver.apply = lambda x: forcing + contraction * x
         solver.observer = lambda x: np.broadcast_to(x[0, 0], (7, 7, waves)).copy()
@@ -137,10 +137,10 @@ def test_device_allocation_failure_continues_on_the_host(name, monkeypatch):
     np.testing.assert_allclose(field, reference, rtol=1e-3, atol=0)
 
 
-def test_nonfinite_source_of_a_converged_wavelength_is_reported(monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'device')
+def test_nonfinite_source_of_a_converged_wavelength_is_reported():
     forcing, contraction = problem(3)
-    solver = Solver(SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel()), None, prepared=True)
+    state = SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel())
+    solver = Solver(state, None, prepared=True, anderson_history='device')
     calls = []
 
     def apply(x):
@@ -156,11 +156,11 @@ def test_nonfinite_source_of_a_converged_wavelength_is_reported(monkeypatch):
         solver.solve(max_eval=24, tolerance=1e-5)
 
 
-def test_nonfinite_observer_box_is_reported(monkeypatch):
+def test_nonfinite_observer_box_is_reported():
     """A non-finite stopping box with a finite source stops at once instead of running to E_NOT_CONVERGED."""
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'device')
     forcing, contraction = problem(3)
-    solver = Solver(SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel()), None, prepared=True)
+    state = SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel())
+    solver = Solver(state, None, prepared=True, anderson_history='device')
     calls = []
     boxes = []
 
@@ -189,15 +189,15 @@ def _monitored_solver(observer, calls):
         calls.append(1)
         return forcing + contraction * x
 
-    solver = Solver(SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel()), None, prepared=True)
+    state = SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel())
+    solver = Solver(state, None, prepared=True, anderson_history='device')
     solver.apply = apply
     solver.observer = observer
     return solver
 
 
-def test_nonfinite_stopping_box_before_the_first_evaluation_is_reported(monkeypatch):
+def test_nonfinite_stopping_box_before_the_first_evaluation_is_reported():
     """An infinite stopping box of the initial source stops before the first evaluation."""
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'device')
     calls = []
 
     def observer(x):
@@ -210,10 +210,9 @@ def test_nonfinite_stopping_box_before_the_first_evaluation_is_reported(monkeypa
     assert calls == []
 
 
-def test_nonfinite_record_box_does_not_stop_the_iteration(monkeypatch):
+def test_nonfinite_record_box_does_not_stop_the_iteration():
     """The recorded box of the extended top (the last row, -18 deg) is a diagnostic: a NaN there neither stops the
     solve nor keeps it from converging, and the record keeps the NaN."""
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'device')
     calls = []
 
     def observer(x):
@@ -229,13 +228,12 @@ def test_nonfinite_record_box_does_not_stop_the_iteration(monkeypatch):
     assert np.isnan(stats['history'][-1]['record_observer_relative'][0][1])  # [record row][wavelength]
 
 
-def test_atomic_json_nulls_only_nonfinite_record_diagnostics(tmp_path, monkeypatch):
+def test_atomic_json_nulls_only_nonfinite_record_diagnostics(tmp_path):
     """Non-finite values in source_solve.history[].record_observer_relative become null on a save copy only;
     the in-memory solve record stays untouched and any other non-finite field is still refused."""
     import json
     from sosfuse2.jobs.run_storage import atomic_json
 
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'device')
     calls = []
 
     def observer(x):

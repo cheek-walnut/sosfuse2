@@ -6,7 +6,6 @@ split executor borrows device state and timing through a weak reference.
 """
 
 import json
-import os
 import sys
 import time
 import weakref
@@ -14,7 +13,6 @@ import weakref
 import numpy as np
 
 from ..backends.flags import MOMENTS
-from ..backends.transport_settings import split_fallback
 from ..atmosphere.components import allocate_column_records, column_record_bytes
 from ..backends import vram_budget
 from ..backends.vram_budget import aero_w
@@ -117,7 +115,7 @@ class SplitExecutor(SplitDiagnostics):
                 items=dict(peak={}, reserve={}),
             )
             return s.ksplit_decision
-        fallback = split_fallback(os.environ.get('SOSFUSE2_KSPLIT_FALLBACK', '1'))
+        fallback = self.context.transport_settings.ksplit_fallback
 
         sizing = StateBudget(self.context, s, bundles)
         while True:
@@ -193,7 +191,7 @@ class SplitExecutor(SplitDiagnostics):
         W = s.W
         _, pcum = point_offsets(self.context, bundle)
         points = int(pcum[-1])
-        cap_points = aerosol_limit(W) or vram_budget.aerosol_cap(1024, W)
+        cap_points = aerosol_limit(W, self.context.transport_settings.ksplit_aero_mb) or vram_budget.aerosol_cap(1024, W)
         words = cap_points * 4 * aero_w(W)
         aero = self.__dict__.get('ksplit_aero')
         resize = aero is None or aero.size < words
@@ -288,7 +286,7 @@ class SplitExecutor(SplitDiagnostics):
         bundle.ksplit = None
         row = bundle_cost(self.context, s, bundle, phase)
         points = row['points']
-        env_cap = aerosol_limit(s.W)
+        env_cap = aerosol_limit(s.W, self.context.transport_settings.ksplit_aero_mb)
         others = self.__dict__.setdefault('_ksplit_held', {})
         others.pop(id(bundle), None)
         budget, free = self._visitor_budget(s, row, phase, env_cap, others)
@@ -449,7 +447,7 @@ class SplitExecutor(SplitDiagnostics):
             sync[0:1].fill(q0)
             sync[ncel + 1 : ncel + 2].fill(q1)
             nb = max(1, -(-(q1 - q0) // (KSPLIT_BLOCK // 32)))
-            identify = variant == 'slimray' and os.environ.get('SOSFUSE2_P2MIN_NVTX', '0') == '1'
+            identify = variant == 'slimray' and self.context.diagnostics.nvtx
             if identify:
                 print(
                     'P2MIN_SLIMRAY '

@@ -13,8 +13,11 @@ _NO_SCOPE = nullcontext()
 EVENT_MIN_BYTES = 1024**2
 
 
-def enabled(backend):
-    return backend == 'cupy' and os.environ.get('SOSFUSE2_VRAM_TRACE') == '1'
+def enabled(backend, device=None):
+    if device is None:
+        # Until callers pass settings.
+        return backend == 'cupy' and os.environ.get('SOSFUSE2_VRAM_TRACE') == '1'
+    return backend == 'cupy' and device.vram_trace
 
 
 def item(name):

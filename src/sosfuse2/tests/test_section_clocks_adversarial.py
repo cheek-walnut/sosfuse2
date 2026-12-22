@@ -14,6 +14,7 @@ import json
 import math
 import os
 from pathlib import Path
+from sosfuse2.backends.transport_settings import Device, Diagnostics
 import re
 import subprocess
 import sys
@@ -114,8 +115,8 @@ class FakeRaw:
                 counters[c, tile, warp] = values + [sum(values) + 3]
 
 
-def launch_fixture(module=source_solver, flags=(), W=15, cells=5, block=256):
-    kernel = module.Kernel(flags=flags, block_size=block)
+def launch_fixture(module=source_solver, flags=(), W=15, cells=5, block=256, **settings):
+    kernel = module.Kernel(flags=flags, block_size=block, **settings)
     xp = FakeXP()
     kernel.xp = xp
     raw = FakeRaw(FLAG in flags)
@@ -182,15 +183,11 @@ def launch_fixture(module=source_solver, flags=(), W=15, cells=5, block=256):
 def run_launch(fixture, directory, *, module=source_solver, chunk=0, phase=0, first=False, timed=False):
     kernel, xp, raw, state, bundle, field = fixture
     text = io.StringIO()
+    env = {'CUDA_VISIBLE_DEVICES': '1'}
+    if module is not source_solver:
+        env['SOSFUSE2_LAUNCH_CELLS'] = str(chunk)
     with (
-        patch.dict(
-            os.environ,
-            {
-                'SOSFUSE2_SECTION_CLOCKS_DIR': str(directory),
-                'SOSFUSE2_LAUNCH_CELLS': str(chunk),
-                'CUDA_VISIBLE_DEVICES': '1',
-            },
-        ),
+        patch.dict(os.environ, env),
         patch.object(module, 'stage', lambda *a, **k: contextlib.nullcontext()),
         patch.object(transport_launch, 'stage', lambda *a, **k: contextlib.nullcontext()),
         patch.object(transport_program, 'stage', lambda *a, **k: contextlib.nullcontext()),
@@ -325,11 +322,10 @@ class FlagAdversarial(unittest.TestCase):
 
 class LaunchAdversarial(unittest.TestCase):
     def test_missing_clock_directory_fails_before_numeric_launch(self):
-        fixture = launch_fixture(flags=(FLAG,))
+        fixture = launch_fixture(flags=(FLAG,), diagnostics=Diagnostics())
         kernel, xp, raw, state, bundle, field = fixture
-        with patch.dict(os.environ, {'SOSFUSE2_SECTION_CLOCKS_DIR': ''}):
-            with self.assertRaisesRegex(ValueError, 'E_SECTION_CLOCK_OUTPUT'):
-                kernel.launch(bundle, state, field)
+        with self.assertRaisesRegex(ValueError, 'E_SECTION_CLOCK_OUTPUT'):
+            kernel.launch(bundle, state, field)
         self.assertEqual(raw.calls, [])
         self.assertEqual(xp.allocations, [])
 
@@ -339,7 +335,7 @@ class LaunchAdversarial(unittest.TestCase):
             for flags, chunk in itertools.product(((), A), (0, 2)):
                 with self.subTest(flags=flags, chunk=chunk):
                     before = launch_fixture(original, flags)
-                    after = launch_fixture(source_solver, flags)
+                    after = launch_fixture(source_solver, flags, device=Device(cells=chunk))
                     bo, br = run_launch(before, Path(directory) / 'before', module=original, chunk=chunk)
                     ao, ar = run_launch(after, Path(directory) / 'after', chunk=chunk)
                     self.assertEqual((br, ar), ([], []))
@@ -365,7 +361,10 @@ class LaunchAdversarial(unittest.TestCase):
             cases = itertools.product(((), A), (1, 15), (32, 256), (0, 2), (0, 1, 2))
             for flags, W, block, chunk, phase in cases:
                 with self.subTest(flags=flags, W=W, block=block, chunk=chunk, phase=phase):
-                    fixture = launch_fixture(flags=flags + (FLAG,), W=W, block=block)
+                    fixture = launch_fixture(
+                        flags=flags + (FLAG,), W=W, block=block, device=Device(cells=chunk),
+                        diagnostics=Diagnostics(section_clocks=Path(directory)),
+                    )
                     kernel, xp, raw, state, bundle, field = fixture
                     field_before = field.tobytes()
                     output, reports = run_launch(fixture, directory, chunk=chunk, phase=phase)
@@ -394,7 +393,7 @@ class LaunchAdversarial(unittest.TestCase):
 
     def test_new_buffer_each_launch_raw_artifacts_provenance_and_events(self):
         with tempfile.TemporaryDirectory() as directory:
-            fixture = launch_fixture(flags=A + (FLAG,))
+            fixture = launch_fixture(flags=A + (FLAG,), diagnostics=Diagnostics(section_clocks=Path(directory)))
             out1, reports1 = run_launch(fixture, directory)
             counters1 = fixture[2].counter_views[-1]
             counters1.fill(2**63)  # allocator/prior-launch poison cannot affect a fresh buffer
@@ -422,7 +421,7 @@ class LaunchAdversarial(unittest.TestCase):
 
     def test_clock_on_off_on_does_not_leak_argument_or_buffer(self):
         with tempfile.TemporaryDirectory() as directory:
-            fixture = launch_fixture(flags=A + (FLAG,))
+            fixture = launch_fixture(flags=A + (FLAG,), diagnostics=Diagnostics(section_clocks=Path(directory)))
             _, first = run_launch(fixture, directory)
             fixture[0].flags = tuple(sorted(A))
             fixture[2].clocks = False

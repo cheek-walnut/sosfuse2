@@ -4,11 +4,10 @@ reserved_field_bytes); no CUDA, no engine.
 Run: python -B -m sosfuse2.tests.test_pool_limit
 """
 
-import os
 import unittest
-from unittest import mock
 
 from sosfuse2.backends import device_profile
+from sosfuse2.backends.transport_settings import Device
 from sosfuse2.foundation import paths
 from sosfuse2.jobs.pipeline_execution import ResidentService, _admission_reservation, _payload_bytes
 
@@ -16,11 +15,8 @@ GIB = 1024**3
 
 
 def cap(free, value=None):
-    env = {k: v for k, v in os.environ.items() if k != 'SOSFUSE2_POOL_LIMIT_GIB'}
-    if value is not None:
-        env['SOSFUSE2_POOL_LIMIT_GIB'] = value
-    with mock.patch.dict(os.environ, env, clear=True):
-        return device_profile.pool_limit_bytes(free)
+    device = Device.from_environment({'SOSFUSE2_POOL_LIMIT_GIB': value or ''})
+    return device_profile.pool_limit_bytes(free, device, limit_text=(value or '').strip())
 
 
 class PoolLimit(unittest.TestCase):
@@ -46,11 +42,8 @@ class PoolLimit(unittest.TestCase):
 
     def test_field_reserve(self):
         def reserved(field, value=None):
-            env = {k: v for k, v in os.environ.items() if k != 'SOSFUSE2_FIELD_RESERVE'}
-            if value is not None:
-                env['SOSFUSE2_FIELD_RESERVE'] = value
-            with mock.patch.dict(os.environ, env, clear=True):
-                return device_profile.reserved_field_bytes(field)
+            device = Device.from_environment({'SOSFUSE2_FIELD_RESERVE': value or ''})
+            return device_profile.reserved_field_bytes(field, device.field_reserve)
 
         for field in (1_790_000_000, 3_426_000_000_034_260):  # default: the 1.3.x integer arithmetic exactly
             self.assertEqual(reserved(field), 30 * field)
@@ -72,16 +65,15 @@ class PoolLimit(unittest.TestCase):
             ({'SOSFUSE2_FIELD_RESERVE_MIN': '  '}, (30, None)),
             ({'SOSFUSE2_FIELD_RESERVE': '12.5', 'SOSFUSE2_FIELD_RESERVE_MIN': ' 1.5 '}, (12.5, 1.5)),
         ]:
-            with self.subTest(raw=raw), mock.patch.dict(os.environ, raw, clear=True):
-                self.assertEqual(device_profile.field_reserve_factors(), expected)
+            with self.subTest(raw=raw):
+                self.assertEqual(device_profile.field_reserve_factors(Device.from_environment(raw)), expected)
         for value in ('0', '-1', 'abc', 'inf', 'nan', '18.01'):
             env = {'SOSFUSE2_FIELD_RESERVE': '18', 'SOSFUSE2_FIELD_RESERVE_MIN': value}
             with (
                 self.subTest(value=value),
-                mock.patch.dict(os.environ, env, clear=True),
                 self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: .*SOSFUSE2_FIELD_RESERVE_MIN'),
             ):
-                device_profile.field_reserve_factors()
+                device_profile.field_reserve_factors(Device.from_environment(env))
 
     def test_fixed_admission(self):
         # Payload 100 + 18 fields at 8 bytes = 244. A lone state can defer the KSPLIT floor to preflight.
@@ -152,7 +144,7 @@ class PoolLimit(unittest.TestCase):
             cuda=SimpleNamespace(runtime=SimpleNamespace(memGetInfo=lambda: (5 * gib, 10 * gib))),
         )
         events = []
-        service = ResidentService('unused', 'cupy', 'unused.lock', 2, None)
+        service = ResidentService('unused', 'cupy', 'unused.lock', 2, None, Device())
         service.emit = lambda name, phase, **data: events.append((name, phase, data))
         service.xp, service.pool_limit = xp, 6 * gib
         self.assertEqual(service.capacity(), 6 * gib)  # the limit, below free + pool - 1 GiB = 7 GiB

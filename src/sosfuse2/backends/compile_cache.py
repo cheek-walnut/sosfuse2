@@ -5,10 +5,10 @@ import json
 import os
 from pathlib import Path
 from ..foundation import dependencies, paths
-from .flags import default_flags, deterministic, resolve_config
+from .transport_settings import Device, Transport
 
 
-def cache_key(gpu_name, compiler, block_size=None):
+def cache_key(gpu_name, compiler, block_size, *, transport: Transport):
     # Kernel sources only: CuPy keys every entry by the exact source text, NVRTC options, architecture and
     # compiler, so host-side Python edits need not orphan a deployment's compiled kernels.
     sources = {
@@ -17,26 +17,35 @@ def cache_key(gpu_name, compiler, block_size=None):
     }
     sources['kernel.cu'] = hashlib.sha256(paths.kernel_bytes()).hexdigest()
     identity = dict(
-        deterministic=deterministic(),
+        deterministic=transport.deterministic,
         sources=sources,
         gpu_name=gpu_name,
         compiler=compiler,
-        flags=list(resolve_config(default_flags()).flags),
-        block_size=int(block_size or os.environ.get('SOSFUSE2_BLOCK_SIZE', '').strip() or 128),
+        flags=list(transport.flags),
+        block_size=int(block_size),
         automatic_flags=['STRATO', 'TROPO_MIE', 'AEROSOL_2L'],
         note='CuPy also keys each entry by exact source/options/architecture/compiler',
     )
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
 
 
-def configure(root, backend='cupy', block_size=None, *, honor_env=True):
+def configure(root, backend='cupy', block_size=None, *, honor_env=True, device=None, transport=None):
     """SOSFUSE2_COMPILE_CACHE=<dir> replaces the per-run root with a deployment-level one: a new
     work root then reuses the NVRTC binaries of earlier runs with the same sources, flags and toolchain.
     With honor_env=False the caller has already resolved the root."""
     if backend != 'cupy':
         return None
-    if honor_env:
-        root = os.environ.get('SOSFUSE2_COMPILE_CACHE', '').strip() or root
+    if (honor_env and device is None) or transport is None or not block_size:
+        # Until callers pass settings.
+        environ = dict(os.environ)
+        if honor_env and device is None:
+            device = Device.from_environment(environ)
+        if transport is None:
+            transport = Transport.from_environment(environ)
+        if not block_size:
+            block_size = int(environ.get('SOSFUSE2_BLOCK_SIZE', '').strip() or 128)
+    if honor_env and device is not None:
+        root = device.compile_cache or root
     import cupy
 
     props = cupy.cuda.runtime.getDeviceProperties(cupy.cuda.runtime.getDevice())
@@ -48,7 +57,7 @@ def configure(root, backend='cupy', block_size=None, *, honor_env=True):
         runtime=cupy.cuda.runtime.runtimeGetVersion(),
         driver=cupy.cuda.runtime.driverGetVersion(),
     )
-    path = Path(root) / cache_key(name, compiler, block_size)
+    path = Path(root) / cache_key(name, compiler, block_size, transport=transport)
     path.mkdir(parents=True, exist_ok=True)
     os.environ['CUPY_CACHE_DIR'] = str(path.resolve())
     print('COMPILE_CACHE ' + json.dumps(dict(path=str(path.resolve()), gpu=name, compiler=compiler)), flush=True)

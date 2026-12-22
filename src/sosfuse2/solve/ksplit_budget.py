@@ -6,7 +6,6 @@ of one state together. Waiting, fallback and allocations belong to ksplit.py.
 """
 
 import itertools
-import os
 
 import numpy as np
 
@@ -31,8 +30,7 @@ def source_bytes(state):
     return len(state.geo.h) * len(state.geo.chi) * source_size(state) * state.W * 4
 
 
-def aerosol_limit(waves):
-    text = os.environ.get('SOSFUSE2_KSPLIT_AERO_MB', '').strip()
+def aerosol_limit(waves, text):
     return vram_budget.aerosol_cap(text, waves) if text else None
 
 
@@ -192,7 +190,7 @@ class StateBudget:
         self.mode = context.ksplit_mode
         self.waves = state.W
         self.field_bytes = source_bytes(state)
-        self.limit = aerosol_limit(state.W)
+        self.limit = aerosol_limit(state.W, context.transport_settings.ksplit_aero_mb)
         self.rows = [bundle_cost(context, state, bundle, phase) for bundle, phase in bundles]
 
     def _bundle_plan(self, row, free, **options):

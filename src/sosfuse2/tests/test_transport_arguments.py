@@ -46,13 +46,13 @@ def parameters(source, name):
 
 def prepare(monkeypatch, width, flags, first, phase, split=False):
     from sosfuse2.tests.test_section_clocks_adversarial import launch_fixture
+    from sosfuse2.backends.transport_settings import Device, Diagnostics, Transport
 
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
-    monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'mac')
-    for name in ('KSPLIT_VERIFY', 'LAUNCH_CELLS', 'FL_PROJECT', 'GROUND_SH_L'):
-        monkeypatch.delenv('SOSFUSE2_' + name, raising=False)
     module = SimpleNamespace(Kernel=partial(Kernel, L=16))
-    kernel, _, _, state, bundle, _ = launch_fixture(module=module, flags=flags, W=width, cells=4)
+    kernel, _, _, state, bundle, _ = launch_fixture(
+        module=module, flags=flags, W=width, cells=4, transport=Transport(ksplit=0),
+        device=Device(profile='mac'), diagnostics=Diagnostics(),
+    )
     kernel.xp = np
     kernel.ksplit = split
     kernel.split.ksplit_columns = lambda *a: dict(
@@ -191,7 +191,7 @@ def test_first_ray_spans_keep_queue_local_and_projection_absolute(monkeypatch, m
     kernel.fl_project_kernel = lambda *args, **kw: 'project'
     kernel.budget.next_chunk_end = lambda kind, start, stop, step, work, initial: min(stop, start + 1)
     monkeypatch.setattr(ray_launch, '_radiance_budget', lambda launch: 4 * 4 * 15 * 4)
-    buffers = ray_launch.prepare_ray_buffers(launch, bundle, kernel.backend, kernel.host)
+    buffers = ray_launch.prepare_ray_buffers(launch, bundle, kernel.backend, kernel.host, kernel.transport_settings.fl_project)
     vars(launch).update(vars(buffers))
     assert launch.ray_spans == [(0, 2), (2, 3), (3, 4)]
     assert launch.ray_rads.shape == (3, 4 * 15)

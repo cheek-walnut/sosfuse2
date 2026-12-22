@@ -15,6 +15,7 @@ from ..foundation.events import emit_phase
 from ..solve.bundle_columns import prepare_bundle
 from ..solve.bundle_queries import query_bundle
 from ..backends import vram_trace
+from ..backends.transport_settings import Device
 from ..backends.vram_budget import admission_field_bytes, admission_items
 from .pipeline_ipc import payload_bytes as _payload_bytes, receive_result, wire_recv, wire_send
 from .pipeline_payload import (
@@ -111,7 +112,7 @@ def _persistent_connection(root):
         conn.close()
 
 
-def _prepare_observer(s, geometry, options):
+def _prepare_observer(s, geometry, options, anderson_history):
     """Capture the fixed observer bundle once and return its CPU replay function."""
     import numpy as np
     from ..solve.source_iteration import Solver
@@ -124,7 +125,9 @@ def _prepare_observer(s, geometry, options):
         prepared.update(raws=raws, bundle=bundle)
         return [np.zeros((len(g['d']), s.W, 4), 'f4') for g in raws]
 
-    observer = Solver(s, geometry, prepared=True, box_evaluate=capture)
+    observer = Solver(
+        s, geometry, prepared=True, box_evaluate=capture, anderson_history=anderson_history, export_moment=False
+    )
     observer.boxes_fixed(np.empty(0, 'f4'))
 
     def observe(values):
@@ -141,7 +144,9 @@ def _prepare_observer(s, geometry, options):
     return prepared, observe
 
 
-def persistent_chunk(s, geometry, tables, a, name, emit, *, tol=None, shared=None, on_sent=None):
+def persistent_chunk(
+    s, geometry, tables, a, name, emit, *, tol=None, shared=None, on_sent=None, chunk=0, anderson_history=None
+):
     """The CPU worker owns preparation and replays the observer between evaluations."""
     import sys
 
@@ -149,8 +154,15 @@ def persistent_chunk(s, geometry, tables, a, name, emit, *, tol=None, shared=Non
     with _persistent_connection(root) as conn:
         if os.environ.get('SOS_PERSISTENT_TEST_PREP_FAIL') == name:
             raise RuntimeError('E_PERSISTENT_PREPARE_INJECTED')
-        prepared, observe = _prepare_observer(s, geometry, a)
-        payload = persistent_payload(s, geometry, tables, prepared, a.backend, shared)
+        if anderson_history is None:
+            # Until callers pass settings.
+            from ..solve.solver_settings import parse_history
+
+            anderson_history = parse_history(os.environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device'))
+        prepared, observe = _prepare_observer(s, geometry, a, anderson_history)
+        payload = persistent_payload(
+            s, geometry, tables, prepared, a.backend, shared, chunk=chunk, anderson_history=anderson_history
+        )
         emit(name, 'cpu_prepare_done', cuda_imported='cupy' in sys.modules)
         emit(name, 'gpu_wait')
         if tol is None:
@@ -162,6 +174,14 @@ def persistent_chunk(s, geometry, tables, a, name, emit, *, tol=None, shared=Non
             if on_sent is not None:
                 on_sent()
             return receive_result(conn, name, emit, observe)
+
+
+def _admission_items(state, payload_bytes, ksplit, requested):
+    from ..backends.device_profile import reserved_field_bytes
+
+    items = admission_items(state, payload_bytes, ksplit)
+    items['source_fields'] = reserved_field_bytes(admission_field_bytes(state), requested)
+    return items
 
 
 def _admission_reservation(payload_bytes, field_bytes, requested, minimum, available, floor, *, alone):
@@ -272,10 +292,12 @@ class ResidentService:
     the per-thread timers and before the service reports ready.
     """
 
-    def __init__(self, root, backend, lock, active_limit, lib):
+    def __init__(self, root, backend, lock, active_limit, lib, device: Device, *, limit_text=None):
         import threading
 
         self.root, self.backend, self.active_limit, self.lib = root, backend, active_limit, lib
+        self.device = device
+        self.limit_text = limit_text  # Keep the original spelling for errors below one byte.
         self.output_lock = threading.Lock()
         self.compute_lock = threading.Condition(threading.RLock())
         self.reservations = {}
@@ -285,24 +307,26 @@ class ResidentService:
         self.xp = None
         self.pool_limit = None
         self.ksplit_waiting = set()  # states whose KSPLIT allocation waits for room (solve/ksplit.py vprod_columns)
-        self.ledger = vram_trace.Ledger() if vram_trace.enabled(backend) else None
+        self.ledger = vram_trace.Ledger() if vram_trace.enabled(backend, device) else None
 
     def emit(self, name, phase, **data):
         with self.output_lock:
             emit_phase(name, phase, **data)
 
     def kernel(self, payload, threads, block_size):
-        return kernel_from_payload(payload, self.backend, threads, block_size)
+        return kernel_from_payload(payload, self.backend, threads, block_size, device=self.device)
 
     def start_device(self, payload, threads, block_size):
         """Before the first admission: set the compile cache, load the array module and apply the pool limit."""
-        self.lib.configure(self.root / 'nvrtc_cache', self.backend, block_size)
+        self.lib.configure(
+            self.root / 'nvrtc_cache', self.backend, block_size, device=self.device, transport=payload['transport']
+        )
         prototype = self.kernel(payload, threads, block_size)
         self.xp = prototype.xp
         if self.backend == 'cupy':
             from sosfuse2.backends.device_profile import apply_pool_limit
 
-            self.pool_limit, _ = apply_pool_limit(self.xp)
+            self.pool_limit, _ = apply_pool_limit(self.xp, self.device, limit_text=self.limit_text)
 
     def capacity(self):
         """Bytes the device pool can reach: its limit, or the free device memory plus what the pool holds less 1 GiB."""
@@ -454,15 +478,17 @@ class _ResidentChunk:
 
         service, state = self.service, payload['solver']
         self.payload_bytes = _payload_bytes(payload, service.backend)
-        self.reserve = field_reserve_factors()
+        self.reserve = field_reserve_factors(service.device)
         # One resident state sizes KSPLIT directly from free device memory.
         self.ksplit = (
             service.active_limit > 1
             and service.backend == 'cupy'
-            and service.lib.ksplit_setting(service.backend, payload['flags'], payload['L'], W=state.W)
+            and service.lib.ksplit_setting(
+                service.backend, payload['flags'], payload['L'], W=state.W, transport=payload['transport']
+            )
             in ('1', '2', '3')
         )
-        self.items = admission_items(state, self.payload_bytes, self.ksplit)
+        self.items = _admission_items(state, self.payload_bytes, self.ksplit, self.reserve[0])
 
     def admit(self):
         """Wait for space and publish the effective reserve before any allocation."""
@@ -530,7 +556,10 @@ class _ResidentChunk:
         """Keep the result buffers alive through the client's acknowledgement."""
         service, pieces = self.service, self.pieces
         kernel = self.state.kernel
-        solver = service.lib.Solver(self.state, self.geometry, prepared=True, observer=self.observe)
+        solver = service.lib.Solver(
+            self.state, self.geometry, prepared=True, observer=self.observe,
+            anderson_history=self.payload['anderson_history'], export_moment=kernel.diagnostics.export_moment,
+        )
         solver.pieces = pieces
         solver.timings.update(self.admission)
         solver.timings['vram_admission'] = dict(reserved_bytes=self.reserved, items=dict(self.items))
@@ -655,7 +684,12 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
         configure=configure,
         solve_chunk=solve_chunk,
     )
-    service = ResidentService(root, backend, lock, active_limit, lib)
+    environ = dict(os.environ)
+    service = ResidentService(
+        root, backend, lock, active_limit, lib, Device.from_environment(environ),
+        limit_text=environ.get('SOSFUSE2_POOL_LIMIT_GIB', '').strip(),
+    )
+    del environ
     listener = Listener(str(root / 'socket'), backlog=64, authkey=bytes.fromhex(os.environ['SOS_PERSISTENT_KEY']))
     (root / 'ready').write_text(str(os.getpid()))
     service.emit('GPU_SERVICE', 'gpu_service_ready')

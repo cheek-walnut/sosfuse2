@@ -4,14 +4,13 @@ Run with python -B -m pytest -q --pyargs sosfuse2.tests.test_launch_split
 """
 
 from sosfuse2.foundation import paths
-import os
 from types import SimpleNamespace
 import unittest
-from unittest import mock
 
 import numpy as np
 import pytest
 from sosfuse2.backends import device_profile
+from sosfuse2.backends.transport_settings import Device
 from sosfuse2.solve.launch_budget import LaunchBudget
 
 
@@ -27,58 +26,26 @@ class FakeXP:
 
 
 def kernel(profile_env, seconds=()):
-    with mock.patch.dict(os.environ, profile_env, clear=False):
-        k = LaunchBudget(FakeXP(seconds))
-        k._device = device_profile.select(None)
-        k.launch_log = dict(
-            profile=k._device[0],
-            reason='test',
-            budget_seconds=k._device[1]['launch_budget_seconds'],
-            target_seconds=k._device[1]['launch_target_seconds'],
-            launches=0,
-            gpu_seconds=0.0,
-            max_seconds=0.0,
-            by_kind={},
-        )
+    k = LaunchBudget(FakeXP(seconds), Device.from_environment(profile_env))
+    k.device()
     return k
 
 
-ENV_KEYS = (
-    'SOSFUSE2_DEVICE_PROFILE',
-    'SOSFUSE2_LAUNCH_CELLS',
-    'SOSFUSE2_LAUNCH_BUDGET_SECONDS',
-    'SOSFUSE2_LAUNCH_TARGET_SECONDS',
-    'SOSFUSE2_LAUNCH_PAUSE_MS',
-)
-
-
 class LaunchSplit(unittest.TestCase):
-    def setUp(self):
-        self.saved = {k: os.environ.pop(k) for k in ENV_KEYS if k in os.environ}
-
-    def tearDown(self):
-        for k in ENV_KEYS:
-            os.environ.pop(k, None)
-        os.environ.update(self.saved)
-
     def test_profile_selection(self):
-        self.assertEqual(device_profile.select('NVIDIA GeForce RTX 3080')[0], 'split')
-        self.assertEqual(device_profile.select('NVIDIA GeForce RTX 4090')[0], 'cuda')
-        self.assertEqual(device_profile.select(None)[0], 'mac')
-        with mock.patch.dict(os.environ, {'SOSFUSE2_DEVICE_PROFILE': 'split'}):
-            name, p, _ = device_profile.select('NVIDIA GeForce RTX 4090')
-            self.assertEqual((name, p['launch_budget_seconds']), ('split', 30.0))
-        with mock.patch.dict(os.environ, {'SOSFUSE2_DEVICE_PROFILE': 'nope'}):
-            with self.assertRaises(ValueError):
-                device_profile.select(None)
-        with mock.patch.dict(os.environ, {'SOSFUSE2_LAUNCH_CELLS': '408'}):
-            self.assertEqual(device_profile.select('NVIDIA GeForce RTX 3080')[1]['launch_cells_fixed'], 408)
+        self.assertEqual(device_profile.select('NVIDIA GeForce RTX 3080', Device())[0], 'split')
+        self.assertEqual(device_profile.select('NVIDIA GeForce RTX 4090', Device())[0], 'cuda')
+        self.assertEqual(device_profile.select(None, Device())[0], 'mac')
+        name, p, _ = device_profile.select('NVIDIA GeForce RTX 4090', Device(profile='split'))
+        self.assertEqual((name, p['launch_budget_seconds']), ('split', 30.0))
+        with self.assertRaises(ValueError):
+            Device.from_environment({'SOSFUSE2_DEVICE_PROFILE': 'nope'})
+        self.assertEqual(device_profile.select('NVIDIA GeForce RTX 3080', Device(cells=408))[1]['launch_cells_fixed'], 408)
 
     def test_unknown_profile_names_are_rejected(self):
         for name in ('retired-profile', 'no-such-profile'):
-            with self.subTest(name=name), mock.patch.dict(os.environ, {'SOSFUSE2_DEVICE_PROFILE': name}):
-                with self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: unknown'):
-                    device_profile.select()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: unknown'):
+                Device.from_environment({'SOSFUSE2_DEVICE_PROFILE': name})
 
     def test_modes(self):
         k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'split'})
@@ -189,8 +156,8 @@ class LaunchSplit(unittest.TestCase):
             'GROUND_PHASE_BATCH,LANE_ATTEN,LANE_GROUND,LM_LUT,PHASE1_TRACE3,PHASE2_NOBARRIER,POINT_NOINLINE,'
             'RAY_CONST_SHARED,SH_AUX,SH_AUX_PAIR,SPECIALIZE,TRANSPORT_WAVE_LANES'
         ).split(',')
-        split = device_profile.select('NVIDIA GeForce RTX 3080')
-        cuda = device_profile.select('NVIDIA GeForce RTX 4090')
+        split = device_profile.select('NVIDIA GeForce RTX 3080', Device())
+        cuda = device_profile.select('NVIDIA GeForce RTX 4090', Device())
         err = device_profile.first_light_split_error
         self.assertIsNone(err(c2, False, *split[:2]))  # retired names select default split transport
         self.assertIn('E_LAUNCH_BUDGET_CONFIG', err(['EXP_SECTION_CLOCKS'], False, *split[:2]))
@@ -241,13 +208,12 @@ class LaunchSplit(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
 
-def test_launch_cells_non_ascii_digit_is_coded(monkeypatch):
+def test_launch_cells_non_ascii_digit_is_coded():
     """str.isdigit() accepts superscript digits that int() refuses: they are E_LAUNCH_CELLS like any other bad value."""
     import pytest
 
-    monkeypatch.setenv('SOSFUSE2_LAUNCH_CELLS', '\u00b2')
     with pytest.raises(ValueError, match='^E_LAUNCH_CELLS'):
-        device_profile.select()
+        Device.from_environment({'SOSFUSE2_LAUNCH_CELLS': '\u00b2'})
 
 
 def test_layered_ray_split_caps_each_launch():

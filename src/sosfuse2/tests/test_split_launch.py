@@ -79,8 +79,9 @@ class _PointerArray(DeviceArray):
 
 def _record_fixture(monkeypatch, mode):
     # 4 points per cell, 8 in total. Limit mode 1's otherwise large allocation.
-    monkeypatch.setenv('SOSFUSE2_KSPLIT_AERO_MB', str(8 * 4 * aero_w(15) * 4 / 2**20))
-    kernel = Kernel()
+    from sosfuse2.backends.transport_settings import Transport
+
+    kernel = Kernel(transport=Transport(ksplit_aero_mb=str(8 * 4 * aero_w(15) * 4 / 2**20)))
     kernel.K, kernel.ksplit_mode, kernel.ksplit_verify = 153, mode, False
     kernel.host = np.asarray
     kernel.config = lambda: SimpleNamespace(c3_fw15=True)
@@ -177,8 +178,6 @@ def split_fixture(monkeypatch, mode, verify, phase, fail=False):
     kernel, launch, bundle = prepare(monkeypatch, 15, ('STRATO',), False, phase, split=True)
     words = 4 * aero_w(launch.W)
     monkeypatch.setattr(transport_launch, 'VPROD_VERIFY_WINDOW', words * 4)
-    for name in ('WF_DUMP', 'VPROD_DUMP', 'KSPLIT_VERIFY_RTOL', 'KSPLIT_VERIFY_ATOL', 'P2MIN_NVTX'):
-        monkeypatch.delenv('SOSFUSE2_' + name, raising=False)
     slim_params = [name for name, _ in signature(kernel, 15, False, phase, 'slim', False)]
     kernel.ksplit_mode = mode
     kernel.ksplit_verify = verify

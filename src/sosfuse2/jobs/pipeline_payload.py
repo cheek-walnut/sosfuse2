@@ -62,6 +62,9 @@ def _kernel_fields(kernel):
     """Parameters fixed by the CPU solver, independent of the launch size."""
     return dict(
         flags=kernel.flags,
+        transport=kernel.transport_settings,
+        mlx=kernel.mlx,
+        diagnostics=kernel.diagnostics,
         height=kernel.height,
         g=kernel.g,
         L=kernel.L,
@@ -70,7 +73,7 @@ def _kernel_fields(kernel):
     )
 
 
-def kernel_from_payload(payload, backend, threads, block_size=None):
+def kernel_from_payload(payload, backend, threads, block_size=None, *, device=None):
     from ..atmosphere.density import kernel_kwargs
     from ..solve.source_solver import Kernel
 
@@ -81,6 +84,10 @@ def kernel_from_payload(payload, backend, threads, block_size=None):
         backend,
         payload['block_size'] if block_size is None else block_size,
         flags=payload['flags'],
+        transport=payload['transport'],
+        mlx=payload['mlx'],
+        diagnostics=payload['diagnostics'],
+        device=device,
         L=payload['L'],
         domain=payload.get('domain'),
         **kernel_kwargs(payload.get('profile_step_km', 0.5)),
@@ -104,7 +111,7 @@ def promote_solver(s, geometry, backend, block_size, threads):
             'create the solver on the CUDA backend'
         )
 
-    kernel = kernel_from_payload(_kernel_fields(old), backend, threads, block_size)
+    kernel = kernel_from_payload(_kernel_fields(old), backend, threads, block_size, device=old.device)
     # The state object survives promotion. Its prepared NumPy constants keep their keys.
     kernel.constants = old.constants
     s.kernel = kernel
@@ -223,7 +230,7 @@ def restore_geometry(payload, kernel):
     return geometry
 
 
-def persistent_payload(s, geometry, tables, prepared, backend, shared):
+def persistent_payload(s, geometry, tables, prepared, backend, shared, *, chunk, anderson_history):
     """Retain dense quadrature for NumPy and send compact transport records for CUDA."""
     payload = device_payload(s, geometry, reference=backend == 'numpy')
     if backend != 'numpy':
@@ -238,8 +245,7 @@ def persistent_payload(s, geometry, tables, prepared, backend, shared):
             c.pop('gv', None)
         tables = dict(group=tables['group'], batches=[dict(flat=None, bundle=b['bundle']) for b in tables['batches']])
         prepared['raws'] = None
-    trace = vram_trace.current.get()
-    if trace is not None:
-        payload['vram_chunk'] = trace.chunk
+    payload['vram_chunk'] = chunk
+    payload['anderson_history'] = anderson_history
     payload.update(groups=geometry.groups if backend == 'numpy' else {}, tables=tables, observer=prepared)
     return payload

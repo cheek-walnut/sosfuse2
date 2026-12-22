@@ -9,6 +9,7 @@ import weakref
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.foundation.top import Domain
 from sosfuse2.jobs import pipeline_execution as execution
 from sosfuse2.jobs.solve_worker import solve_chunk
@@ -20,6 +21,7 @@ class Kernel:
     def __init__(self):
         self.split = SimpleNamespace()
 
+    diagnostics = Diagnostics()
     xp = np
     L = 16
     domain = Domain()
@@ -40,6 +42,7 @@ def payload():
         solver=SimpleNamespace(geo=SimpleNamespace(ns=1), W=1, strato=None),
         L=16,
         flags=(),
+        anderson_history='device',
         constants={},
         groups={},
         bundle=bundle,
@@ -55,7 +58,7 @@ def open_service(tmp_path):
         evaluate=lambda s, rays, field, *args, **kwargs: field[0, 0].copy(),
         solve_chunk=solve_constant,
     )
-    service = execution.ResidentService(tmp_path, 'numpy', tmp_path / 'device.lock', 2, lib)
+    service = execution.ResidentService(tmp_path, 'numpy', tmp_path / 'device.lock', 2, lib, Device(cells=3))
     service.xp = np
     events, kernels = [], []
 
@@ -73,7 +76,7 @@ def open_service(tmp_path):
 
 
 def test_cpu_wait_logs_an_unbounded_budget(tmp_path, monkeypatch, capsys):
-    service = execution.ResidentService(tmp_path, 'numpy', tmp_path / 'device.lock', 1, None)
+    service = execution.ResidentService(tmp_path, 'numpy', tmp_path / 'device.lock', 1, None, Device())
     service.xp = np
     service.reservations['busy'] = 123
     # Simulate the other thread returning its slot just after this one waits.
@@ -231,3 +234,61 @@ def test_transport_buffers_die_before_releasing_the_pool(retain_pool, reuse_endp
         assert geometry.bundle.ksplit is None and geometry.ground_bundle.ksplit is None
     else:
         assert geometry.bundle is geometry.ground_bundle is None
+
+
+@pytest.mark.parametrize('tracing', ['neither', 'worker', 'service'])
+def test_request_settings_and_independent_tracing(tmp_path, monkeypatch, tracing):
+    from contextlib import nullcontext
+    from functools import partial
+    from sosfuse2.backends import vram_trace
+    from sosfuse2.jobs import run_chunks, pipeline_tables
+    from sosfuse2.solve.source_solver import Kernel as TransportKernel
+
+    service, _, _ = open_service(tmp_path)
+    del service.kernel  # use the real NumPy kernel
+    seen = []
+
+    def solve(solver, *args, **kwargs):
+        seen.append(solver.kernel)
+        return solve_constant(solver, *args, **kwargs)
+
+    service.lib.solve_chunk = solve
+    state = payload()
+
+    monkeypatch.setattr(execution, 'persistent_chunk', partial(execution.persistent_chunk, anderson_history='host'))
+    kernel = TransportKernel(
+        L=16, transport=Transport(deterministic=True, ksplit=0, fmad=True, fastmath=False, ground_sh=16),
+        device=Device(cells=12), mlx=Mlx(tile_samples=128), diagnostics=Diagnostics(nvtx=True),
+    )
+    s = SimpleNamespace(kernel=kernel, W=1, ext=0, rf=0, af=0, asca=0, geo=SimpleNamespace(ns=1, h=0, chi=0))
+    geometry = SimpleNamespace(bundle=state['bundle'], ground_bundle=state['ground_bundle'], groups={})
+    chunk = SimpleNamespace(index=7, count=1, s=s)
+    args = SimpleNamespace(backend='numpy', max_eval=4, block_size=128, threads=1)
+    job = SimpleNamespace(args=args, name='S', inputs=SimpleNamespace(cfg={'anderson_tol': 1e-3}), trace=None)
+    client, server = Pipe()
+    monkeypatch.setenv('SOS_PERSISTENT_ROOT', str(tmp_path))
+    monkeypatch.setattr(execution, '_persistent_connection', lambda root: client)
+
+    def observe(values):
+        return np.broadcast_to(values, (5, 7, 1)).copy()
+
+    monkeypatch.setattr(execution, '_prepare_observer', lambda *a: (state['observer'], observe))
+    monkeypatch.setattr(pipeline_tables.DeferredTable, 'capture', lambda *a: None)
+    trace = vram_trace.Trace('S', service.emit, vram_trace.Ledger()) if tracing == 'service' else None
+    worker = threading.Thread(target=service.serve, args=(server, trace), daemon=True)
+    worker.start()
+    try:
+        with vram_trace.session('S', service.emit) if tracing == 'worker' else nullcontext() as job.trace:
+            source, _, _ = run_chunks._solve_in_service(job, chunk, geometry, state['tables'], None, None)
+    finally:
+        client.close()
+        worker.join(timeout=5)
+    assert seen[0].deterministic == kernel.deterministic
+    assert seen[0].transport_settings == kernel.transport_settings
+    assert seen[0].ground_sh_l == 16 and seen[0].stage1_flags() == ('FMAD',)
+    assert seen[0].mlx == kernel.mlx and seen[0].diagnostics == kernel.diagnostics
+    assert seen[0].budget.launch_cells() == 3
+    assert source.timings['anderson_history'] == 'host'
+    if trace:
+        assert trace.chunk == chunk.index
+    assert source.trace is None

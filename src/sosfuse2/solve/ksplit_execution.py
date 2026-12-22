@@ -7,7 +7,6 @@ kernels and restores the production aerosol values before the consumer runs.
 """
 
 import json
-import os
 import time
 
 import numpy as np
@@ -16,7 +15,6 @@ from . import launch_budget
 from ..backends.flags import MOMENTS
 from ..backends.vram_budget import aero_w
 from .ksplit import VPROD_THREADS, VPROD_SENTINEL, VPROD_VERIFY_WINDOW as VPROD_VERIFY_WINDOW
-from .ksplit_tolerance import tolerances
 from .transport_arguments import CellSpan
 
 def verification_windows(points, chunks, max_points):
@@ -115,7 +113,8 @@ class VisitorPass:
 
     def _prepare_snapshot(self, window_bytes):
         split = self.split
-        split._verify_tolerances = tolerances()
+        transport = split.context.transport_settings
+        split._verify_tolerances = transport.verify_rtol, transport.verify_atol
         self.windows = verification_windows(self.points, self.chunks, max(1, window_bytes // (4 * self.words)))
         largest = max((int(self.points[b] - self.points[a]) for spans in self.windows for a, b in spans), default=0)
         need = largest * self.words
@@ -163,7 +162,7 @@ class VisitorPass:
         return timing
 
     def _dump_plan_inputs(self, index, span, records):
-        path = os.environ.get('SOSFUSE2_VPROD_DUMP', '').strip()
+        path = self.split.context.diagnostics.vprod_dump
         if path and self.phase == MOMENTS and self.iteration == 1 and index == 0:
             edges = self.bundle.arrays['edge_off'][span.ray : span.ray + span.rays + 1]
             np.savez(
@@ -275,7 +274,7 @@ class VisitorPass:
         split.slim_rays(launch, self.boundary, span.start, span.stop, self.radiance, self.ray_work)
         timing.mark('integrated')
         where = dict(phase=int(self.phase), iteration=self.iteration, chunk=index)
-        path = os.environ.get('SOSFUSE2_WF_DUMP')
+        path = split.context.diagnostics.wf_dump
         if path and self.iteration in (1, 2) and index == 0:
             tag = f'chunk0_it{self.iteration}_{id(split) & 0xFFFF:04x}'
             split.wf_dump(

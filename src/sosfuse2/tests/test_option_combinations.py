@@ -27,6 +27,7 @@ from sosfuse2.solve.ray_geometry import normal_state
 from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.solve.source_iteration import Solver
 from sosfuse2.backends.flags import ksplit_setting
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.tests.solver_fixture import config, serial as serial, small_solver
 
 
@@ -57,9 +58,9 @@ def default_options(monkeypatch):
         monkeypatch.delenv('SOSFUSE2_' + key, raising=False)
 
 
-def history_probe():
+def history_probe(history):
     kernel = SimpleNamespace(xp=SimpleNamespace(zeros=stop_before_transport))
-    return Solver(SimpleNamespace(kernel=kernel, geo=SimpleNamespace(ns=1), W=1), None, prepared=True)
+    return Solver(SimpleNamespace(kernel=kernel, geo=SimpleNamespace(ns=1), W=1), None, prepared=True, anderson_history=history)
 
 
 def test_pairwise_coverage():
@@ -74,7 +75,6 @@ def test_explicit_options(tmp_path, monkeypatch, top_km, L, tol, history, ground
     raw = dict(EXTENDED if top_km else {}, L=L)
     if tol is not None:
         raw['anderson_tol'] = tol
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', history)
     if ground is not None:
         monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', str(ground))
     state = dict(density=density.DEFAULTS)
@@ -86,7 +86,7 @@ def test_explicit_options(tmp_path, monkeypatch, top_km, L, tol, history, ground
     assert cfg['L'] == L
     assert configuration.effective_tol(cfg) == (1e-3 if tol is None else tol)
     assert cfg.get('kernel', {}).get('ground_sh', {}).get('order', 0) == (ground or 0)
-    solver = history_probe()
+    solver = history_probe(history)
     with pytest.raises(BeforeTransport):
         solver.solve()
     assert solver.timings['anderson_history'] == history
@@ -113,10 +113,9 @@ def test_reject_settings(tmp_path, changes, reduced, code):
 
 
 @pytest.mark.parametrize('mode', ['2', '3'])
-def test_reject_explicit_split(monkeypatch, mode):
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', mode)
+def test_reject_explicit_split(mode):
     with pytest.raises(ValueError, match=r'^E_KSPLIT_FLAGS:'):
-        Kernel(backend='cupy', flags=('STRATO',), L=24)
+        Kernel(backend='cupy', flags=('STRATO',), L=24, transport=Transport(ksplit=int(mode)))
 
 
 @pytest.mark.parametrize('phase,strato,error', [
@@ -125,21 +124,19 @@ def test_reject_explicit_split(monkeypatch, mode):
     ('disabled', {}, None),
 ], ids=['mie', 'no-layer', 'disabled-phase'])
 def test_ground_sh_phase_guard(monkeypatch, phase, strato, error):
-    monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '24')
     monkeypatch.setattr(density, 'attach', lambda *_: None)
     monkeypatch.setattr(np.polynomial.legendre, 'leggauss', stop_before_transport)
     state = dict(troposphere_phase=dict(status=phase, model='mie', optics_table='default'))
     solver = SimpleNamespace(ctx=None, fuse_state=state, wl=[550.], W=1, strato=strato)
-    kernel = Kernel(L=24)
+    kernel = Kernel(L=24, transport=Transport(ground_sh=24))
     expected = pytest.raises(ValueError, match=f'^{error}:') if error else pytest.raises(BeforeTransport)
     with expected:
         kernel.setup(solver, 12)
 
 
-def test_reject_history(monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'disk')
+def test_reject_history():
     with pytest.raises(ValueError, match=r'^E_ANDERSON_HISTORY:'):
-        history_probe().solve()
+        history_probe('disk').solve()
 
 
 def test_reject_ground_sh(tmp_path, monkeypatch):
@@ -162,7 +159,7 @@ def option_table(path, backend):
     the history and ground order set by the caller. CUDA applies the ground order; NumPy convolves the ground exactly."""
     s, scope = small_solver(path, T=200, upper_air='us76_neff', backend=backend, wavelengths=np.array([550.]), L=24,
                             directions=(2, 4))
-    solver = Solver(s, TransientGeometry(s, scope), prepared=True)
+    solver = Solver(s, TransientGeometry(s, scope), prepared=True, anderson_history='host')
     field, stats = solve_worker.solve_chunk(solver, 64, 2e-4)
     table = make_table(s, s.kernel.host(field), [-3., -6.], [67.5, 22.5], [45., 135.], log=lambda _: None)[0]
     assert s.strato is not None and s.fuse_state['parameters']['albedo'] > 0
@@ -175,7 +172,6 @@ def test_cuda_option_parity(tmp_path, monkeypatch):
     cupy = pytest.importorskip('cupy', reason='CuPy is unavailable')
     if not cupy.is_available():
         pytest.skip('CUDA device is unavailable')
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'host')
     monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '24')
     reference, reference_solver = option_table(tmp_path / 'numpy', 'numpy')
     actual, solver = option_table(tmp_path / 'cuda', 'cupy')

@@ -3,7 +3,8 @@
 from sosfuse2.foundation import paths
 import numpy as np
 import pytest
-from sosfuse2.solve.ground_sh import configured_order, lut_eigenvalues, project, real_basis
+from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.solve.ground_sh import lut_eigenvalues, project, real_basis
 
 from sosfuse2.checks.numerical_checks import assert_equivalent
 
@@ -90,15 +91,12 @@ def test_empty_ground_and_poles():
     assert np.all(y[:, [l * (l + 1) // 2 + m for l in range(33) for m in range(1, l + 1)]] == 0)
 
 
-def test_setting_is_opt_in_and_rejects_bad_order(monkeypatch):
-    monkeypatch.delenv('SOSFUSE2_GROUND_SH_L', raising=False)
-    assert configured_order() == 0
+def test_setting_is_opt_in_and_rejects_bad_order():
+    assert Transport.from_environment({}).ground_sh == 0
     for order in (16, 24, 32):
-        monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', str(order))
-        assert configured_order() == order
-    monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '17')
+        assert Transport.from_environment({'SOSFUSE2_GROUND_SH_L': str(order)}).ground_sh == order
     with pytest.raises(ValueError, match='E_GROUND_SH_L'):
-        configured_order()
+        Transport.from_environment({'SOSFUSE2_GROUND_SH_L': '17'})
 
 
 def test_synthesized_grid_and_ghosts_against_direct_legendre():
@@ -145,9 +143,8 @@ def test_angular_cache_shared_across_quadratures_but_not_states(monkeypatch):
     from types import SimpleNamespace
     from sosfuse2.solve.source_solver import Kernel
 
-    monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '16')
     flags = json.loads(paths.CONFIGS.joinpath('C3.json').read_text())['kernel_flags']
-    kernel = Kernel(backend='numpy', flags=flags + ['STRATO'], L=16)
+    kernel = Kernel(backend='numpy', flags=flags + ['STRATO'], L=16, transport=Transport(ground_sh=16))
     c = {
         name: np.ones(1, 'f4')
         for name in (

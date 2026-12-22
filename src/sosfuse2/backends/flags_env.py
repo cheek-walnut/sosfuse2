@@ -39,7 +39,7 @@ def _kernel_config(path):
     return data if isinstance(data, dict) and 'kernel_flags' in data and 'block_size' in data else None
 
 
-def load(name):
+def load(name, environ=None):
     from sosfuse2.backends.flags import RETIRED_FLAGS, resolve_config
 
     if '/' in name or '\\' in name:
@@ -61,7 +61,10 @@ def load(name):
         raise SystemExit(f'E_CONFIG_FLAGS: {name}: {bad or "duplicates"}')
     if bs not in (128, 256):
         raise SystemExit(f'E_CONFIG_BLOCK: {name}: {bs}')
-    if c.get('single_launch') and os.environ.get('SOSFUSE2_LAUNCH_CELLS', '').strip() not in ('', '0'):
+    if environ is None:
+        # Until callers pass settings.
+        environ = os.environ
+    if c.get('single_launch') and environ.get('SOSFUSE2_LAUNCH_CELLS', '').strip() not in ('', '0'):
         raise SystemExit(f'E_CONFIG_LAUNCH_CELLS: {name} needs one launch per cell grid; unset SOSFUSE2_LAUNCH_CELLS')
     c['kernel_flags'] = list(resolved.flags)
     return c
@@ -95,7 +98,7 @@ def apply_run_options(args, environ):
     variable. Raises ValueError for an unknown config and for a --block-size that differs from the config's."""
     if args.config is not None:
         try:
-            config = load(args.config)
+            config = load(args.config, environ)
         except SystemExit as e:
             raise ValueError(str(e)) from None
         block = getattr(args, 'block_size', None)

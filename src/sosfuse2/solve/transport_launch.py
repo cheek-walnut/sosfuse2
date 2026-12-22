@@ -12,7 +12,6 @@ import time
 import warnings
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
 
 import numpy as np
 
@@ -114,10 +113,10 @@ def section_clock_directory(context):
     """Resolve the output directory only for instrumented kernels."""
     section_dir = None
     if context.config().instrumented:
-        text = os.environ.get('SOSFUSE2_SECTION_CLOCKS_DIR', '').strip()
-        if not text:
+        directory = context.diagnostics.section_clocks
+        if directory is None:
             raise ValueError('E_SECTION_CLOCK_OUTPUT: set SOSFUSE2_SECTION_CLOCKS_DIR')
-        section_dir = Path(text).resolve()
+        section_dir = directory.resolve()
         section_dir.mkdir(parents=True, exist_ok=True)
     return section_dir
 
@@ -363,7 +362,9 @@ def _prepare_work_ranges(context, launch: LaunchPlan, bundle) -> WorkRanges:
         cfg = context.config()
         split_rays = cfg.split_first if first else cfg.split_warm
         if split_rays:
-            buffers = prepare_ray_buffers(launch, bundle, context.backend, context.host)
+            buffers = prepare_ray_buffers(
+                launch, bundle, context.backend, context.host, context.transport_settings.fl_project
+            )
 
     device, profile = context.budget.device()[:2]
     if layer_first:

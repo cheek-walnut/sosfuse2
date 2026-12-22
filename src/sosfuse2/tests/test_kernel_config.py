@@ -10,26 +10,21 @@ import pytest
 from sosfuse2.checks import testkit
 from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.backends.flags import resolve_config, stage1_flags
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Transport
 
 
-def test_stage1_overrides_are_independent_and_in_compiler_order(monkeypatch):
+def test_stage1_overrides_are_independent_and_in_compiler_order():
     profile = {'stage1_defaults': ['FASTMATH']}
-    monkeypatch.setenv('SOSFUSE2_FMAD', '1')
-    monkeypatch.delenv('SOSFUSE2_FASTMATH', raising=False)
-    assert stage1_flags(profile) == ('FMAD', 'FASTMATH')
-    monkeypatch.setenv('SOSFUSE2_FASTMATH', '0')
-    assert stage1_flags(profile) == ('FMAD',)
+    assert stage1_flags(profile, Transport(fmad=True)) == ('FMAD', 'FASTMATH')
+    assert stage1_flags(profile, Transport(fmad=True, fastmath=False)) == ('FMAD',)
     with pytest.raises(ValueError, match='E_DEVICE_PROFILE: unknown stage1_defaults .*UNKNOWN'):
-        stage1_flags({'stage1_defaults': ['FASTMATH', 'UNKNOWN']})
+        stage1_flags({'stage1_defaults': ['FASTMATH', 'UNKNOWN']}, Transport())
 
 
-def test_section_clocks_force_unsplit_and_preserve_production(monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', '3')
-    monkeypatch.delenv('SOSFUSE2_KSPLIT_VERIFY', raising=False)
-    monkeypatch.delenv('SOSFUSE2_GROUND_SH_L', raising=False)
+def test_section_clocks_force_unsplit_and_preserve_production():
     flags = json.loads(paths.CONFIGS.joinpath('C3.json').read_text())['kernel_flags']
     assert resolve_config(flags).flags == tuple(sorted(flags))
-    k = Kernel(flags=flags + ['EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT'], L=16)
+    k = Kernel(flags=flags + ['EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT'], L=16, transport=Transport(ksplit=3))
     assert k.ksplit_mode == 0
     assert 'EXP_SECTION_CLOCKS' in k.flags
     assert not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(k.flags)
@@ -37,14 +32,14 @@ def test_section_clocks_force_unsplit_and_preserve_production(monkeypatch):
 
 
 @pytest.mark.parametrize('instrumented', [False, True])
-def test_paired_sidecar_occupies_exactly_one_argument(tmp_path, monkeypatch, instrumented):
+def test_paired_sidecar_occupies_exactly_one_argument(tmp_path, instrumented):
     from sosfuse2.tests.test_section_clocks_adversarial import A, launch_fixture, run_launch
 
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
-    monkeypatch.delenv('SOSFUSE2_KSPLIT_VERIFY', raising=False)
-    monkeypatch.delenv('SOSFUSE2_GROUND_SH_L', raising=False)
-    monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'mac')
-    fixture = launch_fixture(flags=A + ('SH_AUX_PAIR',) + (('EXP_SECTION_CLOCKS',) if instrumented else ()))
+    flags = A + ('SH_AUX_PAIR',) + (('EXP_SECTION_CLOCKS',) if instrumented else ())
+    fixture = launch_fixture(
+        flags=flags, transport=Transport(ksplit=0), device=Device(profile='mac'),
+        diagnostics=Diagnostics(section_clocks=tmp_path),
+    )
     run_launch(fixture, tmp_path)
     args = fixture[2].calls[0][2]
     assert len(args) == 54 + (1 if instrumented else 3)  # clock buffer or split reduction
@@ -153,10 +148,9 @@ def test_transport_programs_reuse_only_matching_source_text():
     assert combined == first.replace('#define SH_L 16\n', '#define SH_L 16\n#define SH_COMBINE\n', 1)
 
 
-def test_compile_settings_are_fixed_for_a_pass(monkeypatch):
+def test_compile_settings_are_fixed_for_a_pass():
     """Late changes to a solver must not mix different options, keys and diagnostics."""
-    monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '0')
-    kernel = Kernel(L=16, flags=('STRATO',))
+    kernel = Kernel(L=16, flags=('STRATO',), transport=Transport())
     kernel.stage1_flags = lambda: ()
     initial = kernel.transport_spec(15)
     key, label = initial.key(), initial.attribute_name()
@@ -179,13 +173,12 @@ def test_sinv_reserved_argument_removed():
     assert len(ksplit_pointer_args({}, k.split.ksplit_aero)) == 3
 
 
-def test_physical_scope_and_default_ksplit(monkeypatch):
+def test_physical_scope_and_default_ksplit():
     from sosfuse2.backends.flags import ksplit_setting
 
-    monkeypatch.delenv('SOSFUSE2_KSPLIT', raising=False)
-    assert ksplit_setting('cupy', ('STRATO',), 16) == '3'
-    assert ksplit_setting('cupy', (), 16) == '0'
-    assert ksplit_setting('cupy', ('STRATO',), 24) == '0'
+    assert ksplit_setting('cupy', ('STRATO',), 16, transport=Transport()) == '3'
+    assert ksplit_setting('cupy', (), 16, transport=Transport()) == '0'
+    assert ksplit_setting('cupy', ('STRATO',), 24, transport=Transport()) == '0'
     assert not resolve_config(('STRATO',), W=1).ksplit_supported
     assert not resolve_config(()).ground_sh_supported
     assert not resolve_config(('STRATO', 'TROPO_MIE')).ground_sh_supported
@@ -204,7 +197,6 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
 
     for key in ('KSPLIT', 'KSPLIT_VERIFY', 'GROUND_SH_L', 'DEVICE_PROFILE', 'KERNEL_FLAGS'):
         monkeypatch.delenv('SOSFUSE2_' + key, raising=False)
-    monkeypatch.setenv('SOSFUSE2_LAUNCH_CELLS', '2')
     state = build()['states'][1]
     state['density'] = dict(LEGACY)
     cfg = run_state.settings_for(SimpleNamespace(reduced=True, settings_json=None))
@@ -222,7 +214,8 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
     device = SimpleNamespace(asarray=np.asarray)
     monkeypatch.setattr(transfer, 'promote_bundle', lambda bundle, xp: promote(bundle, device))
     restored = payload['solver']
-    geometry = transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2))
+    service_kernel = transfer.kernel_from_payload(payload, 'cupy', threads=2, device=Device(cells=2))
+    geometry = transfer.restore_geometry(payload, service_kernel)
     k = restored.kernel
     raw = Mock()
     k.raw_kernel = Mock(return_value=raw)
@@ -260,20 +253,17 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
         ('numpy', ('STRATO',), 16, 1, '', ('0', 'numpy')),
     ],
 )
-def test_ksplit_request_reason(monkeypatch, backend, flags, L, W, env, expected):
+def test_ksplit_request_reason(backend, flags, L, W, env, expected):
     from sosfuse2.backends.flags import ksplit_request as _ksplit_request
 
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', env)
-    assert _ksplit_request(backend, resolve_config(flags, W=W), L) == expected
+    transport = Transport.from_environment({'SOSFUSE2_KSPLIT': env})
+    assert _ksplit_request(backend, resolve_config(flags, W=W), L, transport) == expected
 
 
 @pytest.mark.parametrize('value', ['4', '-1', '01', '1.0', 'on'])
-def test_ksplit_accepts_only_zero_to_three(monkeypatch, value):
-    from sosfuse2.backends.flags import ksplit_setting
-
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', value)
+def test_ksplit_accepts_only_zero_to_three(value):
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3'):
-        ksplit_setting('cupy', ('STRATO',), 16)
+        Transport.from_environment({'SOSFUSE2_KSPLIT': value})
 
 
 @pytest.mark.parametrize('flags', [('STRATO',), ('STRATO', 'EXP_SECTION_CLOCKS')])
@@ -287,13 +277,11 @@ def test_invalid_ksplit_rejected_by_planning_and_transport(monkeypatch, flags):
         Kernel(backend='numpy', flags=flags, L=16)
 
 
-def test_ksplit_zero_records_reason_without_fallback(monkeypatch, capsys, recwarn):
+def test_ksplit_zero_records_reason_without_fallback(capsys, recwarn):
     from sosfuse2.jobs.pipeline_payload import install_constants
     from sosfuse2.solve.source_iteration import Solver
 
-    monkeypatch.delenv('SOSFUSE2_KSPLIT', raising=False)
-    monkeypatch.delenv('SOSFUSE2_KSPLIT_VERIFY', raising=False)
-    kernel = Kernel(backend='numpy', flags=(), L=16)
+    kernel = Kernel(backend='numpy', flags=(), L=16, transport=Transport())
     kernel.split.ksplit_emit = lambda _: pytest.fail('unexpected fallback')
     state = SimpleNamespace(kernel=kernel, W=1, geo=SimpleNamespace(ns=1))
     install_constants(kernel, state, {1: dict(W=1)})
@@ -311,16 +299,15 @@ def test_ksplit_zero_records_reason_without_fallback(monkeypatch, capsys, recwar
     assert not recwarn
 
 
-def test_retired_names_do_not_change_cache_or_toolkey(monkeypatch):
+def test_retired_names_do_not_change_cache_or_toolkey():
     import pytest
     from sosfuse2.backends.compile_cache import cache_key
     from sosfuse2.checks.reference_checks import toolkey
 
-    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', '')
-    plain = cache_key('synthetic', {'nvrtc': [12, 8]}, 256)
-    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', 'REG_LEAN,SH_COMBINE,SPECIALIZE,PROFILE')
+    plain = cache_key('synthetic', {'nvrtc': [12, 8]}, 256, transport=Transport())
     with pytest.warns(UserWarning, match='W_KERNEL_FLAG_RETIRED'):
-        assert cache_key('synthetic', {'nvrtc': [12, 8]}, 256) == plain
+        settings = Transport.from_environment({'SOSFUSE2_KERNEL_FLAGS': 'REG_LEAN,SH_COMBINE,SPECIALIZE,PROFILE'})
+        assert cache_key('synthetic', {'nvrtc': [12, 8]}, 256, transport=settings) == plain
     meta = dict(device={}, config=dict(flags=['STRATO'], stage1=[], async_=False, L=16, block=256))
     plain = toolkey(meta)
     meta['config']['flags'] += ['REG_LEAN', 'SH_COMBINE', 'PROFILE']

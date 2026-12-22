@@ -138,10 +138,10 @@ def test_launch_fields_list_what_the_solve_package_assigns_and_reads():
         launch.ray_radiances = None
 
 
-def test_launch_budget_zero_is_off_in_every_spelling(monkeypatch):
+def test_launch_budget_zero_is_off_in_every_spelling():
     from sosfuse2.backends import device_profile
+    from sosfuse2.backends.transport_settings import Device
 
-    monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'split')
     for text in ('0', '0.0', '0e0', 'off'):
-        monkeypatch.setenv('SOSFUSE2_LAUNCH_BUDGET_SECONDS', text)
-        assert device_profile.select()[1]['launch_budget_seconds'] is None
+        device = Device.from_environment({'SOSFUSE2_DEVICE_PROFILE': 'split', 'SOSFUSE2_LAUNCH_BUDGET_SECONDS': text})
+        assert device_profile.select(device=device)[1]['launch_budget_seconds'] is None

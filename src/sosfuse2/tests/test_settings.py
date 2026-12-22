@@ -10,6 +10,7 @@ import pytest
 
 from sosfuse2.atmosphere import density, slant_columns
 from sosfuse2.backends import device_profile, flags, mlx_backend, vram_trace
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.foundation.host_limits import default_workers
 from sosfuse2.precompute import column_cache, column_parallel, ground_parallel, host_cache, sun_parallel
 from sosfuse2.solve import geometry_workers, ground_sh, ksplit_budget, ksplit_tolerance, source_iteration
@@ -19,8 +20,10 @@ from sosfuse2.solve.solver_settings import SolverSettings
 
 def arithmetic(name):
     # A missing override follows the profile in both directions.
-    off = name in flags.stage1_flags({})
-    on = name in flags.stage1_flags({'stage1_defaults': [name]})
+    value = flags.stage1_override(name, os.environ.get('SOSFUSE2_' + name, ''))
+    transport = Transport(**{name.lower(): value})
+    off = name in flags.stage1_flags({}, transport)
+    on = name in flags.stage1_flags({'stage1_defaults': [name]}, transport)
     return off if off == on else None
 
 
@@ -30,7 +33,7 @@ def split_mode():
 
 
 def aerosol_mb():
-    points = ksplit_budget.aerosol_limit(15)
+    points = ksplit_budget.aerosol_limit(15, os.environ.get('SOSFUSE2_KSPLIT_AERO_MB', '').strip())
     return None if points is None else os.environ['SOSFUSE2_KSPLIT_AERO_MB'].strip()
 
 
@@ -43,8 +46,9 @@ def fallback():
 
 
 def history():
-    solver = SimpleNamespace(timings={}, kernel=SimpleNamespace(xp=np), s=SimpleNamespace(W=1))
-    source_iteration.Solver._new_history(solver)
+    state = SimpleNamespace(kernel=SimpleNamespace(xp=np), W=1)
+    solver = source_iteration.Solver(state, None, prepared=True)
+    solver._new_history()
     return solver.timings['anderson_history']
 
 
@@ -58,6 +62,11 @@ def seconds(key):
     if 'SOSFUSE2_' + key.upper() not in os.environ:
         return None
     return value or 0.0
+
+
+def reserve(name, default):
+    factor = device_profile.parse_reserve(name, os.environ.get(name, ''))
+    return default if factor is None else factor
 
 
 def pool_limit():
@@ -94,16 +103,16 @@ CASES = [
     ('KSPLIT_AERO_MB', 'transport.ksplit_aero_mb', ' 1.5 ', 'bad', aerosol_mb),
     ('FL_PROJECT', 'transport.fl_project', ' 1 ', 'bad', (False, False, False, True, False)),
     ('KSPLIT_VERIFY', 'transport.verify', ' 1 ', 'bad', lambda: KernelContext().ksplit_verify),
-    ('KSPLIT_VERIFY_RTOL', 'transport.verify_rtol', ' 0 ', 'nan', lambda: ksplit_tolerance.tolerances()[0]),
-    ('KSPLIT_VERIFY_ATOL', 'transport.verify_atol', ' 0.25 ', '-1', lambda: ksplit_tolerance.tolerances()[1]),
+    ('KSPLIT_VERIFY_RTOL', 'transport.verify_rtol', ' 0 ', 'nan', lambda: ksplit_tolerance.tolerances(os.environ)[0]),
+    ('KSPLIT_VERIFY_ATOL', 'transport.verify_atol', ' 0.25 ', '-1', lambda: ksplit_tolerance.tolerances(os.environ)[1]),
     ('DEVICE_PROFILE', 'device.profile', ' split ', 'bad', profile),
     ('LAUNCH_BUDGET_SECONDS', 'device.budget', ' 10 ', 'inf', lambda: seconds('launch_budget_seconds')),
     ('LAUNCH_TARGET_SECONDS', 'device.target', ' 2 ', '-1', lambda: seconds('launch_target_seconds')),
     ('LAUNCH_PAUSE_MS', 'device.pause', ' 0.5 ', 'off', lambda: device_profile.select()[1]['launch_pause_ms']),
     ('LAUNCH_CELLS', 'device.cells', ' 0 ', '²', lambda: device_profile.select()[1]['launch_cells_fixed']),
     ('POOL_LIMIT_GIB', 'device.pool_limit', ' 1.5 ', 'nan', pool_limit),
-    ('FIELD_RESERVE', 'device.field_reserve', ' 2.5 ', '0', lambda: device_profile.field_reserve_factors()[0]),
-    ('FIELD_RESERVE_MIN', 'device.field_reserve_min', ' 1 ', '-1', lambda: device_profile.field_reserve_factors()[1]),
+    ('FIELD_RESERVE', 'device.field_reserve', ' 2.5 ', '0', lambda: reserve('SOSFUSE2_FIELD_RESERVE', 30)),
+    ('FIELD_RESERVE_MIN', 'device.field_reserve_min', ' 1 ', '-1', lambda: reserve('SOSFUSE2_FIELD_RESERVE_MIN', None)),
     ('COMPILE_CACHE', 'device.compile_cache', ' dir ', 'off', (None, None, None, Path('dir'), Path('off'))),
     ('VRAM_TRACE', 'device.vram_trace', '1', ' 1 ', lambda: vram_trace.enabled('cupy')),
     ('MLX', 'mlx.enabled', ' 1 ', 'yes', mlx_backend.enabled),

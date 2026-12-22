@@ -23,10 +23,9 @@ class DummyKernel:
 
 
 @pytest.mark.parametrize('strato', [False, True])
-def test_apply_reuses_coefficients_and_preserves_the_input_moments(strato, monkeypatch):
+def test_apply_reuses_coefficients_and_preserves_the_input_moments(strato):
     from sosfuse2.foundation.harmonics import count
 
-    monkeypatch.setenv('SOSFUSE2_EXPORT_MOMENT', '1')
     uploads = []
 
     def upload(value):
@@ -46,7 +45,7 @@ def test_apply_reuses_coefficients_and_preserves_the_input_moments(strato, monke
     flux = np.zeros((1, s.W))
     moments = np.random.default_rng(94).random((2, 4 + kernel.K, s.W))
     geometry = SimpleNamespace(evaluate=lambda *a, **kw: (moments.copy(), flux))
-    solver = Solver(s, geometry, prepared=True)
+    solver = Solver(s, geometry, prepared=True, export_moment=True)
     solver.first_moments = np.zeros_like(moments)
     solver.first_flux = flux
     field = np.zeros((2, 10 + (1 + strato) * kernel.K, s.W), 'f4')
@@ -130,7 +129,7 @@ def test_device_source_metrics_match_masked_fp32_reduction(waves):
     np.testing.assert_array_equal(actual, expected)
 
 
-def test_host_history_matches_device_with_mixed_convergence(monkeypatch):
+def test_host_history_matches_device_with_mixed_convergence():
     from sosfuse2.foundation.top import Domain
 
     rng = np.random.default_rng(7)
@@ -157,10 +156,9 @@ def test_host_history_matches_device_with_mixed_convergence(monkeypatch):
             return value
 
     def run(storage):
-        monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', storage)
         kernel = Kernel()
         state = SimpleNamespace(W=shape[2], geo=SimpleNamespace(ns=shape[0]), kernel=kernel, strato={})
-        solver = Solver(state, None, prepared=True)
+        solver = Solver(state, None, prepared=True, anderson_history=storage)
         solver.apply = lambda x: forcing + contraction * x
         solver.observer = lambda x: np.broadcast_to(x[0, 0], (7, 7, shape[2])).copy()
         field, stats = solver.solve(max_eval=24, tolerance=1e-5)
@@ -180,11 +178,9 @@ def test_host_history_matches_device_with_mixed_convergence(monkeypatch):
     assert host_saved == expected_pair * active_updates
 
 
-def test_invalid_anderson_storage(monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'unknown')
-    solver = Solver(SimpleNamespace(kernel=DummyKernel()), None, prepared=True)
+def test_invalid_anderson_storage():
     with pytest.raises(ValueError, match='E_ANDERSON_HISTORY'):
-        solver.solve()
+        Solver(SimpleNamespace(kernel=DummyKernel()), None, prepared=True, anderson_history='unknown')
 
 
 def test_documented_direct_and_runner_solve_defaults():
@@ -213,12 +209,12 @@ def test_ground_sh_order_reads_this_state_only():
     assert Solver(plain, None, prepared=True).ground_sh_order() == 0
 
 
-def test_numpy_solve_records_no_ground_table(monkeypatch):
+def test_numpy_solve_records_no_ground_table():
     from sosfuse2.backends.sh_layout import source_size
+    from sosfuse2.backends.transport_settings import Transport
     from sosfuse2.solve.source_solver import Kernel
 
-    monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '24')
-    kernel = Kernel(backend='numpy', L=16)
+    kernel = Kernel(backend='numpy', L=16, transport=Transport(ground_sh=24))
     assert kernel.ground_sh_l == 24
     s = SimpleNamespace(W=1, geo=SimpleNamespace(ns=1), kernel=kernel)
     solver = Solver(s, None, prepared=True)
@@ -230,15 +226,15 @@ def test_numpy_solve_records_no_ground_table(monkeypatch):
 
 
 @pytest.mark.parametrize('storage', ['device', 'host'])
-def test_anderson_handles_zero_wavelength_without_invalid_divide(storage, monkeypatch):
+def test_anderson_handles_zero_wavelength_without_invalid_divide(storage):
     """An all-zero wavelength mixes cleanly alongside active wavelengths without a zero-denominator error."""
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', storage)
     waves = 3
     ns = 2
     forcing = np.linspace(0.05, 0.2, ns * 571 * waves, dtype='f4').reshape(ns, 571, waves)
     forcing[:, :, 1] = 0.0
     contraction = np.array([0.4, 0.0, 0.6], dtype='f4')[None, None, :]
-    solver = Solver(SimpleNamespace(W=waves, geo=SimpleNamespace(ns=ns), kernel=DummyKernel()), None, prepared=True)
+    state = SimpleNamespace(W=waves, geo=SimpleNamespace(ns=ns), kernel=DummyKernel())
+    solver = Solver(state, None, prepared=True, anderson_history=storage)
     solver.apply = lambda field: forcing + contraction * field
     solver.boxes = lambda field: np.broadcast_to(field[0, 0], (5, 7, waves)).copy()
     with np.errstate(invalid='raise', divide='raise'):

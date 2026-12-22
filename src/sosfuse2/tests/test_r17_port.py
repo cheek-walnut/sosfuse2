@@ -333,11 +333,14 @@ class Stage1Wiring(unittest.TestCase):
     """Default CUDA profile S2 (FMAD+FASTMATH) -> NVRTC options and stage1 keys, env 0 override,
     separate memo entries, identical fl_project options. Fake RawKernel; no CUDA."""
 
-    def kernel(self, profile_name):
-        from sosfuse2.backends import device_profile
+    def kernel(self, profile_name, **overrides):
+        from sosfuse2.backends.transport_settings import Device, Transport
 
         flags = sorted(set(json.loads((HERE / 'backends/configs/C3.json').read_text())['kernel_flags']) | {'STRATO'})
-        k = source_solver.Kernel(1, backend='numpy', block_size=256, flags=flags)
+        k = source_solver.Kernel(
+            1, backend='numpy', block_size=256, flags=flags,
+            device=Device(profile=profile_name), transport=Transport(**overrides),
+        )
         props = dict(sharedMemPerBlockOptin=1 << 20, sharedMemPerBlock=49152, multiProcessorCount=68)
         k.xp = SimpleNamespace(
             RawKernel=FakeRawKernel,
@@ -345,8 +348,6 @@ class Stage1Wiring(unittest.TestCase):
                 runtime=SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda device: props)
             ),
         )
-        with patch.dict(os.environ, {'SOSFUSE2_DEVICE_PROFILE': profile_name}, clear=True):
-            k.budget._device = device_profile.select(None)
         return k
 
     def test_cuda_s2_options_keys_override_fl_project(self):
@@ -360,15 +361,13 @@ class Stage1Wiring(unittest.TestCase):
         )
         # split profile: the exact pre-r17 options and key.
         split = self.kernel('split')
-        with patch.dict(os.environ, {}, clear=True):
-            raw_split = split.raw_kernel(15, 0, 0, 0)
+        raw_split = split.raw_kernel(15, 0, 0, 0)
         self.assertEqual(raw_split.options[1:4], exact)
         self.assertEqual([o for o in raw_split.options if o.startswith('-DSOSFUSE2_')], ['-DSOSFUSE2_DETERMINISTIC=0'])
         self.assertEqual(list(split.raw), [base(split)])
         # cuda profile, env unset: S2 from backends/configs/devices.json stage1_defaults.
         cuda = self.kernel('cuda')
-        with patch.dict(os.environ, {}, clear=True):
-            raw_s2 = cuda.raw_kernel(15, 0, 0, 0)
+        raw_s2 = cuda.raw_kernel(15, 0, 0, 0)
         self.assertEqual(raw_s2.options[1:4], s2)
         self.assertIn('-DSOSFUSE2_FASTMATH', raw_s2.options)
         self.assertNotIn('-DSOSFUSE2_FMAD', raw_s2.options)  # FMAD is the --fmad option only
@@ -376,23 +375,22 @@ class Stage1Wiring(unittest.TestCase):
         attrs = cuda.attributes[str(15)]
         self.assertEqual((attrs['implicit_fma'], attrs['stage1']), (True, ['FMAD', 'FASTMATH']))
         # Explicit 0 overrides the profile: exact options, the plain key, a separate memo entry.
-        with patch.dict(os.environ, {'SOSFUSE2_FMAD': '0', 'SOSFUSE2_FASTMATH': '0'}, clear=True):
-            raw_off = cuda.raw_kernel(15, 0, 0, 0)
-            self.assertEqual(cuda.attributes['15']['stage1'], [])
-            self.assertFalse(cuda.attributes['15']['implicit_fma'])
+        off = self.kernel('cuda', fmad=False, fastmath=False)
+        off.raw, off.attributes = cuda.raw, cuda.attributes
+        raw_off = off.raw_kernel(15, 0, 0, 0)
+        self.assertEqual(cuda.attributes['15']['stage1'], [])
+        self.assertFalse(cuda.attributes['15']['implicit_fma'])
         self.assertEqual(raw_off.options, raw_split.options)
         self.assertEqual(set(cuda.raw), {(base(cuda), ('FMAD', 'FASTMATH')), base(cuda)})
         self.assertIsNot(cuda.raw[base(cuda)], cuda.raw[(base(cuda), ('FMAD', 'FASTMATH'))])
-        with patch.dict(os.environ, {}, clear=True):  # memo hit, no recompilation
-            count = len(FakeRawKernel.made)
-            self.assertIs(cuda.raw_kernel(15, 0, 0, 0), raw_s2)
-            self.assertEqual(len(FakeRawKernel.made), count)
-            self.assertIs(cuda.attributes['15'], attrs)
+        count = len(FakeRawKernel.made)
+        self.assertIs(cuda.raw_kernel(15, 0, 0, 0), raw_s2)
+        self.assertEqual(len(FakeRawKernel.made), count)
+        self.assertIs(cuda.attributes['15'], attrs)
         # fl_project: the ray-range first-light key and exactly its options, for S2 and for the override.
-        for env, stage1 in (({}, ('FMAD', 'FASTMATH')), ({'SOSFUSE2_FMAD': '0', 'SOSFUSE2_FASTMATH': '0'}, ())):
-            with patch.dict(os.environ, env, clear=True):
-                first = cuda.raw_kernel(15, 1, 0, 0, ray_limit=True)
-                project = cuda.fl_project_kernel(15, 0)
+        for kernel, stage1 in ((cuda, ('FMAD', 'FASTMATH')), (off, ())):
+            first = kernel.raw_kernel(15, 1, 0, 0, ray_limit=True)
+            project = kernel.fl_project_kernel(15, 0)
             # the stratospheric first light takes the FAST_FIRST layout (angular table), whose defines are part of the key
             fast_first = ('-DFAST_WAVE_STRIDE=16', '-DFAST_BATCH=12', '-DFAST_FIRST', '-DHG_ANGLE_BINS=64', '-DFAST_THREADS=128')
             key = (tuple(cuda.flags), 15, 15, 1, 0, 0, ('L', cuda.L), *grid(cuda), fast_first, 'LAUNCH_RAY_LIMIT')
@@ -402,11 +400,10 @@ class Stage1Wiring(unittest.TestCase):
             self.assertEqual((project.name, project.options, project.code), ('fl_project', first.options, first.code))
             self.assertIn('-DLAUNCH_RAY_LIMIT', first.options)
             self.assertEqual(first.options[1:4], s2 if stage1 else exact)
-        with (
-            patch.dict(os.environ, {'SOSFUSE2_FASTMATH': 'on'}, clear=True),
-            self.assertRaisesRegex(ValueError, 'E_STAGE1_FLAG'),
-        ):
-            cuda.raw_kernel(15, 0, 0, 0)
+        from sosfuse2.backends.transport_settings import Transport
+
+        with self.assertRaisesRegex(ValueError, 'E_STAGE1_FLAG'):
+            Transport.from_environment({'SOSFUSE2_FASTMATH': 'on'})
 
 
 RECORDER = '''import json, os, sys

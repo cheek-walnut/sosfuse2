@@ -129,6 +129,7 @@ def test_cuda_compare_applies_repeat_tolerance(tmp_path, monkeypatch):
 
 
 def test_no_budget_refracted_launch_still_measures_time():
+    from sosfuse2.backends.transport_settings import Device
     from sosfuse2.solve.launch_budget import LaunchBudget
     from sosfuse2.solve.refracted_transport import Rays
 
@@ -137,7 +138,7 @@ def test_no_budget_refracted_launch_still_measures_time():
         def synchronize(self): pass
     cuda = NS(Event=Event, get_elapsed_time=lambda a, b: 250.)
     profile = dict(launch_budget_seconds=None, launch_pause_ms=0)
-    budget = LaunchBudget(NS(cuda=cuda))
+    budget = LaunchBudget(NS(cuda=cuda), Device())
     budget.device = lambda: ('test', profile, None)
     budget.launch_log = dict(launches=0, by_kind={}, gpu_seconds=0., max_seconds=0.)
     kernel = NS(budget=budget, _refracted_windows={})
