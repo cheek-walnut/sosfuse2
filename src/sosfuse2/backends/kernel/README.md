@@ -31,4 +31,4 @@ With Clang and the test dependencies, compare the same loop against a double-pre
 python -m pytest -q src/sosfuse2/tests/test_fused_host.py -k 'split or staged or global'
 ```
 
-[Shared headers](../../../../docs/KERNEL.md#shared-headers) · [All entries and callers](../../../../docs/KERNEL.md#entry-points) · [More checks](../../../../docs/KERNEL.md#checks)
+[What limits each kernel](../../../../docs/PERFORMANCE.md#where-the-kernels-stand) · [Shared headers](../../../../docs/KERNEL.md#shared-headers) · [All entries and callers](../../../../docs/KERNEL.md#entry-points) · [More checks](../../../../docs/KERNEL.md#checks)

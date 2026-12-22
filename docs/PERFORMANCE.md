@@ -1,5 +1,29 @@
 # Performance
 
+## Where the kernels stand
+
+If you want to make a kernel faster, start here. An NVIDIA L4 (24 GB, 72 W) ran the launches of
+`tools/try_kernel.py` with `SOSFUSE2_DEVICE_PROFILE=split`, once for the time and once under Nsight Compute for the
+counters. The counters are from the longest launch of each kernel that was measured.
+
+| Kernel | Time in one run | FP32, % of peak | DRAM, % of peak | L1, % of peak | L2, % of peak | Active threads per warp | Registers |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `sos_vprod` | 829 ms | 13 | 64 | 63 | 18 | 30 of 32 | 135 |
+| `sos_fused`, first light | 760 ms | 4 | 10 | 60 | 14 | 17.5 of 32 | 128 |
+| `sos_fused`, later passes | 641 ms | not measured | | | | | |
+| `hg_strato_direction_table` | 241 ms | 5 | 1 | 91 | 76 | 31 of 32 | 40 |
+| `sos_slim_proj` | 54 ms | not measured | | | | | |
+| `fl_project` | 50 ms | 5 | 21 | 75 | 4 | 19 of 32 | 78 |
+| `sos_vprod_y` | 29 ms | 1 | 67 | 75 | 96 | 9 of 32 | 36 |
+
+- No kernel is near the FP32 limit. Peaks are 30.3 TFLOP/s and 300 GB/s, and the FP32 count takes a fused
+  multiply-add as two operations. Double-precision arithmetic is negligible in all of them.
+- First light leaves almost half of each warp idle and is not held back by DRAM. It looks like the kernel with the most room.
+- `hg_strato_direction_table` is limited by L1, and `sos_vprod_y` by L2.
+- `sos_vprod` uses the most DRAM bandwidth of the long kernels, and L1 is just as busy.
+
+The sections below are older measurements, newest first. Kernel names and layouts have changed since some of them.
+
 ## Release 1.14.0
 
 On GPU A (below), whole-process `run_state` wall times for `clear_89` with 45 wavelength bands on 200 km settings
