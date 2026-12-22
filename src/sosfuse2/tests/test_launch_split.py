@@ -51,6 +51,8 @@ class LaunchSplit(unittest.TestCase):
         k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'split'})
         self.assertEqual(k.launch_mode(1500), ('adaptive', None))
         k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'cuda'})
+        self.assertEqual(k.launch_mode(1500), ('adaptive', None))
+        k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'cuda', 'SOSFUSE2_LAUNCH_TARGET_SECONDS': '0'})
         self.assertEqual(k.launch_mode(1500), ('single', 1500))
         k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'cuda', 'SOSFUSE2_LAUNCH_CELLS': '408'})
         self.assertEqual(k.launch_mode(1500), ('fixed', 408))

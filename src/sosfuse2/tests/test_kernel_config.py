@@ -359,6 +359,7 @@ def test_precompile_covers_fixed_splits_and_the_ground_order(tmp_path, monkeypat
     for name in ('SOSFUSE2_KERNEL_FLAGS', 'SOSFUSE2_GROUND_SH_L', 'SOSFUSE2_FL_PROJECT', 'SOSFUSE2_LAUNCH_CELLS'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'cuda')
+    monkeypatch.setenv('SOSFUSE2_LAUNCH_TARGET_SECONDS', '0')
     monkeypatch.setattr(device_profile, 'smi_device_name', lambda visible: None)
     monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path)])
 
