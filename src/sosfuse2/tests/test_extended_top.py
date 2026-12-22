@@ -131,8 +131,10 @@ def test_native_profiles_and_one_sided_simpson(tmp_path, air):
     if not compiler:
         pytest.skip('C++ compiler unavailable; NumPy support and Simpson checks above executed')
     excerpt = paths.bundle_cuda('backends/kernel/common/geometry.cuh')
+    # Linux headers define int64_t as long, so keep theirs.
+    excerpt = excerpt.replace('typedef long long int64_t;', '')
     cpp = tmp_path / 'profile.cpp'
-    cpp.write_text('#include <cmath>\n#include <algorithm>\n#define __device__\n#define __forceinline__ inline\n'
+    cpp.write_text('#include <cmath>\n#include <cstdint>\n#include <algorithm>\n#define __device__\n#define __forceinline__ inline\n'
                    '#define __noinline__\n#define __align__(n) alignas(n)\n'
                    '#define FW 1\n#define STRATO\n#define AEROSOL_2L\n'
                    'using std::min;using std::max;\n'
