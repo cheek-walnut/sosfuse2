@@ -221,17 +221,17 @@ def test_precompile_settings_conflict(tmp_path):
     p = tmp_path / 'settings.json'
     p.write_text(json.dumps(dict(top_km=120, upper_air='vacuum', L=24, wavelengths=1, spectral_mode='legacy')))
     args = NS(settings_json=p, L=None, W=None, profile_step_km=.25)
-    L, W, step, dom = resolve_inputs(args, Transport(), {})
+    L, W, step, dom = resolve_inputs(args, SolverSettings())
     assert (L, W, step, dom.top_km) == (24, 1, .25, 120)
     args.L = 16
     with pytest.raises(ValueError, match='E_PRECOMPILE_CONFLICT: L'):
-        resolve_inputs(args, Transport(), {})
+        resolve_inputs(args, SolverSettings())
     p.write_text(json.dumps(dict(top_km=80.125, upper_heights_km=[80.125])))
     args.L = args.profile_step_km = None
     with pytest.raises(ValueError, match='E_SETTINGS_TOP'):
-        resolve_inputs(args, Transport(), {})
+        resolve_inputs(args, SolverSettings())
     args.profile_step_km = .125
-    assert resolve_inputs(args, Transport(), {})[3].top_km == 80.125
+    assert resolve_inputs(args, SolverSettings())[3].top_km == 80.125
 
 
 def test_worker_bindings_roundtrip(monkeypatch):

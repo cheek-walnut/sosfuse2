@@ -140,8 +140,6 @@ Default `--states` loads `sosfuse2/assets/states_v2.json` (64 states over `aod55
 | `SOSFUSE2_STRATO_ASYNC` | solve (`strato_sh_aux`) | profile `strato_async` | Trimmed `1` or `0` overrides profile, empty uses profile, others raise `E_STRATO_CONTROL`. No effect on solves; read only by the check worker for its `async_` field (`checks/reference_checks.py` sets it explicitly). | internal |
 | `SOS_PERSISTENT_ROOT` | jobs (`pipeline`, `pipeline_execution`, `pipeline_ipc`, `run_state`) | unset | Socket folder set by pipeline for children; unset/empty selects nonpersistent path; nonempty used verbatim. | internal |
 | `SOS_PERSISTENT_KEY` | jobs (`pipeline`, `pipeline_execution`) | unset | Hexadecimal authentication key set by pipeline; in persistent mode, empty decodes to empty bytes and unset/invalid fails. | internal |
-| `SOS_PERSISTENT_TEST_PREP_FAIL` | jobs (`pipeline_execution`) | unset | State name matching this string injects a preparation failure; empty or nonmatching does nothing. | internal |
-| `SOS_PERSISTENT_TEST_OBSERVER_DELAY` | jobs (`pipeline_execution`) | `0` | Finite nonnegative delay in seconds (`0` skips sleep); empty/nonnumeric fails parsing; negative/nonfinite fails on sleep. | internal |
 
 ## Numerical settings in table metadata
 

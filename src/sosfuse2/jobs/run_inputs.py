@@ -86,7 +86,7 @@ def resolve_inputs(a, environ, *, reuse_source=False):
         raise RuntimeError(
             'E_EXPORT_MOMENT_PERSISTENT: SOSFUSE2_EXPORT_MOMENT=1 is not supported by the persistent queue; run without --persistent'
         )
-    state, cfg = configuration.state_settings(a, persistent=bool(root), settings=settings, environ=environ)
+    state, cfg = configuration.state_settings(a, persistent=bool(root), settings=settings)
     derived = configuration.extra_record(cfg, a.extra_elevations, a.source_out_name) if reuse_source else None
     scope = 'query' if reuse_source else 'solve-and-query'
     numerical_environment = configuration.numerical_record(scope, environ, settings.columns)

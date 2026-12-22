@@ -288,7 +288,7 @@ def _query_snapshot(snapshot, info, prepare, suns, views, batch, exact, geometry
             info.wavelengths,
             settings=legacy,
             backend=info.source_backend,
-            transport=solver_settings.transport,
+            solver_settings=solver_settings,
         )
         t = time.monotonic()
         values = query_stokes(s, field, suns, views, batch=batch, table_query=not exact, geometry=None)

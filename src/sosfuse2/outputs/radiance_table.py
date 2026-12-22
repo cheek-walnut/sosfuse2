@@ -452,7 +452,7 @@ def evaluate_source(
     create_seconds = time.monotonic() - start
     coordinates = axes(reduced)
     wl, hs, el, az = coordinates
-    field = load_source(path, solver, wl, settings=legacy, backend=backend, transport=settings.transport)
+    field = load_source(path, solver, wl, settings=legacy, backend=backend, solver_settings=settings)
     start = time.monotonic()
     table, seconds = make_table(solver, field, hs, el, az, group, batch, log)
     elapsed = time.monotonic() - start

@@ -526,7 +526,7 @@ def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkey
         legacy_calls.append(('build', backend_arg))
         return s, None, cfg
 
-    def fake_load(snap, solver, wls, *, settings=None, backend=None, full_settings=False, transport=None):
+    def fake_load(snap, solver, wls, *, settings=None, backend=None, full_settings=False, solver_settings=None):
         legacy_calls.append(('load', backend))
         return field
 

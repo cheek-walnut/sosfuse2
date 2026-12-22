@@ -16,6 +16,13 @@ def parse_history(environ: Mapping[str, str]) -> Literal['device', 'host']:
     return value
 
 
+def requested_block_size(environ: Mapping[str, str]) -> int | None:
+    text = environ.get('SOSFUSE2_BLOCK_SIZE', '').strip()
+    if text not in ('', '128', '256'):
+        raise ValueError('E_KERNEL_BLOCK_SIZE: SOSFUSE2_BLOCK_SIZE must be 128 or 256')
+    return int(text) if text else None
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SolverSettings:
     columns: ColumnSettings = ColumnSettings()
@@ -25,6 +32,8 @@ class SolverSettings:
     mlx: Mlx = Mlx()
     diagnostics: Diagnostics = Diagnostics()
     anderson_history: Literal['device', 'host'] = 'device'
+    # CUDA threads per block. None: the size recorded with a stored source, else 128.
+    block_size: int | None = None
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str]) -> Self:
@@ -36,4 +45,5 @@ class SolverSettings:
             mlx=Mlx.from_environment(environ),
             diagnostics=Diagnostics.from_environment(environ),
             anderson_history=parse_history(environ),
+            block_size=requested_block_size(environ),
         )

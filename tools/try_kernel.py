@@ -49,10 +49,11 @@ def inputs(cp, root):
     parser = run_options.build_parser(description=__doc__)
     args = parser.parse_args(['--backend', 'cupy', '--id', 'clear_34', '--work-root', str(root),
                               '--column-cache', str(root / 'columns')])
-    args, environ = run_options.prepare(args, parser, dict(os.environ))
+    environ = dict(os.environ)
+    args = run_options.prepare(args, parser, environ)
     os.environ['SOSFUSE2_STATE_ID'] = environ['SOSFUSE2_STATE_ID']
     options = SolverSettings.from_environment(environ)
-    state, cfg = configuration.state_settings(args, settings=options, environ=environ)
+    state, cfg = configuration.state_settings(args, settings=options)
     waves = configuration.wavelength_chunks(cfg['wavelengths_nm'])[0]
     name = device_profile.cuda_device_name(cp)
     runtime = cp.cuda.runtime

@@ -116,13 +116,13 @@ def one(job: CompileJob):
     return str(job.name), time.perf_counter() - started
 
 
-def resolve_inputs(a, transport, environ):
+def resolve_inputs(a, settings):
     """Resolve settings with the runner; explicitly conflicting CLI values are errors."""
     from sosfuse2.atmosphere import spectral
     from sosfuse2.solve.configuration import SH_L, validate_settings
 
     raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
-    cfg = validate_settings(raw, reduced=False, transport=transport, environ=environ) if a.settings_json else {}
+    cfg = validate_settings(raw, reduced=False, settings=settings) if a.settings_json else {}
 
     def choose(name, cli, setting, explicit, default):
         if cli is not None and explicit and cli != setting:
@@ -222,13 +222,13 @@ def main():
         p.error('E_PRECOMPILE: --cache or SOSFUSE2_COMPILE_CACHE required')
     settings = SolverSettings.from_environment(environ)
     transport = settings.transport
-    L, W, step, domain = resolve_inputs(a, transport, environ)
+    L, W, step, domain = resolve_inputs(a, settings)
     flags = set(transport.flags)
     if not a.no_strato:
         flags.add('STRATO')
     config = resolve_config(flags, W=W)
     transport = replace(transport, flags=config.flags)
-    block_size = int(environ.get('SOSFUSE2_BLOCK_SIZE', '').strip() or 128)
+    block_size = settings.block_size or 128
     ray = _ray_limit(a.ray_limit, settings, environ.get('CUDA_VISIBLE_DEVICES'))
     jobs = [
         CompileJob(name, transport, settings.device, settings.mlx, settings.diagnostics,

@@ -97,15 +97,6 @@ def test_pool_variables_restored_after_a_failing_mode(monkeypatch, tmp_path, mod
                              'SOSFUSE2_GROUND_WORKERS': None, 'SOSFUSE2_GEOMETRY_WORKERS': None}
 
 
-def test_pool_limit_restores_on_error():
-    environ = {'SOSFUSE2_COLUMN_WORKERS': '6', 'SOSFUSE2_SUN_WORKERS': ' '}
-    with pytest.raises(ValueError):
-        with run_options.pool_limit(2, environ):
-            assert environ['SOSFUSE2_GROUND_WORKERS'] == '2' and environ['SOSFUSE2_SUN_WORKERS'] == '2'
-            raise ValueError
-    assert environ == {'SOSFUSE2_COLUMN_WORKERS': '6', 'SOSFUSE2_SUN_WORKERS': ' '}
-
-
 def test_direct_run_failing_early_leaves_pool_variables(monkeypatch):
     # run(a) itself never touches the pool variables, also when it stops on an option check.
     import argparse

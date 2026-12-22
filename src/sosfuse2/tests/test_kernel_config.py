@@ -10,6 +10,7 @@ import pytest
 from sosfuse2.checks import testkit
 from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.backends.flags import resolve_config, stage1_flags
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 
 
@@ -89,7 +90,7 @@ def test_precompile_resolves_one_settings_snapshot():
     args = SimpleNamespace(settings_json=settings, L=None, W=1, profile_step_km=None)
     # spectral_mode makes the full width explicit even without a wavelength list.
     with pytest.raises(ValueError, match='E_PRECOMPILE_CONFLICT: W'):
-        precompile.resolve_inputs(args, Transport(), {})
+        precompile.resolve_inputs(args, SolverSettings())
     settings.read_text.assert_called_once_with()
 
 

@@ -27,7 +27,7 @@ def geometry_only(a, environ):
     if a.lease_pid is not None and (a.lease_pid < 1 or a.lease_pid == os.getpid() or not alive(str(a.lease_pid))):
         raise RuntimeError('E_PREFETCH_LEASE_PID')
     settings = SolverSettings.from_environment(environ)
-    state, cfg = configuration.state_settings(a, geometry_only=True, settings=settings, environ=environ)
+    state, cfg = configuration.state_settings(a, geometry_only=True, settings=settings)
     name = a.out_name or a.id
     output = a.work_root / 'prefetch' / name
     output.mkdir(parents=True, exist_ok=True)

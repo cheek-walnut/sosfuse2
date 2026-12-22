@@ -238,6 +238,9 @@ def test_block_size_option_alone_source_is_restored_by_both_table_commands(tmp_p
     # The environment may still name a block size, but not another one than the source records.
     other = dict(paths.child_env(), SOSFUSE2_BLOCK_SIZE='128')
     assert 'E_KERNEL_BLOCK_SIZE' in run('sosfuse2.outputs.radiance_table', *single_args, code=1, env=other)
+    # --config C3 (block 256) wins over the variable, so the source is accepted.
+    run('sosfuse2.outputs.stokes', '--source', source, '--prepare', tmp_path / 'stokes', '--out', tmp_path / 'q.npz',
+        '--sun', '-6', '--view', '45', '0', '--observer-backend', 'numpy', '--config', 'C3', env=other)
 
 
 def test_external_optics_reuse_through_both_table_commands(tmp_path, monkeypatch, capsys):

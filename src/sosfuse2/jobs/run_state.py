@@ -8,7 +8,6 @@ on a machine with a visible CUDA device and NumPy elsewhere; the NumPy backend a
 argument is optional. docs/ENVIRONMENT.md describes the options shared with the queue and the environment variables.
 """
 
-import contextlib
 import os
 import shutil
 import sys
@@ -141,19 +140,19 @@ def build_parser():
 
 def main():
     parser = build_parser()
-    a, environ = run_options.prepare(parser.parse_args(), parser, dict(os.environ))
+    environ = dict(os.environ)
+    a = run_options.prepare(parser.parse_args(), parser, environ)
     os.environ['SOSFUSE2_STATE_ID'] = environ['SOSFUSE2_STATE_ID']
     a = run_options.validate(a, parser, environ)
     run_options.set_thread_env(a.threads, environ)
-    # An explicit limit holds in every mode (geometry only, extra elevations, solve) for this call only; without one the
-    # pool variables are left as they are.
-    with run_options.pool_limit(a.threads, environ) if a.threads_explicit else contextlib.nullcontext():
-        if a.geometry_only:
-            geometry_only(a, environ)
-        elif a.extra_elevations:
-            run_extra(a, environ)
-        else:
-            run(a, environ)
+    if a.threads_explicit:
+        run_options.bound_pool_workers(a.threads, environ)
+    if a.geometry_only:
+        geometry_only(a, environ)
+    elif a.extra_elevations:
+        run_extra(a, environ)
+    else:
+        run(a, environ)
 
 
 if __name__ == '__main__':

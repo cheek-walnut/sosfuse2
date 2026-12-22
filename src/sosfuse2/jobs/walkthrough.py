@@ -273,11 +273,12 @@ def _run_example(root):
     import numpy as np
 
     production_only()
-    args, environ = _example_options(root, dict(os.environ))
+    environ = dict(os.environ)
+    args = _example_options(root, environ)
     settings = SolverSettings.from_environment(environ)
     os.environ['SOSFUSE2_STATE_ID'] = STATE_ID
     state = configuration.effective_state(example_state(), args)
-    cfg = configuration.resolve_settings(configuration.settings_for(args, transport=settings.transport, environ=environ), state)
+    cfg = configuration.resolve_settings(configuration.settings_for(args, settings=settings), state)
     wl, hs, el, az = restored_axes(cfg)
     seconds = {}
     start = time.monotonic()

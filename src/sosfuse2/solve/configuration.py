@@ -63,37 +63,32 @@ def numerical_record(scope, environ, columns):
                 overrides={key: environ[key] for key in keys if key in environ})
 
 
-def kernel_settings(block_size=None, *, transport=None, environ=None):
+def kernel_settings(block_size=None, *, settings=None):
     """Resolve the kernel variant and block size. None selects default transport with block 128."""
-    from sosfuse2.backends.flags import KERNEL_FLAGS, parse_kernel_flags, resolve_config
-    from sosfuse2.backends.transport_settings import ground_order as parse_ground_order
+    from sosfuse2.backends.flags import KERNEL_FLAGS, resolve_config
     from sosfuse2.solve.ground_sh import GRID_INTERVALS
+    from sosfuse2.solve.solver_settings import SolverSettings
 
-    if environ is None:
+    if settings is None:
         # Python callers can ask for the current kernel without running a command.
-        environ = os.environ
-    if transport is None:
-        flags = list(parse_kernel_flags(environ.get('SOSFUSE2_KERNEL_FLAGS', '')))
-    else:
-        flags = list(resolve_config(transport.flags).flags)
+        settings = SolverSettings.from_environment(os.environ)
+    flags = list(resolve_config(settings.transport.flags).flags)
     allowed = [f for f in KERNEL_FLAGS if f not in AUTO_FLAGS]
     if set(flags) - set(allowed):
         raise ValueError(
             'E_KERNEL_FLAGS: SOSFUSE2_KERNEL_FLAGS from ' + ','.join(allowed) + ' (physical selectors are automatic)'
         )
-    text = environ.get('SOSFUSE2_BLOCK_SIZE', '').strip()
-    if text not in ('', '128', '256'):
-        raise ValueError('E_KERNEL_BLOCK_SIZE: SOSFUSE2_BLOCK_SIZE must be 128 or 256')
-    if text and block_size is not None and block_size != int(text):
+    requested = settings.block_size
+    if requested and block_size is not None and block_size != requested:
         raise ValueError('E_KERNEL_BLOCK_SIZE: --block-size disagrees with SOSFUSE2_BLOCK_SIZE')
-    block = int(text or 128) if block_size is None else block_size
-    ground_order = parse_ground_order(environ.get('SOSFUSE2_GROUND_SH_L', '0')) if transport is None else transport.ground_sh
+    block = block_size or requested or 128
+    ground_order = settings.transport.ground_sh
     if not flags and block == 128 and not ground_order:
         return None
-    settings = dict(flags=flags, block_size=block, source='env SOSFUSE2_KERNEL_FLAGS/SOSFUSE2_BLOCK_SIZE')
+    record = dict(flags=flags, block_size=block, source='env SOSFUSE2_KERNEL_FLAGS/SOSFUSE2_BLOCK_SIZE')
     if ground_order:
-        settings['ground_sh'] = dict(order=ground_order, grid_intervals=GRID_INTERVALS, interpolation='cubic')
-    return settings
+        record['ground_sh'] = dict(order=ground_order, grid_intervals=GRID_INTERVALS, interpolation='cubic')
+    return record
 
 
 # Height grid rules (settings key h_refine). The 20 base heights of shell_segments.grids have 14 intervals at or below
@@ -303,9 +298,9 @@ def _read_json(path):
     return json.loads(path.read_text())
 
 
-def settings_for(a, *, read_json=_read_json, transport=None, environ=None):
+def settings_for(a, *, read_json=_read_json, settings=None):
     raw = read_json(a.settings_json) if a.settings_json else {}
-    return validate_settings(raw, reduced=a.reduced, block_size=getattr(a, 'block_size', None), transport=transport, environ=environ)
+    return validate_settings(raw, reduced=a.reduced, block_size=getattr(a, 'block_size', None), settings=settings)
 
 
 def default_table_settings(reduced):
@@ -320,7 +315,7 @@ def default_table_settings(reduced):
     )
 
 
-def validate_settings(raw, *, reduced, block_size=None, transport=None, environ=None):
+def validate_settings(raw, *, reduced, block_size=None, settings=None):
     """Apply grid defaults and execution options to a single decoded settings document."""
     from sosfuse2.atmosphere import spectral
 
@@ -360,7 +355,7 @@ def validate_settings(raw, *, reduced, block_size=None, transport=None, environ=
     _resolve_grid_counts(cfg, raw, reduced, domain, day_step)
     _validate_observer(cfg, domain)
     # After the settings_json key check, so a settings file can never set or override it.
-    kernel = kernel_settings(block_size, transport=transport, environ=environ)
+    kernel = kernel_settings(block_size, settings=settings)
     if kernel is not None:
         cfg['kernel'] = kernel
     block = spectral.block(spectral_raw, wl, 'wavelengths_nm' in raw)
@@ -633,7 +628,7 @@ def check_refraction_backend(cfg, backend, transport, mlx, *, persistent):
             raise ValueError('E_REFRACTION_BACKEND: select standalone NumPy or default CUDA transport')
 
 
-def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, settings=None, environ=None):
+def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, settings=None):
     """Return the effective state and its cfg using only the input options and assets.
 
     Geometry prefetch validates grid settings before state overrides, preserving its CLI
@@ -645,17 +640,13 @@ def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, se
     if settings is None:
         from .solver_settings import SolverSettings
 
-        if environ is None:
-            environ = dict(os.environ)
-        settings = SolverSettings.from_environment(environ)
-    elif not geometry_only and environ is None:
-        raise TypeError("state_settings requires environ with explicit settings")
+        settings = SolverSettings.from_environment(os.environ)
     if geometry_only:
-        cfg = settings_for(a, transport=settings.transport, environ=environ)
+        cfg = settings_for(a, settings=settings)
         state = effective_state(found[0], a)
     else:
         state = effective_state(found[0], a)
-        cfg = settings_for(a, transport=settings.transport, environ=environ)
+        cfg = settings_for(a, settings=settings)
         backend = getattr(a, 'backend', 'numpy')
         check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=persistent)
         check_layer_backend(cfg, backend, state, settings.transport, settings.mlx, persistent=persistent)

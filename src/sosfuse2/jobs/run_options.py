@@ -5,7 +5,6 @@ dependencies which can import NumPy local to the parser and resolver.
 """
 
 import argparse
-import contextlib
 import os
 import re
 import sys
@@ -61,21 +60,6 @@ def bound_pool_workers(threads, environ):
     for name in POOL_WORKER_ENV:
         if not environ.get(name, '').strip():
             environ[name] = str(threads)
-
-
-@contextlib.contextmanager
-def pool_limit(threads, environ):
-    """Apply bound_pool_workers for one mode call and put the previous values back afterwards, also after an error."""
-    saved = {name: environ.get(name) for name in POOL_WORKER_ENV}
-    bound_pool_workers(threads, environ)
-    try:
-        yield
-    finally:
-        for name, value in saved.items():
-            if value is None:
-                environ.pop(name, None)
-            else:
-                environ[name] = value
 
 
 def build_parser(*, description):
@@ -169,9 +153,11 @@ def _cache_environment(a, environ):
 
 
 def prepare(a, parser, environ):
-    """Resolve a state command and return its options and environment."""
+    """Resolve a state command, writing its options into environ, and return them."""
     from ..backends.flags_env import apply_run_options
+    from ..backends.transport_settings import Transport
     from ..solve.configuration import kernel_settings
+    from ..solve.solver_settings import SolverSettings, requested_block_size
 
     threads = DEFAULT_THREADS if a.threads is None else a.threads
     if threads < 1:
@@ -191,12 +177,13 @@ def prepare(a, parser, environ):
     if any(not re.fullmatch('[A-Za-z0-9_-]+', s) for s in (a.id, a.out_name or a.id)):
         parser.error('unsafe state/output id')
     try:
-        kernel = kernel_settings(a.block_size, environ=environ)
+        kernel = kernel_settings(a.block_size, settings=SolverSettings(
+            transport=Transport.from_environment(environ), block_size=requested_block_size(environ)))
     except ValueError as e:
         parser.error(str(e))
     if a.block_size is None:
         a.block_size = (kernel or {}).get('block_size', 128)
-    return a, environ
+    return a
 
 
 def _resolve_backend(a, parser, environ):
