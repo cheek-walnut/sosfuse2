@@ -412,7 +412,7 @@ def test_zero_intensity_and_unpolarised_angle():
     np.testing.assert_equal(angle, [np.nan, np.nan, -45.])
 
 
-def _unclear_cuda():
+def _unclear_cuda(environ=None):
     raise ValueError('E_BACKEND_AUTO: CuPy is installed but nvidia-smi is not on PATH; '
                      'pass --backend cupy or --backend numpy')
 
@@ -467,7 +467,7 @@ def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkey
     custom_cache = tmp_path / 'custom_geo_cache'
 
     # Auto mode falls back to numpy when CUDA is absent, while preserving source_backend='cupy'.
-    monkeypatch.setattr(flags_env, 'cuda_device_present', lambda: False)
+    monkeypatch.setattr(flags_env, 'cuda_device_present', lambda environ: False)
     out_auto = tmp_path / 'stokes_auto.npz'
     argv = ['stokes', '--source', str(source), '--prepare', str(prepare), '--out', str(out_auto),
             '--sun', '-3', '--geometry-cache', str(custom_cache)]
@@ -507,7 +507,7 @@ def test_export_stokes_observer_backend_meta_and_geometry_cache(tmp_path, monkey
     assert not out_unclear.exists()
 
     # Explicit --observer-backend numpy overrides even when CUDA is reported present.
-    monkeypatch.setattr(flags_env, 'cuda_device_present', lambda: True)
+    monkeypatch.setattr(flags_env, 'cuda_device_present', lambda environ: True)
     out_np = tmp_path / 'stokes_np.npz'
     summary = stokes.export_stokes(source, prepare, out_np, [-3.], views,
                                    observer_backend='numpy', geometry_cache=custom_cache)
@@ -621,7 +621,7 @@ def test_cuda_bundle_path_defaults_exact_and_geometry_reuse(tmp_path, monkeypatc
     # export_stokes records tabulated by default on CUDA and exact when exact=True.
     monkeypatch.delenv('SOSFUSE2_COMPILE_CACHE', raising=False)
     source = save_source(tmp_path, s, field, cfg, state, backend='cupy')
-    monkeypatch.setattr(flags_env, 'cuda_device_present', lambda: True)
+    monkeypatch.setattr(flags_env, 'cuda_device_present', lambda environ: True)
     monkeypatch.setattr(
         radiance_table,
         'source_chunks',

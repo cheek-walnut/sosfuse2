@@ -92,7 +92,7 @@ def cell_bundle(s, rays):
 def _cuda_available():
     """flags_env.cuda_device_present with the advice of its E_BACKEND_AUTO messages given for --observer-backend."""
     try:
-        return flags_env.cuda_device_present()
+        return flags_env.cuda_device_present(os.environ)
     except ValueError as exc:
         text = str(exc)
         if text.startswith('E_BACKEND_AUTO:'):

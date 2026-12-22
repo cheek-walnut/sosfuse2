@@ -145,31 +145,18 @@ def test_blank_cache_options_select_the_default_like_an_empty_variable(text):
     assert environ == {'SOSFUSE2_COMPILE_CACHE': '', 'STRATO_ATTACH_CACHE': ''}
 
 
-def test_run_options_environment_restores_the_variables():
-    environ = {'SOSFUSE2_GROUND_SH_L': '16', 'OTHER': '1'}
-    with flags_env.run_options_environment(parse('--ground-sh', '24', '--config', 'C3'), environ):
-        assert environ['SOSFUSE2_GROUND_SH_L'] == '24' and 'SOSFUSE2_KERNEL_FLAGS' in environ
-    assert environ == {'SOSFUSE2_GROUND_SH_L': '16', 'OTHER': '1'}
-    unknown = parse('--ground-sh', '24', '--config', 'no_such_config')
-    with pytest.raises(ValueError, match='E_CONFIG_UNKNOWN'), flags_env.run_options_environment(unknown, environ):
-        raise AssertionError('the block must not run')
-    assert environ == {'SOSFUSE2_GROUND_SH_L': '16', 'OTHER': '1'}
-
-
 def test_pipeline_main_leaves_the_environment_as_it_was(tmp_path, monkeypatch, capsys):
     import os
 
     from sosfuse2.jobs import pipeline
 
-    for name in flags_env.RUN_OPTION_VARIABLES:
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '16')
-    before = {name: os.environ.get(name) for name in flags_env.RUN_OPTION_VARIABLES}
+    before = dict(os.environ)
     # no --ids and no --plan: the preflight fails after the options were applied
     with pytest.raises(SystemExit):
         pipeline.main(['--states', str(tmp_path / 'states.json'), '--ground-sh', '24', '--config', 'C3'])
     assert 'E_PIPELINE_ARGUMENTS' in capsys.readouterr().err
-    assert {name: os.environ.get(name) for name in flags_env.RUN_OPTION_VARIABLES} == before
+    assert dict(os.environ) == before
 
 
 def no_cuda(*_):

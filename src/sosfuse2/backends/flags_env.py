@@ -6,16 +6,14 @@ Checks: active flags are validated by flags, none is automatic or diagnostic; re
 block size 128/256, and the config's launch rule (single_launch) agrees with SOSFUSE2_LAUNCH_CELLS.
 Physical dependency checks run when source_solver.Kernel attaches the state.
 
-The same settings can be typed as options of jobs/run_state.py and jobs/pipeline.py: add_run_options adds
---config, --ground-sh, --device-profile, --compile-cache and --attach-cache, and apply_run_options writes each given
-option to the environment variable that the package reads, so an option takes precedence over the variable and the
-child processes inherit it. run_options_environment does the same for the duration of one call and restores the
-variables afterwards.
+The same settings can be typed as options of run_state, pipeline and stokes: add_run_options adds --config,
+--ground-sh, --device-profile, --compile-cache and --attach-cache, and apply_run_options writes each given option
+into the command's copy of the environment, so an option takes precedence over the variable. The command parses its
+settings from that copy and starts its children with it.
 
 resolve_backend fills in what was not typed: --backend auto (the default) is cupy when nvidia-smi names a visible
 device and numpy on a machine without CUDA (cuda_device_present), and numpy selects the reduced grid, the only one it solves."""
 
-import contextlib
 import importlib.util
 import json
 import os
@@ -165,32 +163,6 @@ def resolve_backend(backend, reduced, environ, *, full_numpy=False, cuda=None):
         notes.append('W_REDUCED_GRID: NumPy enabled --reduced for software validation only. '
                      'Use --backend cupy for the full grid.')
     return backend, reduced, notes
-
-
-RUN_OPTION_VARIABLES = (
-    'SOSFUSE2_KERNEL_FLAGS',
-    'SOSFUSE2_BLOCK_SIZE',
-    'SOSFUSE2_GROUND_SH_L',
-    'SOSFUSE2_DEVICE_PROFILE',
-    'SOSFUSE2_COMPILE_CACHE',
-    'STRATO_ATTACH_CACHE',
-)
-
-
-@contextlib.contextmanager
-def run_options_environment(args, environ):
-    """apply_run_options for the duration of the block; the variables it can write are restored afterwards, also when
-    the options or the block raise."""
-    before = {name: environ.get(name) for name in RUN_OPTION_VARIABLES}
-    try:
-        apply_run_options(args, environ)
-        yield
-    finally:
-        for name, value in before.items():
-            if value is None:
-                environ.pop(name, None)
-            else:
-                environ[name] = value
 
 
 if __name__ == '__main__':

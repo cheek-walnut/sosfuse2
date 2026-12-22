@@ -71,7 +71,7 @@ def kernel_settings(block_size=None, *, transport=None, environ=None):
 
     if environ is None:
         # Python callers can ask for the current kernel without running a command.
-        environ = dict(os.environ) if transport is None or block_size is None else {}
+        environ = os.environ
     if transport is None:
         flags = list(parse_kernel_flags(environ.get('SOSFUSE2_KERNEL_FLAGS', '')))
     else:
