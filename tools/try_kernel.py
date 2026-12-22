@@ -238,7 +238,11 @@ def main():
             baseline = json.loads(str(data['metadata']))
             check_settings(baseline['settings'], settings)
             baseline['source'] = data['source']
-        current, outputs, field = run(cp, args, settings, baseline, options.repeat)
+        try:
+            current, outputs, field = run(cp, args, settings, baseline, options.repeat)
+        except cp.cuda.compiler.CompileException as error:
+            # The note maps compiler line numbers back to the .cu files.
+            raise SystemExit('\n'.join([error.get_message(), *getattr(error, '__notes__', ())])) from None
         if baseline:
             errors = compare(data, outputs)
     if baseline:
