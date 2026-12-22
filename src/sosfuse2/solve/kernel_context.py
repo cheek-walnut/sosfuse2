@@ -26,7 +26,7 @@ from .launch_budget import LaunchBudget
 from .transport_program import CompileTarget, TransportProgram, compile_entry
 
 KSPLIT_BLOCK = 128  # split kernels only (168 registers: 12 warps/SM at 128 vs 8 at 256)
-# Both phase tables use the STRATO_LUT_BINS grid from profiles.cu. The source
+# Both phase tables use the STRATO_LUT_BINS grid from common/profiles.cuh. The source
 # harmonic order can be lower than the fixed degree of the stratospheric phase.
 STRATO_COEFFICIENTS = 33
 
@@ -369,7 +369,11 @@ class KernelContext:
             key = ('refraction_projection', self.L, options)
         pkey = key + ('fl_project',)
         if pkey not in self.raw:
-            inputs = self.raw_options[key] if options is None else (kernel_source(self.L), options)
+            inputs = (
+                self.raw_options[key]
+                if options is None
+                else (kernel_source(self.L, entries=('backends/kernel/projection.cu',)), options)
+            )
             self.raw[pkey] = compile_entry(self.xp, 'fl_project', inputs)
         return self.raw[pkey]
 

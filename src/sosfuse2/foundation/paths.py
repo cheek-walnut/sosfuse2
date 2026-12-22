@@ -11,6 +11,8 @@ solver definitions are read as text. resource_root() raises E_PACKAGE_NOT_ON_DIS
 """
 
 import os
+import posixpath
+import re
 from importlib import resources
 from pathlib import Path
 
@@ -40,9 +42,49 @@ REFERENCE_DATA = PKG / 'checks/reference_data'
 SRC = PKG.parent  # directory that makes `import sosfuse2` work (src/ in-tree, site-packages when installed)
 
 
+_LOCAL_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"[ \t]*(?://.*)?$')
+_PRAGMA_ONCE = re.compile(r'^[ \t]*#[ \t]*pragma[ \t]+once\b[ \t]*(?://.*)?$')
+
+
+def bundle_cuda(*entries, emit_line=True):
+    """Expand local #include "..." directives across package CUDA files with #pragma once and #line."""
+    included = set()
+    chunks = []
+
+    def emit(relpath):
+        norm = posixpath.normpath(relpath)
+        if norm in included:
+            return
+        included.add(norm)
+        text = (PKG / norm).read_bytes().decode('utf-8')
+        parent = posixpath.dirname(norm)
+        lines = text.splitlines(keepends=True)
+        if emit_line:
+            chunks.append(f'#line 1 "{norm}"\n')
+        for lineno, line in enumerate(lines, 1):
+            stripped = line.rstrip('\r\n')
+            if _PRAGMA_ONCE.match(stripped):
+                chunks.append('\n')
+                continue
+            match = _LOCAL_INCLUDE.match(stripped)
+            if match:
+                target = posixpath.normpath(posixpath.join(parent, match.group(1)))
+                emit(target)
+                if emit_line:
+                    chunks.append(f'#line {lineno + 1} "{norm}"\n')
+                continue
+            chunks.append(line)
+        if lines and not lines[-1].endswith('\n'):
+            chunks.append('\n')
+
+    for entry in entries:
+        emit(entry)
+    return ''.join(chunks)
+
+
 def kernel_bytes():
-    """Join the CUDA source in compilation order without adding separators."""
-    return b''.join((PKG / part).read_bytes() for part in dependencies.CUDA_PARTS)
+    """Assemble the complete CUDA translation unit by expanding #include directives."""
+    return bundle_cuda(*dependencies.CUDA_KERNELS).encode('utf-8')
 
 
 def metal_source(name):

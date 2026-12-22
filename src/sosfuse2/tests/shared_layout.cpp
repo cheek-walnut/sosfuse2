@@ -37,6 +37,20 @@ int main() {
     using Policy = TransportPolicy;
     float outputs[2 * NMOM * TW]{};
     for (int warp = 0; warp < HOST_WARPS; ++warp) {
+        if constexpr (Policy::fast_first) {
+            FastFirst t{};
+            t.nwarps = HOST_WARPS;
+            t.warp = warp;
+            auto *ground = t.bind_shared(reinterpret_cast<float *>(block));
+            if (warp == 0)
+                claim(ground, TW, "ground");
+            claim(t.frame, 1, "ray frame");
+            claim(t.fpts, FAST_BATCH, "first-light points");
+            claim(t.first_panels, FAST_BATCH + 1, "midpoints");
+            claim(t.fB, 12, "target frame");
+            claim(t.ground_phase, Policy::strato ? 168 : 32, "ground scratch");
+            continue;
+        }
         Transport<Sample> t{};
         t.nwarps = HOST_WARPS;
         t.warp = warp;
@@ -52,16 +66,14 @@ int main() {
                 claim(memory.error, memory.nm, "corrections");
             }
             claim(memory.ground, TW, "ground");
-            if constexpr (!Policy::fast_first) {
-                claim(memory.Y, HOST_WARPS * YPAD, "SH workspace");
-                claim(memory.rads, HOST_WARPS * 4 * TW, "radiance");
-                claim(memory.cosdest, HOST_WARPS * 33, "cosines");
-                if constexpr (Policy::fast_warm) {
-                    claim(t.cell_B, 12, "cell frame");
-                } else {
-                    claim(memory.err, HOST_WARPS * 4 * TW, "radiance correction");
-                    claim(t.samples, HOST_WARPS, "samples");
-                }
+            claim(memory.Y, HOST_WARPS * YPAD, "SH workspace");
+            claim(memory.rads, HOST_WARPS * 4 * TW, "radiance");
+            claim(memory.cosdest, HOST_WARPS * 33, "cosines");
+            if constexpr (Policy::fast_warm) {
+                claim(t.cell_B, 12, "cell frame");
+            } else {
+                claim(memory.err, HOST_WARPS * 4 * TW, "radiance correction");
+                claim(t.samples, HOST_WARPS, "samples");
             }
             if constexpr (Policy::sort_rays) {
                 claim(t.order->key, 256, "keys");
@@ -69,12 +81,7 @@ int main() {
             }
         }
         claim(t.frame, 1, "ray frame");
-        if constexpr (Policy::fast_first) {
-            claim(t.fpts, FAST_BATCH, "first-light points");
-            claim(t.first_panels, FAST_BATCH + 1, "midpoints");
-            claim(t.fB, 12, "target frame");
-            claim(t.ground_phase, Policy::strato ? 168 : 32, "ground scratch");
-        } else if constexpr (Policy::fast_warm) {
+        if constexpr (Policy::fast_warm) {
             claim(t.warm_cm, 33, "warm cosines");
             if constexpr (SH_L == 32)
                 claim(t.warm_c32, 4 * TW, "order 32");

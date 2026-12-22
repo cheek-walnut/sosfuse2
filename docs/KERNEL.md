@@ -1,43 +1,37 @@
 # The CUDA kernel source
 
-The files in `backends/kernel/` form a Compute Unified Device Architecture (CUDA) source compiled into multiple programs by varying
-preprocessor symbols and selecting one entry point by name. For refracted transport, `solve/refracted_transport.py`
-appends `backends/refracted.cu` to that source before compilation; the guide tables below cover only the assembled source, called `kernel.cu` below.
+The files in `backends/kernel/` are organized as self-contained kernel families (`*.cu`) that
+`#include` shared building blocks from `backends/kernel/common/*.cuh`. Each runtime program
+compiles only the kernel file(s) needed by its pass: `strato_lut.cu` for the stratospheric Mie
+LUT, `first_light.cu` (+ `projection.cu` or `fast_producers.cu`) for fast first light,
+`fast_warm.cu` + `fast_producers.cu` + `projection.cu` + `ksplit_producer.cu` for fast multiple
+scattering, `fused_transport.cu` + `projection.cu` + `ksplit_producer.cu` for general/fallback
+and KSPLIT passes, and `common/*.cuh` + `backends/refracted.cu` for refracted transport.
+See `backends/kernel/README.md` for a quick one-page map from `tools/try_kernel.py` rows to files.
 Paths below are relative to `src/sosfuse2/` unless prefixed with `docs/`.
-
-`kernel.cu` carries a top-of-file map, a `// ---- name ----` marker at each section start, and a comment above each
-entry point. Editing any comment inside `kernel.cu` changes its compilation cache key; if prose and code disagree, the
-code wins.
 
 ## Editing and locating source lines
 
-Start with the map in `backends/kernel/configuration.cu`. The File column below gives paths relative to
-`backends/kernel/`. Each file starts at a section marker except the first, which also carries the map.
-`foundation/paths.py::kernel_bytes` joins the files in `foundation/dependencies.py::CUDA_PARTS` order without
-inserting separators. Keep the final newline in each file. Macros remain visible in later parts. Close every
-conditional in the file that opens it. Each transport part has its own `#ifndef LUT_ONLY` around the code following the section
-header. Keep the lookup table builder in `profiles.cu` available to LUT builds.
+Start with `backends/kernel/README.md` or the Files table below. Each `.cu` and `.cuh` file uses
+standard `#pragma once` and `#include "common/..."` directives. `foundation/paths.py::bundle_cuda`
+expands local includes into a self-contained translation unit and emits `#line 1 "<path>"` markers,
+so NVRTC, `clang++`, and GPU profilers report original package-relative file names and line numbers
+directly. `foundation/paths.py::kernel_bytes` assembles all kernels into one compatibility bundle
+used by host syntax/unit tests and the compilation cache hash.
 
-When CuPy reports an NVRTC error, `solve/transport_program.py::compile_entry` adds a traceback
-note with package-relative file names and line numbers. The mapper checks the actual source
-and program name on the [CuPy exception](https://github.com/cupy/cupy/blob/v13.6.0/cupy/cuda/compiler.py#L617-L636)
-so it can account for [headers added before compilation](https://github.com/cupy/cupy/blob/v14.0.1/cupy/_core/core.pyx#L2338-L2356).
-It skips unmatched diagnostics and input that differs from the current checkout.
+When CuPy reports an NVRTC error referencing a synthetic program name,
+`solve/transport_program.py::compile_entry` attaches a note mapping physical lines through the
+embedded `#line` markers (`backends/cuda_source.py::note_compile_error`).
 
-For a line number in the assembled program before CuPy adds headers, pass the SH order
-and combined-plane setting used for compilation. To find line 2400 in an order-16
-build with the combined plane, run
+To map a one-based physical line in the full assembled bundle back to its file and line, run:
 
 ```sh
 python -c 'from sosfuse2.backends.cuda_source import kernel_location; print(kernel_location(2400, 16, True))'
 ```
 
-The result is the package-relative path and one-based line in that file. Pass `refracted=True`
-for programs with `backends/refracted.cu` appended. Generated definitions, separator lines and
-positions outside the program raise `ValueError`.
-
-When adding or moving a part, update `CUDA_PARTS` and keep one top-level section per file. The tuple supplies one row per part
-in `FILES`. Package identity includes both the parts and the Python module that defines their order.
+When adding or moving a `.cu` or `.cuh` file, register it in `foundation/dependencies.py::CUDA_HEADERS`
+or `CUDA_KERNELS` (which build `CUDA_PARTS` and `FILES`) and keep every `#if`/`#endif` balanced inside
+the file that opens it.
 
 ## Following a CUDA launch
 
@@ -63,52 +57,38 @@ tell the kernel which case applies.
 
 ## Editing a transport method
 
-Use the Sections table to find the definition. The declarations and nested records live in
-`transport.cu`. For a change inside a method, search for `Transport<Record>::` followed by its name.
-For a signature change, edit the declaration and definition together. Keep the template parameter
-list for the class before any method template parameters.
+Use `backends/kernel/README.md` or the Files table below to jump directly to the relevant `.cu`
+file. Shared math, profiles, geometry, harmonics, Simpson panels and ground phase sums live in
+`backends/kernel/common/*.cuh`.
 
-- Follow `sos_fused` and `run` in `transport_run.cu` to see which loop owns a ray.
-- For a general ray, start with `trace_ray` in `transport_ray.cu`. The segment visitor in
-  `ray_paths.cu` splits each path at active layer boundaries and skips empty edges. The general and
-  slim paths share this traversal and the search for a ray's owner cell.
-- Follow `integrate_piece` in `transport_segments.cu` to the corner blend in `transport_corners.cu`.
-  `batched_panels.cu` defines the endpoint and midpoint mapping and carries optical depth
-  forward across batches. Compare its weights with `backends/numpy_reference.py::SimpsonPrefix`.
-- For specialized first light, read `FirstWave::shade` and `trace_fast_first_ray` together in
-  `transport_first.cu`. For specialized warm rays, follow `sos_fast_slim` in `fast_consumer.cu`
-  through the block, warp and ray records. Look in `fast_shading.cu` for tensor interpolation,
-  `fast_interpolation.cu` for angular table reads and `fast_math.cu` for the arithmetic variants.
-- For point rotation and interpolation weights, compare `point_frame`, `rotation_tensor` and
-  `point_stencil` in `geometry.cu` with `backends/numpy_reference.py::sample`. Check the sample
-  accessors when fields change.
-- For dynamic shared memory, keep `SharedStorage` and `Transport<Record>::bind_shared` in
-  `transport_cells.cu` in step with `backends/sh_layout.py::general_shared_bytes`.
-  `tests/shared_layout.cpp` checks the offsets and alignment using the actual device methods on the CPU.
-- For the SH projection, start at `sh_basis` in `samples.cu`. The general and tiled
-  projectors share the column recurrence and the local normal weight. The tiled
-  `fl_project` requests explicit fused multiply-adds even when contraction is disabled.
-  `ProjectionRay` reads the block's row for `accumulate_round` and a published global
-  row for `project_completed_cell`. Keep the publication fences with their ticket counters.
-- For a kernel parameter change, compare the signature with the named arguments in
-  `solve/transport_arguments.py`. Check the full launch, a subset of cells and a split launch.
+- **Fast multiple scattering (`sos_fast_slim`)**: open `fast_warm.cu`. Everything specific to the
+  fast warm integrator (`SlimPoint`, `SlimFrame`, `point_slim`, `FastProfileParams`, `TraceBlend`,
+  `SlimSource`, `ShSpline`/`ShFootprint`, `shade_slim`, `SlimBlock`, `SlimWarp`, `SlimRay`) lives
+  in that single file. Its aerosol producers (`sh_direction_table`, `vp_c0cp_chunk`,
+  `sos_vprod_direct`, `sh_query_ray`, `query_owners`) live in `fast_producers.cu`.
+- **Fast single scattering (`FAST_FIRST`)**: open `first_light.cu`. It holds `FirstPoint`,
+  `point_first`, the ground HG B-spline table builders (`hg_*`), `FirstWave`, and `FastFirst`
+  independently of `Transport`.
+- **Ray projection (`fl_project`, `sh_project`, `sos_slim_proj`)**: open `projection.cu`. All three
+  projectors share `projection_radiance` and the SH recurrence in `common/harmonics.cuh`.
+- **KSPLIT aerosol producer (`sos_vprod_y`, `sos_vprod`)**: open `ksplit_producer.cu`.
+- **Stratospheric Mie LUT (`strato_lut_build`)**: open `strato_lut.cu`.
+- **General / fallback / KSPLIT fused kernel (`sos_fused`)**: open `fused_transport.cu`. All
+  methods of `Transport<Record>` live inside the struct in one file; `common/policy.cuh` defines
+  `TransportPolicy` and its ABI macros.
+- **Shared geometry & panels**: `common/geometry.cuh` (`PathSegment`, `RaySegments`, `point_frame`,
+  `rotation_tensor`, `point_stencil`, `solar_columns`), `common/profiles.cuh` (`profile_at`,
+  `extinction_at`, `hg`, `mie_phase`, `tropo_phase`, `LayerMask`), `common/layers.cuh`
+  (`-DLAYERED_AIR` shell walk), `common/panels.cuh` (`PairedPrefix`, `PanelSample`, `SharedStorage`,
+  `cp.async` helpers), and `common/ground.cuh` (`tropo_ground_sum`, `gf_sums`, `ground_sh_sums`).
+- For dynamic shared memory, keep `SharedStorage` (`common/panels.cuh`), `FastFirst::bind_shared`
+  (`first_light.cu`), and `Transport::bind_shared` (`fused_transport.cu`) in step with
+  `backends/sh_layout.py::general_shared_bytes` and `FastTransport.shared_bytes`.
+  `tests/shared_layout.cpp` checks offsets and alignment on the CPU.
+- For a kernel parameter change, compare the signature with `solve/transport_arguments.py`.
   `tests/test_transport_arguments.py` compares the Python argument names and scalar types with
-  preprocessed CUDA declarations. `tests/test_fused_host.py` forwards the actual
-  `Kernel.launch` arguments to the compiled entry points on the CPU. It compares
-  two chunks with NumPy for each path. The general kernel `sos_fused` handles a
-  first-order query, first-order ray ranges followed by `fl_project`, and warm
-  split-cell moments. The fast paths prepare the inputs to `sos_fast_slim` in two ways.
-  - Direct evaluation starts from `vp_c0cp_chunk` point records. For a sparse
-    query, `sh_query_ray` contracts the source at each corner. For moments,
-    `VisitorPlans` in `solve/ksplit_plan.py` launches the counting sort in `backends/visitor_plan.cu`.
-    Direct and split transport share the lazy module through `Kernel.visitor_plans`.
-    Stored plans stay with each split bundle.
-    The producer reads the visiting rays and the basis from `sos_vprod_y`.
-    Finally `sos_slim_proj` projects the radiance.
-  - Angular interpolation uses `sh_direction_table`. For a table query,
-    `query_owners` first identifies the source rows touched by the rays.
-    The warm moment test uses 55 rays per cell to trigger the table and
-    projects the resulting radiance with `sh_project`.
+  preprocessed CUDA declarations. `tests/test_fused_host.py` forwards actual `Kernel.launch`
+  arguments to the compiled entry points on the CPU and compares against NumPy.
 
 ### Following a refracted ray
 
@@ -186,76 +166,58 @@ Hand-written summary:
 The "Compiled when" line above each entry point in `kernel.cu` specifies which
 entry points exist under a given set of preprocessor definitions.
 
-## Sections
+## Files
 
-Section numbers reflect file order and shift when sections are added; refer to sections by name.
+Paths are relative to `backends/kernel/`.
 
-| No. | Section | Names that occur there (a selection) | File |
-|---|---|---|---|
-| 1 | Compile-time configuration | `NCOMP`, `SLIM_ON`, `PROD_ON`, `REC_ON`, `FW`, `SH_L`, `K`, `SRC_ROWS`, `NMOM`, `KPAD`, `ACC_IN_GLOBAL`, `LPT_ACTIVE`, `SPLIT_ACTIVE`, `GF_ON`, `FL_SPLIT_ON`, `SECTION_BEGIN`, `SECTION_END`, `LMTable`, `ProfilePolicy` | `configuration.cu` |
-| 2 | Scalar helpers, profile grid and phase tables | `clip`, `search`, `PROFILE_N`, `support_extended`, `outside_support`, `profile_value`, `aerosol_two_layer`, `ix`, `hg`, `strato_phase_node`, `strato_lut_build`, `PhaseKnot`, `mie_phase`, `kah`, `layer_live` | `profiles.cu` |
-| 3 | Sample records and SH basis | `ProjectionSum`, `PointData`, `Sample`, `projection_column`, `sh_basis`, `projection_cosines`, `ground_weight`, `ProjectionRay` | `samples.cu` |
-| 4 | Profile evaluation and optical-depth integration | `ProfileParams`, `ExtinctionParams`, `RayGeometry`, `PathEdge`, `PathSegment`, `path_point`, `path_cell`, `solar_coordinate`, `profile_at`, `extinction_at`, `beta_at`, `simpson_piece` | `optical_depth.cu` |
-| 5 | Ray and segment traversal | `cell_for_ray`, `warp_cell_for_ray`, `RaySegments`, `visit` | `ray_paths.cu` |
-| 6 | Quadrature point geometry | `point_stencil`, `rotation_tensor`, `point_frame`, `point_profile`, `solar_columns`, `point`, `point_warm`, `SlimFrame`, `point_slim`, `point_first`, `point_m2` | `geometry.cu` |
-| 7 | Query owner cells and ground direction tables | `query_owners`, `HgPhase`, `build_hg_table`, `hg_filter_line`, `hg_prefilter`, `HgSpline`, `ground_hg_at`, `HG_TABLE_ON` | `direction_tables.cu` |
-| 8 | Transport policy | `TransportPolicy` | `policy.cu` |
-| 9 | Quadrature nodes and corner SH contraction | `quadrature_node`, `evaluate_point`, `warm_sh_pair`, `contract_corner`, `contract_corner_paired`, `reduce_scatter_corner`, `reuse_corner` | `quadrature.cu` |
-| 10 | Ground phase sums | `tropo_phase`, `tropo_pair`, `ground_cubic`, `ground_sh_sums`, `sum_ground_group`, `gf_sums` | `ground.cu` |
-| 11 | Sample views | `SelectType`, `FullSampleView`, `CompactSampleViewBase`, `SampleLane`, `LayerMask` | `sample_views.cu` |
-| 12 | Batched Simpson panels | `EndpointProfiles`, `endpoint_profiles`, `PanelSample`, `PanelBounds`, `panel_bounds`, `PairedPrefix`, `accumulate_pair` | `batched_panels.cu` |
-| 13 | Fused transport | `ColumnRecord`, `RayFrame`, `TransportInputs`, `Transport`, `RayOrder`, `RayState`, `SampleScratch`, `SharedViews` | `transport.cu` |
-| 14 | Ray setup and record access | `column_record`, `aerosol_record`, `sample_view`, `trace_ray`, `initialize_wave`, `initialize_source`, `first_source` | `transport_ray.cu` |
-| 15 | Ground and boundary contributions | `ground_lookup`, `tropo_ground`, `strato_ground`, `fused_ground`, `first_light_ground`, `boundary_and_query` | `transport_ground.cu` |
-| 16 | Corner shading and cache reuse | `reuse_neighbor`, `reuse_neighbors`, `reduce_corner_wave`, `add_corner`, `shade_warm_corners`, `corner_aerosol`, `shade_corners` | `transport_corners.cu` |
-| 17 | Segment integration and sample accumulation | `column_depth`, `attenuate_sample`, `consume_sample`, `integrate_warm_batch`, `integrate_piece`, `integrate_segments` | `transport_segments.cu` |
-| 18 | Cell storage, scheduling and projection | `SharedStorage`, `select_cell`, `initialize_layers`, `bind_shared`, `initialize_outputs`, `schedule_window`, `ordered_ray`, `project_completed_cell`, `publish_ray` | `transport_cells.cu` |
-| 19 | Fast first-light integration | `FirstGround`, `first_ground_sum`, `first_ground_table`, `FirstWave`, `trace_fast_first_ray` | `transport_first.cu` |
-| 20 | Fused launch and cell loops | `trace_queued_rays`, `accumulate_round`, `trace_cell_rays`, `finish_split_cell`, `finish_cell`, `run`, `sos_fused` | `transport_run.cu` |
-| 21 | Ray projection | `projection_radiance`, `fl_project`, `AngularProjection`, `sh_project` | `projection.cu` |
-| 22 | Column-record aerosol producer | `vp_copy4`, `vp_copy8`, `vp_copy_wait`, `vp_fill`, `sos_vprod_y`, `vp_record`, `vp_load_coefficients`, `vp_contract`, `vp_publish_records`, `sos_vprod` | `aerosol.cu` |
-| 23 | Fast warm producers | `sh_coefficient`, `sh_query_ray`, `vp_c0cp_chunk`, `vp_load_plane`, `vp_contract_pair`, `vp_record_pair`, `vp_publish_pairs`, `sos_vprod_direct`, `sh_direction_table` | `fast_transport.cu` |
-| 24 | Fast warm profile and trace arithmetic | `FastProfileParams`, `slim_profile`, `slim_logf`, `slim_expf_neg`, `SplitLog`, `TraceBlend`, `SlimSource` | `fast_math.cu` |
-| 25 | Angular interpolation for warm rays | `ShSpline`, `ShFootprint`, `sh_footprint`, `sh_spline_row`, `sh_corners` | `fast_interpolation.cu` |
-| 26 | Warm tensor interpolation | `SlimGrid`, `mix_slim`, `slim_dot`, `slim_moments`, `shade_slim` | `fast_shading.cu` |
-| 27 | Fast warm ray consumer | `SlimBlock`, `SlimWarp`, `SlimRay`, `sos_fast_slim` | `fast_consumer.cu` |
-| 28 | Chunk projection | `sos_slim_proj` | `chunk_projection.cu` |
+### Kernel entry files
 
-Parts of the `Transport` struct in declaration order begin with record accessors and `sample_view`, followed by
-"Ground sums of one sample" (`ground_lookup`, `tropo_ground`, `strato_ground`, `fused_ground`, `first_light_ground`),
-"Boundary light and query output" (`boundary_and_query`), "Ray state, ray tracing and source start" (`RayState`,
-`trace_ray`, `initialize_wave`, `initialize_source`), "Corner shading" (`reuse_neighbors`, `add_corner`, `shade_corners`),
-"Attenuation, accumulation and segment integration" (`column_depth`, `consume_sample`, `integrate_piece`, `integrate_segments`),
-"Cell selection and shared memory" (`select_cell`, `initialize_layers`, `bind_shared`, `initialize_outputs`),
-"Ray order, cell projection and ray publication" (`schedule_window`, `ordered_ray`, `project_completed_cell`,
-`publish_ray`), "Fast first-light ray" (`trace_fast_first_ray`) and "Cell loops and run"
-(`trace_queued_rays`, `accumulate_round`, `trace_cell_rays`, `finish_split_cell`, `finish_cell`, `run`).
+| File | Role | Entry points |
+|---|---|---|
+| `fast_warm.cu` | Fast multiple-scattering ray integrator (`SlimBlock`, `SlimWarp`, `SlimRay`, `ShSpline`, `shade_slim`, fastmath PTX/polynomials) | `sos_fast_slim` |
+| `fast_producers.cu` | Aerosol source producers for `sos_fast_slim` (angular B-spline tables, direct SH contraction, sparse query owners) | `query_owners`, `sh_direction_table`, `vp_c0cp_chunk`, `sh_query_ray`, `sos_vprod_direct` |
+| `first_light.cu` | Fast single-scattering ray integrator (`FastFirst`, `FirstWave`, `FirstPoint`) and ground HG B-spline tables | `sos_fused` (`FAST_FIRST`), `hg_direction_table`, `hg_bspline_prefilter`, `hg_strato_direction_table`, `hg_strato_bspline_prefilter` |
+| `projection.cu` | All ray-to-SH moment and ground-flux projectors (`projection_radiance`, `AngularProjection`) | `fl_project`, `sh_project`, `sos_slim_proj` |
+| `ksplit_producer.cu` | Shared ray SH basis builder and KSPLIT column-record aerosol producer | `sos_vprod_y`, `sos_vprod` |
+| `strato_lut.cu` | Standalone stratospheric Mie phase lookup table builder | `strato_lut_build` |
+| `fused_transport.cu` | General / fallback / KSPLIT fused transport kernel (`Transport<Record>`) | `sos_fused` (general) |
+
+### Shared headers (`common/`)
+
+| File | Contents (a selection) |
+|---|---|
+| `common/config.cuh` | `NCOMP`, `FW`, `SH_L`, `K`, `SRC_ROWS`, `NMOM`, `KPAD`, `AERO_W`, `TRACE_MIN`, `ProfilePolicy`, `point_strato_*`, fastmath switches |
+| `common/layers.cuh` | Opt-in `-DLAYERED_AIR` homogeneous shells (`AirLayers`, `grazing_square`, `layer_sun_column`, `LayerWalk`) |
+| `common/profiles.cuh` | `clip`, `search`, `PROFILE_N`, support helpers, `profile_value`, `aerosol_two_layer`, `hg`, `strato_phase_node`, `PhaseKnot`, `mie_phase`, `tropo_phase`, `kah`, `LayerMask`, `ProfileParams`, `ExtinctionParams`, `profile_at`, `extinction_at` |
+| `common/geometry.cuh` | `RayGeometry`, `PathEdge`, `PathSegment`, `PathPoint`, `PathCell`, `RaySegments`, `point_stencil`, `rotation_tensor`, `point_frame`, `solar_columns`, `RayFrame`, `first_source`, `PointData`, `Sample`, `WarmPoint`, `PointM2` |
+| `common/harmonics.cuh` | `LMTable`/`LM`, `ProjectionSum`, `projection_column`, `sh_basis`, `projection_cosines`, `ground_weight`, `ProjectionRay`, `warm_sh_pair`, `contract_corner`, `contract_corner_paired`, `reduce_scatter_corner`, `reuse_corner` |
+| `common/panels.cuh` | `NodeWeights`, `quadrature_node`, `SampleLane`, `EndpointProfiles`, `PanelSample`, `PanelBounds`, `PairedPrefix`, `accumulate_pair`, `vp_copy4`/`vp_copy8`/`vp_fill`, `SharedStorage` |
+| `common/ground.cuh` | `tropo_pair`, `tropo_ground_sum`, `sum_ground_group`, `gf_sums`, `ground_sh_sums` |
+| `common/policy.cuh` | `TransportPolicy`, `LPT_ACTIVE`, `SPLIT_ACTIVE`, `FL_SPLIT_ON`, `ACC_IN_GLOBAL`, `SECTION_*` |
 
 ## Entry points
 
-"Uses sections" lists earlier sections referenced by name across all preprocessor branches (an approximation: it can list a section too many and does not follow
-a name the section also defines itself, such as an overload). "Host functions" lists every host function holding the entry-point name as a
-string literal. The table is maintained by hand.
+"Host functions" lists every host function holding the entry-point name as a string literal.
 
-| Entry point | Section | Uses sections | Host functions | Tests that name it |
-|---|---|---|---|---|
-| `strato_lut_build` | 2 | 1 | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/kernel_context.py::KernelContext.strato_lut_kernel` | `tests/test_minor_absorber_spectra.py`, `tests/test_kernel_config.py` |
-| `query_owners` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table`, `solve/fast_transport.py::FastExecutor.query_owners`, `solve/fast_transport.py::_FastPass._direction_table`, `solve/fast_transport.py::_fast_entries` | `tests/test_sh_footprint.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `hg_direction_table` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
-| `hg_bspline_prefilter` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
-| `hg_strato_direction_table` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
-| `hg_strato_bspline_prefilter` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
-| `sos_fused` | 20 | 1 3 4 5 8 13 14 18 19 | `solve/kernel_context.py::KernelContext.raw_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `fl_project` | 21 | 1 2 3 | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/kernel_context.py::KernelContext.fl_project_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp`, `tests/test_projection_batches.py`, `tests/test_r17_port.py`, `tests/test_review_fixes.py` |
-| `sh_project` | 21 | 1 2 3 | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries` | `tests/test_projection_batches.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_vprod_y` | 22 | 1 2 3 8 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::SplitExecutor.vprod_kernels` | `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_vprod` | 22 | 1 2 3 8 | `solve/ksplit.py::SplitExecutor.vprod_kernels` | `tests/test_profile_step.py` |
-| `sh_query_ray` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._execute`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `vp_c0cp_chunk` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._point_records`, `solve/fast_transport.py::_fast_entries` | `tests/test_direct_cells.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_vprod_direct` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sh_direction_table` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::_FastPass._direction_table`, `solve/fast_transport.py::_fast_entries` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_fast_slim` | 27 | 1 2 4 5 6 11 12 24 25 26 | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._integrate`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/warm_ray.cpp`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_slim_proj` | 28 | 1 3 21 | `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::SplitExecutor.slim_proj_kernel` | `tests/test_projection_batches.py`, `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| Entry point | File | Host functions | Tests that name it |
+|---|---|---|---|
+| `strato_lut_build` | `strato_lut.cu` | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/kernel_context.py::KernelContext.strato_lut_kernel` | `tests/test_minor_absorber_spectra.py`, `tests/test_kernel_config.py` |
+| `query_owners` | `fast_producers.cu` | `solve/fast_transport.py::FastExecutor.prepare_hg_table`, `solve/fast_transport.py::FastExecutor.query_owners`, `solve/fast_transport.py::_FastPass._direction_table`, `solve/fast_transport.py::_fast_entries` | `tests/test_sh_footprint.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `hg_direction_table` | `first_light.cu` | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
+| `hg_bspline_prefilter` | `first_light.cu` | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
+| `hg_strato_direction_table` | `first_light.cu` | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
+| `hg_strato_bspline_prefilter` | `first_light.cu` | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
+| `sos_fused` | `first_light.cu` (`FAST_FIRST`) / `fused_transport.cu` | `solve/kernel_context.py::KernelContext.raw_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `fl_project` | `projection.cu` | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/kernel_context.py::KernelContext.fl_project_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp`, `tests/test_projection_batches.py`, `tests/test_r17_port.py`, `tests/test_review_fixes.py` |
+| `sh_project` | `projection.cu` | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries` | `tests/test_projection_batches.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sos_slim_proj` | `projection.cu` | `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::SplitExecutor.slim_proj_kernel` | `tests/test_projection_batches.py`, `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sos_vprod_y` | `ksplit_producer.cu` | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::SplitExecutor.vprod_kernels` | `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sos_vprod` | `ksplit_producer.cu` | `solve/ksplit.py::SplitExecutor.vprod_kernels` | `tests/test_profile_step.py` |
+| `sh_query_ray` | `fast_producers.cu` | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._execute`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `vp_c0cp_chunk` | `fast_producers.cu` | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._point_records`, `solve/fast_transport.py::_fast_entries` | `tests/test_direct_cells.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sos_vprod_direct` | `fast_producers.cu` | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sh_direction_table` | `fast_producers.cu` | `solve/fast_transport.py::_FastPass._direction_table`, `solve/fast_transport.py::_fast_entries` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sos_fast_slim` | `fast_warm.cu` | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._integrate`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/warm_ray.cpp`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 
 Some launch sites call a compiled kernel through a variable. In `solve/transport_launch.py`,
 `_launch_cell_ranges` runs `sos_fused` over one or more cell ranges. In `solve/ray_launch.py`,
@@ -272,7 +234,7 @@ External preprocessor symbols reaching `kernel.cu` are defined in five places:
 - `solve/transport_program.py` (`CompileTarget.transport_options`, `transport_program`, `strato_lut_program`: `FW`, `K_FIRST`, `K_PHASE`, `K_BOUNDARY`, `LAUNCH_RAY_LIMIT`, `GROUND_SH_L`, `GROUND_SH_GRID`, `SOSFUSE2_DETERMINISTIC`)
 - `backends/sh_layout.py` (`FastTransport.defines`: `FAST_*`, `HG_ANGLE_BINS`, `SH_ANGLE_BINS`, `SH_SPLINE_TAPS`, `VP_*`)
 - `foundation/top.py` (`Domain.defines`, `profile_kernel_defines`: `PROFILE_*`, `TOP_KM`, `AIR_END_KM`, `LOWER_END_KM`)
-- `backends/cuda_source.py::kernel_source` (`SH_L`, `SH_COMBINE`) and defaults in `backends/kernel/configuration.cu` / `profiles.cu`
+- `backends/cuda_source.py::kernel_source` (`SH_L`, `SH_COMBINE`) and defaults in `backends/kernel/common/config.cuh` / `common/profiles.cuh`
 
 Notes:
 
@@ -380,8 +342,8 @@ Repeat the searches below and confirm with the maintainer before relying on this
 
 - **`kernel.cu` (single-height profile):** both `profile_at` definitions (sections "Profile evaluation and optical-depth
   integration" and "Fast warm profile and trace arithmetic") and `profile_value`.
-- **`kernel.cu` (extinction sums):** `extinction_at`, plus inlined sums in `transport_first.cu` (`FirstWave::extinction`)
-  and `fast_consumer.cu` (`SlimBlock::extinction`).
+- **`kernel` (extinction sums):** `extinction_at`, plus inlined sums in `first_light.cu` (`FirstWave::extinction`)
+  and `fast_warm.cu` (`SlimBlock::extinction`).
 - **`kernel.cu` (coefficients × columns):** `boundary_and_query`, `initialize_wave`, `column_depth`,
   `FirstWave::shade`, `SlimRay::boundary`. Both `point` and `point_first` call `solar_columns`.
 - **NumPy reference:** `backends/numpy_reference.py::profile_at`, `strato_profile`, `extinction_profile` and
@@ -412,7 +374,7 @@ Repeat the searches below and confirm with the maintainer before relying on this
   a record could carry, and a state with shells has no aerosol whose records they would hold
   (`solve/transport_launch.py::_prepare_fast_transport`, `solve/fast_transport.py::FastExecutor.fast_vprod_launch`); the query and
   the fallback of the warm passes stay in `sos_fused -DFAST_WARM`. The fast first-light ray, the angular-table and
-  query roles of `fast_transport.cu`, the split transport, MLX and the native CPU transport do not read shells and are refused
+  query roles of `fast_warm.cu`, the split transport, MLX and the native CPU transport do not read shells and are refused
   (`solve/configuration.py::check_layer_backend`, `backends/sh_layout.py::FastTransport.select`,
   `solve/kernel_context.py::KernelContext._configure_wavelengths`). Known limit: `solar_cut` and the solar column take the ray start from
   the FP32 ray constants. For a ray within about 1e-7 rad of the solar axis two rays with the same constants can have

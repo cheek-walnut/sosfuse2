@@ -402,7 +402,7 @@ def test_compile_cache_tracks_exact_cuda_sources():
     assert cache_key('mock', {}, 128, transport=Transport(flags=('STRATO',))) == baseline
     for name in dependencies.COMPILED_SOURCES:
         with patch_source(paths.PKG / name, lambda data: data + b'\n// edited\n'):
-            assert (cache_key('mock', {}, 128, transport=transport) != baseline) == name.endswith('.cu'), name
+            assert (cache_key('mock', {}, 128, transport=transport) != baseline) == name.endswith(('.cu', '.cuh')), name
 
 
 def test_compiled_kernels_land_in_the_chosen_folder(tmp_path):

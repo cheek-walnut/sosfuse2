@@ -102,7 +102,7 @@ The final two rows come from two separate single-launch runs (skipping the first
 
 A default-grid solve iterates a source field over 3,300 `(height, χ)` cells (where `χ` is angular distance from the sub-solar point) across 45 wavelengths processed in three 15-wavelength chunks (`FW=15`, also called bundles in some records). Each chunk converges independently (8, 6, and 6 evaluations for `clear_34` in 1.9.0). Integrating along 12 Gauss–Legendre directions per polar interval walks ~2.4 × 10⁸ ray samples per chunk. In the pre-1.1.0 probe, one evaluation took 1.6–1.7 s and full-grid solves took 53–57 s of GPU kernel time.
 
-The CUDA backend centres on `sos_fused` (`src/sosfuse2/backends/kernel/transport_run.cu`), specialised at NVIDIA Runtime Compilation (NVRTC) time alongside helper kernels. At `KSPLIT=3`, an evaluation runs:
+The CUDA backend centres on `sos_fused` (`src/sosfuse2/backends/kernel/fused_transport.cu` and `first_light.cu`) and `sos_fast_slim` (`src/sosfuse2/backends/kernel/fast_warm.cu`), specialised at NVIDIA Runtime Compilation (NVRTC) time alongside helper kernels. At `KSPLIT=3`, an evaluation runs:
 
 | Kernel | Role | Thread mapping |
 |---|---|---|

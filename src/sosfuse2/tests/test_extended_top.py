@@ -130,14 +130,15 @@ def test_native_profiles_and_one_sided_simpson(tmp_path, air):
     compiler = shutil.which('clang++') or shutil.which('g++')
     if not compiler:
         pytest.skip('C++ compiler unavailable; NumPy support and Simpson checks above executed')
-    src = paths.kernel_bytes().decode('utf-8')
-    excerpt = src[src.index('struct ProfilePolicy {'):src.index('__device__ int ix(')]
-    start = src.index('struct ProfileParams {')
-    excerpt += src[start:src.index('#endif // !LUT_ONLY', start)]
+    excerpt = paths.bundle_cuda('backends/kernel/common/geometry.cuh')
     cpp = tmp_path / 'profile.cpp'
     cpp.write_text('#include <cmath>\n#include <algorithm>\n#define __device__\n#define __forceinline__ inline\n'
-                   '#define TRACE_MIN 1e-30f\n#define FW 1\n#define NCOMP 5\n#define STRATO\n#define AEROSOL_2L\n'
-                   'using std::min;using std::max;\n' + excerpt +
+                   '#define __noinline__\n#define __align__(n) alignas(n)\n'
+                   '#define FW 1\n#define STRATO\n#define AEROSOL_2L\n'
+                   'using std::min;using std::max;\n'
+                   'static inline unsigned __ballot_sync(unsigned, int) { return 0; }\n'
+                   'template <class T> static inline T __shfl_sync(unsigned, T v, int) { return v; }\n'
+                   + excerpt +
                    'extern "C" float sample(float h,const float*t,int k){return profile_value(h,t,k);}\n'
                    'extern "C" void assembled(float h,const float*t,const float*a,float*out){'
                    'ProfileParams profile{1.2f,a,t,3,t[0],21.f,3.f,1.f};profile_at(h,profile,out,out[5]);}\n'

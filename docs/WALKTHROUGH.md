@@ -116,7 +116,7 @@ Inside the boundaries, in the order the code reaches them. The last column names
 Each pointer names the function or module where the path starts. Several functions return at once because the path is off (stratosphere, troposphere, spectral block, KSPLIT setting, one-worker pools).
 
 - full grids and the grid rules (`solve/configuration.py: refined_heights`, `solve/configuration.py: refined_chi`): the reduced grid is fixed; the same grid without --reduced is refused with E_SETTINGS_GRID.
-- CUDA transport (`backends/kernel/transport.cu`, `solve/source_solver.py: Kernel.launch`): the NumPy backend is used.
+- CUDA transport (`backends/kernel/fast_warm.cu`, `solve/source_solver.py: Kernel.launch`): the NumPy backend is used.
 - endpoint residency on the device (`solve/ray_geometry.py: TwoLayerGeometry.prepare`): the endpoint cache is built but the reduced solve reads its rays from TransientGeometry; nothing is uploaded.
 - parallel preparation with more than one worker (`precompute/sun_parallel.py`, `precompute/column_parallel.py`, `precompute/ground_parallel.py`, `solve/ray_geometry_parallel.py`): every preparation pool is pinned to one worker and takes its serial path.
 - KSPLIT split launches (`solve/ksplit.py`, `backends/flags.py: ksplit_setting`): CUDA only.

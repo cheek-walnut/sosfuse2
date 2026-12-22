@@ -144,7 +144,7 @@ NOT_RUN = (
     ),
     (
         'CUDA transport',
-        ('backends/kernel/transport.cu', 'solve/source_solver.py:Kernel.launch'),
+        ('backends/kernel/fast_warm.cu', 'solve/source_solver.py:Kernel.launch'),
         'the NumPy backend is used',
     ),
     (

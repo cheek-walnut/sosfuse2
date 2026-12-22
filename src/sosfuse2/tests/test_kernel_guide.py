@@ -1,8 +1,8 @@
-"""Kernel part assembly, compiler line mapping and offline CUDA diagnostic checks.
+"""Kernel source inventory, #include bundling, #line mapping and offline CUDA diagnostic checks.
 
-These tests verify CUDA_PARTS ordering, preprocessor closure per part, NVRTC diagnostic line mapping,
-and offline compilation cases in tools/check_cuda.py. They need no CUDA libraries.
-Tests that read tools/ skip from an installed copy.
+These tests verify CUDA_PARTS registration, preprocessor closure per file, #line location mapping,
+per-role translation-unit isolation, and offline compilation cases in tools/check_cuda.py.
+They need no CUDA libraries. Tests that read tools/ skip from an installed copy.
 Run: python -m pytest -q src/sosfuse2/tests/test_kernel_guide.py
 """
 
@@ -11,11 +11,10 @@ import runpy
 
 import pytest
 
-from sosfuse2.backends.cuda_source import kernel_location
+from sosfuse2.backends.cuda_source import kernel_location, kernel_source, note_compile_error
 from sosfuse2.foundation import dependencies, paths
 
 ROOT = paths.PKG.parent.parent
-MARKER = re.compile(r'^(    )?// ---- (.+) ----$')
 
 
 def code_only(text):
@@ -69,20 +68,27 @@ def _check_balanced_directives(text):
 
 def test_kernel_parts_and_compiler_lines():
     parts = dependencies.CUDA_PARTS
-    assert set(parts) == {p.relative_to(paths.PKG).as_posix() for p in (paths.PKG / 'backends/kernel').glob('*.cu')}
+    found = {
+        p.relative_to(paths.PKG).as_posix()
+        for p in (paths.PKG / 'backends/kernel').rglob('*')
+        if p.suffix in ('.cu', '.cuh')
+    }
+    assert set(parts) == found
     assert len(parts) == len(set(parts)) and set(parts) <= dependencies.FILES.keys()
-    line = 1
     for part in parts:
         lines = (paths.PKG / part).read_text(encoding='utf-8').splitlines(keepends=True)
-        # Parse each part separately so a conditional cannot close in another file.
+        # Parse each file separately so a conditional cannot close in another file.
         _check_balanced_directives(''.join(lines))
         assert lines[-1].endswith('\n')
-        if line > 1:
-            assert MARKER.fullmatch(lines[0].rstrip()) and lines[0].startswith('//')
-        assert kernel_location(line) == (part, 1)
-        line += len(lines)
-        assert kernel_location(line + 1, 16, True) == (part, len(lines))
-    for outside in (1, 2, line + 2):
+
+    # Verify #line mapping across the full assembled bundle.
+    bundled = kernel_source(16, combine=True)
+    for part in parts:
+        marker = f'#line 1 "{part}"\n'
+        assert marker in bundled, part
+        first_body_line = bundled.count('\n', 0, bundled.index(marker) + len(marker)) + 1
+        assert kernel_location(first_body_line, 16, True) == (part, 1)
+    for outside in (1, 2, bundled.count('\n') + 5):
         with pytest.raises(ValueError):
             kernel_location(outside, 16, True)
 
@@ -90,15 +96,14 @@ def test_kernel_parts_and_compiler_lines():
 @pytest.mark.parametrize('refracted', [False, True])
 def test_raw_compile_keeps_exception_and_reports_source_lines(refracted):
     from types import SimpleNamespace
-    from sosfuse2.backends.cuda_source import kernel_source
     from sosfuse2.solve.refracted_transport import ray_source
     from sosfuse2.solve.transport_program import compile_entry
 
     code = ray_source(16) if refracted else kernel_source(16, combine=True)
     compiled = '#include <workaround.h>\n// header\n' + code
-    part = dependencies.REFRACTED_CUDA_SOURCE if refracted else 'backends/kernel/fast_math.cu'
-    offset = compiled.index((paths.PKG / part).read_text(encoding='utf-8'))
-    line = compiled.count('\n', 0, offset) + 3
+    part = dependencies.REFRACTED_CUDA_SOURCE if refracted else 'backends/kernel/fast_warm.cu'
+    marker = f'#line 1 "{part}"\n'
+    line = compiled.count('\n', 0, compiled.index(marker) + len(marker)) + 3
     name = 'temporary (1).cubin.cu'
     message = f'{name}({line}): error: invalid token\nother.h(400): warning\n{name}(1): header'
     error = RuntimeError(message)
@@ -114,21 +119,18 @@ def test_raw_compile_keeps_exception_and_reports_source_lines(refracted):
     assert error.__notes__ == [f'NVRTC lines in sosfuse2\n  {line} -> {part}:3']
 
 
-def test_compiler_notes_require_the_matching_translation_unit():
-    from sosfuse2.backends.cuda_source import kernel_source, note_compile_error
-
-    for text in ('unrelated', '#line 32 "elsewhere.cu"\n' + kernel_source(), kernel_source()[1:]):
-        error = ValueError('kernel.cu(1000): error')
+def test_compiler_notes_ignore_unknown_translation_units():
+    for text in ('unrelated', '#line 32 "elsewhere.cu"\nint x = 0;\n'):
+        error = ValueError('kernel.cu(2): error')
         error.backend, error.source, error.name = 'nvrtc', text, 'kernel.cu'
         note_compile_error(error)
         assert not hasattr(error, '__notes__')
 
 
 def test_offline_cuda_programs_and_diagnostics(monkeypatch):
-    """Use the assembled bytes as the oracle for generated lines and the appended refracted source."""
+    """Verify every offline case isolates its role and maps diagnostics back to original files."""
     if not (ROOT / 'pyproject.toml').is_file():
         pytest.skip('tools/check_cuda.py is in the source checkout')
-    # A contributor can run the offline matrix in a shell configured for a real solver.
     monkeypatch.setenv('SOSFUSE2_KSPLIT', '3')
     monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '1')
     monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '32')
@@ -143,15 +145,30 @@ def test_offline_cuda_programs_and_diagnostics(monkeypatch):
         if isinstance(case, tool['Standalone']):
             parts = [case.path]
         else:
-            parts = ['backends/kernel/fast_math.cu']
+            parts = ['backends/kernel/common/profiles.cuh']
             if case.role == 'refracted':
                 parts.append(dependencies.REFRACTED_CUDA_SOURCE)
+                assert 'backends/kernel/fused_transport.cu' not in source
+            elif case.role == 'lut':
+                assert 'backends/kernel/strato_lut.cu' in source
+                assert 'backends/kernel/fused_transport.cu' not in source
+            elif case.role in ('direct', 'angular'):
+                assert 'backends/kernel/fast_warm.cu' in source
+                assert 'backends/kernel/fused_transport.cu' not in source
+            elif case.first and case.ray_limit and not case.ground_sh and 'LAYERED_AIR' not in case.flags and 'EXP_SECTION_CLOCKS' not in case.flags:
+                assert 'backends/kernel/first_light.cu' in source
+                assert 'backends/kernel/fused_transport.cu' not in source
         for part in parts:
-            text = (paths.PKG / part).read_text(encoding='utf-8')
-            offset = source.count('\n', 0, source.index(text))
-            for line in (1, len(text.splitlines())):
-                error = f'kernel.cu({offset + line}): error: invalid token'
-                assert tool['remap_log'](case, error) == f'{part}({line}): error: invalid token', name
+            if isinstance(case, tool['Standalone']):
+                lines = (paths.PKG / part).read_text(encoding='utf-8').splitlines()
+                for lineno in (1, len(lines)):
+                    error = f'kernel.cu({lineno}): error: invalid token'
+                    assert tool['remap_log'](case, error) == f'{part}({lineno}): error: invalid token', name
+            else:
+                marker = f'#line 1 "{part}"\n'
+                phys_start = source.count('\n', 0, source.index(marker) + len(marker)) + 1
+                error = f'kernel.cu({phys_start}): error: invalid token'
+                assert tool['remap_log'](case, error) == f'{part}(1): error: invalid token', name
 
 
 def test_offline_log_uses_the_compiled_text():
@@ -160,15 +177,14 @@ def test_offline_log_uses_the_compiled_text():
     tool = runpy.run_path(str(ROOT / 'tools/check_cuda.py'))
     case = tool['Case']()
     source, _ = case.program()
-    part = 'backends/kernel/ray_paths.cu'
-    code = (paths.PKG / part).read_text(encoding='utf-8')
+    part = 'backends/kernel/common/geometry.cuh'
+    marker = f'#line 1 "{part}"\n'
     compiled = '#define EXTRA 1\n\n' + source
-    line = compiled.count('\n', 0, compiled.index(code)) + 2
+    line = compiled.count('\n', 0, compiled.index(marker) + len(marker)) + 2
     log = f'kernel.cu({line}): error\nother_kernel.cu({line}): warning\nkernel.cu(1): header'
     remap = tool['remap_log']
     assert remap(case, log, compiled) == log.replace(f'kernel.cu({line})', f'{part}(2)', 1)
-    assert remap(case, log, compiled.replace(code, '')) == log
-    assert remap(case, log, '#line 4\n' + source) == log
+    assert remap(case, log, '#line 4 "unknown.cu"\nint x = 0;\n') == log
 
 
 @pytest.mark.parametrize('status,size,ok', [(0, 1, True), (0, 0, False), (6, 0, False)])

@@ -116,8 +116,14 @@ def test_direct_beam_adds_to_existing_light(monkeypatch, phase):
     monkeypatch.setattr(rt, 'FIRST_WINDOW', 33)
     kernel, bundle, state, field, source = fixture(monkeypatch, 1, True, False, cells=71)
     kernel.fl_project_kernel = lambda *a, **kw: 'project'
+    from sosfuse2.backends.cuda_source import kernel_source
+
     ray_names = [name for name, _ in parameters(source, 'refracted_rays')]
-    project_names = [name for name, _ in parameters(source, 'fl_project')]
+    proj_source = preprocess(
+        kernel_source(kernel.L, entries=('backends/kernel/projection.cu',)),
+        rt.compile_options(kernel, 1, True),
+    )
+    project_names = [name for name, _ in parameters(proj_source, 'fl_project')]
     batches = []
 
     def launch(kind, raw, grid, block, args, shared, count, **kw):

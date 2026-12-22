@@ -172,7 +172,7 @@ int main() {
             for (float &x : output)
                 x = -1.f;
             blocks(32, 1, 1, [&] {
-                Transport<Sample> k{};
+                FastFirst k{};
                 k.lane = k.tid = host_lane;
                 k.warp = 0;
                 k.nwarps = 1;
@@ -204,9 +204,8 @@ int main() {
                 k.st_chi = phase.data();
 #endif
                 k.ray_rads = output;
-                k.moments = k.moment_error = output;  // bind_shared computes the first cell's base
-                k.bind_shared(0, 0, reinterpret_cast<float *>(shared_vectors));
-                k.trace_fast_first_ray(0, 0, 0);
+                k.bind_shared(reinterpret_cast<float *>(shared_vectors));
+                k.trace_ray(0, 0, 0);
             });
             for (int w = 0; w < FW; ++w) {
                 const double transverse = expected(w, nq);

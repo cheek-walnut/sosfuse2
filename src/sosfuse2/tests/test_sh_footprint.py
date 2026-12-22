@@ -16,11 +16,12 @@ from sosfuse2.tests.cuda_host import STUB
 
 
 def test_footprint_corner_masks(tmp_path):
-    footprint = (paths.PKG / 'backends/kernel/fast_interpolation.cu').read_text()
+    warm = (paths.PKG / 'backends/kernel/fast_warm.cu').read_text()
+    start = warm.index('#ifdef SH_ANGLE_BINS\nconstexpr int SH_NODES')
+    footprint = warm[start : warm.index('#endif // SH_ANGLE_BINS', start) + len('#endif // SH_ANGLE_BINS')]
     preamble = '''
 #define FAST_VPROD_ON
 #define SH_ANGLE_BINS 8
-#define SH_NODES (SH_ANGLE_BINS + 3)
 #define SH_SPLINE_TAPS 4
 #define FAST_WAVE_STRIDE 16
 #define K_PHASE 2

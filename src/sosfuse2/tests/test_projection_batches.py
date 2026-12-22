@@ -25,7 +25,7 @@ except ImportError:
 
 
 def projection_program(L, W):
-    """Compile complete sections. Nine slim parts exercise empty and uneven partitions."""
+    """Compile the projection kernel unit. Nine slim parts exercise empty and uneven partitions."""
     count(L)
     header = f'''#define SH_L {L}
 #define FW {W}
@@ -34,13 +34,11 @@ def projection_program(L, W):
 #define FAST_VPROD_ON
 #define FAST_THREADS 128
 #define SH_ANGLE_BINS 64
+#define SPLIT_ACTIVE
+#define SPLIT_S 9
 '''
-    root = paths.PKG / 'backends/kernel'
-    parts = ('configuration', 'profiles', 'samples', 'projection')
-    common = ''.join((root / f'{name}.cu').read_text(encoding='utf-8') for name in parts)
-    split = '#define SPLIT_ACTIVE\n#undef SPLIT_S\n#define SPLIT_S 9\n'
-    chunk = (root / 'chunk_projection.cu').read_text(encoding='utf-8')
-    return header + common + split + chunk + '\nstatic_assert(SP_PARTS == 9, "test partition");\n'
+    body = paths.bundle_cuda('backends/kernel/projection.cu')
+    return header + body + '\nstatic_assert(SP_PARTS == 9, "test partition");\n'
 
 
 def projection_inputs(L, W, *, boundary=False):

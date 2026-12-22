@@ -42,7 +42,9 @@ execute(const char *name, int threads, int columns, int rows, int count, void **
         launch.intact = guards_intact;
     }
 #define HOST_ENTRY(fn) if (std::strcmp(name, #fn) == 0) return launch(fn)
+#ifndef FAST_VPROD_ON
     HOST_ENTRY(sos_fused);
+#endif
 #if defined(FL_SPLIT_ON) && defined(LAUNCH_RAY_LIMIT)
     HOST_ENTRY(fl_project);
 #endif

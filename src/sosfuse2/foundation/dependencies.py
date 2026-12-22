@@ -15,36 +15,26 @@ encoding and add their runtime inputs, such as grids, profiles and arrays.
 
 from functools import cache
 
-CUDA_PARTS = (
-    'backends/kernel/configuration.cu',
-    'backends/kernel/profiles.cu',
-    'backends/kernel/samples.cu',
-    'backends/kernel/optical_depth.cu',
-    'backends/kernel/ray_paths.cu',
-    'backends/kernel/geometry.cu',
-    'backends/kernel/direction_tables.cu',
-    'backends/kernel/policy.cu',
-    'backends/kernel/quadrature.cu',
-    'backends/kernel/ground.cu',
-    'backends/kernel/sample_views.cu',
-    'backends/kernel/batched_panels.cu',
-    'backends/kernel/transport.cu',
-    'backends/kernel/transport_ray.cu',
-    'backends/kernel/transport_ground.cu',
-    'backends/kernel/transport_corners.cu',
-    'backends/kernel/transport_segments.cu',
-    'backends/kernel/transport_cells.cu',
-    'backends/kernel/transport_first.cu',
-    'backends/kernel/transport_run.cu',
-    'backends/kernel/projection.cu',
-    'backends/kernel/aerosol.cu',
-    'backends/kernel/fast_transport.cu',
-    'backends/kernel/fast_math.cu',
-    'backends/kernel/fast_interpolation.cu',
-    'backends/kernel/fast_shading.cu',
-    'backends/kernel/fast_consumer.cu',
-    'backends/kernel/chunk_projection.cu',
+CUDA_HEADERS = (
+    'backends/kernel/common/config.cuh',
+    'backends/kernel/common/layers.cuh',
+    'backends/kernel/common/profiles.cuh',
+    'backends/kernel/common/geometry.cuh',
+    'backends/kernel/common/harmonics.cuh',
+    'backends/kernel/common/panels.cuh',
+    'backends/kernel/common/ground.cuh',
+    'backends/kernel/common/policy.cuh',
 )
+CUDA_KERNELS = (
+    'backends/kernel/strato_lut.cu',
+    'backends/kernel/first_light.cu',
+    'backends/kernel/fused_transport.cu',
+    'backends/kernel/projection.cu',
+    'backends/kernel/ksplit_producer.cu',
+    'backends/kernel/fast_producers.cu',
+    'backends/kernel/fast_warm.cu',
+)
+CUDA_PARTS = (*CUDA_HEADERS, *CUDA_KERNELS)
 REFRACTED_CUDA_SOURCE = 'backends/refracted.cu'
 LAYERED_CUDA_SOURCE = 'solve/layered_rayleigh.cu'
 VISITOR_CUDA_SOURCE = 'backends/visitor_plan.cu'

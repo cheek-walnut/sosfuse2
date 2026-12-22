@@ -22,7 +22,7 @@ class CompileTarget:
     flags: tuple[str, ...]
     domain: Domain = Domain()
     deterministic: bool = False
-    sources: dict[tuple[int, bool], str] = field(default_factory=dict, repr=False, compare=False)
+    sources: dict[tuple, str] = field(default_factory=dict, repr=False, compare=False)
 
     def config(self, W):
         return resolve_config(self.flags, W=W)
@@ -89,14 +89,34 @@ class CompileTarget:
             *layout.defines(),
         )
 
+    @staticmethod
+    def _entries(layout, phase):
+        if layout.role == 'first':
+            if phase == 2:
+                return ('backends/kernel/first_light.cu', 'backends/kernel/fast_producers.cu')
+            return ('backends/kernel/first_light.cu', 'backends/kernel/projection.cu')
+        if layout.role in ('direct', 'angular'):
+            return (
+                'backends/kernel/fast_warm.cu',
+                'backends/kernel/fast_producers.cu',
+                'backends/kernel/projection.cu',
+                'backends/kernel/ksplit_producer.cu',
+            )
+        return (
+            'backends/kernel/fused_transport.cu',
+            'backends/kernel/projection.cu',
+            'backends/kernel/ksplit_producer.cu',
+        )
+
     def transport_program(self, layout, flags, stage1, first, phase, boundary, *, ray_limit=False, ground_sh_l=0):
         """Return the exact CUDA translation unit and compiler options without loading a GPU module."""
-        # All other switches are compiler options. Reuse one source string per
-        # preamble, with the same lifetime as this solver's compiled programs.
+        # Compile only the kernel family needed by this role. Reuse one source string per
+        # (L, combine, entries), with the same lifetime as this solver's compiled programs.
         combine = self.config(layout.W).c3_fw15 and not first
-        source_key = self.L, combine
+        entries = self._entries(layout, phase)
+        source_key = (self.L, combine, entries)
         if source_key not in self.sources:
-            self.sources[source_key] = kernel_source(self.L, combine=combine)
+            self.sources[source_key] = kernel_source(self.L, combine=combine, entries=entries)
         options = self.transport_options(layout, flags, stage1, first, phase, boundary)
         if ray_limit:
             options += ('-DLAUNCH_RAY_LIMIT',)
@@ -109,7 +129,7 @@ class CompileTarget:
         options = ('-std=c++17', '--fmad=false', '--prec-div=true', '--prec-sqrt=true', f'-DFW={W}')
         options += (f'-DSOSFUSE2_DETERMINISTIC={int(self.deterministic)}',)
         options += tuple('-D' + f for f in resolve_config(self.flags, role='lut', W=W).flags)
-        return kernel_source(), options + self.domain.defines()
+        return kernel_source(entries=('backends/kernel/strato_lut.cu',)), options + self.domain.defines()
 
 
 @dataclass(frozen=True, slots=True)

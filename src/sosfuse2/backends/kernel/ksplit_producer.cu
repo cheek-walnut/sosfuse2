@@ -1,60 +1,18 @@
-// ---- Column-record aerosol producer ----
-// Read samples.cu for basis indexing and configuration.cu for AERO_W padding.
-// The visitor list groups requests by source cell. See solve/ksplit.py for the producer launches.
-// Compare the scattering contribution with _transport in numpy_reference.py.
+// Column-record aerosol producer for KSPLIT (solve/ksplit.py) and shared ray SH basis builder.
+//
+// Entry points:
+//   - sos_vprod_y: compute triangular SH basis Y_lm for each ray direction (shared with direct fast warm).
+//   - sos_vprod:   contract paired SH coefficients per source cell over visitor blocks (SH_L <= 16, FW == 15).
 
-#ifndef LUT_ONLY
+#include "common/config.cuh"
+#include "common/harmonics.cuh"
+#include "common/panels.cuh"
+#include "common/profiles.cuh"
 
-#if (defined(SINV) && PROD_ON && defined(STRATO) && FW == 15 && !K_FIRST && SH_L <= 16) ||         \
-    defined(FAST_VPROD_ON)
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-#define VP_CP_ASYNC
-#endif
-__device__ __forceinline__ void vp_copy4(float *dst, const float *src) {
-#ifdef VP_CP_ASYNC
-    asm volatile(
-        "cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned)__cvta_generic_to_shared(dst)),
-        "l"(src)
-        : "memory");
-#else
-    *dst = *src;
-#endif
-}
-__device__ __forceinline__ void vp_copy8(float2 *dst, const float2 *src) {
-#ifdef VP_CP_ASYNC
-    asm volatile(
-        "cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"((unsigned)__cvta_generic_to_shared(dst)),
-        "l"(src)
-        : "memory");
-#else
-    *dst = *src;
-#endif
-}
-__device__ __forceinline__ void
-vp_copy_wait() { // commit this thread's copies and wait for all of them
-#ifdef VP_CP_ASYNC
-    asm volatile("cp.async.commit_group;\ncp.async.wait_group 0;\n" ::: "memory");
-#endif
-}
-// y rows of visitors tb..tb+nv-1 (nv <= 32) into vy[j*K+k]: lane j reads visitor
-// tb+j's ray once, each warp copies whole rows (warp-uniform j, coalesced k).
-__device__ __forceinline__ void vp_fill(float *vy, const float *yb, const int *vis_ray, int tb,
-                                        int nv, int lane, int wp, int nwp) {
-    const int ray = lane < nv ? vis_ray[tb + lane] : 0;
-    for (int j = wp; j < nv; j += nwp) {
-        const float *src = yb + (int64_t)__shfl_sync(0xffffffffu, ray, j) * K;
-        float *dst = vy + j * K;
-        for (int k = lane; k < K; k += 32)
-            vp_copy4(dst + k, src + k);
-    }
-}
-// Entry point sos_vprod_y, section 22.
-//   Compiled when: LUT_ONLY undefined; [SINV defined and PROD_ON and STRATO defined and FW == 15
-//     and not K_FIRST and SH_L <= 16] or FAST_VPROD_ON defined
-//   Its section uses names of sections: 1 2 3 8
+// Compute triangular SH basis Y_lm for each ray (one warp per ray).
 extern "C" __global__ void __launch_bounds__(128)
-    sos_vprod_y(int nray, const float *dirs, const float *aa, const float *bb,
-                const float *dd, float *yout) {
+    sos_vprod_y(int nray, const float *dirs, const float *aa, const float *bb, const float *dd,
+                float *yout) {
     const int lane = threadIdx.x & 31,
               t = (int)blockIdx.x * ((int)blockDim.x >> 5) + ((int)threadIdx.x >> 5);
     if (t >= nray)
@@ -62,18 +20,14 @@ extern "C" __global__ void __launch_bounds__(128)
     const float *d = dirs + 3 * (int64_t)t;
     sh_basis(d[2], hypotf(d[0], d[1]), lane, yout + (int64_t)t * K, aa, bb, dd);
 }
-#endif
 
-#if defined(SINV) && PROD_ON && defined(STRATO) && FW == 15 && !K_FIRST
-#if SH_L <= 16
+#if defined(SINV) && defined(PROD) && defined(STRATO) && FW == 15 && !K_FIRST && SH_L <= 16
 #define VP_TILE 32
-// Stage 2 of one record for quad q (waves 4q..4q+3): cm recurrence from the record's cp, the fixed
-// Butterfly over m, one float4 store into the AERO_W row (q=3, i=3 is the pad wave: its C
-// column is zero, so it stores 0).
+
+// Azimuthal cosine synthesis + fixed butterfly reduction over m for wave quad q (4q..4q+3).
 __device__ __forceinline__ void vp_record(int sl, float cp, bool live,
                                           const float (&a)[SH_L + 1][4], int q, float *aero) {
-    float4 *out = (float4 *)(aero + (int64_t)sl * AERO_W +
-                             4 * q); // 16 B aligned: AERO_W*4 B rows, quad q at +16q B
+    float4 *out = (float4 *)(aero + (int64_t)sl * AERO_W + 4 * q);
     if (!live) {
         *out = make_float4(0.f, 0.f, 0.f, 0.f);
         return;
@@ -84,16 +38,13 @@ __device__ __forceinline__ void vp_record(int sl, float cp, bool live,
 #pragma unroll
     for (int m = 2; m < 33; m++)
         cm[m] = (2.f * cp) * cm[m - 1] - cm[m - 2];
-    const float c32t = 0.f; // SH_L<=16: no m=32 coefficient
-    float res[4];           // quad 3, i=3 is the pad wave: its C column is zero, so it stores 0
+    const float c32t = 0.f;  // SH_L <= 16: no m = 32 coefficient
+    float res[4];
 #pragma unroll
     for (int i = 0; i < 4; i++) {
         float p[16];
 #pragma unroll
         for (int j = 0; j < 16; j++) {
-            // Ordinary products permit FMA contraction under --fmad=true; the reduction tree is
-            // unchanged. VPROD/PROD agreement uses the numerical tolerance requirement, not
-            // separate product rounding.
             float lo = (j <= SH_L) ? cm[j] * a[min(j, SH_L)][i] : 0.f;
             if (j == 0)
                 lo += c32t;
@@ -112,6 +63,7 @@ __device__ __forceinline__ void vp_record(int sl, float cp, bool live,
     }
     *out = make_float4(res[0], res[1], res[2], res[3]);
 }
+
 __device__ __forceinline__ void vp_load_coefficients(float4 *plane, const float *src_sh, int cell,
                                                      int tid) {
     float *dst = (float *)plane;
@@ -121,6 +73,7 @@ __device__ __forceinline__ void vp_load_coefficients(float4 *plane, const float 
         vp_copy8((float2 *)(dst + k * 16 + 2 * pair), src + pair * KPAD + k);
     }
 }
+
 __device__ __forceinline__ void vp_contract(const float4 *plane, const float *y, int quad,
                                             bool live, float (&a)[SH_L + 1][4]) {
 #pragma unroll
@@ -146,7 +99,7 @@ __device__ __forceinline__ void vp_contract(const float4 *plane, const float *y,
         }
     }
 }
-// Independent slot/cp loads precede each batch's stores; pad waves stay zero.
+
 __device__ __forceinline__ void vp_publish_records(int begin, int end, bool live,
                                                    const int *rec_slot, const int2 *c0cp,
                                                    const float (&a)[SH_L + 1][4], int quad,
@@ -167,28 +120,20 @@ __device__ __forceinline__ void vp_publish_records(int begin, int end, bool live
     }
 }
 
-// Entry point sos_vprod, section 22.
-//   Compiled when: LUT_ONLY undefined; SINV defined and PROD_ON and STRATO defined and FW == 15 and
-//     not K_FIRST; SH_L <= 16
-//   Its section uses names of sections: 1 2 3 8
 extern "C" __global__ void __launch_bounds__(128)
     sos_vprod(const int *blk, const int *vis_rbeg, const int *vis_ray, const int *rec_slot,
               const int2 *c0cp, const float *yb, const float *src_sh, const float *hr,
               const float *ha, const float *st_density, int nh, int nc, float *aero) {
-    __shared__ float4
-        vp_c[K * 4]; // [k][wave quad]: combined SH plane of the block's cell (wave 15 = pad 0)
-    __shared__ float
-        vp_y[VP_TILE * K]; // y rows of the tile's visitors (row stride K: conflict-free for odd K)
+    __shared__ float4 vp_c[K * 4];
+    __shared__ float vp_y[VP_TILE * K];
     const int b = blockIdx.x, cell = blk[3 * b], v0 = blk[3 * b + 1], v1 = blk[3 * b + 2];
     const int tid = threadIdx.x, vl = tid >> 2, q = tid & 3, lane = tid & 31, wp = tid >> 5,
               nwp = (int)blockDim.x >> 5;
     bool live = true;
-    if constexpr (TransportPolicy::thin_layers) {
+    if (nh <= 128) {
         const int ir = cell / nc;
-        if (nh <= 128) {  // same height range as Transport::initialize_layers and combined_coefficients
-            const float r = hr[ir];
-            live = (ha[ir] > SKIP_TAU * r) || (st_density[ir] > SKIP_TAU * r);
-        }
+        const float r = hr[ir];
+        live = (ha[ir] > SKIP_TAU * r) || (st_density[ir] > SKIP_TAU * r);
     }
     if (live) {
         vp_load_coefficients(vp_c, src_sh, cell, tid);
@@ -208,8 +153,7 @@ extern "C" __global__ void __launch_bounds__(128)
             r1 = vis_rbeg[v + 1];
             vp_contract(vp_c, vp_y + vl * K, q, live, a);
         }
-        __syncthreads(); // vp_y is free: the next tile's rows load while this tile's records are
-                         // written
+        __syncthreads();
         if (live && tb + VP_TILE < v1)
             vp_fill(vp_y, yb, vis_ray, tb + VP_TILE, min(VP_TILE, v1 - tb - VP_TILE), lane, wp,
                     nwp);
@@ -217,8 +161,6 @@ extern "C" __global__ void __launch_bounds__(128)
             vp_publish_records(r0, r1, live, rec_slot, c0cp, a, q, aero);
     }
     if (live && v0 >= v1)
-        vp_copy_wait(); // no tile: the C-plane copies still complete before exit
+        vp_copy_wait();
 }
 #endif
-#endif
-#endif // !LUT_ONLY

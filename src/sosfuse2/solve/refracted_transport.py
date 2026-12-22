@@ -315,9 +315,22 @@ def compile_options(context, W, first):
     return (*context.transport_options(layout, (*physical, 'LAUNCH_RAY_LIMIT'), (), first, MOMENTS, False), '--ftz=true')
 
 
+_REFRACTED_HEADERS = (
+    'backends/kernel/common/config.cuh',
+    'backends/kernel/common/profiles.cuh',
+    'backends/kernel/common/geometry.cuh',
+    'backends/kernel/common/ground.cuh',
+)
+
+
 def ray_source(order):
-    """Append the refracted ray entry point to the common CUDA translation unit."""
-    return kernel_source(order) + '\n' + (paths.PKG / dependencies.REFRACTED_CUDA_SOURCE).read_text(encoding='utf-8')
+    """Append the refracted ray entry point to the shared geometry/profile headers."""
+    tail = (paths.PKG / dependencies.REFRACTED_CUDA_SOURCE).read_text(encoding='utf-8')
+    return (
+        kernel_source(order, entries=_REFRACTED_HEADERS)
+        + f'\n#line 1 "{dependencies.REFRACTED_CUDA_SOURCE}"\n'
+        + tail
+    )
 
 
 def ray_program(context, W, first):

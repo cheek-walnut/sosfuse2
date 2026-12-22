@@ -1,7 +1,8 @@
 """CUDA source assembly and translation from compiler lines to package files.
 
-Preserve the bytes handed to the compiler. A CuPy compilation can prepend
-headers to a string which already includes specialization definitions.
+Each kernel file in backends/kernel/ uses standard #include "common/..." directives.
+bundle_cuda() expands them into a self-contained translation unit with #line markers so
+NVRTC, clang++ and GPU profilers report original package-relative file names and lines.
 """
 
 import re
@@ -9,74 +10,71 @@ import re
 from ..foundation import dependencies, paths
 from ..foundation.harmonics import count
 
+_LINE_DIRECTIVE = re.compile(r'^[ \t]*#[ \t]*line[ \t]+([0-9]+)[ \t]+"([^"]+)"')
 
-def kernel_source(L=32, combine=False):
-    """Prepend only SH_L and SH_COMBINE. The plain L32 build uses the exact bytes of kernel.cu."""
+
+def kernel_source(L=32, combine=False, *, entries=None):
+    """Assemble selected CUDA entry files (or all kernels when entries is None) with SH_L/SH_COMBINE."""
     count(L)  # E_SH_L
-    code = paths.kernel_bytes().decode('utf-8')
+    code = paths.kernel_bytes().decode('utf-8') if entries is None else paths.bundle_cuda(*entries)
     head = (f'#define SH_L {L}\n' if L != 32 else '') + ('#define SH_COMBINE\n' if combine else '')
     return head + code
 
 
-def _sections(parts, prefix, *, refracted=None):
-    """Yield the path, preceding line count and last line of each source part."""
-    for path, text in parts:
-        end = prefix + text.count('\n')
-        yield path, prefix, end
-        prefix = end
-    if refracted is not None:
-        # ray_source joins the assembled source and refracted.cu with an extra newline.
-        prefix += 1
-        yield dependencies.REFRACTED_CUDA_SOURCE, prefix, prefix + len(refracted.splitlines())
+def _line_map(source):
+    """Build a list of (physical_start, physical_end, path, logical_start) segments from #line markers."""
+    segments = []
+    cur_path = None
+    cur_phys = 0
+    cur_logical = 0
+    lines = source.splitlines()
+    for phys, text in enumerate(lines, 1):
+        match = _LINE_DIRECTIVE.match(text)
+        if match:
+            if cur_path is not None and phys > cur_phys:
+                segments.append((cur_phys, phys - 1, cur_path, cur_logical))
+            cur_logical = int(match.group(1))
+            cur_path = match.group(2)
+            cur_phys = phys + 1
+    if cur_path is not None and len(lines) >= cur_phys:
+        segments.append((cur_phys, len(lines), cur_path, cur_logical))
+    return segments
 
 
-def _parts():
-    for path in dependencies.CUDA_PARTS:
-        yield path, (paths.PKG / path).read_bytes().decode('utf-8')
-
-
-def _refracted():
-    return (paths.PKG / dependencies.REFRACTED_CUDA_SOURCE).read_text(encoding='utf-8')
-
-
-def _locate(line, sections):
-    for path, offset, end in sections:
-        if offset < line <= end:
-            return path, line - offset
+def _locate(line, segments):
+    for start, end, path, logical in segments:
+        if start <= line <= end:
+            return path, logical + (line - start)
     return None
 
 
-def kernel_location(line, L=32, combine=False, *, refracted=False):
-    """Map a one-based compiler line, including optional generated definitions, to a file and line."""
+def kernel_location(line, L=32, combine=False, *, refracted=False, entries=None):
+    """Map a one-based physical line in the assembled source to (package_path, one_based_line)."""
     count(L)
-    sections = _sections(_parts(), int(L != 32) + bool(combine), refracted=_refracted() if refracted else None)
-    location = _locate(line, sections)
+    source = kernel_source(L, combine=combine, entries=entries)
+    if refracted:
+        tail = (paths.PKG / dependencies.REFRACTED_CUDA_SOURCE).read_text(encoding='utf-8')
+        source = f'{source}\n#line 1 "{dependencies.REFRACTED_CUDA_SOURCE}"\n{tail}'
+    location = _locate(line, _line_map(source))
     if location is None:
         raise ValueError(f'Line {line} is outside the CUDA source parts')
     return location
 
 
 def source_locations(source, lines):
-    """Map lines of an actual NVRTC input, including any compiler-supplied prefix.
-
-    Only label text identical to the current source files. A #line directive
-    in the prefix makes physical line counts unreliable.
-    """
-    parts = list(_parts())
-    prefix, body, suffix = source.partition(''.join(text for _, text in parts))
-    if not body or re.search(r'^\s*#\s*line\b', prefix, re.MULTILINE):
+    """Map physical line numbers of an NVRTC source string using its embedded #line markers."""
+    known = set(dependencies.CUDA_PARTS) | {dependencies.REFRACTED_CUDA_SOURCE}
+    segments = [seg for seg in _line_map(source) if seg[2] in known]
+    if not segments:
         return {}
-    tail = suffix[1:] if suffix.startswith('\n') and len(suffix) > 1 and suffix[1:] == _refracted() else None
-    sections = tuple(_sections(parts, prefix.count('\n'), refracted=tail))
-    return {line: location for line in lines if (location := _locate(line, sections))}
+    return {line: loc for line in lines if (loc := _locate(line, segments))}
 
 
 def note_compile_error(error):
-    """Annotate only diagnostics for the same NVRTC input and the current checkout.
+    """Annotate diagnostics referencing the synthetic program name with package file locations.
 
-    CuPy exposes the actual input and program name on its compile exception.
-    Leave the exception type, message and traceback intact, even when the
-    source tree has changed or no matching line can be found.
+    With #line directives NVRTC already reports package-relative paths directly; this fallback
+    covers diagnostics still keyed by the synthetic program name (e.g. wrapper/preamble lines).
     """
     if getattr(error, 'backend', None) != 'nvrtc':
         return

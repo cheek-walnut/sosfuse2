@@ -1,4 +1,4 @@
-"""Build the ordered host arguments to sos_fused in backends/kernel/transport_run.cu.
+"""Build the ordered host arguments to sos_fused (fused_transport.cu and first_light.cu).
 
 The mapping keys are CUDA parameter names. Insert groups in signature order, then bind
 replacements by name. Only the final launch site converts values to a positional tuple.
