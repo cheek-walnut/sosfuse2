@@ -50,7 +50,8 @@ def create_configured(
 
     The host sequence is read-only and may have any stride. The geometry hook uses
     heights in km and solar zenith angles in radians. Its quadrature counts come
-    from the settings for both self-test and full-size grids.
+    from the settings for both self-test and full-size grids. block_size is the number of
+    CUDA threads per block; settings.block_size is for commands and is not read here.
     """
     from ..atmosphere import density, tropo_mie, tropo_profile
     from . import endpoint_cells as gm

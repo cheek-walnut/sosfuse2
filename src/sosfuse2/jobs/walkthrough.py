@@ -501,7 +501,7 @@ def main(argv=None):
     p.add_argument(
         '--work-root',
         type=Path,
-        help='empty folder to run in and keep, with table.npz (default: a temporary folder, removed after)',
+        help='empty folder to run in and keep, with table.npz and record.json (default: a temporary folder, removed after)',
     )
     p.add_argument('--example', type=Path, help=argparse.SUPPRESS)
     a = p.parse_args(argv)
