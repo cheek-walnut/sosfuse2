@@ -1,6 +1,7 @@
 """Transport choices, device limits, MLX and diagnostics."""
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -47,7 +48,7 @@ class Transport:
     verify_atol: float = 1e-7
 
     @classmethod
-    def from_environment(cls, environ: dict[str, str]) -> Self:
+    def from_environment(cls, environ: Mapping[str, str]) -> Self:
         names = flags.parse_kernel_flags(environ.get('SOSFUSE2_KERNEL_FLAGS', ''))
         mode = flags.parse_ksplit(environ.get('SOSFUSE2_KSPLIT', ''))
         aero = environ.get('SOSFUSE2_KSPLIT_AERO_MB', '').strip()
@@ -86,7 +87,7 @@ class Device:
     vram_trace: bool = False
 
     @classmethod
-    def from_environment(cls, environ: dict[str, str]) -> Self:
+    def from_environment(cls, environ: Mapping[str, str]) -> Self:
         budget = 'SOSFUSE2_LAUNCH_BUDGET_SECONDS'
         target = 'SOSFUSE2_LAUNCH_TARGET_SECONDS'
         reserve = 'SOSFUSE2_FIELD_RESERVE'
@@ -134,7 +135,7 @@ class Mlx:
     query_shadow: bool = False
 
     @classmethod
-    def from_environment(cls, environ: dict[str, str]) -> Self:
+    def from_environment(cls, environ: Mapping[str, str]) -> Self:
         return cls(
             enabled=mlx_enabled(environ.get('SOSFUSE2_MLX', '')),
             tile_samples=mlx_tile_samples(environ.get('SOSFUSE2_MLX_TILE_SAMPLES', '')),
@@ -152,7 +153,7 @@ class Diagnostics:
     export_moment: bool = False
 
     @classmethod
-    def from_environment(cls, environ: dict[str, str]) -> Self:
+    def from_environment(cls, environ: Mapping[str, str]) -> Self:
         section = environ.get('SOSFUSE2_SECTION_CLOCKS_DIR', '').strip()
         return cls(
             section_clocks=Path(section) if section else None,

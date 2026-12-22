@@ -1,5 +1,6 @@
 """Integration methods for main, solar and stratospheric columns."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, Self
 
@@ -12,7 +13,7 @@ class ColumnSettings:
     strato_component_radius: bool = True
 
     @classmethod
-    def from_environment(cls, environ: dict[str, str]) -> Self:
+    def from_environment(cls, environ: Mapping[str, str]) -> Self:
         main = environ.get('SOSFUSE2_COLUMN_METHOD', 'table-v1').strip()
         if main not in ('gl24', 'table-v1', 'exact'):
             raise ValueError('E_COLUMN_METHOD: expected gl24, table-v1 or exact')

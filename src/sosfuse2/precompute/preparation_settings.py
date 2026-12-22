@@ -1,5 +1,6 @@
 """Worker counts and cache locations for preparation."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -36,7 +37,7 @@ class Preparation:
     attach_cache: Path | None = None
 
     @classmethod
-    def from_environment(cls, environ: dict[str, str]) -> Self:
+    def from_environment(cls, environ: Mapping[str, str]) -> Self:
         columns = environ.get('SOSFUSE2_COLUMN_CACHE')
         job = environ.get('SOSFUSE2_COLUMN_CACHE_JOB', '').strip()
         attach = environ.get('STRATO_ATTACH_CACHE', '').strip()

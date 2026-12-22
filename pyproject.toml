@@ -106,6 +106,7 @@ ignore = [
     "src/sosfuse2/backends/mlx_boundary.py",
     "src/sosfuse2/backends/mlx_constants.py",
     "src/sosfuse2/backends/mlx_query.py",
+    "src/sosfuse2/backends/mlx_runtime.py",
     "src/sosfuse2/backends/mlx_source.py",
     "src/sosfuse2/backends/mlx_transport.py",
     "src/sosfuse2/backends/mlx_warm.py",

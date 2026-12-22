@@ -1,5 +1,6 @@
 """Settings for one solve."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, Self
 
@@ -25,7 +26,7 @@ class SolverSettings:
     anderson_history: Literal['device', 'host'] = 'device'
 
     @classmethod
-    def from_environment(cls, environ: dict[str, str]) -> Self:
+    def from_environment(cls, environ: Mapping[str, str]) -> Self:
         return cls(
             columns=ColumnSettings.from_environment(environ),
             preparation=Preparation.from_environment(environ),
