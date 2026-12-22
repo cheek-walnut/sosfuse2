@@ -12,7 +12,14 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
   10 GB card the first run took about a minute and later runs 15 to 25 seconds.
 - **Settings travel with the solve.** Transport, device, MLX and iteration settings are small
   dataclasses with a `from_environment` constructor, and `Kernel` receives them as arguments; its `flags`
-  argument is gone. Variable names and defaults did not change.
+  argument is gone. Variable names and defaults did not change. `create_configured` accepts them as `settings=`.
+- **Environment variables are read once.** Commands work on a copy of the environment and no longer write their options
+  into it. `create_configured` without `settings` reads the environment when it is called, so a variable changed after
+  that no longer affects the solver. A value that cannot be read is an error at the start of a run, also for a setting the run does not use.
+- **Cache keys** of stratospheric columns include `SOSFUSE2_STRATO_HOST_NOPREFIX`, and those computed by the worker pool with
+  `SOSFUSE2_COLUMN_METHOD=gl24` equal the ones computed without it (a few rays in a million differed in the last digits).
+- **Refraction and homogeneous shells** refuse only settings that are on. `SOSFUSE2_KSPLIT_VERIFY=2` or
+  `SOSFUSE2_FL_PROJECT=x`, which switch nothing on, no longer stop the run.
 - **Persistent queue.** The service solves with the settings of each request. Before, it used its own environment
   for `SOSFUSE2_DETERMINISTIC`, `SOSFUSE2_GROUND_SH_L`, the `SOSFUSE2_KSPLIT` variables and `SOSFUSE2_ANDERSON_HISTORY`,
   while `meta.json` recorded the values of the request. A plain queue uses one environment and gives the same tables.

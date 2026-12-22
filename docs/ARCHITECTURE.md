@@ -361,7 +361,10 @@ example, `python -m sosfuse2 run_state ...` executes `python -B -m sosfuse2.jobs
 
 Inputs arrive from three sources: module command-line interface (CLI) flags (`--help`), signed state and settings files,
 and environment variables for devices, caches and worker counts (`docs/ENVIRONMENT.md` documents layer, default and
-precedence). `atmosphere/density_options.py` defines the three density selections for both single states and queues.
+precedence). A command reads the environment once: options are written over a copy, `solve/solver_settings.py::SolverSettings`
+parses the copy, and each part of the solver receives the settings it uses (`atmosphere/column_settings.py`,
+`precompute/preparation_settings.py`, `backends/transport_settings.py`). `tests/environment_access.txt` lists the functions
+that may read `os.environ`. `atmosphere/density_options.py` defines the three density selections for both single states and queues.
 `atmosphere/strato_options.py` checks optical depth and Gaussian parameters before the solver
 normalizes a profile. The queue's `--column-cache-plan` uses those checks without importing NumPy.
 `solve/configuration.py::kernel_settings` copies kernel variables into signed settings so queue, prefetch

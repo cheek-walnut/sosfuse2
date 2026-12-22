@@ -19,7 +19,21 @@ An explicit `--backend` overrides auto-selection. `--geometry-only` always prepa
 | `--attach-cache DIR\|off` | `STRATO_ATTACH_CACHE` | Stratosphere attach cache |
 | `--column-cache DIR` | `SOSFUSE2_COLUMN_CACHE` | Column-array cache |
 
-Each option sets its corresponding environment variable before package reads, overriding the environment and propagating to child processes. `--block-size` is passed directly without exporting (forwarded by `jobs/pipeline.py` to workers) and raises `E_KERNEL_BLOCK_SIZE` if it conflicts with nonblank `SOSFUSE2_BLOCK_SIZE` or `--config NAME`. Blank `--compile-cache` or `--attach-cache` selects the default location. Environment variables remain supported for scripts and queues.
+A command copies the environment once, writes each given option over the variable of that copy, and reads its settings from the copy. Child processes start with it. An option therefore overrides the variable, and the environment of the calling process stays as it was, apart from the thread variables, the CUDA cache folders, `CUDA_VISIBLE_DEVICES` and the state name used in log lines. `--block-size` is passed directly without exporting (forwarded by `jobs/pipeline.py` to workers) and raises `E_KERNEL_BLOCK_SIZE` if it conflicts with nonblank `SOSFUSE2_BLOCK_SIZE` or `--config NAME`. Blank `--compile-cache` or `--attach-cache` selects the default location. Environment variables remain supported for scripts and queues.
+
+A value that cannot be read stops the command at the start, even when the run would not use that setting.
+
+From Python, pass the settings instead of changing the environment:
+
+```python
+from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.solve.solver_settings import SolverSettings
+
+settings = SolverSettings(transport=Transport(deterministic=True))
+create_configured(..., settings=settings)
+```
+
+Without `settings`, `create_configured` reads the environment once, when it is called. Later changes to the environment do not reach that solver.
 
 The reference tables below list every environment variable read by the package, its reading layer (`docs/ARCHITECTURE.md` §2), default, and precedence (where unstated, the variable is the sole control):
 
