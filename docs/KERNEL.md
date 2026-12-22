@@ -401,7 +401,7 @@ Repeat the searches below and confirm with the maintainer before relying on this
   (`solve/ray_bundle.py::layer_paths`) and widens the bundle's ray constants before the launch. The shell lengths
   are differences of half chords from that distance, never roots of an FP32 discriminant, and a ray that the host
   ends on the ground (the test of `rays/shell_segments.py::boundaries`) has the ground as that boundary, so the walk
-  ends where the stored segments end. The device tail (`atmosphere/density.py::layer_buffer`) holds, after the
+  ends where the stored segments end. The device tail (`atmosphere/density_profiles.py::layer_buffer`) holds, after the
   boundaries and the air, the part of each FP64 boundary that its FP32 value drops; `AirLayers::between` adds it to
   every difference of boundaries, so a shell between boundaries that are not FP32 numbers keeps its FP64 thickness
   in the walk and in the solar column, and `grazing_square` sums the squared half chord of a solar ray without

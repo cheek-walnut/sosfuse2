@@ -96,7 +96,7 @@ Inside the boundaries, in the order the code reaches them. The last column names
 | 2 | state | Fill in the component amounts the state leaves out (NO2 column, O4 switch). | `atmosphere/components.py: canonical_state` | input |
 | 3 | grid | Choose the small calculation grid and the view directions. | `solve/configuration.py: settings_for`<br>`solve/configuration.py: resolve_settings` | input |
 | 4 | assembly start | Create the per-state engine context and solver. | `solve/engine.py: create` |  |
-| 5 | density | Build the height profiles of air, ozone and the minor absorbers. | `atmosphere/density.py: build` |  |
+| 5 | density | Build the height profiles of air, ozone and the minor absorbers. | `atmosphere/density_profiles.py: build` |  |
 | 6 | sun path | Prepare the table of slant columns towards the sun. | `rays/shell_segments.py: SunGeometry`<br>`precompute/host_cache.py: sun_geometry` |  |
 | 7 | optical coefficients | Turn wavelength and amounts into extinction and scattering coefficients. | `atmosphere/extinction.py: coefficients` |  |
 | 8 | assembly done | Attach density, aerosol and layer data to the solver. | `solve/build.py: create_configured` | 1 |

@@ -58,7 +58,7 @@ STEPS = (
     (
         'density',
         'Build the height profiles of air, ozone and the minor absorbers.',
-        ('atmosphere/density.py:build',),
+        ('atmosphere/density_profiles.py:build',),
         None,
     ),
     (
