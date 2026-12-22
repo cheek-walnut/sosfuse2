@@ -1,5 +1,7 @@
 """Worker spawn, prepared payload and observer roles for extended domains."""
 
+from sosfuse2.solve import endpoint_cells
+from sosfuse2.solve import source_iteration
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 from types import SimpleNamespace as NS
@@ -9,7 +11,7 @@ import pytest
 
 from sosfuse2.foundation.top import Domain
 from sosfuse2.precompute import column_parallel as cp, sun_parallel as sp, ground_parallel as gp
-from sosfuse2.solve import ray_geometry as rg, ray_geometry_parallel as rp, source_solver as ss
+from sosfuse2.solve import ray_geometry_parallel as rp, source_solver as ss
 
 from sosfuse2.tests.solver_fixture import serial as serial, small_solver
 
@@ -39,7 +41,7 @@ def test_spawn_and_payload(tmp_path, monkeypatch):
     old, sun = ctx.b.sh.old, s.geo.sun
     d = s.kernel.domain
     optics = {k: v for k, v in s.density_optics.items() if k != 'old'}
-    geometry = rg.TransientGeometry(s, ctx)
+    geometry = endpoint_cells.TransientGeometry(s, ctx)
     frozen = (cp.freeze(old, ['geometry_segments', 'probe']), cp.freeze(old, ['profiles', 'probe']),
               cp.freeze(gp._functions(ctx, sun), list(vars(gp._functions(ctx, sun)))),
               rp.freeze(NS(scope=ctx)))
@@ -95,7 +97,7 @@ def test_observer_stop_acceleration_and_record(monkeypatch):
     for T, index, should_converge in ((80, 4, False), (120, 5, False), (120, 6, True)):
         k = ss.Kernel(backend='numpy', L=16, domain=Domain(T, .5, (120.,) if T > 80 else (), 'vacuum' if T > 80 else None))
         s = NS(kernel=k, geo=NS(ns=1), W=1)
-        wrap = ss.Solver(s, None, prepared=True)
+        wrap = source_iteration.Solver(s, None, prepared=True)
         calls = iter(range(8))
 
         def boxes(x):

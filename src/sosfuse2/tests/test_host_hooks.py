@@ -24,8 +24,8 @@ def geometry(aerosol=None):
         probe=NS(gl=shell.gl, boundaries=partial(shell.boundaries, domain=domain)),
     )
     # Installed by engine.create when its geometry provider supplies a scalar integral.
-    if hasattr(rays, '_strato_columns'):
-        old._strato_quadrature = old.geometry_segments, rays._strato_columns
+    if hasattr(rays, 'strato_columns'):
+        old._strato_quadrature = old.geometry_segments, rays.strato_columns
     return old
 
 

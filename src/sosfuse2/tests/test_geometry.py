@@ -2,7 +2,10 @@
 
 import numpy as np
 from sosfuse2.rays.shell_segments import R
-from sosfuse2.solve.ray_geometry import create, TransientGeometry, ResidentGeometry, Bundle, subset
+from sosfuse2.solve.ray_geometry import create, ResidentGeometry
+from sosfuse2.solve.endpoint_cells import TransientGeometry
+from sosfuse2.solve.ray_bundle import Bundle
+from sosfuse2.solve.bundle_queries import subset
 
 from sosfuse2.checks.numerical_checks import within_tol
 

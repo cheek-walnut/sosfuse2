@@ -1,5 +1,7 @@
 """Upper air asset, coefficient continuity and a CUDA reference comparison."""
 
+from sosfuse2.solve import endpoint_cells
+from sosfuse2.solve import source_iteration
 import hashlib
 import json
 
@@ -88,13 +90,12 @@ def test_upper_connection_and_lower_columns(tmp_path, step):
 
 def reference_tables(path, backend='numpy', width=1):
     """Small 120 km grid with observed first order and three fixed apply evaluations."""
-    from sosfuse2.solve import source_solver, ray_geometry
     from sosfuse2.atmosphere.stratosphere import source_size
     from sosfuse2.outputs import radiance_table
 
     wavelengths = np.linspace(450., 650., width) if width > 1 else None
     s, ctx = small_solver(path, upper_air='us76_neff', backend=backend, wavelengths=wavelengths)
-    wrapper = source_solver.Solver(s, ray_geometry.TransientGeometry(s, ctx), prepared=True)
+    wrapper = source_iteration.Solver(s, endpoint_cells.TransientGeometry(s, ctx), prepared=True)
     x = s.kernel.xp.zeros((s.geo.ns, source_size(s), s.W), 'f4')
     values = []
     for iteration in range(4):
@@ -126,7 +127,7 @@ def default_transport(monkeypatch):
 
 
 def test_upper_reference_default_split(monkeypatch, request):
-    from sosfuse2.solve.source_solver import default_flags, ksplit_setting
+    from sosfuse2.backends.flags import default_flags, ksplit_setting
 
     monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', 'WARM_RAYSPLIT')
     monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')

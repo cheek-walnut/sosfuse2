@@ -46,7 +46,7 @@ def fixture(monkeypatch, width, first, curved, *, cells=7):
 @pytest.mark.parametrize('first,curved', [(True, False), (True, True), (False, True)])
 def test_refracted_arguments(monkeypatch, width, first, curved):
     kernel, bundle, state, field, source = fixture(monkeypatch, width, first, curved)
-    rays = rt._Rays(kernel, kernel.setup(), kernel.constants_device(), bundle, state, field, first, curved, not curved)
+    rays = rt.Rays(kernel, kernel.setup(), kernel.constants_device(), bundle, state, field, first, curved, not curved)
     table = np.empty(15, 'f4')
     group = (1, 1, table) if curved else None
     out = np.empty((3, width, 4), 'f4')

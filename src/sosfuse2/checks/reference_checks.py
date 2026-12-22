@@ -316,8 +316,8 @@ def worker(kind, fx, out, backend):
         report, _ = reduced(out, backend, block)
         jdump(out / 'historical.json', report_json(report))
         return 0
-    from sosfuse2.solve.source_solver import Solver
-    from sosfuse2.solve.ray_geometry import TransientGeometry
+    from sosfuse2.solve.source_iteration import Solver
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.atmosphere.stratosphere import source_size
     from sosfuse2.solve.strato_sh_aux import _async_enabled
 

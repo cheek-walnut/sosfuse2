@@ -1,6 +1,6 @@
 """One CUDA transport launch.
 
-Kernel.launch calls _prepare_launch() once to bind inputs and allocate outputs.
+Kernel.launch calls Kernel._prepare_launch() once to bind inputs and allocate outputs.
 execute() selects a layout, compiles its kernels and dispatches a complete
 pass. A resource fallback repeats only that second step. Ray queues, fast
 transport and split passes use ray_launch, fast_transport and ksplit_execution.
@@ -16,7 +16,17 @@ from pathlib import Path
 
 import numpy as np
 
-from .kernel_context import _TransportLaunch as _TransportLaunch
+from .launch_state import (
+    Dispatch,
+    FastPlan,
+    LaunchConstants,
+    LaunchInputs,
+    LaunchOrder,
+    LaunchOutputs,
+    LaunchPlan,
+    SelectedKernels,
+    WorkRanges,
+)
 from . import launch_budget
 from .ksplit_execution import VisitorPass, VPROD_VERIFY_WINDOW
 from ..backends.flags import GROUND_FLUX, MOMENTS, QUERY
@@ -26,20 +36,20 @@ from ..backends.device_profile import first_light_split_error
 from ..backends.sh_layout import FastTransport
 from ..backends.sh_layout import live_sh_cells as _live_sh_cells
 from ..foundation.timers import stage
-from .fast_transport import FastPlan, _FastResourceError, _transport_resource_error
+from .fast_transport import FastResourceError, transport_resource_error
 from .launch_budget import (
     LAYER_FIRST_BLOCK_RATE,
     LAYER_FIRST_RATE,
     LAYER_WARM_BLOCK_RATE,
     LAYER_WARM_RATE,
     TABLE_WORK_RATE,
-    _bounded_end,
-    _budget_seconds,
-    _work_seconds,
+    bounded_end,
+    budget_seconds,
+    work_seconds,
     layer_block_cap,
 )
-from .ray_launch import RayQueue, _launch_ray_ranges, _project_ray_ranges, prepare_ray_buffers
-from .transport_arguments import assemble_transport_arguments as assemble_transport_arguments, cell_arguments
+from .ray_launch import RayBuffers, RayQueue, launch_ray_ranges, project_ray_ranges, prepare_ray_buffers
+from .transport_arguments import cell_arguments
 
 SECTION_CLOCK_NAMES = ('point', 'ground', 'sh_basis', 'transport', 'attenuation', 'projection', 'barrier', 'total')
 
@@ -72,7 +82,7 @@ def section_clock_summary(counters):
     )
 
 
-def execute(context, launch, bundle, *, timed):
+def execute(context, launch: LaunchInputs, bundle, *, timed) -> SelectedKernels:
     """Run from cell zero on each attempt. Only completed passes publish outputs.
 
     If an angular producer runs out of resources, try direct sums where
@@ -80,24 +90,28 @@ def execute(context, launch, bundle, *, timed):
     """
     allow_table = allow_fast = True
     while True:
-        _prepare_launch_order(context, launch, bundle, allow_fast, allow_table)
+        attempt = _prepare_launch_order(context, launch, bundle, allow_fast, allow_table)
+        begin = end = None
         try:
-            _select_transport_kernels(context, launch, bundle)
-            if timed or launch.section_buffer is not None:
-                launch.begin = launch.xp.cuda.Event()
-                launch.end = launch.xp.cuda.Event()
-                launch.begin.record()
-            _dispatch_transport(context, launch, bundle)
+            attempt = _select_transport_kernels(context, attempt, bundle)
+            if timed or attempt.section_buffer is not None:
+                begin = attempt.xp.cuda.Event()
+                end = attempt.xp.cuda.Event()
+                begin.record()
+            attempt = _dispatch_transport(context, attempt, bundle)
             break
         except Exception as exc:
-            if launch.fast is None or not _transport_resource_error(exc):
+            if attempt.fast is None or not transport_resource_error(exc):
                 raise
-            allow_fast, allow_table = launch.fast.angular, False
+            allow_fast, allow_table = attempt.fast.angular, False
+            del attempt, begin, end
             warnings.warn(f'Transport fallback ({type(exc).__name__}): {exc}', RuntimeWarning)
-    _record_transport_clocks(context, launch, timed)
+    _record_transport_clocks(context, attempt, timed, begin, end)
+    return attempt
 
 
-def _section_clock_directory(context):
+def section_clock_directory(context):
+    """Resolve the output directory only for instrumented kernels."""
     section_dir = None
     if context.config().instrumented:
         text = os.environ.get('SOSFUSE2_SECTION_CLOCKS_DIR', '').strip()
@@ -108,7 +122,7 @@ def _section_clock_directory(context):
     return section_dir
 
 
-def _recording_constants(xp, constants, width):
+def recording_constants(xp, constants, width):
     """Select each optical component at a distinct wavelength for a KSPLIT recording."""
     ext = xp.zeros(constants['ext'].size, constants['ext'].dtype)
     for k in range(NCOMP):
@@ -120,26 +134,42 @@ def _recording_constants(xp, constants, width):
     )
 
 
-def _allocate_transport_outputs(context, launch, s, field, boundary):
+def allocate_transport_outputs(
+    context, launch: LaunchConstants, s, field, boundary, *, executor, split
+) -> LaunchOutputs:
+    """Allocate one set of outputs shared by all attempts."""
     first, phase = launch.first, launch.phase
     with vram_trace.item('source.contiguous'):
-        launch.src = launch.xp.ascontiguousarray(field, dtype='f4')
+        src = launch.xp.ascontiguousarray(field, dtype='f4')
     with vram_trace.item('moments.first' if first else 'moments.transport'):
-        launch.moments = (
-            launch.xp.empty((launch.ncell, 4 + context.K, launch.W), 'f4') if phase == MOMENTS else launch.xp.empty(1, 'f4')
+        moments = (
+            launch.xp.empty((launch.ncell, 4 + context.K, launch.W), 'f4')
+            if phase == MOMENTS
+            else launch.xp.empty(1, 'f4')
         )
     with vram_trace.item('transport.flux'):
-        launch.flux = launch.xp.empty((launch.ncell, launch.W), 'f4')
+        flux = launch.xp.empty((launch.ncell, launch.W), 'f4')
     with vram_trace.item('query.radiance'):
-        launch.query = (
+        query = (
             launch.xp.empty((launch.nr, launch.W, 4), 'f4')
             if phase == QUERY
             else (launch.kb['buf'] if launch.ks else launch.xp.empty(1, 'f4'))
         )
-    launch.bd = (
+    bd = (
         launch.xp.ascontiguousarray(boundary, dtype='f4')
         if boundary is not None
         else launch.xp.zeros((len(s.geo.chi), launch.W), 'f4')
+    )
+
+    return LaunchOutputs(
+        **vars(launch),
+        src=src,
+        moments=moments,
+        flux=flux,
+        query=query,
+        bd=bd,
+        executor=executor,
+        split=split,
     )
 
 
@@ -167,7 +197,10 @@ def _transport_geometry(context, bundle):
         edges = np.asarray(context.host(bundle.arrays['edge_off'][co]), 'i8')
         pieces = edges - co
         if context.config().layered:
-            pieces = pieces + launch_budget.layer_pieces(bundle, context.xp, context.host, context.layer_edges_km)[0][co - co[0]]
+            pieces = (
+                pieces
+                + launch_budget.layer_pieces(bundle, context.xp, context.host, context.layer_edges_km)[0][co - co[0]]
+            )
         meta = bundle._fast_vprod_meta = co, pieces * int(bundle.nq)
     return meta
 
@@ -182,10 +215,10 @@ def _transport_limits(context, launch, bundle, angular, resident):
         not angular,
         launch.flux_only,
         launch.step if launch.mode == 'fixed' else None,
-        _work_seconds(profile),
+        work_seconds(profile),
         vram_budget.available_memory(context.xp),
         resident,
-        budget=_budget_seconds(profile),
+        budget=budget_seconds(profile),
         records=not context.config(launch.W).layered,
     )
 
@@ -214,7 +247,7 @@ def _angular_plan(context, launch, bundle, phase, layout, source_bytes):
             return None
         if len(owners) * dots > 4 * int(points[-1] - points[0]) * context.K:
             return None
-    if dots * layout.stride > TABLE_WORK_RATE * _work_seconds(context.budget.device()[1]):
+    if dots * layout.stride > TABLE_WORK_RATE * work_seconds(context.budget.device()[1]):
         return None
 
     # FP32 values and basis, one pointer per cell and one ID per live cell.
@@ -260,30 +293,28 @@ def _prepare_fast_transport(context, launch, bundle, phase, allow_table):
     return FastPlan(layout.producer(angular=False, phase=phase), *limits, resident_bytes=resident)
 
 
-def _prepare_launch_order(context, launch, bundle, allow_fast=True, allow_table=True):
+def _prepare_launch_order(context, launch: LaunchInputs, bundle, allow_fast=True, allow_table=True) -> LaunchPlan:
     first, phase = launch.first, launch.phase
-    launch.mode, launch.step = context.budget.launch_mode(launch.ncell)
-    launch.nsplit = 1
-    launch.split_count = None
-    launch.flux_only = phase == GROUND_FLUX
-    launch.fast = None
+    mode, step = context.budget.launch_mode(launch.ncell)
+    order = LaunchOrder(**vars(launch), mode=mode, step=step, flux_only=phase == GROUND_FLUX)
+    fast = None
     if allow_fast and _use_fast_vprod(context, first, phase, launch.W, launch.ks):
         try:
-            launch.fast = _prepare_fast_transport(context, launch, bundle, phase, allow_table)
+            fast = _prepare_fast_transport(context, order, bundle, phase, allow_table)
         except Exception as exc:
-            if not _transport_resource_error(exc):
+            if not transport_resource_error(exc):
                 raise
             warnings.warn(f'Transport preflight allocation failed: {exc}', RuntimeWarning)
-    if launch.fast is not None:
-        launch.section_buffer = None
-        return
-    cfg = context.config(launch.W)
-    launch.order_cells = not first and not (cfg.split_warm and phase == MOMENTS)
-    if launch.order_cells and (cfg.c3_fw15 or (launch.W == 15 and not cfg.instrumented)):
-        _allocate_cell_split(context, launch)
-    launch.section_buffer = None
-    if launch.section_dir is not None:
-        launch.section_buffer = launch.xp.zeros(
+    order_cells = False
+    parts, scratch, flux, count = 1, None, None, None
+    section = None
+    if fast is None:
+        cfg = context.config(launch.W)
+        order_cells = not first and not (cfg.split_warm and phase == MOMENTS)
+        if order_cells and (cfg.c3_fw15 or (launch.W == 15 and not cfg.instrumented)):
+            parts, scratch, flux, count = _allocate_cell_split(context, launch)
+    if fast is None and launch.section_dir is not None:
+        section = launch.xp.zeros(
             (
                 launch.ncell,
                 launch.W // context.tile_width(launch.W, first, phase),
@@ -292,53 +323,66 @@ def _prepare_launch_order(context, launch, bundle, allow_fast=True, allow_table=
             ),
             dtype='uint64',
         )
+    return LaunchPlan(
+        **vars(order),
+        fast=fast,
+        order_cells=order_cells,
+        nsplit=parts,
+        split_scratch=scratch,
+        split_flux=flux,
+        split_count=count,
+        section_buffer=section,
+    )
 
 
 def _allocate_cell_split(context, launch):
     """Two blocks share a cell. The final block merges the partial sums."""
-    parts = launch.nsplit = 2
+    parts = 2
     xp = launch.xp
     with vram_trace.item('moments.split'):
         words = 2 * (parts - 1) * launch.ncell * (4 + context.K) * launch.W
-        launch.split_scratch = xp.empty(max(1, words) if launch.phase == MOMENTS else 1, 'f4')
-    launch.split_flux = xp.empty(2 * parts * launch.ncell * launch.W, 'f4')
-    launch.split_count = xp.zeros(launch.ncell, 'i4')
+        scratch = xp.empty(max(1, words) if launch.phase == MOMENTS else 1, 'f4')
+    flux = xp.empty(2 * parts * launch.ncell * launch.W, 'f4')
+    return parts, scratch, flux, xp.zeros(launch.ncell, 'i4')
 
 
-def _prepare_work_ranges(context, launch, bundle):
+def _prepare_work_ranges(context, launch: LaunchPlan, bundle) -> WorkRanges:
     """Select whole-grid, cell or ray traversal before compiling a matching entry point."""
     first, phase = launch.first, launch.phase
     layer_first = first and context.config(launch.W).layered
     if launch.mode == 'single' and (launch.ks or (layer_first and phase == MOMENTS)):
         # The split producer and shell work caps both rely on the chunk loop.
-        launch.mode, launch.step = 'fixed', launch.ncell
-    launch.layer_work = launch_budget.layer_first_work(bundle, context.xp, context.host, context.layer_edges_km) if layer_first else None
-    launch.ray_sync = None
-    launch.ray_mode = False
-    launch.ray_spans = None
+        launch = replace(launch, mode='fixed', step=launch.ncell)
+    layer_work = (
+        launch_budget.layer_first_work(bundle, context.xp, context.host, context.layer_edges_km)
+        if layer_first
+        else None
+    )
+    buffers = RayBuffers()
     if phase == MOMENTS:
         cfg = context.config()
         split_rays = cfg.split_first if first else cfg.split_warm
         if split_rays:
-            prepare_ray_buffers(launch, bundle, context.backend, context.host)
+            buffers = prepare_ray_buffers(launch, bundle, context.backend, context.host)
 
     device, profile = context.budget.device()[:2]
     if layer_first:
         # Shell boundaries subdivide stored segments. Check the actual sample count per block.
-        rays, cells = launch.layer_work
-        work = rays if launch.ray_mode else cells
+        rays, cells = layer_work
+        work = rays if buffers.ray_mode else cells
         layer_block_cap(work, LAYER_FIRST_BLOCK_RATE, profile, 'first order', query=phase == QUERY)
-    launch.requires_split = bool(profile.get('requires_split'))
-    if phase == MOMENTS and not launch.ray_mode:
+    requires_split = bool(profile.get('requires_split'))
+    if phase == MOMENTS and not buffers.ray_mode:
         if launch.fast is None:
             launch.args['moment_error'] = launch.xp.empty_like(launch.moments)
         if first:
             error = first_light_split_error(context.flags, 'strato_ext' in launch.c, device, profile)
             if error:
                 raise RuntimeError(error)
+    return WorkRanges(**vars(launch), **vars(buffers), layer_work=layer_work, requires_split=requires_split)
 
 
-def _compile_fast_pass(context, launch, bundle):
+def _compile_fast_pass(context, launch: WorkRanges, bundle) -> FastPlan:
     """Charge the compiled per-thread local footprint before any fast allocation."""
     plan = launch.fast
     phase = QUERY if launch.phase == QUERY else MOMENTS
@@ -347,9 +391,9 @@ def _compile_fast_pass(context, launch, bundle):
     resident = plan.resident_bytes + kernels['local_reserve_bytes']
     limits = _transport_limits(context, launch, bundle, plan.angular, resident)
     if limits is None:
-        raise _FastResourceError('Compiled transport workspace exceeds available memory')
+        raise FastResourceError('Compiled transport workspace exceeds available memory')
     chunks, work = limits
-    launch.fast = replace(plan, chunks=chunks, work=work, kernels=kernels)
+    return replace(plan, chunks=chunks, work=work, kernels=kernels)
 
 
 def _cell_kernels(context, launch):
@@ -367,14 +411,15 @@ def _prepare_warm_work(context, launch, bundle, layered):
     samples = (points - points[0]).astype('f8')
     rays = offsets - offsets[0]
     if layered:
-        launch.warm_work = samples + rays
-        launch.warm_rate = LAYER_WARM_RATE
-        layer_block_cap(launch.warm_work, LAYER_WARM_BLOCK_RATE, context.budget.device()[1], 'a warm pass', query=launch.phase == QUERY)
+        work = samples + rays
+        rate = LAYER_WARM_RATE
+        layer_block_cap(
+            work, LAYER_WARM_BLOCK_RATE, context.budget.device()[1], 'a warm pass', query=launch.phase == QUERY
+        )
     else:
-        launch.warm_work = samples * (4 * context.K) + rays * float(context.K)
-        launch.warm_rate = vram_budget.FAST_WORK_RATE
-    if launch.mode == 'single':
-        launch.mode, launch.step = 'fixed', launch.ncell
+        work = samples * (4 * context.K) + rays * float(context.K)
+        rate = vram_budget.FAST_WORK_RATE
+    return work, rate
 
 
 def _prepare_phase_table(context, launch, bundle, layout):
@@ -386,28 +431,34 @@ def _prepare_phase_table(context, launch, bundle, layout):
         spec = context.transport_spec(layout.W, True, launch.phase, ray_limit=launch.ray_mode)
         entry = partial(launch.executor.table_kernel, context.raw, getattr(context, 'raw_options', None), spec.key())
         table_bundle = bundle if launch.phase == QUERY else None
-        launch.executor.prepare_hg_table(launch, layout, entry, table_bundle, edges=context.work_edges)
+        return launch.executor.prepare_hg_table(launch, layout, entry, table_bundle, edges=context.work_edges)
     except Exception as exc:
-        if not _transport_resource_error(exc):
+        if not transport_resource_error(exc):
             raise
-        launch.hg_pages = None
         warnings.warn(f'HG table fallback ({type(exc).__name__}): {exc}', RuntimeWarning)
 
 
-def _select_transport_kernels(context, launch, bundle):
+def _select_transport_kernels(context, launch: LaunchPlan, bundle) -> SelectedKernels:
     first, phase = launch.first, launch.phase
-    launch.fast_first = False
-    launch.warm_work = None
-    _prepare_work_ranges(context, launch, bundle)
-    launch.variant = launch.record or ('prod' if launch.ks else None)
+    launch = _prepare_work_ranges(context, launch, bundle)
+    variant = launch.record or ('prod' if launch.ks else None)
     suffix = '_record' if launch.record else '_split' if launch.ks else ''
-    launch.kind = f'first{int(first)}_phase{int(phase)}_W{launch.W}{suffix}'
+    kind = f'first{int(first)}_phase{int(phase)}_W{launch.W}{suffix}'
     if launch.fast is not None:
-        _compile_fast_pass(context, launch, bundle)
-        return
+        fast = _compile_fast_pass(context, launch, bundle)
+        return SelectedKernels(
+            **(vars(launch) | dict(fast=fast)),
+            variant=variant,
+            kind=kind,
+            raws=None,
+            raw=None,
+            fast_first=False,
+            warm_work=None,
+            warm_rate=None,
+            hg_pages=None,
+        )
 
-    launch.raws = _cell_kernels(context, launch)
-    launch.raw = launch.raws[0][1]
+    raws = _cell_kernels(context, launch)
     cfg = context.config(launch.W)
     layout = FastTransport.select(
         context.L,
@@ -418,10 +469,26 @@ def _select_transport_kernels(context, launch, bundle):
         launch.ray_mode,
         ground_sh_l=launch.ground_sh_l,
     )
-    launch.fast_first = layout.role == 'first'
+    work = rate = pages = None
     if layout.role == 'warm' and context.backend == 'cupy' and not launch.ks:
-        _prepare_warm_work(context, launch, bundle, cfg.layered)
-    _prepare_phase_table(context, launch, bundle, layout)
+        work, rate = _prepare_warm_work(context, launch, bundle, cfg.layered)
+        if launch.mode == 'single':
+            launch = replace(launch, mode='fixed', step=launch.ncell)
+    table = _prepare_phase_table(context, launch, bundle, layout)
+    if table is not None:
+        pages, pointers = table
+        launch.args.update(gval=pointers, goff=np.uint64(0))
+    return SelectedKernels(
+        **vars(launch),
+        variant=variant,
+        kind=kind,
+        raws=raws,
+        raw=raws[0][1],
+        fast_first=layout.role == 'first',
+        warm_work=work,
+        warm_rate=rate,
+        hg_pages=pages,
+    )
 
 
 def _cell_chunk_end(context, launch, start):
@@ -429,8 +496,15 @@ def _cell_chunk_end(context, launch, start):
     kind = launch.kind + launch.raws[0][0]
     end = context.budget.next_chunk_end(kind, start, launch.ncell, launch.step, launch.cum)
     if launch.warm_work is not None:
-        end = _bounded_end(
-            launch.cum, start, end, 1, launch.warm_rate, context.budget.device()[1], budget=context.budget, kind=launch.kind
+        end = bounded_end(
+            launch.cum,
+            start,
+            end,
+            1,
+            launch.warm_rate,
+            context.budget.device()[1],
+            budget=context.budget,
+            kind=launch.kind,
         )
         end = context.budget.side_by_side_end(
             launch.kind,
@@ -443,7 +517,7 @@ def _cell_chunk_end(context, launch, start):
             launch.warm_rate,
         )
     if launch.layer_work is not None:
-        end = _bounded_end(launch.layer_work[1], start, end, 1, LAYER_FIRST_RATE, context.budget.device()[1])
+        end = bounded_end(launch.layer_work[1], start, end, 1, LAYER_FIRST_RATE, context.budget.device()[1])
     if launch.ks and not launch.record:
         end = launch.split.ksplit_chunk(launch.kb, start, end)
     return end
@@ -451,10 +525,7 @@ def _cell_chunk_end(context, launch, start):
 
 def _launch_cell_ranges(context, launch, bundle):
     """Launch whole cells. The same argument binding serves a single grid and a series of chunks."""
-    launch.cum = launch.warm_work
     whole_grid = launch.mode == 'single' and launch.layer_work is None
-    if not whole_grid and launch.cum is None and (launch.mode == 'adaptive' or launch.requires_split):
-        launch.cum = launch_budget.cell_work(bundle, context.xp, context.host, context.work_edges)
     if launch.ks and not launch.record and context.ksplit_mode in (2, 3):
         VisitorPass(launch.split, launch, bundle, launch.has_boundary).run(VPROD_VERIFY_WINDOW)
         return
@@ -483,17 +554,17 @@ def _launch_cell_ranges(context, launch, bundle):
                 start,
                 stop,
             )
-            launch.charge(seconds)
-        launch.finish_chunk(cells)
+            launch.metrics.charge(seconds)
+        launch.metrics.finish_chunk(cells)
         start = stop
 
 
-def _dispatch_fused(context, launch, bundle):
+def _dispatch_fused(context, launch: SelectedKernels, bundle) -> Dispatch:
     """A fused pass can project in the cell kernel or queue rays and project after they finish."""
     first, phase = launch.first, launch.phase
-    launch.grid_y = launch.W // context.tile_width(launch.W, first, phase)
-    launch.block = (context.bs(first, launch.variant),)
-    launch.shared = context.shared_bytes(
+    grid_y = launch.W // context.tile_width(launch.W, first, phase)
+    block = (context.bs(first, launch.variant),)
+    shared = context.shared_bytes(
         launch.W,
         phase,
         first=first,
@@ -502,51 +573,62 @@ def _dispatch_fused(context, launch, bundle):
         ray_limit=launch.ray_mode,
         ground_sh_l=launch.ground_sh_l,
     )
+    cum = launch.warm_work
+    kind = launch.kind
+    if launch.ray_mode:
+        cum = launch_budget.ray_work(bundle, context.xp, context.host, context.work_edges)
+        kind += '_rays'
+    elif cum is None and (launch.mode != 'single' or launch.layer_work is not None):
+        if launch.mode == 'adaptive' or launch.requires_split:
+            cum = launch_budget.cell_work(bundle, context.xp, context.host, context.work_edges)
+    launch = Dispatch(**(vars(launch) | dict(kind=kind)), grid_y=grid_y, block=block, shared=shared, cum=cum)
     if not launch.ray_mode:
         _launch_cell_ranges(context, launch, bundle)
-        return
+        return launch
 
-    launch.cum = launch_budget.ray_work(bundle, context.xp, context.host, context.work_edges)
-    launch.kind += '_rays'
-    launch.report.update(
-        gpu_seconds=launch.table_seconds,
-        max_seconds=launch.table_max_seconds,
+    launch.metrics.report.update(
+        gpu_seconds=launch.metrics.table_seconds,
+        max_seconds=launch.metrics.table_max_seconds,
         max_cells=launch.ncell,
         max_rays=0,
     )
-    queue = RayQueue(launch, bundle, context.budget, context.K)
+    queue = RayQueue(launch, bundle, context.budget, context.K, context.host)
     for span in launch.ray_spans or (None,):
-        _launch_ray_ranges(queue, context.host, cell_span=span)
-        _project_ray_ranges(queue, context.host, context.fl_project_kernel, cell_span=span)
+        launch_ray_ranges(queue, cell_span=span)
+        project_ray_ranges(queue, context.fl_project_kernel, cell_span=span)
+    return launch
 
 
-def _dispatch_transport(context, launch, bundle):
+def _dispatch_transport(context, launch: SelectedKernels, bundle) -> SelectedKernels:
     first, phase = launch.first, launch.phase
     name = 'launch_first' if first else ('launch_warm', 'launch_ground', 'launch_query')[phase]
     with stage(name, device=True):
-        launch.report = dict(chunks=0, gpu_seconds=0.0, max_seconds=0.0, max_cells=0)
+        launch.metrics.report = dict(chunks=0, gpu_seconds=0.0, max_seconds=0.0, max_cells=0)
         if launch.fast is not None:
             launch.executor.fast_vprod_launch(launch, bundle, launch.has_boundary)
         else:
-            _dispatch_fused(context, launch, bundle)
-        if phase == QUERY and launch.table_seconds:
-            launch.report['gpu_seconds'] += launch.table_seconds
-            launch.report['max_seconds'] = max(launch.report['max_seconds'], launch.table_max_seconds)
-        launch.report.update(
+            launch = _dispatch_fused(context, launch, bundle)
+        if phase == QUERY and launch.metrics.table_seconds:
+            launch.metrics.report['gpu_seconds'] += launch.metrics.table_seconds
+            launch.metrics.report['max_seconds'] = max(
+                launch.metrics.report['max_seconds'], launch.metrics.table_max_seconds
+            )
+        launch.metrics.report.update(
             kind=launch.kind,
             mode=launch.mode,
             cells=launch.ncell,
             profile=context.budget.launch_log['profile'],
             budget_seconds=context.budget.launch_log['budget_seconds'],
         )
-        print('LAUNCH_REPORT ' + json.dumps(launch.report, allow_nan=False), flush=True)
+        print('LAUNCH_REPORT ' + json.dumps(launch.metrics.report, allow_nan=False), flush=True)
+    return launch
 
 
-def _record_transport_clocks(context, launch, timed):
+def _record_transport_clocks(context, launch, timed, begin, end):
     if timed or launch.section_buffer is not None:
-        launch.end.record()
-        launch.end.synchronize()
-        cuda_seconds = float(launch.xp.cuda.get_elapsed_time(launch.begin, launch.end) / 1000)
+        end.record()
+        end.synchronize()
+        cuda_seconds = float(launch.xp.cuda.get_elapsed_time(begin, end) / 1000)
         if timed:
             context.cuda_events.append(cuda_seconds)
     if launch.section_buffer is not None:

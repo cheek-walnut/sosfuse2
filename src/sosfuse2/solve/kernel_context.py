@@ -32,11 +32,13 @@ KSPLIT_BLOCK = 128  # split kernels only (168 registers: 12 warps/SM at 128 vs 8
 STRATO_COEFFICIENTS = 33
 
 
-def _sha_f4(values):
+def sha_f4(values):
+    """Hash the contiguous FP32 representation used for upload."""
     return hashlib.sha256(np.ascontiguousarray(values, 'f4').tobytes()).hexdigest()
 
 
-def _host_array(xp, array):
+def host_array(xp, array):
+    """Transfer contiguous device arrays in bounded windows and return a NumPy array."""
     if xp is np:
         return np.asarray(array)
     if getattr(array, 'nbytes', 0) >= 8 << 20 and hasattr(array, 'get') and array.flags.c_contiguous:
@@ -49,64 +51,6 @@ def _host_array(xp, array):
             source[start : start + step].get(out=target[start : start + step])
         return out
     return xp.asnumpy(array)
-
-
-class _TransportLaunch:
-    """Owns arguments and scratch arrays until Kernel.launch returns.
-
-    The request fields stay fixed across attempts. Later groups are filled
-    by their owning stage. An unused optional buffer has no slot value.
-    """
-
-    __slots__ = (
-        # request
-        'executor', 'split', 'first', 'phase', 'has_boundary', 'record', 'table_query',
-        # table time kept across the retries of one query
-        'table_seconds', 'table_max_seconds',
-        # section clocks and timing events
-        'section_dir', 'begin', 'end',
-        # constants and split records
-        'xp', 'c', 'dc', 'W', 'ncell', 'nr', 'ks', 'kb',
-        # output arrays
-        'src', 'moments', 'flux', 'query', 'bd',
-        # the kernel argument mapping and the ground specialization
-        'args', 'ground_sh_l',
-        # the fast path
-        'fast',
-        # the launch order
-        'mode', 'step', 'order_cells', 'split_scratch', 'split_flux', 'split_count', 'flux_only', 'section_buffer',
-        # the kernels of the pass
-        'warm_work', 'warm_rate', 'layer_work', 'fast_first', 'ray_sync', 'ray_mode', 'ray_spans', 'cell_offsets',
-        'ray_rads', 'requires_split',
-        'variant', 'kind', 'raws', 'raw', 'hg_pages',
-        # the chunk loops over cells or ray ranges
-        'cum', 'report', 'projection_work', 'nsplit', 'grid_y', 'block', 'shared',
-    )  # fmt: skip
-
-    def __init__(self, *, first, phase, has_boundary, record=None, table_query=False):
-        self.first = first
-        self.phase = phase
-        self.has_boundary = has_boundary
-        self.record = record
-        self.table_query = table_query
-        # Retain completed table work if a resource fallback retries the same query.
-        self.table_seconds = 0.0
-        self.table_max_seconds = 0.0
-
-    def charge(self, seconds):
-        """Count each device launch, including multiple kernels in one cell chunk."""
-        self.report['gpu_seconds'] += seconds
-        self.report['max_seconds'] = max(self.report['max_seconds'], seconds)
-
-    def finish_chunk(self, cells=0, *, rays=None):
-        self.report['chunks'] += 1
-        self.report['max_cells'] = max(self.report['max_cells'], cells)
-        if rays is not None:
-            self.report['max_rays'] = max(self.report['max_rays'], rays)
-
-    def charge_table(self, seconds):
-        self.table_seconds += seconds
-        self.table_max_seconds = max(self.table_max_seconds, seconds)
 
 
 class KernelContext:
@@ -204,7 +148,7 @@ class KernelContext:
             self.xp.cuda.get_current_stream().synchronize()
 
     def host(self, array):
-        return _host_array(self.xp, array)
+        return host_array(self.xp, array)
 
     @property
     def work_edges(self):
@@ -333,7 +277,7 @@ class KernelContext:
             from ..atmosphere.density import layer_buffer
 
             uploaded = self.__dict__.get('device_layer_sha256', {}).get(id(dc['sun_h']))
-            if uploaded != _sha_f4(layer_buffer(optics)):
+            if uploaded != sha_f4(layer_buffer(optics)):
                 raise RuntimeError(f'E_PROFILE_STALE: {where}: uploaded shell values differ from the current optics')
         self.check_profile(optics, where, dc['profile_table'].shape[0])
         # Keyed by the uploaded buffer object: launch-local dict copies (KSPLIT record) share it.

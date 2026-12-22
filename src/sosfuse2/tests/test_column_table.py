@@ -199,7 +199,7 @@ class ColumnTableTests(unittest.TestCase):
         assert_equivalent(outputs[2], outputs[0], rtol=1e-3)
 
     def test_method_separation_disk_and_memory(self):
-        from sosfuse2.solve.ray_geometry import Bundle
+        from sosfuse2.solve.ray_bundle import Bundle
 
         bundle = Bundle.__new__(Bundle)
         keys = []
@@ -226,7 +226,7 @@ class ColumnTableTests(unittest.TestCase):
 
     def test_promoted_bundle_does_not_overwrite_host_memo(self):
         import copy
-        from sosfuse2.solve.ray_geometry import Bundle
+        from sosfuse2.solve.ray_bundle import Bundle
 
         host = Bundle.__new__(Bundle)
         host.strato_columns = {'x': np.array([1.0])}

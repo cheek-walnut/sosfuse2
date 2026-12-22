@@ -1,5 +1,6 @@
 """CPU negative controls for the KSPLIT numerical tolerance."""
 
+from sosfuse2.backends import vram_budget
 import numpy as np
 import pytest
 from sosfuse2.solve.ksplit_tolerance import compare_tol, compare_chunks, tolerances
@@ -138,7 +139,7 @@ def test_aero_groups_use_whole_target_cell_and_metadata(capsys):
 
 def test_aero_window_log_is_bounded_and_vectorized(capsys, monkeypatch):
     import json
-    from sosfuse2.solve import source_solver, ksplit
+    from sosfuse2.solve import source_solver, ksplit_diagnostics
 
     k = object.__new__(source_solver.Kernel)
     k.visitor_plans = None
@@ -150,13 +151,13 @@ def test_aero_window_log_is_bounded_and_vectorized(capsys, monkeypatch):
     k.split.ksplit_aero = ref.ravel()
     k.split._vprod_snap = actual.ravel()
     calls = []
-    original = ksplit.compare_tol
+    original = ksplit_diagnostics.compare_tol
 
     def compare(*args, **kwargs):
         calls.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(ksplit, 'compare_tol', compare)
+    monkeypatch.setattr(ksplit_diagnostics, 'compare_tol', compare)
     for fail in (False, True):
         if fail:
             actual[17, 2, 3] += 1e-3
@@ -218,7 +219,7 @@ def test_strided_broadcast_metadata_and_string_groups():
 @pytest.mark.parametrize('points', [16384, 32768])
 def test_aero_host_peak_below_three_windows(points, monkeypatch, capsys):
     import tracemalloc
-    from sosfuse2.solve import source_solver, ksplit
+    from sosfuse2.solve import source_solver, ksplit_diagnostics
 
     # CPU arrays stand in for device allocations, outside host accounting.
     W = 15
@@ -227,8 +228,9 @@ def test_aero_host_peak_below_three_windows(points, monkeypatch, capsys):
     valid = np.ones(points, bool)
     valid[::13] = False
     device[~valid] = np.nan
+    from sosfuse2.solve import ksplit
     monkeypatch.setattr(ksplit, 'VPROD_VERIFY_WINDOW', device.nbytes)
-    monkeypatch.setattr(ksplit, 'VPROD_VERIFY_STAGE', 4093)
+    monkeypatch.setattr(ksplit_diagnostics, 'VPROD_VERIFY_STAGE', 4093)
     k = object.__new__(source_solver.Kernel)
     k.visitor_plans = None
     k.host = lambda x: x.copy()  # include real D2H allocation, not np.asarray
@@ -258,9 +260,9 @@ def test_projection_snapshots_no_concatenation_peak(capsys, monkeypatch):
     k.visitor_plans = None
     k.split._verify_tolerances = (1e-5, 1e-7)
     # Account for all retained host chunks, as well as the comparison scratch.
-    from sosfuse2.solve import ksplit
+    from sosfuse2.solve import ksplit_diagnostics
 
-    monkeypatch.setattr(ksplit, 'VPROD_VERIFY_STAGE', 4093)
+    monkeypatch.setattr(ksplit_diagnostics, 'VPROD_VERIFY_STAGE', 4093)
     tracemalloc.start()
     try:
         chunks = []
@@ -278,7 +280,7 @@ def test_projection_snapshots_no_concatenation_peak(capsys, monkeypatch):
 
 
 def test_aero_stage_boundaries_with_offset_and_empty_cells(monkeypatch):
-    from sosfuse2.solve import source_solver, ksplit
+    from sosfuse2.solve import source_solver, ksplit_diagnostics
 
     W = 3
     pc = np.array([0, 3, 3, 8, 19, 25])
@@ -303,7 +305,7 @@ def test_aero_stage_boundaries_with_offset_and_empty_cells(monkeypatch):
         actual, ref[:16], valid[:16, None, None], cells[:, None, None] * W + np.arange(W), details=False
     )
     for size in (1, 17, 61, 10000):
-        monkeypatch.setattr(ksplit, 'VPROD_VERIFY_STAGE', size)
+        monkeypatch.setattr(ksplit_diagnostics, 'VPROD_VERIFY_STAGE', size)
         k.split.vprod_verify(0, actual.size, W, dict(window=[wa, wb], base=base), valid, pc, aw=W)
         out, info = results[-1]
         assert out == expected
@@ -328,7 +330,7 @@ def test_aero_pad_lanes_are_ignored():
     from sosfuse2.solve import source_solver
 
     W = 3
-    AW = source_solver.aero_w(W)
+    AW = vram_budget.aero_w(W)
     assert AW == 4
     k = object.__new__(source_solver.Kernel)
     k.visitor_plans = None

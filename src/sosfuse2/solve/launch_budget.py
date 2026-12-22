@@ -15,12 +15,14 @@ import time
 import numpy as np
 
 
-def _budget_seconds(profile):
+def budget_seconds(profile):
+    """Return the hard launch limit with the prediction margin applied."""
     return LaunchBudget.PREDICT_CAP * (profile['launch_budget_seconds'] or 30.0)
 
 
-def _work_seconds(profile):
-    return min(profile['launch_target_seconds'] or float('inf'), _budget_seconds(profile))
+def work_seconds(profile):
+    """Bound the target duration by the hard launch limit."""
+    return min(profile['launch_target_seconds'] or float('inf'), budget_seconds(profile))
 
 
 TABLE_WORK_RATE = 1 << 29
@@ -50,17 +52,17 @@ def layer_block_cap(work, rate, profile, kind, query=False):
     In an observer query (phase 2) a cell is a group of sightlines: the final outputs and the convergence monitors of
     the iteration both launch phase 2, so the remedy names the work of the cell, not a setting of one caller."""
     largest = float(np.max(np.diff(work), initial=0.0))
-    if largest > rate * _budget_seconds(profile):
+    if largest > rate * budget_seconds(profile):
         remedy = ('use fewer path nodes per sightline or fewer sightlines per cell' if query
                   else 'use fewer incoming directions or path nodes')
         raise CellBudgetError(f'E_LAUNCH_BUDGET: {largest:.3g} samples in one cell of {kind} exceed the pre-launch cap '
-                              f'({rate * _budget_seconds(profile):.3g}); {remedy}')
+                              f'({rate * budget_seconds(profile):.3g}); {remedy}')
 
 
 FIRST_RAY_SPAN_CAP = 2_000_000
 
 
-def _first_ray_spans(cell_off, cap=FIRST_RAY_SPAN_CAP):
+def first_ray_spans(cell_off, cap=FIRST_RAY_SPAN_CAP):
     """Partition cells into contiguous spans of at most [cap] rays to bound ray_rads VRAM."""
     ncell = len(cell_off) - 1
     spans = []
@@ -74,15 +76,15 @@ def _first_ray_spans(cell_off, cap=FIRST_RAY_SPAN_CAP):
     return spans
 
 
-def _bounded_end(work, a, end, cost, rate, profile, *, budget=None, kind=None):
+def bounded_end(work, a, end, cost, rate, profile, *, budget=None, kind=None):
     """Limit even a cold probe by work. A single indivisible unit must fit the hard budget."""
     unit_rate = rate / max(1, cost)
-    target = _work_seconds(profile)
+    target = work_seconds(profile)
     room = unit_rate * target
     span = work[end] - work[a]
     if span <= room:
         return end
-    hard = unit_rate * _budget_seconds(profile)
+    hard = unit_rate * budget_seconds(profile)
     if work[a + 1] - work[a] > hard:
         raise RuntimeError(f'E_LAUNCH_BUDGET: work of unit {a} exceeds the pre-launch cap')
     # A measured fast kernel may use up to the static hard work limit only
@@ -206,52 +208,6 @@ def layer_first_work(bundle, xp, to_host, edges):
         rays = pieces.astype('f8') * (int(bundle.nq) * (1 + (len(edges) - 1) / 16))
         cached = bundle._layer_first_work = rays, rays[co - r0]
     return cached
-
-
-def layer_rays(bundle, xp, to_host, edges):
-    """Widen the bundle's per-ray constants for homogeneous shells: [pd, shadow begin, shadow end] gain the
-    tangent gap, the shell code and the first length of ray_bundle.layer_paths, computed from the FP64 host
-    coordinates the upload kept (ray_bundle.upload_geometry), LAYER_CHUNK_RAYS rays at a time. Done once per
-    bundle and set of boundaries; kernel.cu RayGeometry reads six floats per ray only under LAYERED_AIR, so
-    transport_launch refuses a widened bundle for any other state."""
-    from .ray_bundle import layer_paths
-
-    key = np.asarray(edges, 'f8').tobytes()
-    a = bundle.arrays
-    old = a['ray_geometry']
-    if old.shape[1] == 6 and getattr(bundle, '_layer_rays', None) == key:
-        return
-    source = getattr(bundle, 'ray_source', None)
-    if source is not None:  # a prefix of another bundle (ray_geometry prefix): one wide array serves both
-        layer_rays(source, xp, to_host, edges)
-        a['ray_geometry'] = source.arrays['ray_geometry'][:old.shape[0]]
-        bundle._layer_rays = key
-        return
-    host = getattr(bundle, 'host_coordinates', None)
-    if host is None:
-        # FP32 starts and directions describe a line whose tangent height is off by a tenth of a metre.
-        raise RuntimeError('E_LAYERS_BUNDLE: homogeneous shells need the FP64 host coordinates of the bundle')
-    co = np.asarray(to_host(a['cell_off']), 'i8')
-    r0, r1 = int(co[0]), int(co[-1])
-    starts = np.asarray(host['starts'], 'f8')[:, :3]
-    if len(starts) != len(co) - 1 or r1 > old.shape[0] or len(host['dirs']) != old.shape[0]:
-        raise RuntimeError('E_LAYERS_BUNDLE: host coordinates do not match the ray constants of the bundle')
-    wide = xp.zeros((old.shape[0], 6), 'f4')
-    wide[:, :3] = old[:, :3]
-    for lo in range(r0, r1, LAYER_CHUNK_RAYS):  # the rays of the bundle's cells, as layer_pieces
-        hi = min(r1, lo + LAYER_CHUNK_RAYS)
-        cell = np.searchsorted(co, np.arange(lo, hi), side='right') - 1
-        wide[lo:hi, 3:] = xp.asarray(layer_paths(starts[cell], np.asarray(host['dirs'][lo:hi], 'f8'), edges))
-    a['ray_geometry'] = wide
-    bundle._layer_rays = key
-    for prefix in (ref() for ref in getattr(bundle, 'ray_prefixes', ())):
-        if prefix is not None:  # its view of the narrow array would keep that array on the device
-            prefix.arrays['ray_geometry'] = wide[:prefix.arrays['ray_geometry'].shape[0]]
-            prefix._layer_rays = key
-    del old
-    if xp is not np:
-        # Return the block of the narrow array to the device; the pool would keep it for an equal request only.
-        xp.get_default_memory_pool().free_all_blocks()
 
 
 class LaunchBudget:
@@ -406,7 +362,7 @@ class LaunchBudget:
         The time of the extended chunk is predicted from the recent launches that fit side by side (seconds per
         work of their largest cell, the slowest of them, times PREDICT_MARGIN); cells from the one that would pass
         PREDICT_CAP of the budget stay out, and the summed work stays under what [rate] (work per second assumed
-        before any measurement) finishes within the pre-launch budget, the static limit of _bounded_end, which holds
+        before any measurement) finishes within the pre-launch budget, the static limit of bounded_end, which holds
         with the time budget switched off too. The affine prediction of the summed work (predict_seconds) must stay
         under the same cap as well: it is the only estimate while no launch of this size was measured, and it allows
         more cells once the launches that ran side by side have flattened its slope. Nothing is extended before the
@@ -423,7 +379,7 @@ class LaunchBudget:
         cap = self.PREDICT_CAP * (p['launch_budget_seconds'] or float('inf'))
         largest = np.maximum.accumulate(np.diff(np.asarray(cum[c0:end + 1], 'f8')))
         summed = np.asarray(cum[c0 + 1:end + 1], 'f8') - float(cum[c0])
-        fits = (self.PREDICT_MARGIN * max(floors) * largest <= cap) & (summed <= rate * _budget_seconds(p))
+        fits = (self.PREDICT_MARGIN * max(floors) * largest <= cap) & (summed <= rate * budget_seconds(p))
         fits &= np.array([self.predict_seconds(kind, work) <= cap for work in summed])
         return max(c1, c0 + int(np.count_nonzero(fits)))  # every side grows along the chunk: fits is a prefix
 
@@ -483,7 +439,7 @@ class LaunchBudget:
         if max_span is not None:
             step = min(step, max_span)
         while a < end:
-            limit = _bounded_end(work, a, end, 1, TABLE_WORK_RATE, profile)
+            limit = bounded_end(work, a, end, 1, TABLE_WORK_RATE, profile)
             b = self.budget_end(name, a, limit, step, work)
             yield a, b
             a = b

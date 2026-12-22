@@ -305,8 +305,9 @@ class OpticalChecks(unittest.TestCase):
 class TransportChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from sosfuse2.solve.ray_geometry import create, normal_state, TransientGeometry
-        from sosfuse2.solve.source_solver import Solver
+        from sosfuse2.solve.ray_geometry import create, normal_state
+        from sosfuse2.solve.endpoint_cells import TransientGeometry
+        from sosfuse2.solve.source_iteration import Solver
 
         cfg = copy.deepcopy(normal_state())
         cfg['stratosphere']['status'] = 'enabled'
@@ -504,7 +505,7 @@ class TransportChecks(unittest.TestCase):
     def test_A12_apply_uses_separate_eigenvalues(self):
         # Fixed artificial moments isolate the public source contraction from
         # transport interpolation; each component has its own known phase.
-        from sosfuse2.solve.source_solver import Solver
+        from sosfuse2.solve.source_iteration import Solver
 
         moment = np.arange(1, self.s.geo.ns * 565 + 1, dtype='f8').reshape(self.s.geo.ns, 565, 1) * 1e-6
 

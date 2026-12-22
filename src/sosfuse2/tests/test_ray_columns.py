@@ -1,5 +1,6 @@
 """Compare the joint walk with the independent accepted three-pass integrators."""
 
+from sosfuse2.solve import endpoint_cells
 import os
 from pathlib import Path
 import tempfile
@@ -58,7 +59,7 @@ class JointColumnsTests(unittest.TestCase):
     @mock.patch.dict(os.environ, {'SOSFUSE2_COLUMN_METHOD': 'gl24'})
     def test_pack_reuses_edges_and_keeps_legacy_bytes(self):
         p, d = self.rays()
-        packed = ray_geometry.pack(p, d, 24, self.s, self.scope)
+        packed = endpoint_cells.pack(p, d, 24, self.s, self.scope)
         a, _, _ = ray_columns.integrate(p, d, self.old, legacy=True, edges=packed['edges'])
         self.assert_close(a, self.old.total_columns(p, d, 24))
         self.assert_close(packed['end_columns'], a)

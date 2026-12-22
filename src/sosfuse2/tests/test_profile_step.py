@@ -12,6 +12,7 @@ Eight groups:
 The independent references are test-local; column_table.linear_columns is never used as one. About 30 s without a GPU.
 """
 
+from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve.bundle_columns import end_columns
 from sosfuse2.foundation import paths, top
 import copy
@@ -749,7 +750,7 @@ def test_h_caches_A_B_A_cold_warm(tmp_path, env, monkeypatch):
     sb = external(321, q=qb)
     s, scope, _ = create(tmp_path / 'solver', sa)
     old = scope.b.sh.old
-    tg = ray_geometry.TransientGeometry(s, scope)
+    tg = endpoint_cells.TransientGeometry(s, scope)
     cells = [tg.cell(i) for i in (0, 9)]
     starts = np.stack([np.asarray(g['p'], 'f8').reshape(-1, 3)[0] for g in cells])  # one start per cell
     dirs = np.concatenate([g['d'] for g in cells])
@@ -795,7 +796,7 @@ def test_h_outputs_independent_of_N(tmp_path, env):
     ia, ib = identity(a)[0], identity(b)[0]
     assert ia.pop('domain')['step_km'] == .5 and ib.pop('domain')['step_km'] == .125
     assert ia == ib
-    ta, tb = ray_geometry.TransientGeometry(a, sa), ray_geometry.TransientGeometry(b, sb)
+    ta, tb = endpoint_cells.TransientGeometry(a, sa), endpoint_cells.TransientGeometry(b, sb)
     for i in (0, 13, a.geo.ns - 1):
         ga, gb = ta.cell(i), tb.cell(i)
         assert all(

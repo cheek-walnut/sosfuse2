@@ -157,7 +157,7 @@ class VisitorPass:
         else:
             self.split.ksplit_cells(self.launch, self.launch.kind + '_slim', self.raws['_slim'], span.start, span.stop)
             timing.mark('end')
-        self.launch.finish_chunk(span.cells)
+        self.launch.metrics.finish_chunk(span.cells)
         return timing
 
     def _dump_plan_inputs(self, index, span, records):
@@ -214,7 +214,7 @@ class VisitorPass:
             seconds = split.context.budget.timed_launch(
                 kind, self.producer, (stop - start,), (VPROD_THREADS,), args, 0, stop - start, work, start, stop
             )
-            launch.charge(seconds)
+            launch.metrics.charge(seconds)
             start = stop
 
     def _verify_producer(self, index, span, records, timing):
@@ -269,7 +269,7 @@ class VisitorPass:
         if self.verify:
             reference = self._project_reference(span)
         timing.mark('rays')
-        previous = launch.report['gpu_seconds']
+        previous = launch.metrics.report['gpu_seconds']
         split.slim_rays(launch, self.boundary, span.start, span.stop, self.radiance, self.ray_work)
         timing.mark('integrated')
         where = dict(phase=int(self.phase), iteration=self.iteration, chunk=index)
@@ -285,7 +285,7 @@ class VisitorPass:
                 self.boundary,
                 span,
                 self.radiance,
-                launch.report['gpu_seconds'] - previous,
+                launch.metrics.report['gpu_seconds'] - previous,
                 dict(where, kind=launch.kind),
             )
         if self.verify:

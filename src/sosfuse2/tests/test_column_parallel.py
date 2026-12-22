@@ -10,6 +10,8 @@ worker exception and compares the fallback result with a fresh serial build at t
 Run: python -B -m pytest -q --pyargs sosfuse2.tests.test_column_parallel
 """
 
+from sosfuse2.solve import endpoint_cells
+from sosfuse2.solve import ray_bundle
 from sosfuse2.solve.bundle_columns import end_columns
 import contextlib
 import io
@@ -44,7 +46,6 @@ def flaky_segments(segments, p, d, n):
 class ColumnParallelTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from sosfuse2.solve import ray_geometry as gm
         from sosfuse2.jobs import run_state as rv
         from sosfuse2.solve.source_solver import Kernel
         from sosfuse2.atmosphere.stratosphere import profile_config
@@ -61,7 +62,7 @@ class ColumnParallelTests(unittest.TestCase):
             cls.p = plan_queue.probe(
                 state, rv.settings_for(options), tp.DATA['geometry_cache'], Path(tmp)
             )
-        host, _ = gm.PackedCache(tp.DATA['geometry_cache'] / tp.geometry_signature() / 'packed').open()
+        host, _ = endpoint_cells.PackedCache(tp.DATA['geometry_cache'] / tp.geometry_signature() / 'packed').open()
         cls.rays = rays = 404496
         co = np.asarray(host['cell_off'])
         cls.cells = cells = int(np.searchsorted(co, rays))
@@ -78,10 +79,9 @@ class ColumnParallelTests(unittest.TestCase):
 
     def run_kind(self, kind, workers):
         """(array, column_parallel events) of one cold build through the production method."""
-        from sosfuse2.solve import ray_geometry as gm
         from sosfuse2.precompute import host_cache
 
-        bundle = gm.Bundle.__new__(gm.Bundle)
+        bundle = ray_bundle.Bundle.__new__(ray_bundle.Bundle)
         bundle.arrays = self.arrays
         bundle.rays = self.rays
         bundle.cells = self.cells

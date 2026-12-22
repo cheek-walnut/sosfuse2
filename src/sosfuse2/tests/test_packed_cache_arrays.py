@@ -7,6 +7,7 @@ per-cell cache under the scratch folder.  Then sosfuse2 ResidentGeometry
 cache. Bundle and ground arrays must match in dtype and shape and pass within_tol.
 """
 
+from sosfuse2.solve import endpoint_cells
 import json
 import shutil
 import sys
@@ -122,7 +123,7 @@ def run(grid, root):
     # Interrupted build: stop after 3 cells, then resume.
     shutil.rmtree(cache / ('endpoints_' + new_geometry.identity(s, 2)[1]))
     geo = new_geometry.ResidentGeometry(s, scope, cache, prepare_on_host=True)
-    packed = new_geometry.PackedCache(geo.cache / 'packed')
+    packed = endpoint_cells.PackedCache(geo.cache / 'packed')
     calls = [0]
 
     def flaky(i):

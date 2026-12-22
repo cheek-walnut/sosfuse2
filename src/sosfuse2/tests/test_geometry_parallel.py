@@ -1,5 +1,6 @@
 """CPU-only real selftest geometry: spawn, committed-prefix recovery, failure."""
 
+from sosfuse2.solve import endpoint_cells
 from collections import OrderedDict
 import contextlib
 import io
@@ -46,7 +47,7 @@ class GeometryParallelTests(unittest.TestCase):
                 sys.executable,
                 '-B',
                 '-c',
-                "import sosfuse2.solve.ray_geometry_parallel as p; from sosfuse2.solve.ray_geometry import PackedCache; "
+                "import sosfuse2.solve.ray_geometry_parallel as p; from sosfuse2.solve.endpoint_cells import PackedCache; "
                 "assert PackedCache is p.PackedCache",
             ],
             env=env,
@@ -78,8 +79,8 @@ class GeometryParallelTests(unittest.TestCase):
         return g, events
 
     def assert_same(self, g):
-        a, _ = gm.PackedCache(self.serial.cache / 'packed').open()
-        b, _ = gm.PackedCache(g.cache / 'packed').open()
+        a, _ = endpoint_cells.PackedCache(self.serial.cache / 'packed').open()
+        b, _ = endpoint_cells.PackedCache(g.cache / 'packed').open()
         self.assertEqual(set(a), set(b))
         for key in a:
             assert_equivalent(b[key], a[key], rtol=1e-3)

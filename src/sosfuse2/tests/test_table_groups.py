@@ -21,8 +21,10 @@ if __name__ == '__main__':
 import numpy as np
 from sosfuse2.checks import validate
 from sosfuse2.outputs import radiance_table as tf
-from sosfuse2.solve.ray_geometry import create, TransientGeometry, Bundle, normal_state
-from sosfuse2.solve.source_solver import Solver
+from sosfuse2.solve.ray_geometry import create, normal_state
+from sosfuse2.solve.endpoint_cells import TransientGeometry
+from sosfuse2.solve.ray_bundle import Bundle
+from sosfuse2.solve.source_iteration import Solver
 
 from sosfuse2.checks.numerical_checks import within_tol
 

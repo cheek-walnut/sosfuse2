@@ -212,7 +212,7 @@ def profile_service_event(kernel):
 
 def restore_geometry(payload, kernel):
     """Bind the kernel before allocating so that a partial setup can be released."""
-    from ..solve.ray_geometry import TransientGeometry
+    from ..solve.endpoint_cells import TransientGeometry
 
     s = payload['solver']
     s.kernel = kernel

@@ -229,7 +229,7 @@ def cuda15(tmp_path_factory):
     moments and flux, and NumPy solvers of single wavelengths on the same geometry."""
     pytest.importorskip('cupy')
     from sosfuse2.foundation.harmonics import source_size
-    from sosfuse2.solve.ray_geometry import TransientGeometry
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
 
     root = tmp_path_factory.mktemp('refracted-cuda')
     cfg = settings_for(SimpleNamespace(settings_json=None, reduced=True))
@@ -312,7 +312,7 @@ def test_cuda_first_order_ground_flux_and_boundary_light(cuda15):
     the change of the first-order moments and flux of one cell when a boundary flux is given equals the
     NumPy change (rtol 1e-3)."""
     from sosfuse2.backends import numpy_reference
-    from sosfuse2.solve.ray_geometry import TransientGeometry
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
 
     gpu, geometry, zero = cuda15.gpu, cuda15.geometry, cuda15.zero
     xp, host = gpu.kernel.xp, gpu.kernel.host
@@ -376,7 +376,7 @@ def test_cuda_limb_crossings_and_radiance_of_grazing_rays(cuda15, monkeypatch):
     rays, on wavelength lanes 0, 7 and 14. Straight rays: the device finds the crossings of the host search on the
     rays whose probes stay more than 1e-6 from the limb, and the first-order radiance of every ray matches NumPy
     (rtol 1e-3). Curved rays: only the crossing counts are compared, with the same margin."""
-    from sosfuse2.solve.ray_geometry import Bundle
+    from sosfuse2.solve.ray_bundle import Bundle
     from sosfuse2.solve.source_solver import limb_crossings
 
     gpu = cuda15.gpu
@@ -556,7 +556,7 @@ def test_unsupported_refraction_density(tmp_path, molecular):
 
 
 def test_unset_refraction_solution(tmp_path):
-    from sosfuse2.solve.ray_geometry import TransientGeometry
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.solve.source_iteration import Solver
 
     state = next(s for s in json.loads((ASSETS / 'states_v2.json').read_text())['states'] if s['id'] == 'clear_89')

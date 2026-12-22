@@ -28,8 +28,10 @@ from sosfuse2.atmosphere import stratosphere as st
 from sosfuse2.backends.sh_layout import count as sh_count
 from sosfuse2.checks import testkit
 from sosfuse2.asset_tools.strato_states import build
-from sosfuse2.solve.source_solver import Kernel, Solver
-from sosfuse2.solve.ray_geometry import create, TransientGeometry
+from sosfuse2.solve.source_solver import Kernel
+from sosfuse2.solve.source_iteration import Solver
+from sosfuse2.solve.ray_geometry import create
+from sosfuse2.solve.endpoint_cells import TransientGeometry
 from sosfuse2.checks.numerical_checks import assert_equivalent
 
 OUT = None

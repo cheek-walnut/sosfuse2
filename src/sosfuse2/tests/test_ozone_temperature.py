@@ -20,6 +20,7 @@ Slow (SOSFUSE2_APRIME_RUNS=1; CPU-heavy, skipped otherwise):
 No GPU; the research modules are imported read-only.
 """
 
+from sosfuse2.solve import source_iteration
 import copy
 import importlib.util
 import json
@@ -789,8 +790,7 @@ def research_transport(monkeypatch):
 def reduced_solve(T, cfg, st, out):
     """One monochromatic solve per SELECTED wavelength (the kernel specializes to 1 or 15 wavelengths; lanes are
     independent), stacked on the wavelength axis."""
-    from sosfuse2.solve import source_solver
-    from sosfuse2.solve.ray_geometry import TransientGeometry
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
 
     rows, ext, evaluations = [], [], []
     for i, w in enumerate(SELECTED):
@@ -806,7 +806,7 @@ def reduced_solve(T, cfg, st, out):
                 ]
             )
 
-        field, stats = source_solver.Solver(s, geo, observer=observer).solve(64, 4e-5)
+        field, stats = source_iteration.Solver(s, geo, observer=observer).solve(64, 4e-5)
         rows.append(T.queries(s, field))
         ext.append(np.array(s.ext, float)[:, 0])
         evaluations.append(stats['evaluations'])

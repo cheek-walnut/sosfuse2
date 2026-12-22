@@ -9,7 +9,8 @@ import pytest
 
 from sosfuse2.backends.arithmetic import basis, norm_constants
 from sosfuse2.jobs.pipeline_payload import _transport_payload, promote_bundle
-from sosfuse2.solve.ray_geometry import Bundle, ResidentGeometry, device_geometry, device_paths
+from sosfuse2.solve.ray_bundle import Bundle, device_geometry, device_paths
+from sosfuse2.solve.ray_geometry import ResidentGeometry
 from sosfuse2.solve.anderson import _anderson_weights
 from sosfuse2.tests.cuda_host import compile_scalar_library, defines
 

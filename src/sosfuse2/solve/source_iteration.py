@@ -216,7 +216,7 @@ class Solver:
         s.boxes, packed into one fixed Bundle, and every call launches phase 2 on
         the device field (no host round trip of the source), then replays the
         accepted reshape/quadrature/solar factor with the returned ray values."""
-        from .bundle_queries import _bundle, _evaluate, capture, replay
+        from .bundle_queries import state_bundle, evaluate_query, capture, replay
 
         s = self.s
         dummy = np.empty(0, 'f4')
@@ -224,9 +224,9 @@ class Solver:
             curved = getattr(s, 'observer_refraction', False)
             if self._box_rays is None or self._box_rays[0][0].get('curved_view', False) != curved:
                 raws = capture(s.boxes, dummy, first=False)
-                self._box_rays = (raws, _bundle(s, raws, self.box_group))
+                self._box_rays = (raws, state_bundle(s, raws, self.box_group))
             raws, bundle = self._box_rays
-            evaluate = self.box_evaluate or _evaluate
+            evaluate = self.box_evaluate or evaluate_query
             values = evaluate(s, raws, field, False, self.box_group, bundle)
             result = replay(s.boxes, dummy, raws=raws, values=values, first=False)
             return result[..., 0].reshape(-1, 7, s.W)

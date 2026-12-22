@@ -8,7 +8,7 @@ import pytest
 from sosfuse2.backends.sh_layout import FastTransport, source_size
 from sosfuse2.checks.testkit import require_tool
 from sosfuse2.foundation import paths
-from sosfuse2.solve.ray_geometry import Bundle
+from sosfuse2.solve.ray_bundle import Bundle
 from sosfuse2.tests.solver_fixture import serial as serial, small_solver
 from sosfuse2.tests.cuda_host import STUB
 

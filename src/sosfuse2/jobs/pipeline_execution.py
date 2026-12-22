@@ -114,7 +114,7 @@ def _persistent_connection(root):
 def _prepare_observer(s, geometry, options):
     """Capture the fixed observer bundle once and return its CPU replay function."""
     import numpy as np
-    from ..solve.source_solver import Solver
+    from ..solve.source_iteration import Solver
 
     prepared = {}
 
@@ -357,7 +357,7 @@ class ResidentService:
     def ksplit_hooks(self, kernel, name, base, floor, ksplit):
         """Give the kernel of a state the callbacks through which KSPLIT sizes itself beside the other states.
 
-        KSPLIT (default on CuPy, source_solver.ksplit_setting) sizes its columns, plans and aerosol buffer from free
+        KSPLIT (default on CuPy, backends.flags.ksplit_setting) sizes its columns, plans and aerosol buffer from free
         VRAM. With several resident states it stays out of the other states' reservations (ksplit_room) and adds what
         it holds to its own (ksplit_hold), so a later state is admitted only into memory nobody claims.
         """
@@ -626,8 +626,9 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
 
     # Install before importing any module that binds TIMERS/stage by value.
     _thread_local_timers()
-    from ..solve.source_solver import Solver, ksplit_setting
-    from ..outputs.radiance_table import _evaluate
+    from ..solve.source_iteration import Solver
+    from ..backends.flags import ksplit_setting
+    from ..solve.bundle_queries import evaluate_query
     from ..foundation.host_limits import monitor, rss_cap_gb
     from ..backends.compile_cache import configure
     from .solve_worker import solve_chunk
@@ -650,7 +651,7 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
     lib = SimpleNamespace(
         Solver=ServiceSolver,
         ksplit_setting=ksplit_setting,
-        evaluate=_evaluate,
+        evaluate=evaluate_query,
         configure=configure,
         solve_chunk=solve_chunk,
     )

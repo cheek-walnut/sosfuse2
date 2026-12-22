@@ -21,8 +21,11 @@ from sosfuse2.atmosphere import density
 from sosfuse2.foundation import available_cpus
 from sosfuse2.jobs import run_state as rs
 from sosfuse2.outputs.radiance_table import make_table
-from sosfuse2.solve.ray_geometry import TransientGeometry, normal_state
-from sosfuse2.solve.source_solver import Kernel, Solver, ksplit_setting
+from sosfuse2.solve.endpoint_cells import TransientGeometry
+from sosfuse2.solve.ray_geometry import normal_state
+from sosfuse2.solve.source_solver import Kernel
+from sosfuse2.solve.source_iteration import Solver
+from sosfuse2.backends.flags import ksplit_setting
 from sosfuse2.tests.solver_fixture import config, serial as serial, small_solver
 
 

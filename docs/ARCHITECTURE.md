@@ -108,6 +108,9 @@ supported arrays and quadrature rules. `atmosphere/native_columns.py::load` bind
 compiled library and handles fallback to NumPy. The source text and C compiler flags
 enter both the library name and the identity of the tables it builds.
 
+`solve/kernel_context.py::KernelContext` holds device settings, compiled programs and timing history.
+The transport stages use this context. `solve/source_solver.py::Kernel` assembles the stages and starts each launch.
+
 For host constants start at `Kernel.setup`. `solve/transport_constants.py` attaches the enabled
 components and builds the quadrature arrays. `Kernel.constants_device` uses the same packing code
 for fresh and preinstalled constants. The optional Mie table follows the scattering coefficients
@@ -134,20 +137,22 @@ For the 24-node quadrature, the serial path, worker processes and host cache all
 `precompute/column_parallel.py::column_chunks`. `precompute/column_cache.py::cache_key`
 uses the same chunk size and integration order.
 
-For a [CUDA launch](KERNEL.md#following-a-cuda-launch), start in `solve/transport_launch.py`.
-`prepare` sets the request fields on `_TransportLaunch` and allocates the outputs.
-`execute` selects a layout and dispatches the kernels. Both whole-grid and chunked
-cell launches go through `_launch_cell_ranges`.
+For a [CUDA launch](KERNEL.md#following-a-cuda-launch), `Kernel._prepare_launch` binds the inputs and
+allocates the outputs once. The frozen records in `solve/launch_state.py` extend `LaunchRequest` through
+`LaunchInputs`. Each attempt in `solve/transport_launch.py::execute` builds a new `LaunchPlan`,
+`WorkRanges` and `SelectedKernels`. A fused launch adds grid dimensions in `Dispatch`.
+Only the table time in `LaunchMetrics` carries over to the next report.
+Whole-grid and chunked cell launches both use `_launch_cell_ranges`.
 `solve/transport_arguments.py` binds named arrays and scalars in kernel parameter order.
 `cell_arguments` moves cell-indexed pointers to the start of the chunk and sorts only
 that chunk when required. The ray offsets still index the original bundle.
 `solve/ray_launch.py` limits the radiance buffer to spans of whole cells and projects each span
-after its last ray launch. In `solve/fast_transport.py`, `FastPlan` records which producer fits the
-memory budget. `_FastPass` owns its direction tables and point records for one pass.
+after its last ray launch. In `solve/launch_state.py`, `FastPlan` records which producer fits the
+memory budget. `solve/fast_transport.py::_FastPass` owns its direction tables and point records for one pass.
 `solve/ksplit_budget.py::StateBudget` sizes the retained columns and visitor plans for all
 bundles of a state. `solve/ksplit.py` records the columns and allocates the shared aerosol buffer.
 `solve/ksplit_execution.py::VisitorPass` handles the separate producer, ray integration, projection
-and verification windows on the split path. See [the kernel guide](KERNEL.md) for the device side.
+and verification windows on the split path. `solve/ksplit_diagnostics.py` compares the results and writes optional dumps. See [the kernel guide](KERNEL.md) for the device side.
 
 For the NumPy reference, follow `backends/numpy_reference.py::_transport` from each quadrature
 sample to `_FirstLight` or `_warm_source`, then `_boundary_light`. The warm path caches the four
@@ -265,9 +270,9 @@ spectrum, sun geometry, deferred ground preparation and two-layer aerosol profil
 | Stratosphere | optical layer in `atmosphere/stratosphere.py`, single-precision sidecar in `solve/strato_sh_aux.py`, checks in `checks/stratosphere_checks.py`, assets in `asset_tools/generate_strato_optics.py` and `asset_tools/strato_states.py` |
 | Caches | prepared arrays in `precompute/host_cache.py`, private stratosphere builds in `precompute/attach_cache.py`, observer packs in `precompute/query_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, shared bake store in `jobs/cache_store.py` |
 | Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, source normalization in `foundation/source_text.py`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/reference_checks.py::code_identity` |
-| CUDA launch | `Kernel` in `solve/source_solver.py`, compile inputs in `solve/transport_program.py`, constant preparation in `solve/transport_constants.py`, launch steps in `solve/transport_launch.py` and `solve/ray_launch.py`, argument order and cell ranges in `solve/transport_arguments.py`, launch sizing in `solve/launch_budget.py::LaunchBudget`, direction tables and fast launch in `solve/fast_transport.py::FastExecutor`, SH sidecars in `solve/sh_sidecar.py` |
+| CUDA launch | `Kernel` in `solve/source_solver.py`, device state in `solve/kernel_context.py`, launch records in `solve/launch_state.py`, compile inputs in `solve/transport_program.py`, constant preparation in `solve/transport_constants.py`, launch steps in `solve/transport_launch.py` and `solve/ray_launch.py`, argument order and cell ranges in `solve/transport_arguments.py`, launch sizing in `solve/launch_budget.py::LaunchBudget`, direction tables and fast launch in `solve/fast_transport.py::FastExecutor`, SH sidecars in `solve/sh_sidecar.py` |
 | CUDA kernel source | sections, entry points, compile symbols and CPU-only checks in `docs/KERNEL.md` |
-| Split transport (KSPLIT) | kernels and verification in `solve/ksplit.py`, chunk execution in `solve/ksplit_execution.py`, visitor plan in `solve/ksplit_plan.py` and `backends/visitor_plan.cu`, budget in `solve/ksplit_budget.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel/` |
+| Split transport (KSPLIT) | kernels in `solve/ksplit.py`, verification in `solve/ksplit_diagnostics.py`, chunk execution in `solve/ksplit_execution.py`, visitor plan in `solve/ksplit_plan.py` and `backends/visitor_plan.cu`, budget in `solve/ksplit_budget.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel/` |
 | Device memory | named estimates in `backends/vram_budget.py`, CuPy allocation diagnostics in `backends/vram_trace.py`, persistent admission in `jobs/pipeline_execution.py::ResidentService.admit` |
 | Machine limits and parallel sizes | `foundation/host_limits.py`, `foundation/available_cpus.py`, `backends/device_profile.py`, `jobs/pipeline.py::cpu_budget` |
 | Additional diagnostics | `checks/solver_diagnostics.py::probe_state`, `_exercise` and `_benchmark_prefixes`, `checks/kernel_diagnostics.py`, `checks/numerical_checks.py` |
@@ -372,6 +377,8 @@ every state across GPU lists before selecting one GPU. Child IDs shadow parent I
 inactive children.
 
 ## 8. Moving or adding a file
+
+`solve/launch_state.py` and `solve/ksplit_diagnostics.py` have empty rows because they only describe launches and inspect results.
 
 Register every production file once in `foundation/dependencies.py::FILES`. An empty row (`'solve/example.py': {}`)
 includes the module in package provenance and the reference-check code identity. If the file affects a cache, add its

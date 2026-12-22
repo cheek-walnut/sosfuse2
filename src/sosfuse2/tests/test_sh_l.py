@@ -7,7 +7,7 @@ import pytest
 from sosfuse2.checks import testkit
 from sosfuse2.backends.sh_layout import count, padded, workspace, kernel_source
 from sosfuse2.backends.arithmetic import basis
-from sosfuse2.solve.source_solver import sh_aux, sh_aux_pair
+from sosfuse2.solve.sh_sidecar import sh_aux, sh_aux_pair
 from sosfuse2.solve.strato_sh_aux import strato_sh_aux
 
 from sosfuse2.checks.numerical_checks import within_tol
@@ -112,7 +112,7 @@ def test_configured_numpy_transport_matches_mask(tmp_path, monkeypatch, L, strat
     import json
     from types import SimpleNamespace
     from sosfuse2.jobs.run_state import settings_for, create_configured
-    from sosfuse2.solve.ray_geometry import TransientGeometry
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.backends import numpy_reference
     from sosfuse2.precompute import host_cache
 

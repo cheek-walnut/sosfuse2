@@ -267,7 +267,7 @@ def _run_example(root):
     from sosfuse2.jobs import run_state
     from sosfuse2.solve import configuration, ray_geometry
     from sosfuse2.solve.ray_geometry_cpu import prepare_cache
-    from sosfuse2.solve.source_solver import Solver
+    from sosfuse2.solve.source_iteration import Solver
     from sosfuse2.outputs.radiance_table import interleaved_source, make_table, restored_axes, table_arrays
     import numpy as np
 

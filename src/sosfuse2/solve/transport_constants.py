@@ -8,7 +8,7 @@ directly, so the same device packing and validation apply on both entry paths.
 import numpy as np
 
 from ..atmosphere.tropo_mie import LUT_BINS as PHASE_BINS
-from .kernel_context import STRATO_COEFFICIENTS, _sha_f4
+from .kernel_context import STRATO_COEFFICIENTS, sha_f4
 from ..backends import vram_trace
 from ..backends.arithmetic import F, norm_constants
 
@@ -16,7 +16,7 @@ _DEVICE_ARRAYS = ('h', 'chi', 'hr', 'ha', 'ext', 'asca', 'sun_h', 'sun_col', 'gm
 _STRATO_ARRAYS = ('strato_ext', 'strato_sca', 'strato_chi', 'strato_density', 'strato_sun_col')
 
 
-def _state_features(context, s):
+def state_features(context, s):
     """Attach components in dependency order and match each one to its CUDA symbol."""
     from ..atmosphere import density, stratosphere, tropo_mie, tropo_profile
 
@@ -218,7 +218,7 @@ def upload_constants(context, state, c):
         _upload_profile(context, c, device)
     if 'layer_buffer' in c:
         hashes = context.__dict__.setdefault('device_layer_sha256', {})
-        hashes[id(device['sun_h'])] = _sha_f4(c['layer_buffer'])
+        hashes[id(device['sun_h'])] = sha_f4(c['layer_buffer'])
     for name, values in zip(('aa', 'bb', 'dd'), norm_constants(context.L), strict=True):
         device[name] = xp.asarray(values, dtype='f4')
     return device

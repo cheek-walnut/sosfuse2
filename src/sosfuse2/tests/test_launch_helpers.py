@@ -38,7 +38,8 @@ def test_sidecars_place_each_coefficient_and_zero_the_padding():
     assert by_wave.shape == (cells, K, layout.stride)
     np.testing.assert_allclose(by_wave[:, :, :waves], src[:, 10 : 10 + K, :], rtol=1e-6, atol=0)
     assert not by_wave[:, :, waves:].any()
-    assert source_solver.sh_aux is sh_sidecar.sh_aux and source_solver.sh_aux_waves is sh_sidecar.sh_aux_waves
+    from sosfuse2.solve import transport_arguments
+    assert transport_arguments.sh_aux_waves is sh_sidecar.sh_aux_waves and transport_arguments.sh_aux_pair is sh_sidecar.sh_aux_pair
 
 
 def test_short_source_cannot_broadcast_one_mode_across_the_plane():
@@ -78,41 +79,38 @@ def test_spline_coefficients_interpolate_the_basis_at_the_knots():
 
 def test_first_ray_spans_cover_the_cells_and_respect_the_cap():
     cell_off = np.array([10, 13, 13, 20, 60, 61, 64])  # rays per cell: 3, 0, 7, 40, 1, 3
-    spans = launch_budget._first_ray_spans(cell_off, cap=10)
+    spans = launch_budget.first_ray_spans(cell_off, cap=10)
     assert spans[0][0] == 0 and spans[-1][1] == len(cell_off) - 1
     assert all(a[1] == b[0] for a, b in zip(spans, spans[1:])) and all(b > a for a, b in spans)
     for a, b in spans:
         assert cell_off[b] - cell_off[a] <= 10 or b == a + 1  # only a single cell may exceed the cap
-    assert launch_budget._first_ray_spans(cell_off, cap=1000) == [(0, len(cell_off) - 1)]
+    assert launch_budget.first_ray_spans(cell_off, cap=1000) == [(0, len(cell_off) - 1)]
 
 
 def test_budget_and_work_seconds_follow_the_device_profile():
     cap = launch_budget.LaunchBudget.PREDICT_CAP
     profile = dict(launch_budget_seconds=10.0, launch_target_seconds=1.5)
-    np.testing.assert_allclose(launch_budget._budget_seconds(profile), cap * 10.0, rtol=1e-12)
-    np.testing.assert_allclose(launch_budget._work_seconds(profile), 1.5, rtol=1e-12)
+    np.testing.assert_allclose(launch_budget.budget_seconds(profile), cap * 10.0, rtol=1e-12)
+    np.testing.assert_allclose(launch_budget.work_seconds(profile), 1.5, rtol=1e-12)
     unlimited = dict(launch_budget_seconds=None, launch_target_seconds=None)
-    np.testing.assert_allclose(launch_budget._budget_seconds(unlimited), cap * 30.0, rtol=1e-12)
-    np.testing.assert_allclose(launch_budget._work_seconds(unlimited), cap * 30.0, rtol=1e-12)
+    np.testing.assert_allclose(launch_budget.budget_seconds(unlimited), cap * 30.0, rtol=1e-12)
+    np.testing.assert_allclose(launch_budget.work_seconds(unlimited), cap * 30.0, rtol=1e-12)
     np.testing.assert_allclose(
-        launch_budget._work_seconds(dict(launch_budget_seconds=1.0, launch_target_seconds=5.0)), cap * 1.0, rtol=1e-12
+        launch_budget.work_seconds(dict(launch_budget_seconds=1.0, launch_target_seconds=5.0)), cap * 1.0, rtol=1e-12
     )
 
 
 def test_launch_fields_list_what_the_solve_package_assigns_and_reads():
-    """_TransportLaunch.__slots__ against the source text of the solve package.
-
-    Only the name `launch` is followed, and `self` inside the methods of the class. A record passed under another
-    name is not seen, and nothing here shows that a field is assigned before it is read."""
-    from sosfuse2.solve.transport_launch import _TransportLaunch
+    """Each stage declares its fields once. Launch attributes are read-only."""
+    from dataclasses import fields as stage_fields
+    from sosfuse2.solve.launch_state import Dispatch, LaunchRequest
 
     assigned, read = set(), set()
     for path in sorted(Path(source_solver.__file__).parent.glob('*.py')):
         for node in ast.parse(path.read_text(encoding='utf-8')).body:
-            own = isinstance(node, ast.ClassDef) and node.name == '_TransportLaunch'
             members = node.body if isinstance(node, ast.ClassDef) else [node]
             for function in (m for m in members if isinstance(m, ast.FunctionDef)):
-                record = 'self' if own else 'launch'
+                record = 'launch'
                 for sub in ast.walk(function):
                     if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == record:
                         (assigned if isinstance(sub.ctx, ast.Store) else read).add(sub.attr)
@@ -129,13 +127,12 @@ def test_launch_fields_list_what_the_solve_package_assigns_and_reads():
                             f'{path.name}: launch field looked up by a computed name'
                         )
                         read.add(sub.args[1].value)
-    fields = set(_TransportLaunch.__slots__)
-    assert len(fields) == len(_TransportLaunch.__slots__)
-    assert assigned == fields, sorted(assigned ^ fields)
-    methods = {name for name, member in vars(_TransportLaunch).items() if callable(member)}
-    assert not fields & methods
-    assert read <= fields | methods, sorted(read - fields - methods)
-    launch = _TransportLaunch(first=False, phase=0, has_boundary=False)
+    declared = [name for cls in Dispatch.__mro__ for name in getattr(cls, '__annotations__', {})]
+    fields = {f.name for f in stage_fields(Dispatch)}
+    assert len(fields) == len(declared)
+    assert not assigned, sorted(assigned)
+    assert read <= fields, sorted(read - fields)
+    launch = LaunchRequest(first=False, phase=0, has_boundary=False, record=None, table_query=False, section_dir=None)
     assert not hasattr(launch, 'ray_rads')
     with pytest.raises(AttributeError):
         launch.ray_radiances = None

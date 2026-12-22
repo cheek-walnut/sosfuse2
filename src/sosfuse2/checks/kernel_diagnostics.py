@@ -16,8 +16,10 @@ import numpy as np
 from ..backends.flags import MOMENTS, QUERY, STAGE1_FLAGS
 from ..backends import numpy_reference
 from ..foundation import paths, content_identity
-from ..solve.source_solver import Solver
-from ..solve.ray_geometry import Bundle, TransientGeometry, create, normal_state
+from ..solve.source_iteration import Solver
+from ..solve.ray_bundle import Bundle
+from ..solve.endpoint_cells import TransientGeometry
+from ..solve.ray_geometry import create, normal_state
 from ..atmosphere.stratosphere import source_size
 from .validate import moment_comparison, reduced, relative
 

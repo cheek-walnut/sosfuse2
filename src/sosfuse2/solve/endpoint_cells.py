@@ -15,7 +15,7 @@ from ..foundation.timers import stage
 from ..foundation.top import Domain
 from ..precompute.packed_cache import SerialPackedCache
 from ..rays.shell_segments import incoming_rays
-from .geometry_workers import _event, worker_setting
+from .geometry_workers import worker_event, worker_setting
 from .ray_bundle import Bundle
 
 
@@ -182,6 +182,6 @@ class PackedCache(SerialPackedCache):
         started = time.perf_counter()
         write_cells = getattr(getattr(cell_arrays, '__self__', None), 'write_cells', None)
         if write_cells is None or getattr(cell_arrays, '__func__', None) is not EndpointCells.cached_cell:
-            _event('fallback', 1, 0, 'callback is not ResidentGeometry.cached_cell', started)
+            worker_event('fallback', 1, 0, 'callback is not ResidentGeometry.cached_cell', started)
             return super().build(ncell, cell_arrays, progress)
         return write_cells(super().build, self._workers, ncell, progress)

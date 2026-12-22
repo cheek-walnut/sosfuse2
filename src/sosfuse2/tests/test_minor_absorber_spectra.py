@@ -1,5 +1,6 @@
 """Host physics and interface rules; no network, GPU, or redistributed CIA data."""
 
+from sosfuse2.solve import endpoint_cells
 import copy
 import hashlib
 import io
@@ -532,7 +533,6 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
     import time
 
     from sosfuse2.rays import column_table
-    from sosfuse2.solve import ray_geometry
     from sosfuse2.precompute import host_cache
     from sosfuse2.foundation import paths
     from sosfuse2.jobs import pipeline_execution as pe, pipeline_payload
@@ -602,7 +602,7 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
             results = []
             args = SimpleNamespace(backend='numpy', fixed_boxes=True, block_size=128, threads=1, max_eval=16)
             for i, (s, scope) in enumerate(zip(solvers, scopes)):
-                geom = ray_geometry.TransientGeometry(s, scope)
+                geom = endpoint_cells.TransientGeometry(s, scope)
                 pipeline_payload.prepare_geometry(s, geom, True)
                 result = pe.persistent_chunk(
                     s, geom, dict(batches=[], group=32), args, f'ABA{i}', lambda *a, **kw: None

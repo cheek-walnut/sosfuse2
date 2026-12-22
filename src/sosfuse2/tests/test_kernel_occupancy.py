@@ -79,7 +79,9 @@ def benchmark(out, repeats=3, all_cells=False, seed=None):
         raise ValueError('E_OCCUPANCY_SEED: supply --seed <selftest_values.npz>')
     thermal()
     import cupy as cp
-    from sosfuse2.solve.ray_geometry import create, TransientGeometry, Bundle
+    from sosfuse2.solve.ray_geometry import create
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
+    from sosfuse2.solve.ray_bundle import Bundle
 
     # Three real selftest destination cells. Baseline official parity already
     # exercises one of these; the fixture is intentionally short, never full.

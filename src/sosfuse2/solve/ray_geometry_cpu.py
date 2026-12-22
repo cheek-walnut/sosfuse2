@@ -16,12 +16,7 @@ import time
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
-from .aerosol_column_store import (
-    _packed_ray_count,
-    _resolve_column,
-    load_or_build_column as load_or_build_column,
-    read_column,
-)
+from .aerosol_column_store import packed_ray_count, read_column
 
 
 def geometry_class(layers):
@@ -31,7 +26,21 @@ def geometry_class(layers):
     if int(layers) == 2:
         from ..precompute import endpoint_identity
 
-        endpoint_identity.check(gm)
+        from types import SimpleNamespace
+        from ..precompute import packed_cache
+        from . import endpoint_cells, ray_bundle
+
+        endpoint_identity.check(
+            SimpleNamespace(
+                FIELDS=packed_cache.FIELDS,
+                DTYPES=packed_cache.DTYPES,
+                TRAIL=packed_cache.TRAIL,
+                pack=endpoint_cells.pack,
+                TransientGeometry=endpoint_cells.TransientGeometry,
+                aerosol_column=gm.aerosol_column,
+                _csr_vector=ray_bundle.csr_vector,
+            )
+        )
         return gm.EndpointTwoLayerGeometry
     return gm.ResidentGeometry
 
@@ -85,7 +94,9 @@ def prepare_cache(geometry, root):
         build_cells(geometry)
     if not hasattr(geometry, 'column_path'):  # One-layer endpoints include their own column.
         return CacheStatus(common, common, None)
-    result = _resolve_column(geometry)
+    from .ray_geometry import resolve_column
+
+    result = resolve_column(geometry)
     return CacheStatus(common if result.ready else 'miss', common, result.method)
 
 
@@ -93,13 +104,15 @@ def column_ready(geometry):
     """Whether this state's aerosol column is reusable (layers=1: always True)."""
     if not hasattr(geometry, 'column_path'):
         return True
-    rays = _packed_ray_count(geometry)
+    rays = packed_ray_count(geometry)
     return rays is not None and read_column(geometry.column_path(geometry.s.kernel.height), rays) is not None
 
 
 def ensure_column(geometry):
     """Prepare the aerosol column on the CPU, and return the cache outcome (None for layers=1)."""
-    return _resolve_column(geometry).method if hasattr(geometry, 'column_path') else None
+    from .ray_geometry import resolve_column
+
+    return resolve_column(geometry).method if hasattr(geometry, 'column_path') else None
 
 
 def build_cells(geometry, count=None):

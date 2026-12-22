@@ -74,8 +74,8 @@ def replay(fx, chunk, applies, out, cache):
     the prepare folder, `cache` is the host geometry cache (shareable between calls).
     """
     from sosfuse2.jobs import run_state as v3
-    from sosfuse2.solve.source_solver import Solver
-    from sosfuse2.solve.ray_geometry import TransientGeometry
+    from sosfuse2.solve.source_iteration import Solver
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.atmosphere.stratosphere import source_size
 
     chunk = _check_chunk(chunk)

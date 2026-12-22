@@ -68,7 +68,7 @@ def subset(g, index):
     return {k: v[index] if isinstance(v, np.ndarray) else v for k, v in g.items()}
 
 
-def _groups(raws, group):
+def query_groups(raws, group):
     """Block partition: consecutive `group`-ray slices of every captured pack."""
     groups = []
     sizes = []
@@ -89,13 +89,13 @@ def query_bundle(raws, group, xp, *, refraction=False):
         bundle = Bundle(raws, xp, per_ray=True, refraction=refraction)
         bundle.sizes = [len(g['d']) for g in raws]
     else:
-        groups, sizes = _groups(raws, group)
+        groups, sizes = query_groups(raws, group)
         bundle = Bundle(groups, xp, refraction=refraction)
         bundle.sizes = sizes
     return bundle
 
 
-def _bundle(s, raws, group):
+def state_bundle(s, raws, group):
     """Only device evaluation needs an explicit block partition."""
     import numpy as np
     from ..foundation.timers import stage
@@ -119,7 +119,7 @@ def launch_query(s, field, first, bundle, table_query):
     return value
 
 
-def _evaluate(s, raws, field, first, group, bundle=None, *, table_query=False, intensity_out=None):
+def evaluate_query(s, raws, field, first, group, bundle=None, *, table_query=False, intensity_out=None):
     """Per-chunk phase-2 values (n,W,4) float32 for every captured raw pack."""
     import numpy as np
     from sosfuse2.backends import numpy_reference
@@ -142,7 +142,7 @@ def _evaluate(s, raws, field, first, group, bundle=None, *, table_query=False, i
                     return values
             return [numpy_reference.transport(g, c, packed, first, statistics=kernel.metrics) for g, c in zip(raws, constants)]
     if bundle is None:
-        bundle = _bundle(s, raws, group)
+        bundle = state_bundle(s, raws, group)
     value = launch_query(s, field, first, bundle, table_query)
     if intensity_out is not None:
         np.add(value[..., 0], value[..., 1], dtype=np.float64, out=intensity_out)

@@ -282,12 +282,12 @@ def test_spline_poles_seams_and_modes(order, taps):
 
 def _test_launch(*, first=False, phase=0, has_boundary=False, table_query=False, **fields):
     """Populate only the stages needed by the layout under test."""
-    launch = transport_launch._TransportLaunch(
-        first=first, phase=phase, has_boundary=has_boundary, table_query=table_query
-    )
-    for name, value in fields.items():
-        setattr(launch, name, value)
-    return launch
+    from dataclasses import fields as stage_fields
+    from sosfuse2.solve.launch_state import LaunchPlan
+
+    values = dict.fromkeys(f.name for f in stage_fields(LaunchPlan))
+    values.update(first=first, phase=phase, has_boundary=has_boundary, table_query=table_query, **fields)
+    return SimpleNamespace(**values)
 
 
 def test_angular_launch_order_and_basis_cache(monkeypatch):
@@ -320,7 +320,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
         launch.phase = phase
         launch.fast = transport_launch._prepare_fast_transport(k, launch, bundle, phase, True)
         assert launch.fast.angular
-        transport_launch._select_transport_kernels(k, launch, bundle)
+        launch.fast = transport_launch._select_transport_kernels(k, launch, bundle).fast
         layout = launch.fast.layout
         raw = launch.fast.kernels['sos_fast_slim']
         assert f'-DSH_SPLINE_TAPS={taps}' in raw.options
@@ -366,11 +366,11 @@ def test_runtime_choices(monkeypatch):
     # The loaded functions' actual local allocation is charged against the same live memory.
     launch.ks, launch.fast = False, plan
     k.fast.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1}
-    transport_launch._select_transport_kernels(k, launch, bundle)
+    launch.fast = transport_launch._select_transport_kernels(k, launch, bundle).fast
     assert launch.fast.chunks == [(i, i + 1) for i in range(4)]
     k.fast.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1 << 31}
-    with pytest.raises(fast_transport._FastResourceError, match='workspace'):
-        transport_launch._select_transport_kernels(k, launch, bundle)
+    with pytest.raises(fast_transport.FastResourceError, match='workspace'):
+        launch.fast = transport_launch._select_transport_kernels(k, launch, bundle).fast
     launch.nr = 1
     assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, True).angular
     # Same number of quadrature points, one fewer angular ray than the table threshold.
@@ -426,7 +426,7 @@ def test_query_policy_across_bundle_sizes(table_query, nq, monkeypatch):
         if fast is not None:
             assert fast.angular == table_query
         hg_bundles.clear()
-        transport_launch._select_transport_kernels(k, launch, bundle)
+        launch.fast = transport_launch._select_transport_kernels(k, launch, bundle).fast
         assert hg_bundles == ([bundle] if table_query and nq >= FastTransport.BATCH else [])
 
 
@@ -450,11 +450,11 @@ def test_direct_packed_source_budget(monkeypatch):
     assert not launch.fast.angular and launch.fast.resident_bytes == packed
     original = launch.fast
     k.fast.fast_vprod_kernels = lambda *args: {'local_reserve_bytes': 1}
-    with pytest.raises(fast_transport._FastResourceError, match='workspace'):
-        transport_launch._select_transport_kernels(k, launch, bundle)
+    with pytest.raises(fast_transport.FastResourceError, match='workspace'):
+        launch.fast = transport_launch._select_transport_kernels(k, launch, bundle).fast
     assert launch.fast is original and original.kernels is None
     monkeypatch.setattr(budget, 'available_memory', lambda xp: need + 1)
-    transport_launch._select_transport_kernels(k, launch, bundle)
+    launch.fast = transport_launch._select_transport_kernels(k, launch, bundle).fast
     assert launch.fast.chunks == [(0, 1)]
     assert launch.fast.kernels == {'local_reserve_bytes': 1}
 
@@ -506,7 +506,7 @@ def test_compiled_resource_fallbacks_and_cached_capacity(monkeypatch):
     assert assembly.call_count == 1  # five entry points, one translation unit
     assert selected['shared_bytes'] == selected['sos_vprod_direct'].max_dynamic_shared_size_bytes == spec.direct_shared
     monkeypatch.setattr(budget, 'available_memory', lambda xp: 10)
-    with pytest.raises(fast_transport._FastResourceError, match='sos_fast_slim'):
+    with pytest.raises(fast_transport.FastResourceError, match='sos_fast_slim'):
         compile_pass()
     assert assembly.call_count == 1  # cache hit still checks the current memory budget
     monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
@@ -519,11 +519,11 @@ def test_compiled_resource_fallbacks_and_cached_capacity(monkeypatch):
         with pytest.MonkeyPatch.context() as mp:
             mp.setitem(props, prop, value)
             k.raw.clear()
-            with pytest.raises(fast_transport._FastResourceError):
+            with pytest.raises(fast_transport.FastResourceError):
                 compile_pass()
     k.raw.clear()
     occupancy[0] = 0
-    with pytest.raises(fast_transport._FastResourceError):
+    with pytest.raises(fast_transport.FastResourceError):
         compile_pass()
 
 
@@ -544,27 +544,24 @@ def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
     k = Kernel()
     rows = np.arange(4)
     # Inject a failure after writing a partial pass. Check the public return of launch().
-    def prepare(kernel, launch, *args):
-        launch.ks = False
-        launch.flux = np.empty(4)
-        launch.moments = launch.query = None
-        launch.section_buffer = None
+    def prepare(kernel, *args, **kwargs):
+        return SimpleNamespace(ks=False, flux=np.empty(4), moments=None, query=None, section_buffer=None)
 
-    for name in ('_allocate_transport_outputs', 'assemble_transport_arguments', '_record_transport_clocks',
-                 '_select_transport_kernels'):
-        monkeypatch.setattr(transport_launch, name, lambda *args: None)
-    monkeypatch.setattr(Kernel, '_prepare_transport_constants', prepare)
+    monkeypatch.setattr(Kernel, '_prepare_launch', prepare)
+    monkeypatch.setattr(transport_launch, '_record_transport_clocks', lambda *args: None)
+    monkeypatch.setattr(transport_launch, '_select_transport_kernels', lambda kernel, launch, bundle: launch)
     passes = []
     def order(kernel, launch, bundle, fast, table):
         passes.append((fast, table))
         assert len(passes) <= 4, f'unexpected retry loop: {passes}'
-        launch.fast = SimpleNamespace(angular=table) if fast else None
+        return SimpleNamespace(**vars(launch), fast=SimpleNamespace(angular=table) if fast else None)
 
     def run(kernel, launch, *args):
         if launch.fast is not None:
             launch.flux[:2] = -99
             raise MemoryError('allocator capacity')
         launch.flux[:] = rows
+        return launch
 
     monkeypatch.setattr(transport_launch, '_prepare_launch_order', order)
     monkeypatch.setattr(transport_launch, '_dispatch_transport', run)
@@ -574,8 +571,8 @@ def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
     assert passes == [(True, True), (True, False), (False, False)]
     for status in (2, 701, 700):
         exc = type('CUDADriverError', (RuntimeError,), {'status': status})()
-        assert fast_transport._transport_resource_error(exc) == (status != 700)
-    assert not fast_transport._transport_resource_error(ValueError())
+        assert fast_transport.transport_resource_error(exc) == (status != 700)
+    assert not fast_transport.transport_resource_error(ValueError())
 
 
 @pytest.mark.parametrize(('g', 'deterministic', 'boundary', 'expect'), [
@@ -601,16 +598,16 @@ def test_fixed_table_ranges_and_indivisible_work():
     k.budget.device = lambda: ('test', profile, '')
     assert list(k.budget.table_ranges('table', 1, 6, np.arange(7))) == [(1, 3), (3, 5), (5, 6)]
     rate = 100
-    assert launch_budget._bounded_end(np.array([0, 40, 70, 150, 200]), 0, 4, 1, rate, profile) == 2
-    assert launch_budget._bounded_end(np.array([0, 600, 900]), 0, 2, 1, rate, profile) == 1
+    assert launch_budget.bounded_end(np.array([0, 40, 70, 150, 200]), 0, 4, 1, rate, profile) == 2
+    assert launch_budget.bounded_end(np.array([0, 600, 900]), 0, 2, 1, rate, profile) == 1
     with pytest.raises(RuntimeError, match='E_LAUNCH_BUDGET'):
-        launch_budget._bounded_end(np.array([0, 801]), 0, 1, 1, rate, profile)
+        launch_budget.bounded_end(np.array([0, 801]), 0, 1, 1, rate, profile)
 
     k.budget.predict_seconds = lambda *args: .5
     work = np.array([0, 80, 160, 600, 900])
-    assert launch_budget._bounded_end(work, 0, 4, 1, rate, profile, budget=k.budget, kind='warm') == 3
+    assert launch_budget.bounded_end(work, 0, 4, 1, rate, profile, budget=k.budget, kind='warm') == 3
     k.budget.predict_seconds = lambda *args: 1.01
-    assert launch_budget._bounded_end(work, 0, 4, 1, rate, profile, budget=k.budget, kind='warm') == 1
+    assert launch_budget.bounded_end(work, 0, 4, 1, rate, profile, budget=k.budget, kind='warm') == 1
 
 
 def test_zero_source_reduction_is_split_and_stops_early():

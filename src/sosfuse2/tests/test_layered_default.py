@@ -1,6 +1,8 @@
 """Homogeneous air shells in the default transport: input, refusals, the NumPy mirror against closed forms and the
 opt-in shell observer, the unchanged default product, and CUDA against NumPy when a device is present."""
 
+from sosfuse2.backends import sh_layout
+from sosfuse2.solve import ray_bundle
 import json
 import platform
 import shutil
@@ -282,7 +284,7 @@ def test_emission_uses_the_shell_of_the_point(layered, tmp_path):
     # A constant isotropic tensor emits air(point) x constant, so the radiance is 2 a (1 - exp(-tau)) / extinction on
     # every ray, also where the four source nodes around a point lie in other shells (heights 0, 0.1, 8, 80 km).
     s = layered
-    rows = source_solver.source_size(s)
+    rows = sh_layout.source_size(s)
     field = np.zeros((s.geo.ns, rows, 1), 'f4')
     field[:, :3] = 0.25
     g, value = emitted(s, field)
@@ -561,14 +563,13 @@ def device_walk(binary, s, edges, air, p, d, solar=False, point=(1., 1.)):
     """Run the kernel's shell walk as host FP32 code on rays packed as for the device (ray_geometry.device_geometry and
     layer_paths). Returns per ray (pieces [from, length, shell, outward], air column, total length) and the solar
     column of `point` = (height, coordinate along the solar axis)."""
-    from sosfuse2.solve import ray_geometry as gm
 
     tail = density.layer_buffer(dict(layers=dict(edges=np.asarray(edges, float), air=np.asarray(air, float))))
     lines = [str(len(tail)), ' '.join(f'{x:.9g}' for x in tail), str(len(d))]
     for one in range(len(d)):
         g = s.geo.pack(p[one:one + 1], d[one:one + 1], 4)
-        packed = gm.device_geometry(gm.Bundle([g], np).arrays)
-        aux = gm.layer_paths(p[one:one + 1], d[one:one + 1], edges)[0]
+        packed = ray_bundle.device_geometry(ray_bundle.Bundle([g], np).arrays)
+        aux = ray_bundle.layer_paths(p[one:one + 1], d[one:one + 1], edges)[0]
         stored = packed['edges']
         lines.append(' '.join(f'{x:.9g}' for x in (*packed['starts'][0], *packed['dirs'][0], packed['ray_geometry'][0, 0],
                                                     *aux)) + f' {int(solar)} {point[0]:.9g} {point[1]:.9g} {len(stored)}')
@@ -698,16 +699,15 @@ def test_device_walk_keeps_grazing_tangents_and_thin_shells(layered, walk_binary
     assert row['column'] == pytest.approx(float(chords(p, d, s, edges)[0] @ air), rel=1e-5)
     # Sixty such cuts on a ray whose FP32 direction is exactly the solar axis: the launch budget counts them from
     # the FP64 host coordinates (1 - dz * dz of the device copy is zero and hid them all).
-    from sosfuse2.solve import ray_geometry as gm
 
     edges = np.r_[0., 10 + 0.0002 * np.arange(60), 80.]
     p, d = np.array([[6380.99, 0., -250.]]), np.array([[1e-4, 0., np.sqrt(1 - 1e-8)]])
     plain, cut = (len(device_walk(walk_binary, s, edges, np.ones(61), p, d, solar=flag)[0]['pieces']) for flag in (False, True))
     assert cut - plain == 60
-    raw = gm.Bundle([s.geo.pack(p, d, 4)], np).arrays
+    raw = ray_bundle.Bundle([s.geo.pack(p, d, 4)], np).arrays
     counter = source_solver.Kernel(L=s.kernel.L, flags=('LAYERED_AIR',))
     counter.layer_edges_km = edges
-    crossings, with_solar = launch_budget.layer_pieces(NS(arrays=gm.device_geometry(raw), nq=4, host_coordinates=raw), counter.xp, counter.host, counter.layer_edges_km)
+    crossings, with_solar = launch_budget.layer_pieces(NS(arrays=ray_bundle.device_geometry(raw), nq=4, host_coordinates=raw), counter.xp, counter.host, counter.layer_edges_km)
     assert np.float32(d[0, 2]) == 1 and int(with_solar[-1]) - int(crossings[-1]) == 60
 
 
@@ -767,13 +767,12 @@ def test_solar_column_sums_shell_lengths(layered, walk_binary):
 
 
 def test_shell_bookkeeping_on_the_host(layered):
-    from sosfuse2.solve import ray_geometry as gm
 
     s, k = layered, layered.kernel
     # Start shell and tangent boundary of a ray, from FP64 with one tie rule: a start on a boundary belongs to the
     # shell the ray enters, a horizontal start has its tangent there.
     p, d = (np.array(x) for x in zip(view(9.1, 60, 30.), view(9.1, 60, 150.), view(9.1, 60, 90.), limb(80, 60, 4.3 - 1e-6)))
-    paths = gm.layer_paths(p, d, EDGES)
+    paths = ray_bundle.layer_paths(p, d, EDGES)
     np.testing.assert_allclose(paths[:, :2], [[R - (R + 9.1) / 2, 256 * 4], [R - (R + 9.1) / 2, 256 * 3],
                                               [13.7 - 9.1, 256 * 4 + 5], [1e-6, 256 * 9 + 3]], rtol=2e-5)
     # The first length: to the boundary ahead (13.7 km upward, 4.3 km downward, 13.7 km from a horizontal start,
@@ -786,41 +785,41 @@ def test_shell_bookkeeping_on_the_host(layered):
     low = np.array([d_ / np.linalg.norm(d_) for d_ in (view(0, 13, 90.)[1] - tilt * frame(0, 13)[1] for tilt in (1e-16, 1e-6, 1e-3))])
     ends = s.geo.pack(np.array([frame(0, 13)[0]]), low, 4)['edges'][:, -1]
     assert ends[0] == pytest.approx(1012.8, rel=1e-5) and ends[1] == pytest.approx(1012.8, rel=1e-5) and ends[2] < 1e-6
-    np.testing.assert_allclose(gm.layer_paths(frame(0, 13)[0], low, EDGES),
+    np.testing.assert_allclose(ray_bundle.layer_paths(frame(0, 13)[0], low, EDGES),
                                [[0.7, 1, -frame(0, 13)[0] @ low[0]], [0.7, 1, 6.371e-3], [6.371e-3 / 2, 0, 0]], rtol=1e-5, atol=1e-9)
     # The device constants of a ray gain those two values once per bundle; another state refuses such a bundle.
     g = s.geo.pack(p[3:], d[3:], 12)
     k.setup(s, 12)
-    raw = gm.Bundle([g], np).arrays
-    bundle = NS(arrays=gm.device_geometry(raw), nq=12)
+    raw = ray_bundle.Bundle([g], np).arrays
+    bundle = NS(arrays=ray_bundle.device_geometry(raw), nq=12)
     plain = bundle.arrays['ray_geometry']
     with pytest.raises(RuntimeError, match='E_LAYERS_BUNDLE'):  # FP32 coordinates would move the tangent by 0.1 m
-        launch_budget.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
+        ray_bundle.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
     bundle.host_coordinates = raw
-    launch_budget.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
+    ray_bundle.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
     wide = bundle.arrays['ray_geometry']
-    launch_budget.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
+    ray_bundle.layer_rays(bundle, k.xp, k.host, k.layer_edges_km)
     assert bundle.arrays['ray_geometry'] is wide and wide.shape == (1, 6) and np.array_equal(wide[:, :3], plain)
-    assert np.array_equal(wide[:, 3:], gm.layer_paths(p[3:], d[3:], EDGES))
+    assert np.array_equal(wide[:, 3:], ray_bundle.layer_paths(p[3:], d[3:], EDGES))
     with pytest.raises(RuntimeError, match='E_LAYERS_BUNDLE'):
         transport_arguments.assemble_transport_arguments(NS(config=lambda W: NS(layered=False)), NS(W=1), bundle, s)
     # A prefix bundle shares the array of the whole bundle, whichever of the two is launched first: no view keeps
     # the narrow array alive.
     Rays = type('Rays', (NS,), {})  # a plain namespace takes no weak reference
     for first in ('whole', 'prefix'):
-        whole = Rays(arrays=gm.device_geometry(raw), nq=12, host_coordinates=raw)
+        whole = Rays(arrays=ray_bundle.device_geometry(raw), nq=12, host_coordinates=raw)
         prefix = Rays(arrays=dict(whole.arrays, ray_geometry=whole.arrays['ray_geometry'][:1]), nq=12,
                       host_coordinates=raw, ray_source=whole)
         whole.ray_prefixes = [weakref.ref(prefix)]
-        launch_budget.layer_rays(prefix if first == 'prefix' else whole, k.xp, k.host, k.layer_edges_km)
+        ray_bundle.layer_rays(prefix if first == 'prefix' else whole, k.xp, k.host, k.layer_edges_km)
         assert prefix.arrays['ray_geometry'].base is whole.arrays['ray_geometry'] and np.array_equal(whole.arrays['ray_geometry'], wide)
     # First-order work counts the shells the solar column of every sample visits: one piece of 12 nodes between 79
     # and 80 km costs more under 128 shells than under 49.
     # The counts are kept per bundle for one set of boundaries: the same packed rays under other boundaries are
     # counted again (a vertical ray from 0.5 km crosses every inner boundary).
     up, whole = ([np.array([x]) for x in view(height, 60, 0.)] for height in (79, 0.5))
-    one = NS(arrays=gm.device_geometry(gm.Bundle([s.geo.pack(*up, 12)], np).arrays), nq=12)
-    column = NS(arrays=gm.device_geometry(gm.Bundle([s.geo.pack(*whole, 12)], np).arrays), nq=12)
+    one = NS(arrays=ray_bundle.device_geometry(ray_bundle.Bundle([s.geo.pack(*up, 12)], np).arrays), nq=12)
+    column = NS(arrays=ray_bundle.device_geometry(ray_bundle.Bundle([s.geo.pack(*whole, 12)], np).arrays), nq=12)
     work, cells = [], []
     for count in (49, 128):
         other = source_solver.Kernel(L=k.L, flags=k.flags)
@@ -854,7 +853,7 @@ def test_case_tool_refuses_other_sources_and_references(layered, tmp_path):
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     s, cfg = layered, dict(path_n=6, nmu=12, nphi=16, anderson_tol=2e-4, query_n=16)
-    size = (s.geo.ns, source_solver.source_size(s), s.W)
+    size = (s.geo.ns, sh_layout.source_size(s), s.W)
 
     def stored(**changes):
         arrays = dict(source=np.zeros(size, 'f4'), h=s.geo.h, chi=s.geo.chi, settings=np.array(tool.source_settings(cfg, s)))
@@ -1036,7 +1035,7 @@ def test_layered_case_tool_reads_smartg_by_keyword(tmp_path, monkeypatch):
 
 
 def solve(folder, state, backend, tolerance=1e-5):
-    from sosfuse2.solve.ray_geometry import TransientGeometry
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.solve.source_iteration import Solver
 
     s, scope = solver(folder / backend, state, backend, dict(anderson_tol=tolerance, query_n=12))
@@ -1055,7 +1054,7 @@ def solve(folder, state, backend, tolerance=1e-5):
 def constant_source_rays(device, edges, air, p, d, rel=2e-5):
     """Shell lengths and optical depth on the device, through the packed FP32 rays: a constant isotropic source gives
     2 a (1 - exp(-tau)) / extinction, with tau from FP64 chords. Returns the relative errors."""
-    field = np.zeros((device.geo.ns, source_solver.source_size(device), 2), 'f4')
+    field = np.zeros((device.geo.ns, sh_layout.source_size(device), 2), 'f4')
     field[:, :3] = 0.25
     errors = []
     for one in range(len(d)):  # a device bundle holds rays of one start point
@@ -1073,12 +1072,12 @@ def test_fast_warm_pass_matches_fused(tmp_path, monkeypatch):
     cupy = pytest.importorskip('cupy', reason='CuPy is unavailable')
     if cupy.cuda.runtime.getDeviceCount() < 1:
         pytest.skip('no CUDA device')
-    from sosfuse2.solve.ray_geometry import TransientGeometry
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.solve.source_iteration import Solver
 
     s, scope = solver(tmp_path, shells(), 'cupy', dict(anderson_tol=1e-5, query_n=12))
     step = Solver(s, TransientGeometry(s, scope))
-    source = step.apply(cupy.zeros((s.geo.ns, source_solver.source_size(s), s.W), 'f4'))  # the first-order source
+    source = step.apply(cupy.zeros((s.geo.ns, sh_layout.source_size(s), s.W), 'f4'))  # the first-order source
     fast = s.kernel.host(step.apply(source))
     kinds = set(s.kernel.budget.launch_log['by_kind'])
     assert {'first0_phase0_W1_direct', 'first0_phase1_W1_direct'} <= kinds and 'first0_phase0_W1' not in kinds
@@ -1135,13 +1134,12 @@ def test_cuda_matches_numpy(tmp_path):
 
 
 def test_solar_grazing_packed_coordinates_lose_information():
-    from sosfuse2.solve import ray_geometry as gm
 
     p = np.array([[6380.999999, 0., -250.], [6380.9999992, 0., -250.]])
     d = np.tile([1e-8, 0., np.sqrt(1 - 1e-16)], (2, 1))
     radius = np.linalg.norm(p, axis=1)
     origins = np.column_stack((p, radius - R, radius)).astype('f4')
-    aux = gm.layer_paths(p, d, [0., 10., 80.])
+    aux = ray_bundle.layer_paths(p, d, [0., 10., 80.])
     assert np.array_equal(origins[0], origins[1])
     assert np.array_equal(aux[0], aux[1])
     assert np.float32(p[0] @ d[0]) == np.float32(p[1] @ d[1])
@@ -1160,7 +1158,7 @@ def test_cuda_e1_near_solar_axis_transmission():
         raise
     from sosfuse2.rays.incoming_rings import incoming
     from sosfuse2.rays.shell_segments import frame, grids
-    from sosfuse2.solve.ray_geometry import layer_paths
+    from sosfuse2.solve.ray_bundle import layer_paths
 
     edges = np.r_[np.arange(26), np.arange(27.5, 50.1, 2.5), np.arange(55, 121, 5)].astype(float)
     radii = R + edges
@@ -1288,7 +1286,6 @@ def grazing(tmp_path_factory):
         if exc.status in (35, 100, 803):  # missing or incompatible CUDA driver/device
             pytest.skip('no usable CUDA device')
         raise
-    from sosfuse2.solve import ray_geometry as gm
 
     # Compile the production shell functions themselves, so the diagnostics use the same device arithmetic.
     code = kernel_shell_code(kernel_source()) + r'''
@@ -1316,13 +1313,13 @@ def grazing(tmp_path_factory):
         reference, _ = solver(folder / 'host', state, 'numpy')
         tail = density.layer_buffer(dict(layers=dict(edges=edges, air=air)))
         constants = dict(layer_buffer=tail)
-        field = np.zeros((device.geo.ns, source_solver.source_size(device), 2), 'f4')
+        field = np.zeros((device.geo.ns, sh_layout.source_size(device), 2), 'f4')
         for angle in GRAZING_ANGLES:
             p = np.array([[R + 10. - 100. * angle, 0., -250.]])
             d = np.array([[angle, 0., np.sqrt(1. - angle * angle)]])
             g = reference.geo.pack(p, d, 8)
-            packed = gm.device_geometry(gm.Bundle([g], np).arrays)
-            aux = gm.layer_paths(p, d, edges)[0]
+            packed = ray_bundle.device_geometry(ray_bundle.Bundle([g], np).arrays)
+            aux = ray_bundle.layer_paths(p, d, edges)[0]
             out = cupy.zeros(2, 'f4')
             probe((1,), (32,), (cupy.asarray(tail), cupy.asarray(packed['starts'][0]),
                                 cupy.asarray(packed['dirs'][0]), cupy.asarray(aux),
@@ -1374,7 +1371,7 @@ def test_absorbing_shell_first_and_multiple(tmp_path, backend, absorption_below)
     first = s.query(30., np.array([90.]), np.array([0.]), np.empty(0, 'f4'), first=True, n=16)
     np.testing.assert_allclose(first[0, 0, 0] / s.solar[0], 20 * scatter[k] * phase * (weights @ (sunlight * view)),
                                rtol=1e-3)
-    field = np.zeros((s.geo.ns, source_solver.source_size(s), 2), 'f4')
+    field = np.zeros((s.geo.ns, sh_layout.source_size(s), 2), 'f4')
     field[:, :3, 0] = .25
     multiple = s.query(30., np.array([90.]), np.array([0.]), field, first=False, n=16)
     np.testing.assert_allclose(multiple[0, 0, 0] / s.solar[0], 20 * .5 * air[k] * (weights @ view), rtol=1e-3)

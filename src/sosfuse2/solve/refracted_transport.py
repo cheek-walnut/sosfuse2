@@ -409,7 +409,7 @@ def _view_arguments(view, group):
     )
 
 
-class _Rays:
+class Rays:
     """Arguments shared by the launches of one transport call."""
 
     def __init__(self, context, c, dc, bundle, s, field, first, curved, direct_only, *, table_query=False):
@@ -520,9 +520,9 @@ class _Rays:
         self.context._refracted_windows[self.kind] = self.limit
 
 
-def _view_rays(context, c, dc, bundle, s, field, first, *, table_query=False):
+def view_rays(context, c, dc, bundle, s, field, first, *, table_query=False):
     """Trace the curved viewing paths with both direct and ground-reflected light."""
-    rays = _Rays(context, c, dc, bundle, s, field, first, True, False, table_query=table_query)
+    rays = Rays(context, c, dc, bundle, s, field, first, True, False, table_query=table_query)
     return rays.radiance()
 
 
@@ -552,10 +552,10 @@ def _project_direct(rays, project, cell, stop, ray_base, radiance):
     return moments, flux
 
 
-def _direct_rays(context, c, dc, bundle, s, field, phase, values):
+def direct_rays(context, c, dc, bundle, s, field, phase, values):
     """Direct beam on straight rays, added to the ground-reflected terms of the straight transport."""
     xp = context.xp
-    rays = _Rays(context, c, dc, bundle, s, field, True, False, True)
+    rays = Rays(context, c, dc, bundle, s, field, True, False, True)
     if phase == QUERY:
         _, _, ground = values
         for begin, end in rays.windows():

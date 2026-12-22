@@ -41,11 +41,11 @@ in `FILES`. Package identity includes both the parts and the Python module that 
 
 ## Following a CUDA launch
 
-Start at `solve/source_solver.py::Kernel.launch`. For straight rays it calls two
-functions in `solve/transport_launch.py`. The first, `prepare`, binds the constants,
-source field, boundary input and output arrays once. The second, `execute`, chooses a
-layout and runs all the cells. A memory or launch-resource failure in an accelerated
-pass can restart that step at cell zero with a smaller layout.
+Start at `solve/source_solver.py::Kernel.launch`. For straight rays, `Kernel._prepare_launch`
+binds constants, the source, the boundary and outputs in `solve/launch_state.py::LaunchInputs`.
+The stages share device settings and compiled programs through `solve/kernel_context.py::KernelContext`.
+`solve/transport_launch.py::execute` selects a plan and runs the kernels. A resource failure
+discards the attempt and restarts at cell zero with the same inputs, outputs and accumulated table time.
 
 The phase selects the output. `backends/flags.py` supplies the same integer to
 `K_PHASE` at compile time and to `phase_arg` at launch time.
@@ -132,7 +132,7 @@ to space. `_family` joins the upward and downward branches at the tangent. In
 `_sample_zeniths` the dilution stays linear while a bounded cubic interpolates the other
 fields. `tests/test_direct_table_horizon.py` compares the result with a fine ray integral.
 
-On the host, `solve/refracted_transport.py::_Rays.arguments` joins the launch
+On the host, `solve/refracted_transport.py::Rays.arguments` joins the launch
 window, geometry, viewing classes and medium in declaration order. The class
 index belongs to the full set of knots. Only the output and the crossing counts
 start at the current ray window. `tests/test_refracted_launch.py` checks these
@@ -151,9 +151,9 @@ Hand-written summary:
   order and combined-plane setting. `TransportProgram.select` combines this target with
   a pass, split variant and arithmetic flags. Its `key` and `attribute_name` distinguish
   the profile grid, harmonic order and arithmetic.
-  `solve/source_solver.py::Kernel.transport_spec` supplies the live solver settings.
-  `Kernel.raw_kernel` compiles `sos_fused` and retains the source and options. `Kernel.fl_project_kernel`,
-  `solve/ksplit.py::KsplitMixin.vprod_kernels`, `solve/ksplit.py::KsplitMixin.slim_proj_kernel` and
+  `solve/kernel_context.py::KernelContext.transport_spec` supplies the live solver settings.
+  `KernelContext.raw_kernel` compiles `sos_fused` and retains the source and options. `KernelContext.fl_project_kernel`,
+  `solve/ksplit.py::SplitExecutor.vprod_kernels`, `solve/ksplit.py::SplitExecutor.slim_proj_kernel` and
   `solve/fast_transport.py::FastExecutor.table_kernel` compile additional entry points from that retained source
   and option set.
 - `solve/fast_transport.py::_fast_entries` lists the functions needed by each producer.
@@ -162,10 +162,10 @@ Hand-written summary:
   `solve/transport_launch.py::_prepare_fast_transport` returns a `FastPlan` with
   the proposed producer, resident arrays and cell ranges. `_compile_fast_pass`
   updates the ranges once the driver's local memory estimate is known.
-  `Kernel.launch` retries a resource failure from the first cell. Warm iteration
+  `transport_launch.execute` retries a resource failure from the first cell. Warm iteration
   can switch from an angular table to direct sums. A failed fast query falls
   back to the general kernel.
-- `Kernel.strato_lut_kernel` compiles the stratospheric look-up table (LUT) builder
+- `KernelContext.strato_lut_kernel` compiles the stratospheric look-up table (LUT) builder
   `strato_lut_build` from `CompileTarget.strato_lut_program`.
 - `backends/sh_layout.py::FastTransport.select` chooses a transport layout role (`none`, `warm` or `first`); `none`
   emits no layout symbol from `FastTransport.defines`.
@@ -176,8 +176,8 @@ Hand-written summary:
   dimension contiguous for fast transport. Both leave unused lanes zero.
 - In `jobs/precompile.py`, `resolve_inputs` uses the runner's settings validator. `compile_specs`
   selects jobs using the same `backends/flags.py::ksplit_request` as the solver. Each worker calls
-  `_compile` to populate the cache via `Kernel.raw_kernel`, `Kernel.strato_lut_kernel`,
-  `Kernel.fl_project_kernel`, `KsplitMixin.vprod_kernels` and `KsplitMixin.slim_proj_kernel`.
+  `_compile` to populate the cache via `KernelContext.raw_kernel`, `KernelContext.strato_lut_kernel`,
+  `KernelContext.fl_project_kernel`, `SplitExecutor.vprod_kernels` and `SplitExecutor.slim_proj_kernel`.
   Fast producers and refracted rays compile on first use.
 - In `solve/transport_launch.py`, `_allocate_transport_outputs` allocates the full moment array for phase 0 and a
   single-element array for other phases; `_dispatch_transport` labels stages `launch_first` (first scattering),
@@ -239,30 +239,30 @@ string literal. The table is maintained by hand.
 
 | Entry point | Section | Uses sections | Host functions | Tests that name it |
 |---|---|---|---|---|
-| `strato_lut_build` | 2 | 1 | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/source_solver.py::Kernel.strato_lut_kernel` | `tests/test_minor_absorber_spectra.py`, `tests/test_kernel_config.py` |
+| `strato_lut_build` | 2 | 1 | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/kernel_context.py::KernelContext.strato_lut_kernel` | `tests/test_minor_absorber_spectra.py`, `tests/test_kernel_config.py` |
 | `query_owners` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table`, `solve/fast_transport.py::FastExecutor.query_owners`, `solve/fast_transport.py::_FastPass._direction_table`, `solve/fast_transport.py::_fast_entries` | `tests/test_sh_footprint.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `hg_direction_table` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
 | `hg_bspline_prefilter` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
 | `hg_strato_direction_table` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
 | `hg_strato_bspline_prefilter` | 7 | 1 2 4 6 | `solve/fast_transport.py::FastExecutor.prepare_hg_table` | `tests/first_ray.cpp` |
-| `sos_fused` | 20 | 1 3 4 5 8 13 14 18 19 | `solve/source_solver.py::Kernel.raw_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `fl_project` | 21 | 1 2 3 | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/source_solver.py::Kernel.fl_project_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp`, `tests/test_projection_batches.py`, `tests/test_r17_port.py`, `tests/test_review_fixes.py` |
+| `sos_fused` | 20 | 1 3 4 5 8 13 14 18 19 | `solve/kernel_context.py::KernelContext.raw_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `fl_project` | 21 | 1 2 3 | `jobs/precompile.py::_compile`, `jobs/precompile.py::compile_specs`, `solve/kernel_context.py::KernelContext.fl_project_kernel` | `tests/test_fused_host.py`, `tests/fused_host.cpp`, `tests/test_projection_batches.py`, `tests/test_r17_port.py`, `tests/test_review_fixes.py` |
 | `sh_project` | 21 | 1 2 3 | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries` | `tests/test_projection_batches.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_vprod_y` | 22 | 1 2 3 8 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::KsplitMixin.vprod_kernels` | `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_vprod` | 22 | 1 2 3 8 | `solve/ksplit.py::KsplitMixin.vprod_kernels` | `tests/test_profile_step.py` |
+| `sos_vprod_y` | 22 | 1 2 3 8 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::SplitExecutor.vprod_kernels` | `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sos_vprod` | 22 | 1 2 3 8 | `solve/ksplit.py::SplitExecutor.vprod_kernels` | `tests/test_profile_step.py` |
 | `sh_query_ray` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._execute`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `vp_c0cp_chunk` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._point_records`, `solve/fast_transport.py::_fast_entries` | `tests/test_direct_cells.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sos_vprod_direct` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sh_direction_table` | 23 | 1 2 3 4 5 8 9 11 22 | `solve/fast_transport.py::_FastPass._direction_table`, `solve/fast_transport.py::_fast_entries` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sos_fast_slim` | 27 | 1 2 4 5 6 11 12 24 25 26 | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._integrate`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/warm_ray.cpp`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_slim_proj` | 28 | 1 3 21 | `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::KsplitMixin.slim_proj_kernel` | `tests/test_projection_batches.py`, `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
+| `sos_slim_proj` | 28 | 1 3 21 | `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::SplitExecutor.slim_proj_kernel` | `tests/test_projection_batches.py`, `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 
 Some launch sites call a compiled kernel through a variable. In `solve/transport_launch.py`,
 `_launch_cell_ranges` runs `sos_fused` over one or more cell ranges. In `solve/ray_launch.py`,
-`_launch_ray_ranges` runs `sos_fused` over a span of rays and `_project_ray_ranges` runs
-`fl_project` after the span is complete. The split path uses `KsplitMixin.ksplit_cells` and
-`KsplitMixin.slim_rays` for `sos_fused`, `solve/ksplit_execution.py::VisitorPass._produce`
-for `sos_vprod_y` or `sos_vprod` and `KsplitMixin.slim_proj` for `sos_slim_proj`.
+`launch_ray_ranges` runs `sos_fused` over a span of rays and `project_ray_ranges` runs
+`fl_project` after the span is complete. The split path uses `SplitExecutor.ksplit_cells` and
+`SplitExecutor.slim_rays` for `sos_fused`, `solve/ksplit_execution.py::VisitorPass._produce`
+for `sos_vprod_y` or `sos_vprod` and `SplitExecutor.slim_proj` for `sos_slim_proj`.
 
 ## Compile symbols
 
@@ -278,7 +278,7 @@ Notes:
 
 - `solve/transport_program.py::CompileTarget.transport_options` and `CompileTarget.strato_lut_program` format flags with `-D`.
   `Kernel.setup` gets state-driven flags (`STRATO`, `TROPO_MIE`, `AEROSOL_2L`, `LAYERED_AIR`)
-  from `solve/transport_constants.py::_state_features`. `Kernel.raw_kernel` appends
+  from `solve/transport_constants.py::state_features`. `KernelContext.raw_kernel` appends
   `KSPLIT_VARIANTS` entries for split variants.
 - `solve/engine.py` (`RIG_THREADS`) and `solve/ksplit_plan.py` (`SOSFUSE2_DETERMINISTIC`) define symbols for
   other compiled sources and are excluded here.
@@ -390,8 +390,7 @@ Repeat the searches below and confirm with the maintainer before relying on this
   `precompute/host_cache.py::corrected_sun` and `solve/engine.py::EngineContext.prepare_cached_profile` install the
   table; `solve/source_solver.py::Kernel.setup` passes the same `sun_col` array to both NumPy and CUDA, so comparing the
   two backends does not test `sun_col`.
-- **Host end columns:** `solve/source_solver.py::Kernel.density_end_columns` and `Kernel.strato_end_columns`
-  call `solve/bundle_columns.py::end_columns`. The serial and parallel quadrature paths share
+- **Host end columns:** `solve/transport_arguments.py::assemble_transport_arguments` calls `solve/bundle_columns.py::end_columns`. The serial and parallel quadrature paths share
   `precompute/column_parallel.py::column_chunks`.
 - **Homogeneous air shells (`-DLAYERED_AIR`, `atmosphere/profile_inputs.py::with_layers`):** `kernel.cu` `LayerWalk` divides
   each ray into pieces in `RaySegments::visit` for both `integrate_segments` and `sos_fast_slim`. The function
@@ -399,7 +398,7 @@ Repeat the searches below and confirm with the maintainer before relying on this
   for air. The
   warm source takes the air of the emitting point instead of the node density `hr`. The walk takes the start shell,
   the first boundary above the tangent height with its distance above that height, and the length of the first piece
-  from three extra floats per ray in `RayGeometry`: `solve/launch_budget.py::layer_rays` computes them in FP64
+  from three extra floats per ray in `RayGeometry`: `solve/ray_bundle.py::layer_rays` computes them in FP64
   (`solve/ray_bundle.py::layer_paths`) and widens the bundle's ray constants before the launch. The shell lengths
   are differences of half chords from that distance, never roots of an FP32 discriminant, and a ray that the host
   ends on the ground (the test of `rays/shell_segments.py::boundaries`) has the ground as that boundary, so the walk
@@ -415,7 +414,7 @@ Repeat the searches below and confirm with the maintainer before relying on this
   the fallback of the warm passes stay in `sos_fused -DFAST_WARM`. The fast first-light ray, the angular-table and
   query roles of `fast_transport.cu`, the split transport, MLX and the native CPU transport do not read shells and are refused
   (`solve/configuration.py::check_layer_backend`, `backends/sh_layout.py::FastTransport.select`,
-  `solve/source_solver.py::Kernel._configure_wavelengths`). Known limit: `solar_cut` and the solar column take the ray start from
+  `solve/kernel_context.py::KernelContext._configure_wavelengths`). Known limit: `solar_cut` and the solar column take the ray start from
   the FP32 ray constants. For a ray within about 1e-7 rad of the solar axis two rays with the same constants can have
   solar tangent cuts tens of kilometres apart, so the device cut differs from the FP64 NumPy cut; at 1e-6 rad it still
   differs by more than the test tolerance. First-order radiance then differs by up to 0.5 % with an air density ratio

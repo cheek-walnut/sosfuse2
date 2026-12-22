@@ -19,7 +19,7 @@ import pytest
 from sosfuse2.jobs import cache_store as cs  # noqa: E402
 from sosfuse2.checks import reference_checks, testkit
 from sosfuse2.precompute.endpoint_identity import DTYPES, FIELDS, TRAIL
-from sosfuse2.solve.ray_geometry import PackedCache
+from sosfuse2.solve.endpoint_cells import PackedCache
 from sosfuse2.foundation import paths  # noqa: E402
 
 

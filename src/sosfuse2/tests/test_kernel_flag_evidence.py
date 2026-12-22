@@ -28,8 +28,10 @@ if __name__ == '__main__' and '--host-only' in sys.argv:
     raise SystemExit(0 if run_strato_host(option.out, occupancy_only=False)['pass_'] else 1)
 
 import numpy as np
-from sosfuse2.solve.ray_geometry import create, TransientGeometry
-from sosfuse2.solve.source_solver import sh_aux, KPAD
+from sosfuse2.solve.ray_geometry import create
+from sosfuse2.solve.endpoint_cells import TransientGeometry
+from sosfuse2.solve.sh_sidecar import sh_aux
+from sosfuse2.solve.source_solver import KPAD
 from sosfuse2.backends import numpy_reference
 from sosfuse2.backends.numpy_reference import sample, hg
 

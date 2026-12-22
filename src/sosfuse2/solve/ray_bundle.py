@@ -29,7 +29,7 @@ def _csr_loop(edges, lower):
     return edge_counts, edge_values, flags_out
 
 
-def _csr_vector(edges, lower):
+def csr_vector(edges, lower):
     """Array form of _csr_loop. Returns (counts i8[n], values f8[sum], flags u2[n]).
 
     A ray keeps every strictly positive interval (diff>0, even 1e-12: the kernel
@@ -77,7 +77,7 @@ def _compact_segments(groups, loop):
     else:
         for _, run in groupby(groups, key=lambda g: g['edges'].shape[1]):
             batch = list(run)
-            n, edges, flags = _csr_vector(_join(batch, 'edges'), _join(batch, 'lower'))
+            n, edges, flags = csr_vector(_join(batch, 'edges'), _join(batch, 'lower'))
             counts.append(n)
             values.append(edges)
             lower.append(flags)
@@ -294,7 +294,7 @@ class Bundle:
 
     Compression removes duplicate zero-width intervals, preserving the retained
     interval's endpoint orientation flag. No path samples are ever generated.
-    _csr_vector packs consecutive groups with equal edge width in one array call.
+    csr_vector packs consecutive groups with equal edge width in one array call.
     """
 
     # Sidecars are method-scoped even when an existing host Bundle is reused.
@@ -386,7 +386,7 @@ class Bundle:
                 cell_off=cell_off,
             )
             if layered:
-                # The per-ray constants are a view of the whole bundle's: launch_budget.layer_rays replaces both
+                # The per-ray constants are a view of the whole bundle's: layer_rays replaces both
                 # together, so that this view does not keep the narrow array on the device.
                 bundle.ray_source = self
                 self.__dict__.setdefault('ray_prefixes', []).append(weakref.ref(bundle))
@@ -422,3 +422,49 @@ def packed_bundles(s, host, *, replace=None, stats=None):
     layered = 'layers' in (getattr(s, 'density_optics', None) or {})
     ground = main.prefix(kernel, offsets, ground_rays, layered=layered)
     return main, ground, offsets
+
+
+def layer_rays(bundle, xp, to_host, edges):
+    """Widen the bundle's per-ray constants for homogeneous shells: [pd, shadow begin, shadow end] gain the
+    tangent gap, the shell code and the first length of ray_bundle.layer_paths, computed from the FP64 host
+    coordinates the upload kept (ray_bundle.upload_geometry), LAYER_CHUNK_RAYS rays at a time. Done once per
+    bundle and set of boundaries; kernel.cu RayGeometry reads six floats per ray only under LAYERED_AIR, so
+    transport_launch refuses a widened bundle for any other state."""
+    from .launch_budget import LAYER_CHUNK_RAYS
+
+    key = np.asarray(edges, 'f8').tobytes()
+    a = bundle.arrays
+    old = a['ray_geometry']
+    if old.shape[1] == 6 and getattr(bundle, '_layer_rays', None) == key:
+        return
+    source = getattr(bundle, 'ray_source', None)
+    if source is not None:  # a prefix of another bundle (ray_geometry prefix): one wide array serves both
+        layer_rays(source, xp, to_host, edges)
+        a['ray_geometry'] = source.arrays['ray_geometry'][:old.shape[0]]
+        bundle._layer_rays = key
+        return
+    host = getattr(bundle, 'host_coordinates', None)
+    if host is None:
+        # FP32 starts and directions describe a line whose tangent height is off by a tenth of a metre.
+        raise RuntimeError('E_LAYERS_BUNDLE: homogeneous shells need the FP64 host coordinates of the bundle')
+    co = np.asarray(to_host(a['cell_off']), 'i8')
+    r0, r1 = int(co[0]), int(co[-1])
+    starts = np.asarray(host['starts'], 'f8')[:, :3]
+    if len(starts) != len(co) - 1 or r1 > old.shape[0] or len(host['dirs']) != old.shape[0]:
+        raise RuntimeError('E_LAYERS_BUNDLE: host coordinates do not match the ray constants of the bundle')
+    wide = xp.zeros((old.shape[0], 6), 'f4')
+    wide[:, :3] = old[:, :3]
+    for lo in range(r0, r1, LAYER_CHUNK_RAYS):  # the rays of the bundle's cells, as layer_pieces
+        hi = min(r1, lo + LAYER_CHUNK_RAYS)
+        cell = np.searchsorted(co, np.arange(lo, hi), side='right') - 1
+        wide[lo:hi, 3:] = xp.asarray(layer_paths(starts[cell], np.asarray(host['dirs'][lo:hi], 'f8'), edges))
+    a['ray_geometry'] = wide
+    bundle._layer_rays = key
+    for prefix in (ref() for ref in getattr(bundle, 'ray_prefixes', ())):
+        if prefix is not None:  # its view of the narrow array would keep that array on the device
+            prefix.arrays['ray_geometry'] = wide[:prefix.arrays['ray_geometry'].shape[0]]
+            prefix._layer_rays = key
+    del old
+    if xp is not np:
+        # Return the block of the narrow array to the device; the pool would keep it for an equal request only.
+        xp.get_default_memory_pool().free_all_blocks()

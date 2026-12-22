@@ -517,7 +517,7 @@ def _record_chunk_stats(job, stats, timings, seconds):
 
 
 def _solve_chunk_source(job, a, count):
-    from ..solve.source_solver import Solver
+    from ..solve.source_iteration import Solver
     from ..outputs.radiance_table import interleaved_source
 
     phase(job.name, 'source_start', chunk=job.index, wavelengths=count)

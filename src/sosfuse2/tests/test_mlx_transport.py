@@ -8,8 +8,9 @@ import pytest
 from sosfuse2.atmosphere.density import LEGACY
 from sosfuse2.backends import numpy_reference as ref
 from sosfuse2.checks import reference_checks, validate
-from sosfuse2.solve.ray_geometry import create, normal_state, TransientGeometry
-from sosfuse2.solve.source_solver import Solver
+from sosfuse2.solve.ray_geometry import create, normal_state
+from sosfuse2.solve.endpoint_cells import TransientGeometry
+from sosfuse2.solve.source_iteration import Solver
 
 
 def relative_error(actual, reference):

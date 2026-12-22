@@ -12,6 +12,7 @@ original constructor writes (the v1 source folder is MOVED into place, not
 copied: it is consumed by the run).  Writes only under the scratch folder argument.
 """
 
+from sosfuse2.solve import endpoint_cells
 import copy
 import json
 import shutil
@@ -106,7 +107,7 @@ def main(work, v1_source):
         ext = s.ext.astype('f4')
         od2 = od(ec, ext, rays)
         od1 = od(g1.bundle.arrays['end_col'], ext, rays)
-        common_col = np.asarray(G.PackedCache(g2.cache / 'packed').open()[0]['end_col'])
+        common_col = np.asarray(endpoint_cells.PackedCache(g2.cache / 'packed').open()[0]['end_col'])
         odc = od(common_col, ext, rays)
         row = dict(
             height=H,
@@ -142,7 +143,7 @@ def main(work, v1_source):
         )
     # pack() route for the column, full grid, as the 91% reference
     s, scope = solvers[3.0]
-    host, _ = G.PackedCache(G.TwoLayerGeometry(s, scope, cache, prepare_on_host=True).cache / 'packed').open()
+    host, _ = endpoint_cells.PackedCache(G.TwoLayerGeometry(s, scope, cache, prepare_on_host=True).cache / 'packed').open()
     t = time.perf_counter()
     c_pack = G.aerosol_column_pack_route(host, scope.b.sh.old)
     t_pack = time.perf_counter() - t

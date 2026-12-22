@@ -34,8 +34,9 @@ import numpy as np
 from ..foundation.top import TOP_KM, NORMALIZATION_TOP_KM
 from sosfuse2.backends import numpy_reference
 from sosfuse2.checks.numerical_checks import within_tol
-from sosfuse2.solve.ray_geometry import create, normal_state, TransientGeometry
-from sosfuse2.solve.source_solver import Solver
+from sosfuse2.solve.ray_geometry import create, normal_state
+from sosfuse2.solve.endpoint_cells import TransientGeometry
+from sosfuse2.solve.source_iteration import Solver
 from sosfuse2.atmosphere.stratosphere import build_optics, density
 from sosfuse2.foundation import paths
 

@@ -1,5 +1,7 @@
 """Per-state contexts and file-level cache dependencies of promoted definitions."""
 
+from sosfuse2.solve import endpoint_cells
+from sosfuse2.solve import ray_bundle
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,7 +65,7 @@ def test_column_producers_invalidate_caches_but_coefficients_only_sign_products(
             {}, air_surface_number_density_m3=2.5469e25, z_km=density.grid(161), table=np.ones((161, 2)), mask=3
         )
     )
-    bundle = gm.Bundle([gm.TransientGeometry(s, scope).cell(11)], np)
+    bundle = ray_bundle.Bundle([endpoint_cells.TransientGeometry(s, scope).cell(11)], np)
     c = dict(strato_old=old, strato_profile=dict(center=21.0, sigma=3.0, norm=1.0))
     actual_read = Path.read_bytes
 

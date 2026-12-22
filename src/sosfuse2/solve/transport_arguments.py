@@ -9,7 +9,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import launch_budget, bundle_columns
+from .launch_state import LaunchInputs, LaunchMetrics, LaunchOutputs
+
+from . import ray_bundle, bundle_columns
 from ..backends.flags import MOMENTS, QUERY
 from ..backends import vram_trace
 from ..backends.arithmetic import F
@@ -51,6 +53,7 @@ def ksplit_pointer_args(kb, aero):
         slim_dump=kb.get('dump', np.uint64(0)),
     )
 
+
 def _source_sidecar(context, launch, s, phase):
     """Pack SH coefficients for the consumer selected for this pass."""
     cfg = context.config(launch.W)
@@ -90,10 +93,10 @@ def _strato_arguments(launch, columns):
     )
 
 
-def assemble_transport_arguments(context, launch, bundle, s):
+def assemble_transport_arguments(context, launch: LaunchOutputs, bundle, s) -> LaunchInputs:
     """Bind the common parameters through ray_geometry. Scheduling appends the optional tail."""
     if context.config(launch.W).layered:
-        launch_budget.layer_rays(bundle, context.xp, context.host, context.layer_edges_km)
+        ray_bundle.layer_rays(bundle, context.xp, context.host, context.layer_edges_km)
     elif bundle.arrays['ray_geometry'].shape[1] != 3:
         raise RuntimeError(
             'E_LAYERS_BUNDLE: these ray constants were widened for homogeneous shells; build a new bundle'
@@ -102,7 +105,7 @@ def assemble_transport_arguments(context, launch, bundle, s):
     c, dc, rays = launch.c, launch.dc, bundle.arrays
     # The SH specialization reads a synthesized convolution table in the gval slot.
     first, phase = launch.first, launch.phase
-    launch.ground_sh_l = context.ground_sh_l if first and phase in (MOMENTS, QUERY) and 'ground_sh' in dc else 0
+    ground_sh_l = context.ground_sh_l if first and phase in (MOMENTS, QUERY) and 'ground_sh' in dc else 0
     args = dict(
         cells=np.int32(launch.ncell),
         nh=np.int32(len(s.geo.h)),
@@ -141,7 +144,7 @@ def assemble_transport_arguments(context, launch, bundle, s):
         gm=dc['gm'],
         goff=dc['goff'],
         gdir=dc['gdir'],
-        gval=dc['ground_sh'] if launch.ground_sh_l else dc['gval'],
+        gval=dc['ground_sh'] if ground_sh_l else dc['gval'],
         height=c['height'],
         aerosol_g=c['g'],
         mix=c['mix'],
@@ -171,7 +174,7 @@ def assemble_transport_arguments(context, launch, bundle, s):
         moment_error=launch.xp.empty(1, 'f4'),  # replaced for global moment accumulation
         ray_geometry=rays['ray_geometry'],
     )
-    launch.args = args
+    return LaunchInputs(**vars(launch), args=args, ground_sh_l=ground_sh_l, metrics=LaunchMetrics())
 
 
 def _cell_order(xp, offsets, edges, parts):

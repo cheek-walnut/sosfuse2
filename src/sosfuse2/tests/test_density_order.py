@@ -10,8 +10,9 @@ import numpy as np
 from sosfuse2.backends import numpy_reference
 from sosfuse2.checks import testkit
 from sosfuse2.atmosphere.density import interpolate32
-from sosfuse2.solve.ray_geometry import create, TransientGeometry, normal_state
-from sosfuse2.solve.source_solver import sh_aux
+from sosfuse2.solve.ray_geometry import create, normal_state
+from sosfuse2.solve.endpoint_cells import TransientGeometry
+from sosfuse2.solve.sh_sidecar import sh_aux
 from sosfuse2.asset_tools.strato_states import build
 from sosfuse2.tests.cuda_host import STUB, compile_scalar_library, defines
 

@@ -70,14 +70,14 @@ def prepare(monkeypatch, width, flags, first, phase, split=False):
         bundle.strato_columns = {(20., 2., 1.): np.full(4, .25, 'f4')}
     field = np.ones((4, rows, width), 'f4')
     boundary = np.full((2, width), 2., 'f4')
-    monkeypatch.setattr(transport_launch, '_section_clock_directory', lambda k: 'clocks' if k.config(width).instrumented else None)
+    monkeypatch.setattr(transport_launch, 'section_clock_directory', lambda k: 'clocks' if k.config(width).instrumented else None)
     launch = kernel._prepare_launch(
         bundle, state, field, first=first, phase=phase, boundary=boundary, record=None,
         table_query=False, direct_sun=True,
     )
-    transport_launch._prepare_launch_order(kernel, launch, bundle)
-    transport_launch._select_transport_kernels(kernel, launch, bundle)
-    return kernel, launch, bundle
+    launch = transport_launch._prepare_launch_order(kernel, launch, bundle)
+    launch = transport_launch._select_transport_kernels(kernel, launch, bundle)
+    return kernel, SimpleNamespace(**vars(launch)), bundle
 
 
 @pytest.mark.parametrize(('width', 'flags', 'first', 'phase', 'variant'), [
@@ -153,7 +153,7 @@ def test_slim_rays_bind_the_latest_buffers_and_omit_cell_scheduling(monkeypatch)
     assert 'cell_order' in cell_arguments(launch, 1, 3)
     kernel.split.ksplit_aero = np.zeros(12, 'f4')
     launch.kb.update(c0cp_ptr=np.uint64(8192), dump=np.empty(9, 'f4'))
-    launch.report = dict(gpu_seconds=0., max_seconds=0.)
+    launch.metrics.report = dict(gpu_seconds=0., max_seconds=0.)
     calls = []
     kernel.budget.timed_launch = lambda kind, raw, grid, block, args, *rest: calls.append(args) or .25
     rays = np.empty(120, 'f4')
@@ -183,7 +183,7 @@ def test_first_ray_spans_keep_queue_local_and_projection_absolute(monkeypatch, m
     launch.fast_first = False
     launch.cum = np.arange(launch.nr + 1, dtype='f8')
     launch.kind = 'first1_phase0_W15_rays'
-    launch.report = dict(gpu_seconds=0., max_seconds=0., chunks=0, max_cells=0, max_rays=0)
+    launch.metrics.report = dict(gpu_seconds=0., max_seconds=0., chunks=0, max_cells=0, max_rays=0)
     kernel.backend = 'cupy'
     copies = []
     kernel.host = lambda value: copies.append(value) or value.copy()
@@ -191,7 +191,8 @@ def test_first_ray_spans_keep_queue_local_and_projection_absolute(monkeypatch, m
     kernel.fl_project_kernel = lambda *args, **kw: 'project'
     kernel.budget.next_chunk_end = lambda kind, start, stop, step, work, initial: min(stop, start + 1)
     monkeypatch.setattr(ray_launch, '_radiance_budget', lambda launch: 4 * 4 * 15 * 4)
-    ray_launch.prepare_ray_buffers(launch, bundle, kernel.backend, kernel.host)
+    buffers = ray_launch.prepare_ray_buffers(launch, bundle, kernel.backend, kernel.host)
+    vars(launch).update(vars(buffers))
     assert launch.ray_spans == [(0, 2), (2, 3), (3, 4)]
     assert launch.ray_rads.shape == (3, 4 * 15)
     rays, cells = [], []
@@ -217,10 +218,10 @@ def test_first_ray_spans_keep_queue_local_and_projection_absolute(monkeypatch, m
         return 0.
 
     kernel.budget.timed_launch = timed
-    queue = ray_launch.RayQueue(launch, bundle, kernel.budget, kernel.K)
+    queue = ray_launch.RayQueue(launch, bundle, kernel.budget, kernel.K, kernel.host)
     for span in launch.ray_spans:
         launch.ray_rads.fill(np.nan)
-        ray_launch._launch_ray_ranges(queue, kernel.host, cell_span=span)
-        ray_launch._project_ray_ranges(queue, kernel.host, kernel.fl_project_kernel, cell_span=span)
+        ray_launch.launch_ray_ranges(queue, cell_span=span)
+        ray_launch.project_ray_ranges(queue, kernel.fl_project_kernel, cell_span=span)
     assert rays == list(range(11, 18)) and cells == list(range(4))
     assert len(copies) == 1 and copies[0] is offsets

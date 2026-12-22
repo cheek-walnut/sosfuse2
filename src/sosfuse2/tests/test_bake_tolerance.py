@@ -1,4 +1,5 @@
 """Probe solver arguments in the real state and persistent-service processes."""
+from sosfuse2.solve import endpoint_cells
 import json
 import os
 from pathlib import Path
@@ -61,7 +62,8 @@ def test_source_and_derived_cache_require_original_tolerance(tmp_path):
 SPY = """
 import json, os, runpy, sys
 from pathlib import Path
-from sosfuse2.solve.source_solver import Solver, source_size
+from sosfuse2.solve.source_iteration import Solver
+from sosfuse2.backends.sh_layout import source_size
 def spy(self, max_eval, tolerance):
     with open(os.environ['TOL_CALLS'], 'a') as f:
         print(json.dumps([os.getpid(), max_eval, tolerance]), file=f, flush=True)
@@ -151,7 +153,7 @@ def test_mirror_publication_kill_boundaries(tmp_path):
             geometry.publish_json(height, {'height':1.2})
             os._exit(1)
         assert os.waitpid(p, 0)[1] == signal.SIGKILL
-        geo = SimpleNamespace(packed=lambda:geometry.PackedCache(folder/'packed'), column_path=True, cache=folder)
+        geo = SimpleNamespace(packed=lambda:endpoint_cells.PackedCache(folder/'packed'), column_path=True, cache=folder)
         assert cache_complete(geo) is after
         assert (endpoint.key in cs.scan(root)[0]) is after
         # Store publication for every transferable shape. Endpoint dependencies already exist.

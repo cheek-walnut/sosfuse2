@@ -287,7 +287,8 @@ def test_layered_caps_of_observer_queries(monkeypatch):
     for first, kind in ((True, 'first order'), (False, 'a warm pass')):
         source = 'fewer incoming directions or path nodes'
         for phase, remedy in ((0, source), (1, source), (2, 'fewer path nodes per sightline or fewer sightlines per cell')):
-            launch = SimpleNamespace(first=first, phase=phase, has_boundary=False, record=None,
+            from sosfuse2.tests.test_fast_transport import _test_launch
+            launch = _test_launch(first=first, phase=phase, has_boundary=False, record=None,
                                      ks=False, mode='fixed', step=1, W=1, ncell=1, fast=None, ground_sh_l=0,
                                      args={}, xp=np, moments=np.zeros(1, 'f4'))
             with pytest.raises(RuntimeError, match=f'^E_LAUNCH_BUDGET: .* of {kind} exceed .*; use {remedy}$'):

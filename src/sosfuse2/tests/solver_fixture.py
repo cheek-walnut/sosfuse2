@@ -1,5 +1,6 @@
 """Small full-domain solvers and serial execution for numerical tests."""
 
+from sosfuse2.solve import endpoint_cells
 import copy
 import json
 from types import SimpleNamespace
@@ -61,5 +62,5 @@ def small_solver(path, T=120, upper_air='vacuum', backend='numpy', step=.5, wave
         from sosfuse2.atmosphere import stratosphere
 
         stratosphere.attach(s, ctx)
-    s.geo.pack = lambda p, rays, n: ray_geometry.pack(p, rays, n, s, ctx, ground=False)
+    s.geo.pack = lambda p, rays, n: endpoint_cells.pack(p, rays, n, s, ctx, ground=False)
     return s, ctx

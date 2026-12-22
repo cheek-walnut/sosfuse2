@@ -232,7 +232,8 @@ def _plain_layer(p, d, profile):
     )
 
 
-def _strato_columns(p, d, binding, profile, n, out, backend):
+def strato_columns(p, d, binding, profile, n, out, backend):
+    """Accumulate native stratospheric columns or return False for the NumPy fallback."""
     from . import shell_segments as shell
 
     if (

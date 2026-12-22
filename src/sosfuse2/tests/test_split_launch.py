@@ -198,7 +198,7 @@ def split_fixture(monkeypatch, mode, verify, phase, fail=False):
         iteration=0, chunks=[(0, 2), (2, 4)], pcum=np.arange(5), pmax=2, hdr64=np.zeros(6, 'i8'),
         plans={}, store=False, resident=True, stored_bytes=0,
     )
-    launch.report = dict(chunks=0, gpu_seconds=0., max_seconds=0., max_cells=0)
+    launch.metrics.report = dict(chunks=0, gpu_seconds=0., max_seconds=0., max_cells=0)
     launch.raws = [('_prod', 'prod'), ('_slim', 'slim')]
     launch.block, launch.grid_y, launch.shared, launch.cum = (128,), 1, 0, np.arange(5)
     kernel.split.vprod_kernels = lambda *args: (lambda *args: None, 'vprod')
@@ -250,7 +250,7 @@ def test_visitor_pass_replays_then_restores(monkeypatch, capsys, mode, phase, ve
     split_rays = mode == 3 and phase == 0
     stages += ['slimdump', 'slimray', 'project'] if split_rays else ['slim']
     assert events == stages * 2 and 'dump' not in launch.kb
-    assert launch.report == dict(chunks=2, gpu_seconds=.25 * len(events), max_seconds=.25, max_cells=2)
+    assert launch.metrics.report == dict(chunks=2, gpu_seconds=.25 * len(events), max_seconds=.25, max_cells=2)
     np.testing.assert_array_equal(launch.flux, 3.)
     if phase == 0:
         np.testing.assert_array_equal(launch.moments, 2.)

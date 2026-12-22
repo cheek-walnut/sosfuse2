@@ -14,7 +14,7 @@ from ..precompute import column_parallel as cp
 from ..precompute.packed_cache import SerialPackedCache as SerialPackedCache
 from ..foundation.top import Domain
 from .endpoint_cells import EndpointCells, PackedCache as PackedCache
-from .geometry_workers import ENV as ENV, _event, worker_setting as worker_setting, workers
+from .geometry_workers import ENV as ENV, worker_event, worker_setting as worker_setting, workers
 
 _GEOMETRY = None
 _SOURCE_DRIFT = None
@@ -80,7 +80,7 @@ def build_cells(write, setting, ncell, cell_arrays, progress):
     count = min(requested, ncell)
     if count <= 1:
         if requested > 1:
-            _event('fallback', 1, 0, 'fewer than two cells', started)
+            worker_event('fallback', 1, 0, 'fewer than two cells', started)
         return write(ncell, cell_arrays, progress)
     completed = 0
     try:
@@ -128,8 +128,8 @@ def build_cells(write, setting, ncell, cell_arrays, progress):
             if str(exc).startswith('E_COLUMN_WORKER_SOURCE_DRIFT:')
             else type(exc).__name__ + ': ' + str(exc)
         )
-        _event('fallback', count, completed, reason, started)
+        worker_event('fallback', count, completed, reason, started)
         # Original writer resumes after the committed prefix and overwrites
         # any uncommitted bytes, including a partially written failed cell.
         return write(ncell, cell_arrays, progress)
-    _event('parallel', count, completed, None, started)
+    worker_event('parallel', count, completed, None, started)

@@ -4,6 +4,8 @@ Each path runs two chunks, so the second chunk must account for its
 absolute offset. The fast paths include a partial block with idle warps.
 """
 
+from sosfuse2.solve import bundle_queries
+from sosfuse2.solve import endpoint_cells
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -17,7 +19,7 @@ from sosfuse2.atmosphere.stratosphere import source_size
 from sosfuse2.backends import numpy_reference
 from sosfuse2.checks import reference_checks, testkit
 from sosfuse2.foundation import paths
-from sosfuse2.solve import bundle_columns, fast_transport, ksplit_plan, ray_bundle, ray_geometry
+from sosfuse2.solve import bundle_columns, fast_transport, ksplit_plan, ray_bundle
 from sosfuse2.tests import cuda_host
 from sosfuse2.tests.solver_fixture import serial as serial
 from sosfuse2.tests.solver_fixture import small_solver
@@ -158,14 +160,14 @@ def _check(folder, case):
     state, context = small_solver(folder / 'geo', T=80, wavelengths=waves, directions=directions)
     kernel = state.kernel
     kernel.block_size = case.threads
-    geometry = ray_geometry.TransientGeometry(state, context)
+    geometry = endpoint_cells.TransientGeometry(state, context)
     groups = []
     for i in (6, 12, 14):
         # Span ground and sky. At order 16 the planner needs at least
         # 54 rays per cell to reuse directions in a warm moment pass.
         cell = geometry.cell(i)
         index = np.linspace(0, len(cell['d']) - 1, 55, dtype=int) if dense else [0, 1, -1]
-        groups.append(ray_geometry.subset(cell, index))
+        groups.append(bundle_queries.subset(cell, index))
     bundle = ray_bundle.Bundle(groups)
     bundle_columns.prepare_bundle(kernel, kernel.setup(state, bundle.nq), bundle)
     bundle.host_coordinates = bundle.arrays

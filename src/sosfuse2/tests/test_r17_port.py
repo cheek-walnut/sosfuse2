@@ -11,6 +11,7 @@ Run: python -B -m sosfuse2.tests.test_r17_port
 7 stage1 wiring: cuda S2 NVRTC options/keys, env 0 override, separate memo, fl_project options.
 """
 
+from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve.bundle_columns import end_columns
 from sosfuse2.foundation import paths
 import contextlib
@@ -194,7 +195,6 @@ class PreviewReuse(unittest.TestCase):
 class Nphi(unittest.TestCase):
     def test_full_default_16_and_reduced_64_generates_more_rays_than_32(self):
         from sosfuse2.jobs import run_state as rv
-        from sosfuse2.solve import ray_geometry as gm
         from sosfuse2.asset_tools.strato_states import build
 
         # The full engine grid starts with 64 azimuths. The grid hook in solve/build.py uses the configured nphi.
@@ -219,7 +219,7 @@ class Nphi(unittest.TestCase):
                 s, scope = rv.create_configured(
                     tmp / f'prepare{nphi}', cfg, np.array([550.0]), 'numpy', build()['states'][1]
                 )
-                g = gm.TransientGeometry(s, scope)
+                g = endpoint_cells.TransientGeometry(s, scope)
                 g.cell(0)
                 self.assertEqual(s.geo.cfg['nphi'], nphi)
                 rays[nphi] = g.stats['rays']

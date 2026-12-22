@@ -1,5 +1,8 @@
 """Per-execution upper boundary: CPU settings and independent support integrals."""
 
+from sosfuse2.solve import endpoint_cells
+from sosfuse2.solve import ray_bundle
+from sosfuse2.solve import source_iteration
 import ctypes
 from functools import partial
 import json
@@ -262,8 +265,8 @@ def test_small_vacuum_and_first_order(tmp_path, monkeypatch, fixed_grid):
     all_values = []
     for T in (80, 120):
         s, ctx = small_solver(tmp_path / str(T), T)
-        geo = ray_geometry.TransientGeometry(s, ctx)
-        wrapper = source_solver.Solver(s, geo, prepared=True)
+        geo = endpoint_cells.TransientGeometry(s, ctx)
+        wrapper = source_iteration.Solver(s, geo, prepared=True)
         x = np.zeros((s.geo.ns, source_size(s), s.W), 'f4')
         observed = []
         s.export_first_order = True
@@ -310,7 +313,7 @@ def test_reused_aerosol_column_matches_fresh_pack(tmp_path, monkeypatch, method,
     def fresh(profile):
         old.profiles = partial(shell.profiles, profile, domain=d)
         old.aerosol_descriptor = profile.descriptor()
-        return ray_geometry.pack(starts, rays, 1, s, scope)
+        return endpoint_cells.pack(starts, rays, 1, s, scope)
 
     common = fresh(ExponentialProfile(1., True))
     target = ExponentialProfile(3., True)
@@ -319,7 +322,7 @@ def test_reused_aerosol_column_matches_fresh_pack(tmp_path, monkeypatch, method,
         s.aerosol_profile = dict(tag='two_layer', vector=target.vector)
     expected = fresh(target)['end_columns'][:, 1]
     assert expected[0] == 0 and expected[1] > 0
-    counts, edges, _ = ray_geometry._csr_vector(common['edges'], common['lower'])
+    counts, edges, _ = ray_bundle.csr_vector(common['edges'], common['lower'])
     host = dict(starts=starts, dirs=rays, cell_off=np.arange(3), edges=edges,
                 edge_off=np.r_[0, counts.cumsum()], end_col=common['end_columns'].astype('f4'))
     geometry = ray_geometry.TwoLayerGeometry.__new__(ray_geometry.TwoLayerGeometry)

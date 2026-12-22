@@ -5,52 +5,32 @@ after compilation. _FastPass owns the buffers and table pages for its chunks.
 test_fused_host.py exercises the direct producer and consumer on CPU threads.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import numpy as np
 
 from . import launch_budget
 from ..backends.flags import QUERY
 from ..backends import vram_budget, vram_trace
-from ..backends.sh_layout import FastTransport, count
+from ..backends.sh_layout import count
 from ..backends.vram_budget import aero_w
-from .launch_budget import TABLE_WORK_RATE, _work_seconds
+from .launch_budget import TABLE_WORK_RATE, work_seconds
 from .sh_sidecar import sh_quad_spline_basis, sh_spline_basis
 from .transport_arguments import CellSpan, projection_arguments, slim_projection_arguments
 from .transport_program import compile_entry
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class FastPlan:
-    """One producer choice for an entire pass. Recompute the cell ranges after compilation.
-
-    The source and optional table remain resident across chunks. The compiled
-    kernels' local memory is charged separately when the final ranges are chosen.
-    """
-
-    layout: FastTransport
-    chunks: list[tuple[int, int]]
-    work: np.ndarray
-    resident_bytes: int
-    owners: np.ndarray | None = None
-    zero_volume: bool = False
-    kernels: dict | None = None
-
-    @property
-    def angular(self):
-        return self.layout.role == 'angular'
-
-
-class _FastResourceError(RuntimeError):
+class FastResourceError(RuntimeError):
     """The compiled variant cannot launch on this device."""
 
     pass
 
 
-def _transport_resource_error(exc):
+def transport_resource_error(exc):
+    """Allow fallback only for allocation and launch resource failures."""
     # Both CUDA APIs use 2 for allocation failure and 701 for launch resource
     # exhaustion. An invalid address, bad argument or budget error must propagate.
-    return isinstance(exc, (MemoryError, _FastResourceError)) or (
+    return isinstance(exc, (MemoryError, FastResourceError)) or (
         type(exc).__name__ in ('CUDADriverError', 'CUDARuntimeError') and getattr(exc, 'status', None) in (2, 701)
     )
 
@@ -206,7 +186,7 @@ class FastExecutor:
                 a,
                 b,
             )
-            launch.charge_table(seconds)
+            launch.metrics.charge_table(seconds)
         indices = np.arange(nh * nc)
         return ((self.host(marks)[indices // 32] >> (indices % 32)) & 1).astype(bool)
 
@@ -238,7 +218,7 @@ class FastExecutor:
                 launch_budget.cell_work(bundle, self.xp, self.host, edges) * bundle.nq,
             )
             counts = np.where(used, counts, 0)
-        if not _hg_fits(layout, counts, vram_budget.available_memory(self.xp), _work_seconds(self.budget.device()[1])):
+        if not _hg_fits(layout, counts, vram_budget.available_memory(self.xp), work_seconds(self.budget.device()[1])):
             return
         owners = np.flatnonzero(counts).astype('i4')
         name = 'hg_strato_direction_table' if layout.strato else 'hg_direction_table'
@@ -247,12 +227,12 @@ class FastExecutor:
         prefilter = entry(prefilter_name)
         ids = self.xp.asarray(owners)
         shape = (nodes, nodes, layout.stride, 2) if layout.strato else (nodes, nodes, layout.stride)
-        launch.hg_pages, pointers = _direction_pages(self.xp, len(counts), owners, layout.HG_PAGE_CELLS, shape)
+        pages, pointers = _direction_pages(self.xp, len(counts), owners, layout.HG_PAGE_CELLS, shape)
         dc = launch.dc
         work = np.r_[0, np.cumsum(counts[owners], dtype='i8')] * nodes**2 * launch.W * channels
         pwork = np.arange(owners.size + 1, dtype='i8') * (2 * nodes * nodes * launch.W * channels)
         rows = layout.THREADS // layout.stride
-        for start, end, page in launch.hg_pages:
+        for start, end, page in pages:
             for a, b in self.budget.table_ranges(name, start, end, work):
                 kargs = (
                     (ids[a:], dc['goff'], dc['gdir'], dc['gval'], dc['strato_chi'], launch.c['g'], page[a - start :])
@@ -272,7 +252,7 @@ class FastExecutor:
                     b,
                 )
                 if layout.strato or launch.phase == QUERY:
-                    launch.charge_table(seconds)
+                    launch.metrics.charge_table(seconds)
             for a, b in self.budget.table_ranges(prefilter_name, start, end, pwork):
                 seconds = self.budget.timed_launch(
                     prefilter_name,
@@ -287,10 +267,9 @@ class FastExecutor:
                     b,
                 )
                 if layout.strato or launch.phase == QUERY:
-                    launch.charge_table(seconds)
+                    launch.metrics.charge_table(seconds)
         # A null offset pointer selects the table in the first-light kernel.
-        launch.args['gval'] = self.xp.asarray(pointers)
-        launch.args['goff'] = np.uint64(0)
+        return pages, self.xp.asarray(pointers)
 
     def fast_vprod_kernels(self, layout, spec, raw_cache, attributes):
         """Read the resources of each compiled entry, then check the current free memory."""
@@ -332,7 +311,7 @@ class FastExecutor:
                     attributes[str(layout.W)] = attrs
                 break
             else:
-                raise _FastResourceError(f'No resident block for {name} at L{layout.L}, FW{layout.W}')
+                raise FastResourceError(f'No resident block for {name} at L{layout.L}, FW{layout.W}')
         return out
 
     def sh_table_basis(self, layout):
@@ -361,8 +340,8 @@ class FastExecutor:
 
         for a, b in self.budget.table_ranges(name, 0, launch.ncell, work):
             elapsed = self.budget.timed_launch(name, clear, (), (), (launch.flux[a:b],), 0, b - a, work, a, b)
-            launch.charge(elapsed)
-            launch.finish_chunk(b - a)
+            launch.metrics.charge(elapsed)
+            launch.metrics.finish_chunk(b - a)
 
 
 class _FastPass:
@@ -445,9 +424,9 @@ class _FastPass:
                         b,
                     )
                     if launch.phase == QUERY:
-                        launch.charge_table(elapsed)
+                        launch.metrics.charge_table(elapsed)
                     else:
-                        launch.charge(elapsed)
+                        launch.metrics.charge(elapsed)
         return fast.xp.asarray(pointers)
 
     def run(self):
@@ -461,8 +440,8 @@ class _FastPass:
             while a < limit:
                 b = fast.budget.budget_end(group, a, limit, launch.step, work, initial)
                 seconds = fast.budget.timed_launch(group, self._execute, (), (), (a, b), 0, b - a, work, a, b)
-                launch.charge(seconds)
-                launch.finish_chunk(b - a)
+                launch.metrics.charge(seconds)
+                launch.metrics.finish_chunk(b - a)
                 a = b
 
     def _execute(self, grid, block, args, shared_mem):

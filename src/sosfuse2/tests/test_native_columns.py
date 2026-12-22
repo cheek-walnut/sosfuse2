@@ -20,7 +20,7 @@ def model(domain):
     geometry = partial(shell.geometry_segments, aerosol, domain=domain)
     old = SimpleNamespace(domain=domain, profiles=partial(shell.profiles, aerosol, domain=domain),
                           probe=SimpleNamespace(gl=shell.gl, boundaries=partial(shell.boundaries, domain=domain)),
-                          geometry_segments=geometry, _strato_quadrature=(geometry, rays._strato_columns))
+                          geometry_segments=geometry, _strato_quadrature=(geometry, rays.strato_columns))
     z = np.arange(domain.n) * domain.step_km
     optics = dict(domain=domain, mask=3, scale=1., meta=dict(no2={}),
                   table=np.column_stack((1 + z / 100, 2 - z / 150, .3 + z / 400)))

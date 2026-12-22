@@ -8,7 +8,8 @@ import pytest
 
 from sosfuse2.backends.sh_layout import FastTransport
 from sosfuse2.backends.vram_budget import aero_w
-from sosfuse2.solve.fast_transport import FastPlan, _direction_pages
+from sosfuse2.solve.launch_state import FastPlan
+from sosfuse2.solve.fast_transport import _direction_pages
 from sosfuse2.tests.test_transport_arguments import parameters, prepare, preprocess
 
 
@@ -55,7 +56,7 @@ def test_warm_stages_use_matching_views(monkeypatch, role, phase, zero, strato):
     launch.args['dirs'] = bundle.arrays['dirs'] = np.arange(12, dtype='f4')
     bundle._fast_vprod_meta = co, points
     chunks = [(0, 2), (2, 4)]
-    launch.report = dict(chunks=0, gpu_seconds=0., max_seconds=0., max_cells=0)
+    launch.metrics.report = dict(chunks=0, gpu_seconds=0., max_seconds=0., max_cells=0)
     launch.src[:] = np.arange(launch.src.size).reshape(launch.src.shape)
     kernel.xp = SimpleNamespace(empty=empty, zeros=np.zeros, asarray=np.asarray)
     kernel.budget.budget_end = lambda name, start, limit, *rest: limit
@@ -131,6 +132,6 @@ def test_warm_stages_use_matching_views(monkeypatch, role, phase, zero, strato):
                            zero_volume=zero, kernels=kernels)
     kernel.fast.fast_vprod_launch(launch, bundle, True)
     assert events == table + 2 * per_chunk
-    assert launch.report['chunks'] == launch.report['max_cells'] == 2
-    assert launch.report['gpu_seconds'] + launch.table_seconds == .125 * len(table) + .25
-    assert launch.table_seconds == (.125 if phase == 2 and table else 0.)
+    assert launch.metrics.report['chunks'] == launch.metrics.report['max_cells'] == 2
+    assert launch.metrics.report['gpu_seconds'] + launch.metrics.table_seconds == .125 * len(table) + .25
+    assert launch.metrics.table_seconds == (.125 if phase == 2 and table else 0.)

@@ -444,7 +444,7 @@ def _medium(state, domain, obs, spec, aerosol):
     )
     # Associate the optional scalar integral with this particular geometry binding.
     # Serialized geometry-only workers and replacement providers need only the iterator.
-    medium._strato_quadrature = (medium.geometry_segments, ray_columns._strato_columns)
+    medium._strato_quadrature = (medium.geometry_segments, ray_columns.strato_columns)
     optical = density.build(state, domain)
     amounts = components.optics_state(state, optical)
     if not components.reference_active() and 'no2' not in spectral:

@@ -22,31 +22,11 @@ from ..foundation.atomic_io import write_json
 from ..foundation.timers import stage
 from ..foundation.top import Domain
 from ..precompute import endpoint_identity
-from ..precompute.packed_cache import (
-    DTYPES as DTYPES,
-    FIELDS as FIELDS,
-    TRAIL as TRAIL,
-    SerialPackedCache as SerialPackedCache,
-)
-from . import source_solver
-from .aerosol_column_store import load_or_build_column
+from . import aerosol_column_store as store, source_solver
 from .bundle_columns import density_key
-from .bundle_queries import subset as subset
 from .endpoint_cells import EndpointCells, PackedCache, TransientGeometry, pack
-from .source_solver import Kernel as Kernel, load_engine
-
-# Existing imports of the bundle and its device helpers continue to work here.
-from .ray_bundle import (
-    Bundle as Bundle,
-    _csr_loop as _csr_loop,
-    _csr_vector as _csr_vector,
-    device_geometry as device_geometry,
-    device_paths as device_paths,
-    layer_paths as layer_paths,
-    packed_bundles,
-    shadow_interval as shadow_interval,
-    upload_geometry as upload_geometry,
-)
+from .source_solver import load_engine
+from .ray_bundle import packed_bundles
 
 
 def normal_state():
@@ -469,3 +449,50 @@ class EndpointTwoLayerGeometry(TwoLayerGeometry):
     """Use the shared endpoint identity for the pipeline and its planner."""
 
     _version = endpoint_identity.SIGNATURE_VERSION
+
+
+def load_or_build_column(geometry, host=None):
+    """Return the checked values, how they were obtained and the original source height."""
+    result = resolve_column(geometry, host)
+    return result.values, result.method, result.source_height
+
+
+def resolve_column(geometry, host=None):
+    """Read one snapshot. After a miss, retry under the shared per-height writer lock."""
+    import fcntl
+    from ..atmosphere.tropo_profile import same_source
+    from ..foundation.timers import stage
+
+    height = geometry.s.kernel.height
+    preparing_on_cpu = host is None
+    path = geometry.column_path(height)
+    rays = store.packed_ray_count(geometry) if host is None else len(host['dirs'])
+    known_size = rays is not None
+    if rays is None:
+        host, _ = geometry.host_arrays()
+        rays = len(host['dirs'])
+    source = json.loads((geometry.cache / 'source_height.json').read_text())['height']
+    with stage('aerosol_column_load'):
+        column = store.read_column(path, rays)
+    if column is not None:
+        return store.Column(column, 'cached', source, ready=known_size)
+    path.parent.mkdir(exist_ok=True)
+    with path.with_suffix('.f4.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        column = store.read_column(path, rays)
+        if column is not None:
+            return store.Column(column, 'cached', source, ready=False)
+        if host is None:
+            host, _ = geometry.host_arrays()
+        started = time.monotonic()
+        if same_source(geometry.s, source, height):
+            column = np.array(host['end_col'][:, 1])
+            how = 'common layer (same height)'
+        else:
+            with stage('aerosol_column_compute'):
+                column = geometry.recompute_column(host, height)
+            how = 'computed'
+        column = store.write_column(path, column, len(host['dirs']))
+        if preparing_on_cpu:
+            print(f'CPU_AEROSOL_COLUMN height={height} how={how} seconds={time.monotonic() - started:.2f}', flush=True)
+        return store.Column(column, how, source, ready=False)

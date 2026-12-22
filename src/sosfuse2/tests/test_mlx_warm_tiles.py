@@ -17,7 +17,8 @@ from sosfuse2.backends.sh_layout import count
 from sosfuse2.foundation.top import Domain
 from sosfuse2.rays import incoming_rings, shell_segments as shells
 from sosfuse2.solve.engine_core import basis_at
-from sosfuse2.solve.ray_geometry import pack, subset
+from sosfuse2.solve.endpoint_cells import pack
+from sosfuse2.solve.bundle_queries import subset
 
 
 def _case(nmu=12, nphi=16, nq=12):
@@ -232,7 +233,8 @@ def test_first_light_tiled(tmp_path, monkeypatch):
     if not mx.metal.is_available():
         pytest.skip('Metal device unavailable')
     from sosfuse2.backends import mlx_backend, mlx_warm as warm
-    from sosfuse2.solve.ray_geometry import TransientGeometry, create
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
+    from sosfuse2.solve.ray_geometry import create
 
     waves = np.linspace(380.0, 760.0, 15).tolist()
     s, scope, _ = create(tmp_path / 'first15', 'selftest', waves, 'numpy', 128, state=_black_state())
@@ -267,7 +269,8 @@ def test_first_light_long_and_boundary(tmp_path):
     if not mx.metal.is_available():
         pytest.skip('Metal device unavailable')
     from sosfuse2.backends import mlx_warm as warm
-    from sosfuse2.solve.ray_geometry import TransientGeometry, create
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
+    from sosfuse2.solve.ray_geometry import create
 
     # Exercise NQ > 16 (NQ = 36), judge-like aerosol, and a nonzero boundary.
     waves = np.linspace(370.0, 810.0, 15).tolist()
@@ -374,7 +377,8 @@ def test_albedo_first_ground_and_warm(tmp_path):
         pytest.skip('Metal device unavailable')
     import copy
     from sosfuse2.backends import mlx_ops
-    from sosfuse2.solve.ray_geometry import TransientGeometry, create, normal_state
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
+    from sosfuse2.solve.ray_geometry import create, normal_state
 
     waves = np.linspace(380.0, 760.0, 15).tolist()
     for albedo in (0.24, 0.36):
@@ -437,7 +441,8 @@ def test_strato_albedo_first_ground_and_warm(tmp_path):
         pytest.skip('Metal device unavailable')
     import copy
     from sosfuse2.backends import mlx_ops
-    from sosfuse2.solve.ray_geometry import TransientGeometry, create, normal_state
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
+    from sosfuse2.solve.ray_geometry import create, normal_state
 
     waves = np.linspace(380.0, 760.0, 15).tolist()
     for albedo, tau in ((0.0, 0.03), (0.24, 0.03)):

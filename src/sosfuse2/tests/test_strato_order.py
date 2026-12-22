@@ -17,8 +17,10 @@ import numpy as np
 from sosfuse2.backends import numpy_reference
 from sosfuse2.atmosphere.stratosphere import source_size
 from sosfuse2.backends.flags import resolve_config
-from sosfuse2.solve.ray_geometry import create, TransientGeometry
-from sosfuse2.solve.source_solver import Solver, sh_aux
+from sosfuse2.solve.ray_geometry import create
+from sosfuse2.solve.endpoint_cells import TransientGeometry
+from sosfuse2.solve.source_iteration import Solver
+from sosfuse2.solve.sh_sidecar import sh_aux
 from sosfuse2.asset_tools.strato_states import build
 from sosfuse2.tests.cuda_host import build_phase_lut, compile_scalar_library, defines
 from sosfuse2.tests.test_strato_precision import numpy_lut

@@ -273,7 +273,8 @@ def rejects(out):
 
 def host(out):
     from sosfuse2.atmosphere import tropo_mie as tm
-    from sosfuse2.solve.ray_geometry import create, TransientGeometry, normal_state
+    from sosfuse2.solve.ray_geometry import create, normal_state
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.backends import numpy_reference
 
     r = {}
@@ -340,7 +341,7 @@ def host(out):
         mie_vs_hg_first_light_ratio_median=float(np.median(mie[..., 0][a[..., 0] > 0] / a[..., 0][a[..., 0] > 0])),
     )
     # 3. source_solver.Solver.apply multiplies the aerosol SH moments by the per-wavelength Mie eigenvalues (HG: g**l)
-    from sosfuse2.solve.source_solver import Solver
+    from sosfuse2.solve.source_iteration import Solver
     from sosfuse2.atmosphere.tropo_mie import eigen_by_sh
 
     class Unit:
@@ -377,7 +378,9 @@ C2OFF_RAY = C2OFF + (
 
 
 def gpu(out, only=None):
-    from sosfuse2.solve.ray_geometry import create, TransientGeometry, normal_state, Bundle
+    from sosfuse2.solve.ray_geometry import create, normal_state
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
+    from sosfuse2.solve.ray_bundle import Bundle
     from sosfuse2.backends import numpy_reference
     from sosfuse2.checks.validate import relative, moment_comparison
     from sosfuse2.atmosphere.stratosphere import source_size

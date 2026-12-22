@@ -15,8 +15,10 @@ import zipfile
 import zlib
 import numpy as np
 from ..backends.flags import MOMENTS, QUERY
-from ..solve.source_solver import Solver, load_engine
-from ..solve.ray_geometry import create, TransientGeometry, normal_state
+from ..solve.source_iteration import Solver
+from ..solve.source_solver import load_engine
+from ..solve.ray_geometry import create, normal_state
+from ..solve.endpoint_cells import TransientGeometry
 from ..atmosphere.density import LEGACY as DENSITY_LEGACY
 from ..backends import arithmetic as a
 from ..foundation import paths
@@ -601,7 +603,7 @@ def parity(output, block_size, field):
         src[:, :571] = np.tile(field, (1, 1, W))
         if enabled:
             src[:, 571:] = src[:, 10:571] * np.float32(0.1)
-        from ..solve.ray_geometry import Bundle
+        from ..solve.ray_bundle import Bundle
 
         bundle = Bundle([g], s.kernel.xp)
         for first in (True, False):

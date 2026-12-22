@@ -11,6 +11,7 @@ for sizing and transport_launch.py for dispatch. The ray, fast and split paths l
 fast_transport.py and ksplit.py.
 """
 
+from dataclasses import replace
 from functools import cached_property, partial
 import importlib.util
 
@@ -19,56 +20,22 @@ import numpy as np
 from ..backends import numpy_reference
 from ..backends.flags import (
     MOMENTS,
+    GROUND_FLUX,
     QUERY,
 )
 from ..backends.sh_layout import padded, source_size
 from ..foundation import paths
 from ..foundation.timers import stage
 from . import transport_launch
-from .kernel_context import KernelContext, _host_array, _TransportLaunch
-from ..backends.flags import GROUND_FLUX, ksplit_request as _ksplit_request  # noqa: F401
-from .kernel_context import KSPLIT_BLOCK as KSPLIT_BLOCK
+from .launch_state import LaunchRequest, LaunchConstants
+from .transport_arguments import assemble_transport_arguments
+from .kernel_context import KernelContext, host_array
 from .fast_transport import FastExecutor
 from .ksplit import SplitExecutor
 from .ksplit_plan import VisitorPlans
-from .transport_constants import PHASE_BINS, STRATO_COEFFICIENTS, _state_features, host_constants, upload_constants
+from .transport_constants import PHASE_BINS, STRATO_COEFFICIENTS, state_features, host_constants, upload_constants
 
-# Existing callers import the iteration driver and these helpers from source_solver.
-# Import new dependencies from their owning modules.
-from ..backends.arithmetic import F as F, norm_constants as norm_constants
-from ..backends.flags import default_flags, deterministic, resolve_config, stage1_flags  # noqa: F401
-from ..backends import vram_trace as vram_trace
-from ..backends.arithmetic import projection_cosines as projection_cosines
-from ..backends.cuda_source import kernel_source as kernel_source
-from ..backends.sh_layout import FastTransport, count, general_shared_bytes  # noqa: F401
-from ..foundation import top as top
-from ..foundation.harmonics import degree_slices as degree_slices
-from ..foundation.timers import TIMERS as TIMERS
-from .bundle_columns import end_columns as end_columns
-from .ground_sh import GRID_INTERVALS as GRID_INTERVALS
-from .launch_budget import LaunchBudget as LaunchBudget
-from .transport_program import CompileTarget, TransportProgram, compile_entry  # noqa: F401
-from ..backends.flags import KSPLIT_DEFAULT, KSPLIT_VARIANTS, STAGE1_FLAGS, ksplit_setting  # noqa: F401
-from ..backends.sh_layout import workspace as workspace
-from .ksplit import (  # noqa: F401
-    SLIM_PROJ_THREADS,
-    SLIM_PROJ_MOMENTS,
-    VPROD_VISITORS,
-    VPROD_ORDER,
-    VPROD_THREADS,
-    aero_w,
-    VPROD_SENTINEL,
-    VPROD_VERIFY_STAGE,
-    VPROD_VERIFY_WINDOW,
-    VPROD_STORE_BPP,
-    VPROD_COUNT_BLOCKS,
-    VPROD_COUNT_SHARED,
-    VPROD_PLAN_SRC,
-)
-from .launch_budget import FIRST_RAY_SPAN_CAP, TABLE_WORK_RATE  # noqa: F401
-from .sh_sidecar import sh_aux, sh_aux_pair, sh_aux_waves, sh_spline_basis, sh_quad_spline_basis  # noqa: F401
 from .source_iteration import Solver as Solver
-from .transport_launch import SECTION_CLOCK_NAMES, section_clock_summary  # noqa: F401
 
 KPAD = padded()
 
@@ -91,11 +58,11 @@ class Kernel(KernelContext):
 
     @cached_property
     def fast(self):
-        return FastExecutor(self.xp, self.budget, self.visitor_plans, partial(_host_array, self.xp))
+        return FastExecutor(self.xp, self.budget, self.visitor_plans, partial(host_array, self.xp))
 
     @cached_property
     def visitor_plans(self):
-        return VisitorPlans(self.xp, self.deterministic, _host_array)
+        return VisitorPlans(self.xp, self.deterministic, host_array)
 
     def setup(self, s, nq):
         """Create or recover one quadrature's constants, including preinstalled service inputs."""
@@ -103,7 +70,7 @@ class Kernel(KernelContext):
         c = self.constants.get(key)
         if c is None:
             with stage('kernel_setup'):
-                features = _state_features(self, s)
+                features = state_features(self, s)
                 self._configure_wavelengths(s, s.W)
                 c = self.constants[key] = host_constants(self, s, nq, features)
         elif getattr(self, '_W', None) != c['W']:
@@ -136,45 +103,52 @@ class Kernel(KernelContext):
         self.device_constants[key] = device
         return device
 
-    def _prepare_transport_constants(self, launch, bundle, s, field, boundary):
-        launch.xp = self.xp
-        launch.c = self.setup(s, bundle.nq)
-        launch.dc = self.constants_device(s, bundle.nq)
-        launch.W = s.W
-        launch.ncell = bundle.cells
-        launch.nr = bundle.rays
-        launch.ks = self.ksplit and not launch.first and launch.phase in (MOMENTS, GROUND_FLUX)
-        if launch.ks:
-            if launch.W != 15 or 'strato_ext' not in launch.c:
+    def _prepare_transport_constants(self, launch: LaunchRequest, bundle, s, field, boundary) -> LaunchConstants:
+        kb = None
+        c = self.setup(s, bundle.nq)
+        dc = self.constants_device(s, bundle.nq)
+        W = s.W
+        ncell = bundle.cells
+        nr = bundle.rays
+        ks = self.ksplit and not launch.first and launch.phase in (MOMENTS, GROUND_FLUX)
+        if ks:
+            if W != 15 or 'strato_ext' not in c:
                 raise ValueError(
                     'E_KSPLIT_STATE: SOSFUSE2_KSPLIT=1 needs 15 wavelengths and an enabled stratosphere '
                     '(five separable columns plus the strato profile, kernel.cu SINV)'
                 )
-            launch.kb = (
-                bundle.ksplit if launch.record else self.split.ksplit_columns(self.launch, bundle, s, field, launch.phase, boundary)
+            kb = (
+                bundle.ksplit
+                if launch.record
+                else self.split.ksplit_columns(self.launch, bundle, s, field, launch.phase, boundary)
             )
             if launch.record == 'record':
                 # Each recorded wavelength integrates one unit-basis extinction column.
-                launch.dc = transport_launch._recording_constants(launch.xp, launch.dc, launch.W)
+                dc = transport_launch.recording_constants(self.xp, dc, W)
             else:
-                launch.kb['hdr32'][0:1].fill(2)
+                kb['hdr32'][0:1].fill(2)
+        return LaunchConstants(**vars(launch), xp=self.xp, c=c, dc=dc, W=W, ncell=ncell, nr=nr, ks=ks, kb=kb)
 
     def _prepare_launch(self, bundle, state, field, *, first, phase, boundary, record, table_query, direct_sun):
         """Bind inputs and allocate the outputs that survive a fast-path retry."""
-        launch = _TransportLaunch(
-            first=first, phase=phase, has_boundary=boundary is not None, record=record, table_query=table_query
+        request = LaunchRequest(
+            section_dir=transport_launch.section_clock_directory(self),
+            first=first,
+            phase=phase,
+            has_boundary=boundary is not None,
+            record=record,
+            table_query=table_query,
         )
-        launch.section_dir = transport_launch._section_clock_directory(self)
-        self._prepare_transport_constants(launch, bundle, state, field, boundary)
+        launch = self._prepare_transport_constants(request, bundle, state, field, boundary)
         if not direct_sun:
             # The refracted path adds its own direct beam. An opaque solar column
             # leaves ground-reflected first light intact and is private to this launch.
-            launch.dc = dict(launch.dc, sun_col=launch.xp.full_like(launch.dc['sun_col'], 1e20))
-        transport_launch._allocate_transport_outputs(self, launch, state, field, boundary)
-        launch.executor = self.fast
-        launch.split = self.split if launch.ks else None
-        transport_launch.assemble_transport_arguments(self, launch, bundle, state)
-        return launch
+            dc = dict(launch.dc, sun_col=launch.xp.full_like(launch.dc['sun_col'], 1e20))
+            launch = replace(launch, dc=dc)
+        outputs = transport_launch.allocate_transport_outputs(
+            self, launch, state, field, boundary, executor=self.fast, split=self.split if launch.ks else None
+        )
+        return assemble_transport_arguments(self, outputs, bundle, state)
 
     def launch(
         self,
@@ -205,7 +179,7 @@ class Kernel(KernelContext):
             table_query=table_query,
             direct_sun=_direct_sun,
         )
-        transport_launch.execute(self, launch, bundle, timed=timed)
+        launch = transport_launch.execute(self, launch, bundle, timed=timed)
         self.metrics['launches'] += 1
         if phase == QUERY:
             self.metrics['query_launches'] += 1
@@ -260,7 +234,7 @@ def launch_refracted(
         begin_event.record()
     try:
         if curved:
-            values = rt._view_rays(
+            values = rt.view_rays(
                 kernel,
                 kernel.setup(s, bundle.nq),
                 kernel.constants_device(s, bundle.nq),
@@ -278,7 +252,7 @@ def launch_refracted(
             ground = straight_launch(
                 bundle, s, field, first, phase, boundary, False, table_query=table_query, _direct_sun=False
             )
-            result = rt._direct_rays(
+            result = rt.direct_rays(
                 kernel,
                 kernel.setup(s, bundle.nq),
                 kernel.constants_device(s, bundle.nq),
@@ -309,7 +283,7 @@ def limb_crossings(kernel, bundle, s):
 
     curved = getattr(bundle, 'curved_view', False)
     field = xp.zeros((s.geo.ns, 1, s.W), 'f4')
-    rays = rt._Rays(
+    rays = rt.Rays(
         kernel,
         kernel.setup(s, bundle.nq),
         kernel.constants_device(s, bundle.nq),

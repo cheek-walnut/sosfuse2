@@ -124,7 +124,7 @@ def main():
             stack.enter_context(patch.object(ref, "transport", transport))
         start = perf_counter()
         if args.workers > 1:
-            from sosfuse2.solve.ray_geometry import TransientGeometry
+            from sosfuse2.solve.endpoint_cells import TransientGeometry
             scratch = stack.enter_context(TemporaryDirectory())
             pool = stack.enter_context(ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")))
             stack.enter_context(patch.object(TransientGeometry, "evaluate", parallel_evaluation(pool, args.workers, scratch)))

@@ -3,7 +3,7 @@
 sh_aux, sh_aux_pair and sh_aux_waves copy the SH coefficients of a source field (rows 10 to 10 + count(L)) into the
 contiguous layouts the kernels index, using the supplied array module xp (NumPy by default, or CuPy on the device).
 sh_spline_basis and sh_quad_spline_basis return the interpolation coefficients of the angular direction tables on
-NumPy. All five are stateless array functions; solve/source_solver.py re-exports them.
+NumPy. All five are stateless array functions.
 Run after editing: python -m pytest -q src/sosfuse2/tests/test_launch_helpers.py src/sosfuse2/tests/test_sh_l.py
 """
 

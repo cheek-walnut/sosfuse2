@@ -25,7 +25,8 @@ def workers(setting=None):
     return count
 
 
-def _event(result, count, completed, reason, started):
+def worker_event(result, count, completed, reason, started):
+    """Report the completed cell count and any reason for serial fallback."""
     worker_phase(
         'geometry_parallel', result=result, workers=count, completed=completed, reason=reason,
         seconds=time.perf_counter() - started,

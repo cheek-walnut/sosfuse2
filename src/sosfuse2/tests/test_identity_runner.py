@@ -395,7 +395,8 @@ def test_timers_keep_device_events_across_numpy_kernel_creation(monkeypatch):
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDeviceCount=lambda: 1), Event=Event, get_elapsed_time=elapsed)
     device = SimpleNamespace(cuda=cuda)
     timers = Timers()
-    monkeypatch.setattr(source_solver, 'TIMERS', timers)
+    from sosfuse2.solve import kernel_context
+    monkeypatch.setattr(kernel_context, 'TIMERS', timers)
     monkeypatch.setitem(sys.modules, 'cupy', device)
     monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
 
@@ -454,7 +455,7 @@ def test_run_ends_monitor_and_attempts_every_release(monkeypatch, fail_at, tmp_p
 
 def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypatch):
     from sosfuse2.backends import compile_cache
-    from sosfuse2.solve import ray_geometry_cpu, source_solver
+    from sosfuse2.solve import ray_geometry_cpu, source_iteration
 
     run_args.backend = 'cupy'
     run_args.reduced = False
@@ -516,7 +517,7 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
     monkeypatch.setattr(ray_geometry_cpu, 'ensure_column', lambda _: 'mock')
     monkeypatch.setattr(device_profile, 'smi_device_name', lambda: None)
     monkeypatch.setattr(compile_cache, 'configure', lambda *_: None)
-    monkeypatch.setattr(source_solver, 'Solver', lambda *a, **kw: SimpleNamespace(timings={'solve_worker': {}}))
+    monkeypatch.setattr(source_iteration, 'Solver', lambda *a, **kw: SimpleNamespace(timings={'solve_worker': {}}))
     monkeypatch.setattr(runner, 'solve_chunk', lambda *_: (np.zeros((1, 1, 15)), {'evaluations': 1}))
     monkeypatch.setattr(runner, 'chunk_summary', lambda *_: {})
     monkeypatch.setattr(radiance_table, 'make_table', lambda *_: (np.zeros((1, 1, 1, 15)), None))
@@ -689,7 +690,7 @@ def test_batch_tolerance(state, monkeypatch):
 
 def test_persistent_disconnect_preserves_reason(tmp_path, monkeypatch):
     from multiprocessing import connection
-    from sosfuse2.solve import source_solver
+    from sosfuse2.solve import source_iteration
     from sosfuse2.jobs import pipeline_execution
 
     closed = []
@@ -701,7 +702,7 @@ def test_persistent_disconnect_preserves_reason(tmp_path, monkeypatch):
     def disconnected(*args, **kwargs):
         raise ConnectionResetError('connection reset')
 
-    monkeypatch.setattr(source_solver, 'Solver', disconnected)
+    monkeypatch.setattr(source_iteration, 'Solver', disconnected)
     with pytest.raises(RuntimeError, match='E_PERSISTENT_SERVICE_LOST: ConnectionResetError: connection reset'):
         pipeline_execution.persistent_chunk(None, None, None, SimpleNamespace(), 'one', lambda *a, **kw: None)
     assert closed == [True]

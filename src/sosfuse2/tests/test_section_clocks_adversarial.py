@@ -4,6 +4,7 @@ Set TMPDIR to a scratch folder, then run python -B -m sosfuse2.tests.test_sectio
 The fake CUDA seam exercises real launch plumbing, not device arithmetic.
 """
 
+from sosfuse2.solve import transport_launch
 import contextlib
 import hashlib
 import importlib.util
@@ -25,7 +26,7 @@ sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.foundation import paths
 from sosfuse2.checks.numerical_checks import assert_equivalent
-from sosfuse2.solve import source_solver, transport_launch, transport_program
+from sosfuse2.solve import source_solver, transport_program
 from sosfuse2.checks import testkit
 
 
@@ -204,13 +205,13 @@ def run_launch(fixture, directory, *, module=source_solver, chunk=0, phase=0, fi
 
 class SummaryAdversarial(unittest.TestCase):
     def test_exact_schema_names(self):
-        self.assertEqual(source_solver.SECTION_CLOCK_NAMES, NAMES)
+        self.assertEqual(transport_launch.SECTION_CLOCK_NAMES, NAMES)
 
     def test_large_uint64_sums_are_lossless_and_not_wall_time(self):
         counters = np.zeros((2, 3, 8, 8), dtype='uint64')
         counters[..., 0] = 2**63 + 17
         counters[..., 7] = 2**63 + 39
-        report = source_solver.section_clock_summary(counters)
+        report = transport_launch.section_clock_summary(counters)
         self.assertEqual(report['observer_cycles']['point'], 48 * (2**63 + 17))
         self.assertEqual(report['observer_cycles']['total'], 48 * (2**63 + 39))
         self.assertEqual(report['residual_observer_cycles'], 48 * 22)
@@ -224,7 +225,7 @@ class SummaryAdversarial(unittest.TestCase):
         counters[..., :2] = 2**63
         counters[..., 7] = np.iinfo(np.uint64).max
         with self.assertRaisesRegex(ValueError, 'E_SECTION_CLOCK_OVERLAP'):
-            source_solver.section_clock_summary(counters)
+            transport_launch.section_clock_summary(counters)
 
     def test_per_observer_overlap_cannot_hide_in_aggregate(self):
         counters = np.zeros((1, 1, 2, 8), dtype='uint64')
@@ -232,14 +233,14 @@ class SummaryAdversarial(unittest.TestCase):
         counters[0, 0, 0, 7] = 20
         counters[0, 0, 1, 7] = 1000
         with self.assertRaisesRegex(ValueError, 'E_SECTION_CLOCK_OVERLAP'):
-            source_solver.section_clock_summary(counters)
+            transport_launch.section_clock_summary(counters)
 
     def test_disjoint_sections_residual_and_zero_total(self):
         counters = np.zeros((1, 1, 1, 8), dtype='uint64')
-        zero = source_solver.section_clock_summary(counters)
+        zero = transport_launch.section_clock_summary(counters)
         self.assertTrue(all(value is None for value in zero['fractions'].values()))
         counters[0, 0, 0] = [1, 2, 3, 4, 5, 6, 7, 30]
-        report = source_solver.section_clock_summary(counters)
+        report = transport_launch.section_clock_summary(counters)
         self.assertEqual(report['residual_observer_cycles'], 2)
         self.assertAlmostEqual(sum(report['fractions'].values()), 28 / 30)
 
@@ -253,14 +254,14 @@ class SummaryAdversarial(unittest.TestCase):
         ):
             with self.subTest(shape=value.shape, dtype=value.dtype):
                 with self.assertRaisesRegex(ValueError, 'E_SECTION_CLOCK_BUFFER'):
-                    source_solver.section_clock_summary(value)
+                    transport_launch.section_clock_summary(value)
 
     def test_noncontiguous_schema_is_summed_without_mutating_input(self):
         counters = np.zeros((2, 3, 8, 8), dtype='uint64')[:, ::2]
         counters[..., 0] = 3
         counters[..., 7] = 5
         before = counters.copy()
-        report = source_solver.section_clock_summary(counters)
+        report = transport_launch.section_clock_summary(counters)
         self.assertEqual(report['observer_cycles']['point'], 2 * 2 * 8 * 3)
         np.testing.assert_array_equal(counters, before)
 

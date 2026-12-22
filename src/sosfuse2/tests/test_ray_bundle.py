@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from sosfuse2.outputs.stokes import cell_bundle
-from sosfuse2.solve.bundle_queries import _groups, launch_query, query_bundle
+from sosfuse2.solve.bundle_queries import query_groups, launch_query, query_bundle
 from sosfuse2.solve.ray_bundle import Bundle
 
 
@@ -40,7 +40,7 @@ def assert_same_bundle(actual, reference):
 def test_mixed_width_packs_match_individual_rays(group):
     raw = [rays(0, 8), rays(1, 8, 3), rays(2, 4), rays(3, 16)]
     raw[0]['curved_view'] = True
-    groups, sizes = _groups(raw, group)
+    groups, sizes = query_groups(raw, group)
     reference = Bundle(groups, loop=True, refraction=True)
     bundle = query_bundle(raw, group, np, refraction=True)
     assert bundle.curved_view and bundle.sizes == sizes

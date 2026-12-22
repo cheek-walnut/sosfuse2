@@ -29,7 +29,9 @@ sys.path.append(
 import sosfuse.geometry as _old_geometry  # read-only oracle
 assert Path(_old_geometry.__file__).resolve().is_relative_to(_ORACLE_DIR.resolve()), _old_geometry.__file__
 OldBundle = _old_geometry.Bundle
-from sosfuse2.solve.ray_geometry import Bundle, create, TransientGeometry
+from sosfuse2.solve.ray_bundle import Bundle
+from sosfuse2.solve.ray_geometry import create
+from sosfuse2.solve.endpoint_cells import TransientGeometry
 
 from sosfuse2.checks.numerical_checks import within_tol
 
@@ -151,7 +153,7 @@ def main(log):
     cells = [geo.cell(int(i)) for i in pick]
     rows.append(compare(cells, 'full_grid_40_cells'))
     # Table path shape: many tiny 4-ray subsets of one pack.
-    from sosfuse2.solve.ray_geometry import subset
+    from sosfuse2.solve.bundle_queries import subset
 
     tiny = [subset(cells[5], slice(k, min(k + 4, len(cells[5]['d'])))) for k in range(0, len(cells[5]['d']), 4)]
     rows.append(compare(tiny, 'table_like_4ray_groups'))

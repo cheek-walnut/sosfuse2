@@ -48,7 +48,7 @@ def create_configured(
     from the settings for both self-test and full-size grids.
     """
     from ..atmosphere import density, tropo_mie, tropo_profile
-    from . import ray_geometry as gm
+    from . import endpoint_cells as gm
     from .source_solver import Kernel, load_engine
 
     check_refraction_backend(cfg, backend)

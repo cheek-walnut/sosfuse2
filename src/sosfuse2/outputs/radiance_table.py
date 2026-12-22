@@ -23,7 +23,7 @@ from sosfuse2.foundation import paths, content_identity
 from sosfuse2.foundation.atomic_io import atomic_output, write_json
 from sosfuse2.foundation.harmonics import source_shape
 from sosfuse2.backends import vram_trace
-from ..solve.bundle_queries import _bundle, _evaluate, _groups as _groups, capture, replay
+from ..solve.bundle_queries import state_bundle as _bundle, evaluate_query as _evaluate, query_groups as _groups, capture, replay  # noqa: F401
 from ..atmosphere.components import check_external_optics, optics_table_hashes
 from ..solve.configuration import default_table_settings
 from .source_records import (

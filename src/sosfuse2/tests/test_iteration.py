@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 import numpy as np
 import pytest
-from sosfuse2.solve.source_solver import Solver
+from sosfuse2.solve.source_iteration import Solver
 
 
 class DummyKernel:

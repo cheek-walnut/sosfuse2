@@ -7,6 +7,7 @@ to the span, while cell offsets and the projection base stay bundle-relative.
 
 import os
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 
@@ -16,14 +17,14 @@ from .launch_budget import (
     LAYER_FIRST_BLOCK_RATE,
     LAYER_FIRST_RATE,
     TABLE_WORK_RATE,
-    _bounded_end,
-    _budget_seconds,
-    _first_ray_spans,
+    bounded_end,
+    budget_seconds,
+    first_ray_spans,
 )
 from .transport_arguments import cell_arguments, projection_arguments
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class RayQueue:
     """Inputs shared by ray and projection spans for one launch."""
 
@@ -31,12 +32,26 @@ class RayQueue:
     bundle: object
     budget: LaunchBudget
     modes: int
+    to_host: object
+
+    @cached_property
+    def offsets(self):
+        if self.launch.cell_offsets is not None:
+            return self.launch.cell_offsets
+        return np.asarray(self.to_host(self.bundle.arrays['cell_off']), 'i8')
+
+    @cached_property
+    def projection_work(self):
+        return (self.offsets - self.offsets[0]).astype('f8')
 
 
-def _cell_offsets(to_host, launch, bundle):
-    if not hasattr(launch, 'cell_offsets'):
-        launch.cell_offsets = np.asarray(to_host(bundle.arrays['cell_off']), 'i8')
-    return launch.cell_offsets
+@dataclass(frozen=True)
+class RayBuffers:
+    ray_mode: bool = False
+    ray_sync: object = None
+    ray_rads: object = None
+    cell_offsets: object = None
+    ray_spans: list | None = None
 
 
 def _radiance_budget(launch):
@@ -44,10 +59,10 @@ def _radiance_budget(launch):
     return max(512 << 20, vram_budget.available_memory(launch.xp) - tables - (1 << 30))
 
 
-def _buffer_shape(launch, bundle, backend, to_host):
+def _buffer_shape(launch, bundle, backend, to_host, ray_mode):
     """Choose whole-cell spans if the full first-light buffer crowds out the tables."""
-    full = launch.nr, launch.ncell
-    if not (launch.first and launch.ray_mode and launch.nr > 0 and bundle is not None and backend == 'cupy'):
+    full = launch.nr, launch.ncell, None, None
+    if not (launch.first and ray_mode and launch.nr > 0 and bundle is not None and backend == 'cupy'):
         return full
 
     full_bytes = launch.nr * 4 * launch.W * 4
@@ -55,28 +70,28 @@ def _buffer_shape(launch, bundle, backend, to_host):
     if full_bytes <= budget:
         return full
 
-    offsets = _cell_offsets(to_host, launch, bundle)
+    offsets = np.asarray(to_host(bundle.arrays['cell_off']), 'i8')
     parts = -(-full_bytes // budget)
     cap = max(1, -(-launch.nr // parts))
-    spans = _first_ray_spans(offsets, cap=cap)
+    spans = first_ray_spans(offsets, cap=cap)
     if len(spans) <= 1:
-        return full
-    launch.ray_spans = spans
+        return launch.nr, launch.ncell, offsets, None
     rays = max(int(offsets[b] - offsets[a]) for a, b in spans)
     cells = max(b - a for a, b in spans)
-    return rays, cells
+    return rays, cells, offsets, spans
 
 
-def prepare_ray_buffers(launch, bundle, backend, to_host):
+def prepare_ray_buffers(launch, bundle, backend, to_host) -> RayBuffers:
     """Configure the ray queue for phase zero. A single launch can also project in place."""
     if not launch.first and launch.mode != 'single':
         raise ValueError('E_FL_RAYSPLIT_LAUNCH_CELLS: WARM_RAYSPLIT needs one launch per cell grid')
-    launch.ray_mode = launch.mode != 'single' or os.environ.get('SOSFUSE2_FL_PROJECT', '').strip() == '1'
-    rays, cells = _buffer_shape(launch, bundle, backend, to_host)
+    ray_mode = launch.mode != 'single' or os.environ.get('SOSFUSE2_FL_PROJECT', '').strip() == '1'
+    rays, cells, offsets, spans = _buffer_shape(launch, bundle, backend, to_host, ray_mode)
     # Queue head, one completion counter per cell and the ray limit.
-    launch.ray_sync = launch.xp.zeros(cells + 2, 'i4')
+    sync = launch.xp.zeros(cells + 2, 'i4')
     with vram_trace.item('transport.ray_radiance'):
-        launch.ray_rads = launch.xp.empty((max(rays, 1), 4 * launch.W), 'f4')
+        rads = launch.xp.empty((max(rays, 1), 4 * launch.W), 'f4')
+    return RayBuffers(ray_mode, sync, rads, offsets, spans)
 
 
 def _range_end(budget, launch, kind, start, stop, work, *, probe=None):
@@ -97,14 +112,15 @@ def _layer_ray_end(work, offsets, start, end, profile):
     last = np.searchsorted(offsets, end - 1, side='right') - 1
     starts = np.maximum(offsets[first : last + 1], start)
     ends = np.minimum(offsets[first + 1 : last + 2], end)
-    excess = np.flatnonzero(work[ends] - work[starts] > LAYER_FIRST_BLOCK_RATE * _budget_seconds(profile))
+    excess = np.flatnonzero(work[ends] - work[starts] > LAYER_FIRST_BLOCK_RATE * budget_seconds(profile))
     if excess.size:
         cell = int(excess[0])
-        return _bounded_end(work, int(starts[cell]), int(ends[cell]), 1, LAYER_FIRST_BLOCK_RATE, profile)
+        return bounded_end(work, int(starts[cell]), int(ends[cell]), 1, LAYER_FIRST_BLOCK_RATE, profile)
     return end
 
 
-def _launch_ray_ranges(queue, to_host, *, cell_span=None):
+def launch_ray_ranges(queue, *, cell_span=None):
+    """Fill one span of radiances before projecting its cells."""
     launch, bundle, budget = queue.launch, queue.bundle, queue.budget
     if cell_span is None:
         nrays = len(launch.cum) - 1
@@ -115,7 +131,7 @@ def _launch_ray_ranges(queue, to_host, *, cell_span=None):
     else:
         s0, s1 = cell_span
         span_ncell = s1 - s0
-        offsets = _cell_offsets(to_host, launch, bundle)
+        offsets = queue.offsets
         ray_base = int(offsets[s0] - offsets[0])
         nrays = int(offsets[s1] - offsets[s0])
         cum = launch.cum[ray_base : ray_base + nrays + 1] - launch.cum[ray_base]
@@ -128,28 +144,28 @@ def _launch_ray_ranges(queue, to_host, *, cell_span=None):
     initial = max(1, cells * max(nrays, 1) // max(span_ncell, 1) // (1 if fixed else 2))
     ground_cost = None
     if launch.layer_work is not None:
-        offsets = _cell_offsets(to_host, launch, bundle)
+        offsets = queue.offsets
         layer_offsets = offsets - offsets[0]
     if launch.fast_first:
         owners = np.diff(launch.c['goff'])
         samples = 16 if getattr(launch, 'hg_pages', None) else 2 * int(owners.max(initial=0))
         ground_cost = bundle.nq * (1 + 4 * samples)
         if fixed:
-            cell_off = _cell_offsets(to_host, launch, bundle)
+            cell_off = queue.offsets
 
     q0 = 0
     while q0 < nrays:
         q1 = _range_end(budget, launch, launch.kind, q0, nrays, cum, probe=initial)
         if launch.layer_work is not None:
             # Shell samples can outnumber the stored edges used in the timing model.
-            q1 = _bounded_end(launch.layer_work[0][ray_base:], q0, q1, 1, LAYER_FIRST_RATE, profile)
+            q1 = bounded_end(launch.layer_work[0][ray_base:], q0, q1, 1, LAYER_FIRST_RATE, profile)
             q1 = _layer_ray_end(launch.layer_work[0], layer_offsets, ray_base + q0, ray_base + q1, profile) - ray_base
         if ground_cost is not None:
             if fixed:
                 # A ray range starting inside a cell still touches at most step cells.
                 first_cell = np.searchsorted(cell_off, cell_off[0] + ray_base + q0, side='right') - 1
                 q1 = min(q1, int(cell_off[min(launch.ncell, first_cell + launch.step)] - cell_off[0] - ray_base))
-            q1 = _bounded_end(cum, q0, q1, ground_cost, TABLE_WORK_RATE, profile, budget=budget, kind=launch.kind)
+            q1 = bounded_end(cum, q0, q1, ground_cost, TABLE_WORK_RATE, profile, budget=budget, kind=launch.kind)
         launch.ray_sync[0:1].fill(q0)
         launch.ray_sync[span_ncell + 1 : span_ncell + 2].fill(q1)
         seconds = budget.timed_launch(
@@ -164,26 +180,24 @@ def _launch_ray_ranges(queue, to_host, *, cell_span=None):
             q0,
             q1,
         )
-        launch.charge(seconds)
-        launch.finish_chunk(rays=q1 - q0)
+        launch.metrics.charge(seconds)
+        launch.metrics.finish_chunk(rays=q1 - q0)
         q0 = q1
 
 
-def _project_ray_ranges(queue, to_host, project_kernel, *, cell_span=None):
+def project_ray_ranges(queue, project_kernel, *, cell_span=None):
     """Project each cell after all its rays have published their radiance."""
     launch, bundle, budget = queue.launch, queue.bundle, queue.budget
     proj = project_kernel(launch.W, launch.has_boundary, ground_sh_l=launch.ground_sh_l, first=launch.first)
     kind = launch.kind.removesuffix('_rays') + '_project'
-    offsets = _cell_offsets(to_host, launch, bundle)
-    if not hasattr(launch, 'projection_work'):
-        launch.projection_work = (offsets - offsets[0]).astype('f8')
-    work = launch.projection_work
+    offsets = queue.offsets
+    work = queue.projection_work
     c0, c_end = (0, launch.ncell) if cell_span is None else cell_span
     ray_lo = int(offsets[c0])
     while c0 < c_end:
         c1 = _range_end(budget, launch, kind, c0, c_end, work)
         if launch.fast_first:
-            c1 = _bounded_end(
+            c1 = bounded_end(
                 work,
                 c0,
                 c1,
@@ -205,6 +219,6 @@ def _project_ray_ranges(queue, to_host, project_kernel, *, cell_span=None):
             c0,
             c1,
         )
-        launch.charge(seconds)
-        launch.finish_chunk()
+        launch.metrics.charge(seconds)
+        launch.metrics.finish_chunk()
         c0 = c1

@@ -180,7 +180,7 @@ def test_sinv_reserved_argument_removed():
 
 
 def test_physical_scope_and_default_ksplit(monkeypatch):
-    from sosfuse2.solve.source_solver import ksplit_setting
+    from sosfuse2.backends.flags import ksplit_setting
 
     monkeypatch.delenv('SOSFUSE2_KSPLIT', raising=False)
     assert ksplit_setting('cupy', ('STRATO',), 16) == '3'
@@ -198,7 +198,8 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
     from sosfuse2.asset_tools.strato_states import build
     from sosfuse2.atmosphere.density import LEGACY
     from sosfuse2.jobs import pipeline_payload as transfer, run_state
-    from sosfuse2.solve.ray_geometry import Bundle, TransientGeometry
+    from sosfuse2.solve.ray_bundle import Bundle
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.tests.test_solver_promotion import prepare
 
     for key in ('KSPLIT', 'KSPLIT_VERIFY', 'GROUND_SH_L', 'DEVICE_PROFILE', 'KERNEL_FLAGS'):
@@ -260,7 +261,7 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
     ],
 )
 def test_ksplit_request_reason(monkeypatch, backend, flags, L, W, env, expected):
-    from sosfuse2.solve.source_solver import _ksplit_request
+    from sosfuse2.backends.flags import ksplit_request as _ksplit_request
 
     monkeypatch.setenv('SOSFUSE2_KSPLIT', env)
     assert _ksplit_request(backend, resolve_config(flags, W=W), L) == expected
@@ -268,7 +269,7 @@ def test_ksplit_request_reason(monkeypatch, backend, flags, L, W, env, expected)
 
 @pytest.mark.parametrize('value', ['4', '-1', '01', '1.0', 'on'])
 def test_ksplit_accepts_only_zero_to_three(monkeypatch, value):
-    from sosfuse2.solve.source_solver import ksplit_setting
+    from sosfuse2.backends.flags import ksplit_setting
 
     monkeypatch.setenv('SOSFUSE2_KSPLIT', value)
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3'):
@@ -277,7 +278,7 @@ def test_ksplit_accepts_only_zero_to_three(monkeypatch, value):
 
 @pytest.mark.parametrize('flags', [('STRATO',), ('STRATO', 'EXP_SECTION_CLOCKS')])
 def test_invalid_ksplit_rejected_by_planning_and_transport(monkeypatch, flags):
-    from sosfuse2.solve.source_solver import ksplit_setting
+    from sosfuse2.backends.flags import ksplit_setting
 
     monkeypatch.setenv('SOSFUSE2_KSPLIT', 'auto')
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
@@ -288,7 +289,7 @@ def test_invalid_ksplit_rejected_by_planning_and_transport(monkeypatch, flags):
 
 def test_ksplit_zero_records_reason_without_fallback(monkeypatch, capsys, recwarn):
     from sosfuse2.jobs.pipeline_payload import install_constants
-    from sosfuse2.solve.source_solver import Solver
+    from sosfuse2.solve.source_iteration import Solver
 
     monkeypatch.delenv('SOSFUSE2_KSPLIT', raising=False)
     monkeypatch.delenv('SOSFUSE2_KSPLIT_VERIFY', raising=False)

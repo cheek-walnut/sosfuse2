@@ -172,14 +172,9 @@ def probe_state(args, output, wavelengths, state=None, cache=None):
     from sosfuse2.atmosphere.density import metadata, with_options
     from sosfuse2.atmosphere.stratosphere import computed_metadata
     from sosfuse2.foundation.timers import TIMERS
-    from sosfuse2.solve.ray_geometry import (
-        ResidentGeometry,
-        TransientGeometry,
-        TwoLayerGeometry,
-        create,
-        normal_state,
-    )
-    from sosfuse2.solve.source_solver import Solver
+    from sosfuse2.solve.ray_geometry import ResidentGeometry, TwoLayerGeometry, create, normal_state
+    from sosfuse2.solve.endpoint_cells import TransientGeometry
+    from sosfuse2.solve.source_iteration import Solver
 
     TIMERS.reset()
     state = with_options(normal_state() if state is None else state, args)
