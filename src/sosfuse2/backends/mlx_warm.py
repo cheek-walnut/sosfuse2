@@ -9,11 +9,11 @@ from typing import NamedTuple
 import mlx.core as mx
 import numpy as np
 
-from . import mlx_inputs, numpy_reference as ref
+from . import numpy_reference as ref
 from .arithmetic import cosine, polar_basis
 from .mlx_boundary import boundary_key as _boundary_key
 from .mlx_constants import constants as _constants
-from .mlx_inputs import validate_source as _validate_source
+from .mlx_inputs import DEFAULT_TILE_SAMPLES, validate_source as _validate_source
 from .mlx_rays import CompactRays, TileSize
 from .mlx_runtime import device as _device, launch as _launch
 from .mlx_source import (
@@ -545,7 +545,9 @@ def _tile_constants(c, devices, field, source, bins):
     return dc
 
 
-def evaluate(cells, constants, field, boundary, packed=None, *, first=False, ground_only=False):
+def evaluate(
+    cells, constants, field, boundary, packed=None, *, first=False, ground_only=False, tile_samples=DEFAULT_TILE_SAMPLES
+):
     """Each completed tile returns its reduced FP32 moments and Lambert flux in float64."""
     c = constants[0]
     if not first:
@@ -561,7 +563,7 @@ def evaluate(cells, constants, field, boundary, packed=None, *, first=False, gro
         packed = CompactRays(cells, include_empty=boundary is not None, upward_only=ground_only)
     # Fixed physical capacities let the allocator reuse the preceding tile's
     # buffers. Every kernel dispatch and reduction still uses the actual counts.
-    tiles = list(packed.tiles(mlx_inputs.tile_samples()))
+    tiles = list(packed.tiles(tile_samples))
     capacity = packed.capacity(tiles)
     pool_limit = _pool_limit(c, capacity, tiles, moments, first)
     devices = {}

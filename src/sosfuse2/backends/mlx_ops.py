@@ -3,7 +3,7 @@
 import numpy as np
 
 from .flags import GROUND_FLUX, MOMENTS
-from .mlx_inputs import check_extended_profile as _check_extended_profile
+from .mlx_inputs import DEFAULT_TILE_SAMPLES, check_extended_profile as _check_extended_profile
 
 
 def _refuse_layers(constants):
@@ -30,7 +30,7 @@ def _supported(c, first=False):
     return not c.get('sh_combine', False)
 
 
-def evaluate(geometry, s, field, first, phase, ground_only, boundary):
+def evaluate(geometry, s, field, first, phase, ground_only, boundary, *, tile_samples=DEFAULT_TILE_SAMPLES):
     count = len(s.geo.chi) if ground_only else s.geo.ns
     cells = [geometry.cell(i) for i in range(count)]
     by_order = {n: s.kernel.setup(s, n) for n in {g['nq'] for g in cells}}
@@ -57,14 +57,16 @@ def evaluate(geometry, s, field, first, phase, ground_only, boundary):
     if packed is None or not packed.matches(cells):
         packed = cache[key] = CompactRays(cells, include_empty=include_empty, upward_only=upward_only)
     constants = [by_order[g['nq']] for g in cells]
-    return evaluate_tiles(cells, constants, field, boundary, packed, first=first, ground_only=upward_only)
+    return evaluate_tiles(
+        cells, constants, field, boundary, packed, first=first, ground_only=upward_only, tile_samples=tile_samples
+    )
 
 
-def query(packs, constants, field, first):
+def query(packs, constants, field, first, *, tile_samples=DEFAULT_TILE_SAMPLES):
     """Integrate the four observer tensor components for each input ray."""
     _refuse_layers(constants)
     if not all(_supported(c, first=first) for c in constants):
         return None
     from .mlx_query import query as query_rays
 
-    return query_rays(packs, constants, field, first)
+    return query_rays(packs, constants, field, first, tile_samples=tile_samples)

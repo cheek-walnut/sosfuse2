@@ -4,12 +4,13 @@ import math
 import numpy as np
 import pytest
 
-from sosfuse2.backends import mlx_ops
+from sosfuse2.backends import mlx_backend, mlx_ops
 from sosfuse2.backends import numpy_reference as ref
+from sosfuse2.backends.transport_settings import Mlx
 from sosfuse2.tests.test_mlx_trace_shadow import single_ray
 
 
-def test_query_tiles_and_orders(monkeypatch):
+def test_query_tiles_and_orders():
     pytest.importorskip('mlx.core')
     a, c, field = single_ray([6371.01, 0.0, -3.0], 19.0, [0.0, 80.0])
     b, _, _ = single_ray([6370.99, 4.0, -6.0], 9.0, [0.0, 80.0])
@@ -32,18 +33,20 @@ def test_query_tiles_and_orders(monkeypatch):
     rng = np.random.default_rng(42)
     field[:] = rng.uniform(0.01, 0.2, field.shape)
     field[:, 10:] *= 0.0002
-    monkeypatch.setenv('SOSFUSE2_MLX_TILE_SAMPLES', '2')
+    mlx = Mlx(enabled=True, tile_samples=2)
     for first, scale in ((False, 1.0), (True, 2.0), (False, 3.0)):
         current = field * np.float32(scale)
-        actual = mlx_ops.query(groups, constants, current, first)
+        actual = mlx_backend.query(groups, constants, current, first, mlx=mlx)
         assert [v.shape for v in actual] == [(0, 1, 4), (3, 1, 4), (3, 1, 4)]
         for g, cc, got in zip(groups[1:], constants[1:], actual[1:]):
             expected = ref.transport(g, cc, current, first)
             assert np.max(abs(got - expected)) <= 1e-3 * np.max(abs(expected))
             np.testing.assert_array_equal(got[2], 0.0)
-    assert mlx_ops.query(groups, [dict(constants[0], tropo_lut=np.ones(4, 'f4')), *constants[1:]], field, False) is None
+    assert mlx_backend.query(
+        groups, [dict(constants[0], tropo_lut=np.ones(4, 'f4')), *constants[1:]], field, False, mlx=mlx
+    ) is None
     pos = [dict(constants[0], albedo=0.4), *constants[1:]]
-    actual = mlx_ops.query(groups, pos, field, False)
+    actual = mlx_backend.query(groups, pos, field, False, mlx=mlx)
     for g, cc, got in zip(groups[1:], pos[1:], actual[1:]):
         expected = ref.transport(g, cc, field, False)
         assert np.max(abs(got - expected)) <= 1e-3 * np.max(abs(expected))

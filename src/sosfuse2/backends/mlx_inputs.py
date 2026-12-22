@@ -1,4 +1,4 @@
-"""Environment bound and input checks shared by the MLX modules. Nothing here imports mlx, which is optional."""
+"""Tile bound and input checks shared by the MLX modules. Nothing here imports mlx, which is optional."""
 
 import os
 
@@ -11,7 +11,7 @@ TILE_ENV = 'SOSFUSE2_MLX_TILE_SAMPLES'
 DEFAULT_TILE_SAMPLES = 1 << 20
 
 
-def tile_samples():
+def tile_samples() -> int:
     """Upper bound on the path samples one device tile may hold (SOSFUSE2_MLX_TILE_SAMPLES, default 2**20)."""
     return mlx_tile_samples(os.environ.get(TILE_ENV, ''))
 

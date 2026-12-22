@@ -53,7 +53,7 @@ def test_compact_warm_tiles(monkeypatch):
     mx = pytest.importorskip('mlx.core', exc_type=ImportError)
     if not mx.metal.is_available():
         pytest.skip('Metal device unavailable')
-    from sosfuse2.backends import mlx_warm as warm, mlx_backend
+    from sosfuse2.backends import mlx_warm as warm
 
     c, field, cells = _case()
     small = subset(cells[25], np.arange(0, len(cells[25]['d']), 128))
@@ -76,11 +76,10 @@ def test_compact_warm_tiles(monkeypatch):
     packed = warm.CompactRays(cells)
     results = []
     for cap in (2**18, 2**20):
-        monkeypatch.setenv(mlx_backend.TILE_ENV, str(cap))
         stages.clear()
         mx.reset_peak_memory()
         start = perf_counter()
-        value, flux = warm.evaluate(cells, [c]*len(cells), field, None, packed)
+        value, flux = warm.evaluate(cells, [c]*len(cells), field, None, packed, tile_samples=cap)
         elapsed = perf_counter()-start
         results.append(value)
         warnings.warn(f'cap={cap} wall={elapsed:.5f} peak={mx.get_peak_memory()} kernels={dict(stages)}')
@@ -147,17 +146,16 @@ def test_long_path_and_boundary():
         assert np.linalg.norm(value[0]-expected) / np.linalg.norm(expected) < 1e-4
 
 
-def bench_tile_peak_model(monkeypatch):
+def bench_tile_peak_model():
     mx = pytest.importorskip('mlx.core', exc_type=ImportError)
     if not mx.metal.is_available():
         pytest.skip('Metal device unavailable')
-    from sosfuse2.backends import mlx_warm as warm, mlx_backend
+    from sosfuse2.backends import mlx_warm as warm
     peaks = []
     for nmu, nphi, nq, caps in ((12, 16, 12, [2**18, 2**20]), (1, 2, 4, [2**20])):
         c, field, cells = _case(nmu, nphi, nq)
         packed = warm.CompactRays(cells)
         for cap in caps:
-            monkeypatch.setenv(mlx_backend.TILE_ENV, str(cap))
             peak = 0
             times = []
             sampled_peaks = []
@@ -165,7 +163,7 @@ def bench_tile_peak_model(monkeypatch):
                 mx.synchronize()
                 mx.reset_peak_memory()
                 start=perf_counter()
-                value, _ = warm.evaluate(cells, [c]*len(cells), field, None, packed)
+                value, _ = warm.evaluate(cells, [c]*len(cells), field, None, packed, tile_samples=cap)
                 times.append(perf_counter()-start)
                 assert np.isfinite(value).all()
                 mx.synchronize()
@@ -228,11 +226,11 @@ def _black_state(**params):
     return state
 
 
-def test_first_light_tiled(tmp_path, monkeypatch):
+def test_first_light_tiled(tmp_path):
     mx = pytest.importorskip('mlx.core', exc_type=ImportError)
     if not mx.metal.is_available():
         pytest.skip('Metal device unavailable')
-    from sosfuse2.backends import mlx_backend, mlx_warm as warm
+    from sosfuse2.backends import mlx_warm as warm
     from sosfuse2.solve.endpoint_cells import TransientGeometry
     from sosfuse2.solve.ray_geometry import create
 
@@ -250,8 +248,7 @@ def test_first_light_tiled(tmp_path, monkeypatch):
     results = []
     worst = 0.0
     for cap in (2**14, 2**20):
-        monkeypatch.setenv(mlx_backend.TILE_ENV, str(cap))
-        actual, flux = warm.evaluate(cells, [c] * len(cells), None, None, packed, first=True)
+        actual, flux = warm.evaluate(cells, [c] * len(cells), None, None, packed, first=True, tile_samples=cap)
         assert np.all(np.isfinite(actual)) and not np.any(flux)
         results.append(actual)
         for i in range(len(cells)):

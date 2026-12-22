@@ -17,15 +17,18 @@ than the bound is one tile by itself.
 import os
 
 from .flags import GROUND_FLUX, MOMENTS
-from .transport_settings import mlx_enabled
 from .mlx_inputs import DEFAULT_TILE_SAMPLES, TILE_ENV, tile_samples  # noqa: F401
+from .transport_settings import Mlx
 
 ENV = 'SOSFUSE2_MLX'
 coverage = {}
 
 
-def enabled():
-    return mlx_enabled(os.environ.get(ENV, ''))
+def enabled(mlx: Mlx | None = None) -> bool:
+    if mlx is None:
+        # Until callers pass settings.
+        mlx = Mlx.from_environment(os.environ)
+    return mlx.enabled
 
 
 def mode_name(first, phase, ground_only):
@@ -42,17 +45,26 @@ def require_mlx():
         ) from exc
 
 
-def evaluate(geometry, s, field, first=False, phase=MOMENTS, ground_only=False, boundary=None):
+def evaluate(
+    geometry, s, field, first=False, phase=MOMENTS, ground_only=False, boundary=None, *, mlx: Mlx | None = None
+):
     """(moments, flux) from the MLX implementation, or None to fall back to the NumPy reference."""
+    if mlx is None:
+        # Until callers pass settings.
+        mlx = Mlx.from_environment(os.environ)
+    if not mlx.enabled:
+        return None
     if hasattr(s, 'solar_beams'):
         raise ValueError('E_REFRACTION_BACKEND: MLX does not transport refracted rays')
     require_mlx()
     from . import mlx_ops
 
-    result = mlx_ops.evaluate(geometry, s, field, first, phase, ground_only, boundary)
+    result = mlx_ops.evaluate(
+        geometry, s, field, first, phase, ground_only, boundary, tile_samples=mlx.tile_samples
+    )
     key = mode_name(first, phase, ground_only) + (':mlx' if result is not None else ':numpy')
     coverage[key] = coverage.get(key, 0) + 1
-    if result is not None and os.environ.get(EVAL_SHADOW_ENV, '').strip() == '1':
+    if result is not None and mlx.eval_shadow:
         _eval_shadow(geometry, s, field, first, phase, ground_only, boundary, result)
     return result
 
@@ -99,7 +111,7 @@ def _eval_shadow(geometry, s, field, first, phase, ground_only, boundary, result
     eval_shadow.append(rec)
 
 
-def query(packs, constants, field, first=False):
+def query(packs, constants, field, first=False, *, mlx: Mlx | None = None):
     """Phase-2 values (observer monitors and table rays) from the MLX implementation, or None for the NumPy reference.
 
     Same interface as one `numpy_reference.transport(pack, constant, field, first)` call per pack: `packs` are the
@@ -108,15 +120,20 @@ def query(packs, constants, field, first=False):
     on `first`, not on the field values - and the result is a list with one (rays_i, W, 4) array per pack, in pack
     order, within rtol 1e-3 of the NumPy reference. `coverage` counts the calls as query:mlx or query:numpy.
     """
+    if mlx is None:
+        # Until callers pass settings.
+        mlx = Mlx.from_environment(os.environ)
+    if not mlx.enabled:
+        return None
     if any('solar_beams' in c for c in constants):
         raise ValueError('E_REFRACTION_BACKEND: MLX does not query refracted rays')
     require_mlx()
     from . import mlx_ops
 
-    result = mlx_ops.query(packs, constants, field, first)
+    result = mlx_ops.query(packs, constants, field, first, tile_samples=mlx.tile_samples)
     key = 'query:mlx' if result is not None else 'query:numpy'
     coverage[key] = coverage.get(key, 0) + 1
-    if result is not None and os.environ.get(SHADOW_ENV, '').strip() == '1':
+    if result is not None and mlx.query_shadow:
         _shadow(packs, constants, field, first, result)
     return result
 
