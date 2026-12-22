@@ -1,16 +1,7 @@
-// Fast multiple-scattering ray integrator (sos_fast_slim).
-//
-// Each warp integrates one ray over its spherical-shell segments in batches of FAST_BATCH
-// Gauss-Legendre nodes:
-//   1. Staging: lanes 0..count-1 compute point geometry, rotation tensors and corner weights;
-//      lanes 16..16+count simultaneously evaluate Simpson midpoint profiles.
-//   2. Consumption: two half-warps process an even/odd pair of nodes across all FW wavelengths,
-//      advancing the Simpson optical-depth prefix and log-space trace blend.
-//   3. Aerosol source: either angular B-spline lookup (when SH_ANGLE_BINS is defined) or
-//      direct pre-contracted corner records from fast_producers.cu.
-//
-// Launch host: solve/fast_transport.py (_FastPass._integrate).
-// Reference:   backends/numpy_reference.py (_transport, SimpsonPrefix).
+// One warp integrates one ray. SlimRay::stage_batch fills shared memory,
+// then consume_batch shades even and odd nodes in parallel. Each lane
+// carries one wavelength's optical depth and radiance across batches.
+// See shade_slim for the four-corner sum and SlimWarp for aerosol lookup.
 
 #include "common/config.cuh"
 #include "common/geometry.cuh"
@@ -546,6 +537,16 @@ struct SlimBlock {
     LayerMask live;
 #endif
 
+    // Each thread redirects its private pointer. The barrier in stage()
+    // publishes all the copies together before a warp can start its ray.
+    static __device__ __forceinline__ void cache_axis(const float *&axis, float *cache, int n, int tid) {
+        if (n > capacity)
+            return;
+        for (int i = tid; i < n; i += FAST_THREADS)
+            cache[i] = axis[i];
+        axis = cache;
+    }
+
     __device__ __forceinline__ SlimGrid stage(SlimGrid grid, const float *coeff,
                                               const float *st_ext, const float *st_density,
                                               int tid) {
@@ -562,29 +563,14 @@ struct SlimBlock {
                 live = mask;
         }
 #endif
-        if (grid.nh <= capacity) {
-            for (int i = tid; i < grid.nh; i += FAST_THREADS) {
-                h[i] = grid.h[i];
+        cache_axis(grid.h, h, grid.nh, tid);
 #ifndef LAYERED_AIR
-                hr[i] = grid.hr[i];
+        cache_axis(grid.hr, hr, grid.nh, tid);
 #endif
 #ifndef STRATO
-                ha[i] = grid.ha[i];
+        cache_axis(grid.ha, ha, grid.nh, tid);
 #endif
-            }
-            grid.h = h;
-#ifndef LAYERED_AIR
-            grid.hr = hr;
-#endif
-#ifndef STRATO
-            grid.ha = ha;
-#endif
-        }
-        if (grid.nc <= capacity) {
-            for (int i = tid; i < grid.nc; i += FAST_THREADS)
-                chi[i] = grid.chi[i];
-            grid.chi = chi;
-        }
+        cache_axis(grid.chi, chi, grid.nc, tid);
         __syncthreads();
         return grid;
     }
@@ -606,49 +592,68 @@ struct SlimBlock {
 };
 
 struct SlimWarp {
-    alignas(16) SlimFrame frame;
+    alignas(16) SlimFrame frame;  // shade_slim reads frame.pu as float4
     PanelSample panels[FAST_BATCH + 1];
     SlimPoint points[FAST_BATCH];
+
+    // Both paths resolve a node once, then read four corners per wavelength.
 #ifdef SH_ANGLE_BINS
+    // sh_direction_table supplies one table per cell. All nodes share theta.
     int theta_knot;
     float4 theta_weights;
     ShFootprint footprint[FAST_BATCH];
-#endif
 
-    __device__ __forceinline__ void prepare(const float *target, const float *d, int lane) {
-        if (lane == 0) {
-            frame.project(target, d);
-#ifdef SH_ANGLE_BINS
-            const ShSpline theta(atan2f(frame.st, d[2]) * (SH_ANGLE_BINS / PI));
-            theta_knot = theta.knot;
-            theta_weights = make_float4(theta.w[0], theta.w[1], theta.w[2], theta.w[3]);
-#endif
-        }
-        __syncwarp();
+    __device__ __forceinline__ void prepare_angle(const float *d) {
+        const ShSpline theta(atan2f(frame.st, d[2]) * (SH_ANGLE_BINS / PI));
+        theta_knot = theta.knot;
+        theta_weights = make_float4(theta.w[0], theta.w[1], theta.w[2], theta.w[3]);
     }
 
-    __device__ __forceinline__ void aerosol(const float *records, int64_t base, int i, int w,
-                                            float *values) const {
-#ifdef SH_ANGLE_BINS
-        (void)records;
-        (void)base;
+    __device__ __forceinline__ void locate(const SlimBlock &, const float *tables, int i, SlimNode node) {
+        sh_footprint(footprint[i], points[i], node.height,
+                     reinterpret_cast<const float *const *>(tables), theta_knot, node.phi);
+    }
+
+    __device__ __forceinline__ void aerosol(const float *, int64_t, int i, int w, float *values) const {
         sh_corners(footprint[i], theta_weights, w, values);
-#elif !defined(LAYERED_AIR)
+    }
+#else
+    // Direct producer layout is [node][corner][padded wavelength]. Each bit
+    // selects two corners. Reuse ir only after SlimGrid::densities reads it.
+    __device__ __forceinline__ void prepare_angle(const float *) {}
+
+    __device__ __forceinline__ void locate(const SlimBlock &block, const float *, int i, SlimNode node) {
+        const int ir = points[i].ir;
+        const bool supported = !outside_support(node.height, false);
+        const int low = supported && block.live.contains(ir);
+        const int high = supported && block.live.contains(ir + 1);
+        points[i].live_rows = low | (high << 1);
+    }
+
+    __device__ __forceinline__ void aerosol(const float *records, int64_t base,
+                                            int i, int w, float *values) const {
+#ifndef LAYERED_AIR
+        // Shell pieces have no stored node numbers and no aerosol.
         const int flags = points[i].live_rows;
 #pragma unroll
         for (int c = 0; c < 4; ++c)
             if (flags & (1 << (c / 2)))
                 values[c] = records[((base + i) * 4 + c) * AERO_W + w];
-#else
-        (void)records;
-        (void)base;
-        (void)i;
-        (void)w;
-        (void)values;
 #endif
+    }
+#endif
+
+    __device__ __forceinline__ void prepare(const float *target, const float *d, int lane) {
+        if (lane == 0) {
+            frame.project(target, d);
+            prepare_angle(d);
+        }
+        __syncwarp();
     }
 };
 
+// Each lane holds one wavelength's prefix and sum. The lower half also owns
+// the compensated ray sum. Input pointers are shared by the whole warp.
 struct SlimRay {
     const SlimBlock &block;
     SlimWarp &warp;
@@ -673,17 +678,7 @@ struct SlimRay {
                                 grid.chi, grid.nc);
             mix_slim(point, warp.frame, mix);
             grid.densities(point, sample.height, profile);
-#ifdef SH_ANGLE_BINS
-            sh_footprint(warp.footprint[lane], point, sample.height,
-                         reinterpret_cast<const float *const *>(records), warp.theta_knot,
-                         sample.phi);
-#else
-            const int ir = point.ir;
-            const bool supported = !outside_support(sample.height, false);
-            const int low = supported && block.live.contains(ir);
-            const int high = supported && block.live.contains(ir + 1);
-            point.live_rows = low | (high << 1);
-#endif
+            warp.locate(block, records, lane, sample);
         }
         const auto bounds = panel_bounds(path, lane, count, last, sample.t, previous);
         float mid_h = 0.f;
@@ -808,7 +803,8 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
     __shared__ SlimWarp scratch[warps];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
 #ifndef STRATO
-    const float *st_ext = nullptr, *st_density = nullptr;
+    const float *st_ext = nullptr, *st_density = nullptr, *st_end_col = nullptr;
+    constexpr float st_center = 0.f, st_sigma = 1.f, st_norm = 1.f;
 #endif
     const auto grid = block.stage({nh, nc, h, chi, hr, ha}, ext, st_ext, st_density, tid);
 
@@ -821,11 +817,8 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
     scratch[warp].prepare(targets + 9 * cell, d, lane);
     SlimRay state{block, scratch[warp], grid, p, d, src, slim_aero, mix, lane, nq, gu, gw};
     if (slim_aero) {
-        const ProfileParams params{height, sun_h + nsh, profile_table, profile_mask, air_surface
-#ifdef STRATO
-                                   , st_center, st_sigma, st_norm
-#endif
-        };
+        const ProfileParams params{height, sun_h + nsh, profile_table, profile_mask, air_surface,
+                                   st_center, st_sigma, st_norm};
         auto profile = slim_profile(params);
         const RaySegments segments{p,          d,          ray_geometry[ray], edges,
                                    edge_off[ray], edge_off[ray + 1], lower + ray};
@@ -835,10 +828,7 @@ extern "C" __global__ void __launch_bounds__(FAST_THREADS, 5)
     }
     if (lane < FW) {
         if constexpr (K_BOUNDARY) {
-            float strato = 0.f;
-#ifdef STRATO
-            strato = st_end_col[ray];
-#endif
+            const float strato = ProfilePolicy::strato ? st_end_col[ray] : 0.f;
             state.boundary(boundary, end_j[ray], end_f[ray], end_col + NCOMP * ray, strato,
                            hits[ray]);
         }

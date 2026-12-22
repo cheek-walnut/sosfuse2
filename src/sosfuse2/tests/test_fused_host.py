@@ -4,10 +4,6 @@ Each path runs two chunks, so the second chunk must account for its
 absolute offset. The fast paths include a partial block with idle warps.
 """
 
-from sosfuse2.backends.transport_settings import Device, Transport
-from sosfuse2.solve.solver_settings import SolverSettings
-from sosfuse2.solve import bundle_queries
-from sosfuse2.solve import endpoint_cells
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -19,9 +15,13 @@ import pytest
 
 from sosfuse2.atmosphere.stratosphere import source_size
 from sosfuse2.backends import numpy_reference
+from sosfuse2.backends.sh_layout import FastTransport, count, pack_planes, pack_waves
+from sosfuse2.backends.transport_settings import Device, Transport
 from sosfuse2.checks import reference_checks, testkit
 from sosfuse2.foundation import paths
-from sosfuse2.solve import bundle_columns, fast_transport, ksplit_plan, ray_bundle
+from sosfuse2.solve import bundle_columns, bundle_queries, endpoint_cells, fast_transport, ksplit_plan, ray_bundle
+from sosfuse2.solve.solver_settings import SolverSettings
+from sosfuse2.solve.transport_program import CompileTarget, TransportProgram
 from sosfuse2.tests import cuda_host
 from sosfuse2.tests.solver_fixture import serial as serial
 from sosfuse2.tests.solver_fixture import small_solver
@@ -66,6 +66,51 @@ def _entry(execute, name, launches):
         launches.append((name, grid, block))
 
     return run
+
+
+def _check_visitors(tmp_path, mode):
+    """Cross a tile boundary, reuse each visiting ray and zero a whole inactive cell."""
+    rng = np.random.default_rng(173)
+    visits, order, waves = 35, 16, 15
+    modes = count(order)
+    source = rng.normal(size=(2, modes, waves)).astype('f4')
+    basis = rng.normal(size=(visits, modes)).astype('f4')
+    rays = np.r_[rng.permutation(visits), 0].astype('i4')
+    blocks = np.array([[0, 0, visits], [1, visits, visits + 1]], 'i4')
+    # Each live visitor writes nine records (one full group of eight and a tail).
+    starts = np.arange(visits + 2, dtype='i4') * 9
+    slots = rng.permutation(starts[-1]).astype('i4')
+    points = np.zeros((len(slots) // 4, 2), 'i4')
+    cosine = rng.uniform(-1, 1, len(points)).astype('f4')
+    points[:, 1] = cosine.view('i4')
+    output = np.full((len(slots), 16), np.nan, 'f4')
+    target = CompileTarget(order, ('STRATO',))
+    if mode == 'split':
+        name = 'sos_vprod'
+        spec = TransportProgram.select(target, waves, variant='prod')
+        run = _compile(tmp_path, spec, 0)
+        plane = pack_planes((source,), order, np, paired=True)
+    else:
+        name = 'sos_vprod_direct'
+        layout = FastTransport(order, waves, 'direct', strato=True, stage_plane=mode == 'staged')
+        (tmp_path / 'visitor_plan.cu').write_text(ksplit_plan.VPROD_PLAN_SRC)
+        run = _compile(tmp_path, TransportProgram.select(target, waves), layout.direct_shared, layout)
+        plane = pack_waves(source, layout, np)
+    air, aerosol, extra = np.ones(2, 'f4'), np.array([1, 0], 'f4'), np.zeros(2, 'f4')
+    args = (blocks, starts, rays, slots, points, basis, plane, air, aerosol)
+    tail = (np.int32(2), np.int32(1), output)
+    args += (extra, *tail) if mode == 'split' else (*tail, extra)
+    cuda_host.launch(run, name, (2,), (128,), args)
+
+    # Independent FP64 sum over (degree, order) for each record.
+    live = slots[:starts[visits]]
+    m = np.concatenate([np.arange(degree + 1) for degree in range(order + 1)])
+    angle = np.arccos(cosine[live // 4].astype('f8'))
+    weights = np.repeat(basis[rays[:visits]], 9, axis=0) * np.cos(angle[:, None] * m)
+    expected = weights @ source[0]
+    np.testing.assert_allclose(output[live, :waves], expected, rtol=1e-5, atol=1e-5 * np.abs(expected).max())
+    assert (output[slots[len(live):]] == 0).all()
+    assert (output[:, waves] == 0).all()
 
 
 def _host_launches(folder, kernel, case, cells):
@@ -210,16 +255,20 @@ def _check(folder, case):
         np.testing.assert_allclose(flux[i], ground, rtol=1e-3, atol=0, equal_nan=False)
 
 
-@pytest.mark.parametrize('case', CASES)
+@pytest.mark.parametrize('case', [*CASES, 'split', 'staged', 'global'])
 def test_fused_cells(tmp_path, case):
     testkit.require_tool('clang++')
     # Keep a bad pointer or a divergent barrier in the bounded child process.
     result = subprocess.run(
         paths.module_command('tests.test_fused_host', tmp_path, case), env=paths.child_env(),
-        capture_output=True, text=True, timeout=2 * cuda_host.WARP_COMPILE_TIMEOUT + 60,
+        capture_output=True, text=True, check=False, timeout=2 * cuda_host.WARP_COMPILE_TIMEOUT + 60,
     )
     assert result.returncode == 0, f'{case} host exit {result.returncode}\n{result.stdout}{result.stderr}'
 
 
 if __name__ == '__main__':
-    _check(Path(sys.argv[1]), CASES[sys.argv[2]])
+    folder, name = Path(sys.argv[1]), sys.argv[2]
+    if name in CASES:
+        _check(folder, CASES[name])
+    else:
+        _check_visitors(folder, name)

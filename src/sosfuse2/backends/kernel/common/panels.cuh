@@ -1,7 +1,6 @@
 #pragma once
 
-// Batched Gauss-Legendre quadrature nodes, Simpson optical-depth panels,
-// half-warp sample pairing, and Ampere cp.async tile staging helpers.
+// Batched Gauss-Legendre quadrature nodes, Simpson optical-depth panels and half-warp pairing.
 // Compare Simpson panel weights with backends/numpy_reference.py::SimpsonPrefix.
 
 #include "config.cuh"
@@ -165,52 +164,6 @@ __device__ __forceinline__ void accumulate_pair(int lane, const SampleLane &owne
             if (owner.odd)
                 kah(sum[k], correction[k], odd);
         }
-    }
-}
-
-// ---- Ampere cp.async helpers shared by direct and KSPLIT aerosol producers ----
-
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-#define VP_CP_ASYNC
-#endif
-
-__device__ __forceinline__ void vp_copy4(float *dst, const float *src) {
-#ifdef VP_CP_ASYNC
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"(
-                     (unsigned)__cvta_generic_to_shared(dst)),
-                 "l"(src)
-                 : "memory");
-#else
-    *dst = *src;
-#endif
-}
-
-__device__ __forceinline__ void vp_copy8(float2 *dst, const float2 *src) {
-#ifdef VP_CP_ASYNC
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(
-                     (unsigned)__cvta_generic_to_shared(dst)),
-                 "l"(src)
-                 : "memory");
-#else
-    *dst = *src;
-#endif
-}
-
-__device__ __forceinline__ void vp_copy_wait() {
-#ifdef VP_CP_ASYNC
-    asm volatile("cp.async.commit_group;\ncp.async.wait_group 0;\n" ::: "memory");
-#endif
-}
-
-// Stage SH basis rows for visitors tb..tb+nv-1 (nv <= 32) into shared memory vy[j*K + k].
-__device__ __forceinline__ void vp_fill(float *vy, const float *yb, const int *vis_ray, int tb,
-                                        int nv, int lane, int wp, int nwp) {
-    const int ray = lane < nv ? vis_ray[tb + lane] : 0;
-    for (int j = wp; j < nv; j += nwp) {
-        const float *src = yb + (int64_t)__shfl_sync(0xffffffffu, ray, j) * K;
-        float *dst = vy + j * K;
-        for (int k = lane; k < K; k += 32)
-            vp_copy4(dst + k, src + k);
     }
 }
 

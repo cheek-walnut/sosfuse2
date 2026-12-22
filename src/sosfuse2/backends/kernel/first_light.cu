@@ -1,13 +1,6 @@
-// Fast single-scattering (first-light) ray integrator and ground HG B-spline tables.
-//
-// Entry points:
-//   - hg_direction_table / hg_bspline_prefilter (and strato variants): precompute C2 cubic
-//     B-spline angular tables of ground-reflected aerosol scattering (when HG_ANGLE_BINS is set).
-//   - sos_fused (when FAST_FIRST is defined): trace rays via a warp-per-ray batched pipeline
-//     using compact 176 B FirstPoint records, PairedPrefix optical depth, and optional HG tables.
-//
-// Launch hosts: solve/transport_launch.py, solve/ray_launch.py, solve/fast_transport.py.
-// Reference:    backends/numpy_reference.py (_transport, SimpsonPrefix).
+// FastFirst::trace_ray stages a batch of nodes per warp. FirstBatch consumes
+// them singly for direct ground sums or in pairs for HG table reads.
+// FirstWave::shade computes one wavelength in both paths.
 
 #include "common/config.cuh"
 #include "common/geometry.cuh"
@@ -27,11 +20,7 @@ struct __align__(16) FirstPoint {
     float prof[NCOMP], sc[NCOMP];
     float h, ds, mu, exd, eyd;
     int ir, lit;
-#ifdef STRATO
-    float st_prof, st_sc;
-#else
-    int pad[2];
-#endif
+    float st_prof, st_sc;  // occupy the two padding words even without STRATO
 };
 static_assert(sizeof(FirstPoint) == 176, "E_FIRSTPOINT_LAYOUT");
 
@@ -287,12 +276,11 @@ struct FirstGround {
 };
 
 __device__ __forceinline__ bool scatters_ground(const FirstPoint &point) {
-#ifdef STRATO
-    const int bits = __float_as_int(point.prof[1]) | __float_as_int(point.st_prof);
-    return (bits & 0x7fffffff) != 0;
-#else
+    if constexpr (ProfilePolicy::strato) {
+        const int bits = __float_as_int(point.prof[1]) | __float_as_int(point.st_prof);
+        return (bits & 0x7fffffff) != 0;
+    }
     return point.prof[1] != 0.f;
-#endif
 }
 
 struct FastFirstInputs {
@@ -341,12 +329,11 @@ __device__ __forceinline__ FirstGround first_ground_table(const FastFirstInputs 
                                                           const FirstPoint &point, int w) {
     if (!scatters_ground(point))
         return {};
-#ifdef STRATO
-    const float2 pair = ground_hg_at(reinterpret_cast<const float2 *const *>(in.gval), point, w);
-    return {pair.x, pair.y};
-#else
+    if constexpr (ProfilePolicy::strato) {
+        const float2 pair = ground_hg_at(reinterpret_cast<const float2 *const *>(in.gval), point, w);
+        return {pair.x, pair.y};
+    }
     return {ground_hg_at(reinterpret_cast<const float *const *>(in.gval), point, w), 0.f};
-#endif
 }
 #endif
 
@@ -432,6 +419,77 @@ struct FirstWave {
     }
 };
 
+// Every lane enters consume. Only the lower half keeps the compensated sum.
+struct FirstBatch {
+    const FastFirstInputs &in;
+    const FirstWave &wave;
+    const FirstPoint *fpts;
+    const PanelSample *first_panels;
+    float *ground_phase;
+    int lane;
+
+    __device__ __forceinline__ float angle_scale() const {
+#ifdef HG_TABLE_ON
+        if (!in.goff)
+            return HG_ANGLE_BINS / (float)PI;
+#endif
+        return 0.f;
+    }
+
+#ifdef HG_TABLE_ON
+    __device__ __forceinline__ void consume_pairs(int count, float segment_tau, PairedPrefix &prefix,
+                                                  float *lane_rad, float *lane_rc) const {
+        const int w = lane % SampleLane::half_width;
+        for (int i = 0; i < count; i += 2) {
+            const auto owner = SampleLane::paired(lane, i, count);
+            const FirstPoint &point = fpts[owner.sample];
+            const PanelSample &mid = first_panels[owner.sample];
+            float value[4] = {}, node_ext = 0.f, mid_ext = 0.f;
+            if (owner.active) {
+                const auto ground = first_ground_table(in, point, w);
+                wave.shade(in, point, w, ground, value);
+                node_ext = wave.extinction(point);
+                mid_ext = wave.extinction(mid);
+            }
+            const float here = prefix.advance<false>(lane, owner, mid.width6, node_ext, mid_ext);
+            if (owner.active) {
+                const float attenuation = point.ds * expf(-(segment_tau + here));
+#pragma unroll
+                for (int k = 0; k < 4; ++k)
+                    value[k] *= attenuation;
+            }
+            accumulate_pair<4>(lane, owner, value, lane_rad, lane_rc);
+        }
+    }
+#endif
+
+    __device__ __forceinline__ void consume(int count, float segment_tau, PairedPrefix &prefix,
+                                            float *lane_rad, float *lane_rc) const {
+#ifdef HG_TABLE_ON
+        if (!in.goff)
+            return consume_pairs(count, segment_tau, prefix, lane_rad, lane_rc);
+#endif
+        // The direct ground sum needs every lane on the same node.
+        for (int i = 0; i < count; ++i) {
+            const FirstPoint &point = fpts[i];
+            const auto ground = first_ground_sum(in, point, lane, ground_phase);
+            if (lane < FW) {
+                float value[4];
+                wave.shade(in, point, lane, ground, value);
+                const PanelSample &mid = first_panels[i];
+                const float node_ext = wave.extinction(point);
+                prefix.integral = PairedPrefix::panel<false>(prefix.integral, mid.width6,
+                                                            prefix.left, node_ext, wave.extinction(mid));
+                prefix.left = node_ext;
+                const float attenuation = point.ds * expf(-(segment_tau + prefix.integral));
+#pragma unroll
+                for (int k = 0; k < 4; ++k)
+                    kah(lane_rad[k], lane_rc[k], value[k] * attenuation);
+            }
+        }
+    }
+};
+
 struct FastFirst : FastFirstInputs {
     int tid = 0, lane = 0, warp = 0, nwarps = 0;
     ProfileParams profile{};
@@ -464,12 +522,8 @@ struct FastFirst : FastFirstInputs {
         __syncwarp();
         const int w = lane % SampleLane::half_width;
         const FirstWave wave(*this, *frame, d[2], w);
-#ifdef HG_TABLE_ON
-        const bool use_table = (goff == nullptr);
-        const float table_scale = use_table ? (HG_ANGLE_BINS / (float)PI) : 0.f;
-#else
-        const float table_scale = 0.f;
-#endif
+        const FirstBatch batch{*this, wave, fpts, first_panels, ground_phase, lane};
+        const float table_scale = batch.angle_scale();
         const float gu_l = (lane < nq && nq <= 32) ? gu[lane] : 0.f;
         const float gw_l = (lane < nq && nq <= 32) ? gw[lane] : 0.f;
         float lane_rad[4] = {}, lane_rc[4] = {};
@@ -511,52 +565,7 @@ struct FastFirst : FastFirstInputs {
                 }
                 previous = __shfl_sync(0xffffffffu, t, count - 1);
                 __syncwarp();
-#ifdef HG_TABLE_ON
-                if (use_table) {
-                    for (int i = 0; i < count; i += 2) {
-                        const auto owner = SampleLane::paired(lane, i, count);
-                        const FirstPoint &point = fpts[owner.sample];
-                        const PanelSample &mid = first_panels[owner.sample];
-                        float value[4] = {}, node_ext = 0.f, mid_ext = 0.f;
-                        if (owner.active) {
-                            const auto ground = first_ground_table(*this, point, w);
-                            wave.shade(*this, point, w, ground, value);
-                            node_ext = wave.extinction(point);
-                            mid_ext = wave.extinction(mid);
-                        }
-                        const float here =
-                            prefix.advance<false>(lane, owner, mid.width6, node_ext, mid_ext);
-                        if (owner.active) {
-                            const float attenuation = point.ds * expf(-(segment_tau + here));
-#pragma unroll
-                            for (int k = 0; k < 4; ++k)
-                                value[k] *= attenuation;
-                        }
-                        accumulate_pair<4>(lane, owner, value, lane_rad, lane_rc);
-                    }
-                } else
-#endif
-                {
-                    for (int i = 0; i < count; ++i) {
-                        const FirstPoint &point = fpts[i];
-                        const auto ground = first_ground_sum(*this, point, lane, ground_phase);
-                        if (lane < FW) {
-                            float value[4];
-                            wave.shade(*this, point, lane, ground, value);
-                            const PanelSample &mid = first_panels[i];
-                            const float node_ext = wave.extinction(point);
-                            prefix.integral = PairedPrefix::panel<false>(
-                                prefix.integral, mid.width6, prefix.left, node_ext,
-                                wave.extinction(mid));
-                            prefix.left = node_ext;
-                            const float attenuation =
-                                point.ds * expf(-((tau_lane - tc_lane) + prefix.integral));
-#pragma unroll
-                            for (int k = 0; k < 4; ++k)
-                                kah(lane_rad[k], lane_rc[k], value[k] * attenuation);
-                        }
-                    }
-                }
+                batch.consume(count, segment_tau, prefix, lane_rad, lane_rc);
                 if (last && lane < FW) {
                     const PanelSample &tail = first_panels[count];
                     prefix.integral = PairedPrefix::panel<false>(
@@ -622,24 +631,24 @@ extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
     const float *ext, const float *asca, const float *sun_h, const float *sun_col, const float *gm,
     const int64_t *goff, const float *gdir, const float *gval, float height, float aerosol_g,
     float mix, float albedo, const float *src, const float *boundary, float *moments, float *flux,
-    float *query
+    float *query,
 #ifdef SINV
-    , float *slim_aero, int2 *vp_records, float *slim_dump
+    float *slim_aero, int2 *vp_records, float *slim_dump,
 #endif
-    , const float *src_sh
+    const float *src_sh,
 #ifdef STRATO
-    , const float *st_ext, const float *st_sca, const float *st_chi, const float *st_density,
-    const float *st_sun_col, const float *st_end_col, float st_center, float st_sigma, float st_norm
+    const float *st_ext, const float *st_sca, const float *st_chi, const float *st_density,
+    const float *st_sun_col, const float *st_end_col, float st_center, float st_sigma, float st_norm,
 #endif
-    , const float *profile_table, int profile_mask, float air_surface, float *moment_error,
+    const float *profile_table, int profile_mask, float air_surface, float *moment_error,
     const RayGeometry *ray_geometry
 #ifdef LPT_ACTIVE
     , const int *cell_order
+#endif
 #ifdef SPLIT_ACTIVE
     , float *split_scratch, ProjectionSum *split_flux, int *split_count
 #endif
-#endif
-        SECTION_PARAM
+    SECTION_PARAM
 #ifdef FL_SPLIT_ON
     , float *ray_rads, int *ray_sync
 #endif

@@ -1,23 +1,18 @@
 # The CUDA kernel source
 
-The files in `backends/kernel/` are organized as self-contained kernel families (`*.cu`) that
-`#include` shared building blocks from `backends/kernel/common/*.cuh`. Each runtime program
-compiles only the kernel file(s) needed by its pass: `strato_lut.cu` for the stratospheric Mie
-LUT, `first_light.cu` (+ `projection.cu` or `fast_producers.cu`) for fast first light,
-`fast_warm.cu` + `fast_producers.cu` + `projection.cu` + `ksplit_producer.cu` for fast multiple
-scattering, `fused_transport.cu` + `projection.cu` + `ksplit_producer.cu` for general/fallback
-and KSPLIT passes, and `common/*.cuh` + `backends/refracted.cu` for refracted transport.
-See `backends/kernel/README.md` for a quick one-page map from `tools/try_kernel.py` rows to files.
-Paths below are relative to `src/sosfuse2/` unless prefixed with `docs/`.
+The [kernel map](../src/sosfuse2/backends/kernel/README.md) links timing rows to the loops
+worth editing. Each `.cu` file holds one kernel family and includes its shared helpers from
+`common/`. Paths below are relative to `src/sosfuse2/` unless prefixed with `docs/`.
 
 ## Editing and locating source lines
 
-Start with `backends/kernel/README.md` or the Files table below. Each `.cu` and `.cuh` file uses
-standard `#pragma once` and `#include "common/..."` directives. `foundation/paths.py::bundle_cuda`
-expands local includes into a self-contained translation unit and emits `#line 1 "<path>"` markers,
-so NVRTC, `clang++`, and GPU profilers report original package-relative file names and line numbers
-directly. `foundation/paths.py::kernel_bytes` assembles all kernels into one compatibility bundle
-used by host syntax/unit tests and the compilation cache hash.
+Run `python tools/try_kernel.py` from the checkout root. The report gives the file and line
+of each kernel under `backends/kernel/`. Two files define `sos_fused`. The report uses the
+launch options to show the one that ran, or both if a row includes both paths.
+
+`foundation/paths.py::bundle_cuda` expands local includes and emits `#line` markers so
+NVRTC, `clang++` and profilers can report the original file and line. Host tests and
+the compilation cache hash use the full bundle from `foundation/paths.py::kernel_bytes`.
 
 When CuPy reports an NVRTC error referencing a synthetic program name,
 `solve/transport_program.py::compile_entry` attaches a note mapping physical lines through the
@@ -57,30 +52,22 @@ tell the kernel which case applies.
 
 ## Editing a transport method
 
-Use `backends/kernel/README.md` or the Files table below to jump directly to the relevant `.cu`
-file. Shared math, profiles, geometry, harmonics, Simpson panels and ground phase sums live in
-`backends/kernel/common/*.cuh`.
-
-- **Fast multiple scattering (`sos_fast_slim`)**: open `fast_warm.cu`. Everything specific to the
-  fast warm integrator (`SlimPoint`, `SlimFrame`, `point_slim`, `FastProfileParams`, `TraceBlend`,
-  `SlimSource`, `ShSpline`/`ShFootprint`, `shade_slim`, `SlimBlock`, `SlimWarp`, `SlimRay`) lives
-  in that single file. Its aerosol producers (`sh_direction_table`, `vp_c0cp_chunk`,
-  `sos_vprod_direct`, `sh_query_ray`, `query_owners`) live in `fast_producers.cu`.
-- **Fast single scattering (`FAST_FIRST`)**: open `first_light.cu`. It holds `FirstPoint`,
-  `point_first`, the ground HG B-spline table builders (`hg_*`), `FirstWave`, and `FastFirst`
-  independently of `Transport`.
-- **Ray projection (`fl_project`, `sh_project`, `sos_slim_proj`)**: open `projection.cu`. All three
-  projectors share `projection_radiance` and the SH recurrence in `common/harmonics.cuh`.
-- **KSPLIT aerosol producer (`sos_vprod_y`, `sos_vprod`)**: open `ksplit_producer.cu`.
-- **Stratospheric Mie LUT (`strato_lut_build`)**: open `strato_lut.cu`.
-- **General / fallback / KSPLIT fused kernel (`sos_fused`)**: open `fused_transport.cu`. All
-  methods of `Transport<Record>` live inside the struct in one file; `common/policy.cuh` defines
-  `TransportPolicy` and its ABI macros.
-- **Shared geometry & panels**: `common/geometry.cuh` (`PathSegment`, `RaySegments`, `point_frame`,
-  `rotation_tensor`, `point_stencil`, `solar_columns`), `common/profiles.cuh` (`profile_at`,
-  `extinction_at`, `hg`, `mie_phase`, `tropo_phase`, `LayerMask`), `common/layers.cuh`
-  (`-DLAYERED_AIR` shell walk), `common/panels.cuh` (`PairedPrefix`, `PanelSample`, `SharedStorage`,
-  `cp.async` helpers), and `common/ground.cuh` (`tropo_ground_sum`, `gf_sums`, `ground_sh_sums`).
+- For fast multiple scattering, start at `SlimRay::integrate` in `fast_warm.cu`.
+  `stage_batch` prepares nodes and midpoints. `consume_batch` advances the optical
+  depth while the two half-warps shade even and odd nodes. `SlimWarp::aerosol`
+  reads a spline table or four corner records from `fast_producers.cu`.
+- For direct aerosol scattering, `sos_vprod_direct` in `fast_producers.cu` reads
+  wavelength pairs. `sos_vprod` in `ksplit_producer.cu` transposes them into quads.
+  Both call `vp_visit` in `common/visitors.cuh`. Each visitor is one ray in a cell.
+  `vp_contract` sums degrees once per visitor. The two `vp_record` overloads sum
+  azimuth orders sequentially for pairs and in a butterfly for quads.
+- For fast first light, follow `FastFirst::trace_ray` in `first_light.cu` into
+  `FirstBatch::consume`. The direct and table paths share `FirstWave::shade`.
+- For general transport and KSPLIT, start at `Transport::run` in `fused_transport.cu`.
+  Follow `trace_ray` through `integrate_segments` and `integrate_piece` to
+  `consume_sample` for the source, corner shading and attenuation.
+- For projection, `projection_radiance` in `projection.cu` stages four tensor rows,
+  trace and ground flux for `fl_project`, `sh_project` and `sos_slim_proj`.
 - For dynamic shared memory, keep `SharedStorage` (`common/panels.cuh`), `FastFirst::bind_shared`
   (`first_light.cu`), and `Transport::bind_shared` (`fused_transport.cu`) in step with
   `backends/sh_layout.py::general_shared_bytes` and `FastTransport.shared_bytes`.
@@ -122,13 +109,12 @@ for `fl_project`.
 
 ## How the file is compiled
 
-Hand-written summary:
+`solve/transport_program.py::CompileTarget._entries` selects the files for each pass.
+`backends/cuda_source.py::kernel_source` prepends `SH_L` and `SH_COMBINE` when requested.
 
-- `backends/cuda_source.py::kernel_source` returns `kernel.cu` and prepends `#define SH_L` and `#define SH_COMBINE` when
-  requested (where `SH` denotes spherical harmonics).
 - In `solve/transport_program.py`, `CompileTarget` holds the harmonic order, physical flags,
   profile grid and deterministic setting. It shares source text across passes with the same
-  order and combined-plane setting. `TransportProgram.select` combines this target with
+  order, combined-plane setting and entry files. `TransportProgram.select` combines this target with
   a pass, split variant and arithmetic flags. Its `key` and `attribute_name` distinguish
   the profile grid, harmonic order and arithmetic.
   `solve/kernel_context.py::KernelContext.transport_spec` supplies the live solver settings.
@@ -147,8 +133,8 @@ Hand-written summary:
   back to the general kernel.
 - `KernelContext.strato_lut_kernel` compiles the stratospheric look-up table (LUT) builder
   `strato_lut_build` from `CompileTarget.strato_lut_program`.
-- `backends/sh_layout.py::FastTransport.select` chooses a transport layout role (`none`, `warm` or `first`); `none`
-  emits no layout symbol from `FastTransport.defines`.
+- `backends/sh_layout.py::FastTransport.select` chooses a layout (`none`, `warm` or `first`).
+  `FastTransport.producer` specializes the warm path for direct or angular lookup.
 - `solve/transport_arguments.py::_source_sidecar` selects one plane, two separate
   planes or the density-weighted combination. In `backends/sh_layout.py`,
   `pack_planes` writes consecutive planes with a padded mode dimension. Paired
@@ -163,9 +149,6 @@ Hand-written summary:
   single-element array for other phases; `_dispatch_transport` labels stages `launch_first` (first scattering),
   `launch_ground` (phase 1), `launch_query` (phase 2) and `launch_warm` (all other warm launches).
 
-The "Compiled when" line above each entry point in `kernel.cu` specifies which
-entry points exist under a given set of preprocessor definitions.
-
 ## Files
 
 Paths are relative to `backends/kernel/`.
@@ -176,13 +159,13 @@ Paths are relative to `backends/kernel/`.
 |---|---|---|
 | `fast_warm.cu` | Fast multiple-scattering ray integrator (`SlimBlock`, `SlimWarp`, `SlimRay`, `ShSpline`, `shade_slim`, fastmath PTX/polynomials) | `sos_fast_slim` |
 | `fast_producers.cu` | Aerosol source producers for `sos_fast_slim` (angular B-spline tables, direct SH contraction, sparse query owners) | `query_owners`, `sh_direction_table`, `vp_c0cp_chunk`, `sh_query_ray`, `sos_vprod_direct` |
-| `first_light.cu` | Fast single-scattering ray integrator (`FastFirst`, `FirstWave`, `FirstPoint`) and ground HG B-spline tables | `sos_fused` (`FAST_FIRST`), `hg_direction_table`, `hg_bspline_prefilter`, `hg_strato_direction_table`, `hg_strato_bspline_prefilter` |
+| `first_light.cu` | Fast single-scattering ray integrator (`FastFirst`, `FirstBatch`, `FirstWave`, `FirstPoint`) and ground HG B-spline tables | `sos_fused` (`FAST_FIRST`), `hg_direction_table`, `hg_bspline_prefilter`, `hg_strato_direction_table`, `hg_strato_bspline_prefilter` |
 | `projection.cu` | All ray-to-SH moment and ground-flux projectors (`projection_radiance`, `AngularProjection`) | `fl_project`, `sh_project`, `sos_slim_proj` |
 | `ksplit_producer.cu` | Shared ray SH basis builder and KSPLIT column-record aerosol producer | `sos_vprod_y`, `sos_vprod` |
 | `strato_lut.cu` | Standalone stratospheric Mie phase lookup table builder | `strato_lut_build` |
 | `fused_transport.cu` | General / fallback / KSPLIT fused transport kernel (`Transport<Record>`) | `sos_fused` (general) |
 
-### Shared headers (`common/`)
+### Shared headers
 
 | File | Contents (a selection) |
 |---|---|
@@ -191,7 +174,8 @@ Paths are relative to `backends/kernel/`.
 | `common/profiles.cuh` | `clip`, `search`, `PROFILE_N`, support helpers, `profile_value`, `aerosol_two_layer`, `hg`, `strato_phase_node`, `PhaseKnot`, `mie_phase`, `tropo_phase`, `kah`, `LayerMask`, `ProfileParams`, `ExtinctionParams`, `profile_at`, `extinction_at` |
 | `common/geometry.cuh` | `RayGeometry`, `PathEdge`, `PathSegment`, `PathPoint`, `PathCell`, `RaySegments`, `point_stencil`, `rotation_tensor`, `point_frame`, `solar_columns`, `RayFrame`, `first_source`, `PointData`, `Sample`, `WarmPoint`, `PointM2` |
 | `common/harmonics.cuh` | `LMTable`/`LM`, `ProjectionSum`, `projection_column`, `sh_basis`, `projection_cosines`, `ground_weight`, `ProjectionRay`, `warm_sh_pair`, `contract_corner`, `contract_corner_paired`, `reduce_scatter_corner`, `reuse_corner` |
-| `common/panels.cuh` | `NodeWeights`, `quadrature_node`, `SampleLane`, `EndpointProfiles`, `PanelSample`, `PanelBounds`, `PairedPrefix`, `accumulate_pair`, `vp_copy4`/`vp_copy8`/`vp_fill`, `SharedStorage` |
+| `common/panels.cuh` | `NodeWeights`, `quadrature_node`, `SampleLane`, `EndpointProfiles`, `PanelSample`, `PanelBounds`, `PairedPrefix`, `accumulate_pair`, `SharedStorage` |
+| `common/visitors.cuh` | `vp_visit`, `vp_fill`, `vp_contract`, `vp_publish_records`, `vp_record`, asynchronous copies |
 | `common/ground.cuh` | `tropo_pair`, `tropo_ground_sum`, `sum_ground_group`, `gf_sums`, `ground_sh_sums` |
 | `common/policy.cuh` | `TransportPolicy`, `LPT_ACTIVE`, `SPLIT_ACTIVE`, `FL_SPLIT_ON`, `ACC_IN_GLOBAL`, `SECTION_*` |
 
@@ -212,7 +196,7 @@ Paths are relative to `backends/kernel/`.
 | `sh_project` | `projection.cu` | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries` | `tests/test_projection_batches.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sos_slim_proj` | `projection.cu` | `solve/fast_transport.py::_FastPass._project`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::SplitExecutor.slim_proj_kernel` | `tests/test_projection_batches.py`, `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sos_vprod_y` | `ksplit_producer.cu` | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries`, `solve/ksplit.py::SplitExecutor.vprod_kernels` | `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
-| `sos_vprod` | `ksplit_producer.cu` | `solve/ksplit.py::SplitExecutor.vprod_kernels` | `tests/test_profile_step.py` |
+| `sos_vprod` | `ksplit_producer.cu` | `solve/ksplit.py::SplitExecutor.vprod_kernels` | `tests/test_profile_step.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sh_query_ray` | `fast_producers.cu` | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._execute`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `vp_c0cp_chunk` | `fast_producers.cu` | `solve/fast_transport.py::_FastPass._allocate`, `solve/fast_transport.py::_FastPass._point_records`, `solve/fast_transport.py::_fast_entries` | `tests/test_direct_cells.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
 | `sos_vprod_direct` | `fast_producers.cu` | `solve/fast_transport.py::FastExecutor.fast_vprod_kernels`, `solve/fast_transport.py::_FastPass._produce`, `solve/fast_transport.py::_fast_entries` | `tests/test_fast_transport.py`, `tests/test_fused_host.py`, `tests/fused_host.cpp` |
@@ -257,7 +241,7 @@ Notes:
 
 ## Checks
 
-Hand-written pointers to checks that read `kernel.cu` (see `docs/CHECKS.md` for full execution rules).
+See [CHECKS.md](CHECKS.md) for the full test procedure.
 
 Without a CUDA device:
 
@@ -340,8 +324,7 @@ the GPU checks above.
 Hand-written, non-exhaustive inventory of duplicated profile and extinction sites (a model change under `docs/MODEL.md`).
 Repeat the searches below and confirm with the maintainer before relying on this list:
 
-- **`kernel.cu` (single-height profile):** both `profile_at` definitions (sections "Profile evaluation and optical-depth
-  integration" and "Fast warm profile and trace arithmetic") and `profile_value`.
+- **Single-height profile** — `profile_at` in `common/profiles.cuh` and `fast_warm.cu`, plus `profile_value`.
 - **`kernel` (extinction sums):** `extinction_at`, plus inlined sums in `first_light.cu` (`FirstWave::extinction`)
   and `fast_warm.cu` (`SlimBlock::extinction`).
 - **`kernel.cu` (coefficients × columns):** `boundary_and_query`, `initialize_wave`, `column_depth`,

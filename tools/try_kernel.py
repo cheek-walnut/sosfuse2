@@ -1,14 +1,15 @@
 """Time one clear_34 wavelength chunk before and after a CUDA edit."""
 
 import argparse
+import json
+import os
+import re
+import sys
 from collections import defaultdict
 from contextlib import nullcontext, redirect_stdout
 from functools import partial
-import json
-import os
 from pathlib import Path
 from statistics import median
-import sys
 
 import numpy as np
 
@@ -20,19 +21,19 @@ from sosfuse2.atmosphere import minor_absorbers
 from sosfuse2.backends import device_profile
 from sosfuse2.backends.flags import GROUND_FLUX
 from sosfuse2.checks.reference_compare import RTOL
-from sosfuse2.foundation import paths
+from sosfuse2.foundation import dependencies, paths
 from sosfuse2.foundation.atomic_io import atomic_output
 from sosfuse2.foundation.harmonics import source_shape
 from sosfuse2.jobs import run_options
 from sosfuse2.jobs.geometry_lease import register_geometry, release_geometry
 from sosfuse2.jobs.pipeline_tables import captured_queries
-from sosfuse2.outputs.radiance_table import view_axes
 from sosfuse2.jobs.run_inputs import create_cached
-from sosfuse2.solve.solver_settings import SolverSettings
+from sosfuse2.outputs.radiance_table import view_axes
 from sosfuse2.solve import configuration
 from sosfuse2.solve.build import create_configured
 from sosfuse2.solve.bundle_queries import launch_query, state_bundle
 from sosfuse2.solve.ray_geometry_cpu import prepare_cache
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve.source_iteration import Solver
 
 
@@ -74,6 +75,7 @@ class Profile:
         self.budget = kernel.budget
         self.cuda = kernel.xp.cuda
         self.events = []
+        self.fused_files = defaultdict(set)
         self.budget.profile_entry = self.wrap
 
     def wrap(self, name, raw):
@@ -87,7 +89,11 @@ class Profile:
 
     def collect(self, stage, times, ranges):
         log = self.budget.launch_log['ranges']
-        for kind, name, start, units, seconds in log:
+        for kind, name, start, units, seconds, options in log:
+            # Both implementations can contribute to the same view row.
+            if name == 'sos_fused':
+                file = 'first_light.cu' if '-DFAST_FIRST' in options else 'fused_transport.cu'
+                self.fused_files[stage].add(file)
             ranges.append([stage, kind, name, start, units])
             # Direct and angular groups are broken down below. Never count them twice.
             if not kind.endswith(('_direct', '_angular')):
@@ -129,7 +135,7 @@ def measure(solver, query, baseline, repeat):
         samples.append(dict(times))
     outputs = dict(first=kernel.host(first), first_flux=kernel.host(first_flux), ground=kernel.host(ground),
                    warm=kernel.host(warm), warm_flux=kernel.host(flux), view=direct, view_scattered=scattered)
-    return dict(sizing=observations, ranges=expected, samples=samples), outputs, field
+    return dict(sizing=observations, ranges=expected, samples=samples), outputs, field, profile.fused_files
 
 
 def run(cp, args, options, settings, baseline, repeat):
@@ -188,23 +194,42 @@ def compare(reference, outputs):
     return errors
 
 
-def report(before, now, errors, only):
+def entry_locations():
+    """Find CUDA entry definitions in the current checkout after each edit."""
+    entry = re.compile(r'__global__\s+void\s+(?:(?:__launch_bounds__\([^)]*\)|SOS_LAUNCH_BOUNDS)\s+)?(\w+)\s*\(')
+    locations = defaultdict(dict)
+    for part in (*dependencies.CUDA_KERNELS, dependencies.VISITOR_CUDA_SOURCE):
+        file = os.path.relpath(part, 'backends/kernel')
+        text = (paths.PKG / part).read_text(encoding='utf-8')
+        for match in entry.finditer(text):
+            line = text.count('\n', 0, match.start(1)) + 1
+            locations[match[1]][file] = line
+    return locations
+
+
+def report(before, now, errors, only, fused_files=None):
     names = sorted(now[0], key=lambda k: -median(row[k] for row in now))
     if only:
         names = [k for k in names if k == only or k.split('/')[1] == only]
     if not names:
         raise SystemExit(f'No launch named {only}. Available: {", ".join(now[0])}')
     header = '      before          now   change   relative error (stage)' if before else '      median   jitter'
+    locations = entry_locations()
+    print('Source files in src/sosfuse2/backends/kernel/')
     print(f'{"stage/kernel":<37} {header}')
     for name in names:
         current = [row[name] for row in now]
+        stage, kernel = name.split('/')
+        sources = locations[kernel]
+        files = fused_files[stage] if kernel == 'sos_fused' and fused_files else sources
+        location = ', '.join(f'{file}:{sources[file]}' for file in sorted(files) if file in sources)
         if not before:
             mid, noise = stats(current)
-            print(f'{name:<37} {mid:9.3f} ms   MAD {noise:.3f} ms')
+            print(f'{name:<37} {mid:9.3f} ms   MAD {noise:.3f} ms   {location}')
             continue
         row, speed = change([t[name] for t in before], current)
-        error, ok = errors[name.split('/')[0]]
-        print(f'{name:<37} {row}  {error:10.2e}  {"ok" if ok else "FAIL"}  {speed}')
+        error, ok = errors[stage]
+        print(f'{name:<37} {row}  {error:10.2e}  {"ok" if ok else "FAIL"}  {speed:<13}  {location}')
     if not before:
         return True
 
@@ -247,18 +272,18 @@ def main():
             check_settings(baseline['settings'], settings)
             baseline['source'] = data['source']
         try:
-            current, outputs, field = run(cp, args, solver_settings, settings, baseline, options.repeat)
+            current, outputs, field, fused_files = run(cp, args, solver_settings, settings, baseline, options.repeat)
         except cp.cuda.compiler.CompileException as error:
             # The note maps compiler line numbers back to the .cu files.
             raise SystemExit('\n'.join([error.get_message(), *getattr(error, '__notes__', ())])) from None
         if baseline:
             errors = compare(data, outputs)
     if baseline:
-        return 0 if report(baseline['samples'], current['samples'], errors, options.only) else 1
+        return 0 if report(baseline['samples'], current['samples'], errors, options.only, fused_files) else 1
     source = cp.asnumpy(field)
     if not all(np.isfinite(a).all() for a in (*outputs.values(), source)):
         raise SystemExit('Nonfinite output. Baseline not saved.')
-    report(None, current['samples'], {}, options.only)
+    report(None, current['samples'], {}, options.only, fused_files)
     with atomic_output(path) as stream:
         np.savez(stream, metadata=json.dumps(dict(current, settings=settings)), source=source, **outputs)
     print(f'Baseline saved in {path}. Edit a kernel and run again.')

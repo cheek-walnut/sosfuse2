@@ -5,18 +5,15 @@ The first run downloads missing O₄ and density inputs and caches the geometry.
 
 ```sh
 python tools/try_kernel.py
-# Edit a .cu file in src/sosfuse2/backends/kernel/
+# Edit a loop in src/sosfuse2/backends/kernel/
 python tools/try_kernel.py
 ```
 
-Start with the slowest row. Find `sos_fast_slim` in [fast_warm.cu](src/sosfuse2/backends/kernel/fast_warm.cu),
-`sh_direction_table` / `sos_vprod_direct` in [fast_producers.cu](src/sosfuse2/backends/kernel/fast_producers.cu),
-fast first light in [first_light.cu](src/sosfuse2/backends/kernel/first_light.cu), projections in
-[projection.cu](src/sosfuse2/backends/kernel/projection.cu), `sos_vprod` in
-[ksplit_producer.cu](src/sosfuse2/backends/kernel/ksplit_producer.cu), or the general/KSPLIT kernel in
-[fused_transport.cu](src/sosfuse2/backends/kernel/fused_transport.cu). See
-[backends/kernel/README.md](src/sosfuse2/backends/kernel/README.md) for the full map and shared headers.
-The table checks each stage's output. Maintainers run the remaining GPU checks.
+Start with the slowest row. Follow its `file:line` to the kernel entry or use the
+[kernel map](src/sosfuse2/backends/kernel/README.md) to find the loop.
+The second run compares kernel times and checks each stage's outputs against the baseline.
+Use `--only sos_fast_slim` to show one kernel and still check all stages.
+Maintainers run the remaining GPU checks.
 
 # Your first change
 

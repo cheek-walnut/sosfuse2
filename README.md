@@ -14,15 +14,15 @@ by `run_state` and `tables_from_sources` (input signature, code hashes and asset
 
 ## Can you make it faster?
 
-The CUDA kernels should have room to improve, and fresh eyes would help. Edit a file in
-`src/sosfuse2/backends/kernel/` and run one command to see whether it got faster and still gives the same answer:
+Run this once to save a baseline, then again after editing a CUDA loop.
 
 ```sh
 python tools/try_kernel.py
 ```
 
-You do not need to learn the rest of the code. [Make a kernel faster](CONTRIBUTING.md#make-a-kernel-faster) says where
-to start reading, and rough ideas are welcome as issues too.
+The slowest kernel comes first, with its file and line. The [kernel map](src/sosfuse2/backends/kernel/README.md)
+points to the loops behind each row. See [Make a kernel faster](CONTRIBUTING.md#make-a-kernel-faster)
+for setup. Ideas are welcome as issues too.
 
 ## Start here
 

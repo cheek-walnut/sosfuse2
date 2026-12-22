@@ -1,13 +1,7 @@
-// General, fallback, and KSPLIT fused transport kernel (sos_fused when FAST_FIRST is not set).
-//
-// Handles:
-//   - General first-order and warm passes (fallback when fast_warm / fast_light are not selected,
-//     e.g., deterministic mode, ground SH tables, layered air first order, or section clocks).
-//   - Warm batched fallback (-DFAST_WARM) and ray-split warm passes (-DWARM_RAYSPLIT).
-//   - KSPLIT column recording (-DSINV -DRECORD), producer (-DPROD), and consumer (-DSLIM / -DSLIM_RAYS).
-//
-// Fast single-scattering lives in first_light.cu; fast multiple-scattering lives in fast_warm.cu.
-// Launch hosts: solve/transport_launch.py, solve/ray_launch.py, solve/ksplit.py.
+// General and KSPLIT transport. Start at Transport::run for block scheduling.
+// trace_ray follows one ray through integrate_segments and integrate_piece.
+// consume_sample combines the source, four corners and attenuation at one node.
+// The fast paths have their own entry points in first_light.cu and fast_warm.cu.
 
 #include "common/config.cuh"
 #include "common/geometry.cuh"
@@ -111,7 +105,7 @@ evaluate_point(Record &s, const float *p, const float *d, const float *B, const 
 }
 
 // ============================================================================
-// 2. Normalized launch inputs and FusedTransport state
+// 2. Launch inputs and per-thread state
 // ============================================================================
 
 struct TransportInputs {
@@ -214,6 +208,278 @@ template <class Record = Sample> struct Transport : TransportInputs {
         ProjectionSum *ground;
         float *Y, *rads, *err, *cosdest;
     };
+
+    __device__ __forceinline__ void run() {
+        profile = ProfileParams{height,      sun_h + nsh, profile_table, profile_mask,
+                                air_surface, st_center,   st_sigma,      st_norm};
+        optics = ExtinctionParams{profile, ext, st_ext};
+        if constexpr (TransportPolicy::column_records) {
+            if constexpr (TransportPolicy::slim_rays)
+                sinv_mode = 2;
+            else
+                sinv_mode = (!first && phase != 2) ? ((const int *)query)[0] : 0;
+            column_rows = ColumnRecord::rows(query);
+            slim_base = ((const int64_t *)query)[2];
+        }
+        int cell = blockIdx.x, split_part = 0;
+        if (!select_cell(cell, split_part))
+            return;
+        tid = threadIdx.x;
+        lane = tid & 31;
+        warp = tid >> 5;
+        nwarps = blockDim.x >> 5;
+        initialize_layers();
+#ifdef EXP_SECTION_CLOCKS
+        if (lane == 0)
+            total_begin = clock64();
+#endif
+        extern __shared__ float4 shared_vectors[];
+        const SharedViews memory = bind_shared(cell, split_part, (float *)shared_vectors);
+        initialize_outputs(cell, memory);
+        if constexpr (TransportPolicy::split_rays)
+            trace_queued_rays(memory);
+        else
+            trace_cell_rays(cell, split_part, memory);
+        finish_cell(cell, split_part, memory);
+#ifdef EXP_SECTION_CLOCKS
+        if (lane == 0) {
+            section_cycles[7] = clock64() - total_begin;
+            int64_t slot = (((int64_t)cell * (FW / TW) + (int)blockIdx.y) * nwarps + warp) * 8;
+            for (int k = 0; k < 8; k++)
+                section_clocks[slot + k] = section_cycles[k];
+        }
+#endif
+    }
+
+    // ---- Ray integration ----
+
+    __device__ __forceinline__ void trace_ray(int cell, int64_t ray, const float *p,
+                                              const float *target, const float *B, float *y,
+                                              float *rad, float *rc, float *cd) {
+        (void)cell;
+        RayState r;
+        r.p = p;
+        r.B = B;
+        r.y = y;
+        r.rad = rad;
+        r.rc = rc;
+        r.cd = cd;
+        r.d = dirs + 3 * ray;
+        if (lane == 0) {
+            frame->global_st = hypotf(r.d[0], r.d[1]);
+            frame->project(target, r.d, B);
+        }
+        SECTION_SYNC(__syncwarp());
+        r.global_st = frame->global_st;
+        r.pu_r[0] = frame->pu[0];
+        r.pu_r[1] = frame->pu[1];
+        r.pu_r[2] = frame->pu[2];
+        r.pu_r[3] = frame->pu[3];
+        SECTION_BEGIN()
+        if constexpr ((!TransportPolicy::split_rays || !K_FIRST) && !TransportPolicy::slim_rays &&
+                      !(TransportPolicy::ground_fused && K_PHASE == 2)) {
+            sh_basis(r.d[2], r.global_st, lane, r.y, aa, bb, dd);
+        }
+        SECTION_END(2)
+        if (lane == 0) {
+            if constexpr (!TransportPolicy::split_rays)
+                projection_cosines(r.cd, r.d[0], r.global_st);
+            for (int k = 0; k < 4 * FW; k++) {
+                r.rad[k] = 0;
+                if constexpr (!TransportPolicy::fast_warm)
+                    r.rc[k] = 0;
+            }
+        }
+        SECTION_SYNC(__syncwarp());
+
+        if constexpr (TransportPolicy::preload) {
+            const int rw = TransportPolicy::slim_rays ? lane & 15 : lane;
+            if (rw < FW) {
+                for (int k = 0; k < NCOMP; ++k)
+                    r.ray_ext[k] = ext[k * FW + rw];
+                r.ray_st_ext = st_ext[rw];
+            }
+        }
+        if constexpr (first)
+            r.sunphase = hg(r.d[2], aerosol_g);
+        if constexpr (TransportPolicy::strato)
+            if (first && lane < FW)
+                r.strato_sunphase = mie_phase(r.d[2], lane, st_chi);
+        if (lane < nq && nq <= 32) {
+            r.gu_l = gu[lane];
+            r.gw_l = gw[lane];
+        }
+        integrate_segments(r, ray);
+        if constexpr (TransportPolicy::warm) {
+            if (lane < FW) {
+#pragma unroll
+                for (int k = 0; k < 4; k++)
+                    r.rad[4 * lane + k] = r.lane_rad[k];
+            }
+            __syncwarp();
+        }
+        boundary_and_query(ray, frame->pu, r.rad);
+
+        if constexpr (TransportPolicy::column_records && TransportPolicy::ray_dump) {
+            if (phase != 2) {
+                __syncwarp();
+                float *dump_ = slim_dump + (ray - ((const int64_t *)query)[5]) * 4 * FW;
+                for (int k = lane; k < 4 * FW; k += 32)
+                    dump_[k] = r.rad[k];
+            }
+        }
+    }
+
+    __device__ __forceinline__ void integrate_segments(RayState &r, int64_t ray) {
+        const RaySegments segments{r.p,   r.d,          ray_geometry[ray], edges,
+                                   edge_off[ray], edge_off[ray + 1], lower + ray};
+        segments.visit(profile, first, lane, [&](uint32_t seg, const PathSegment &path) {
+            if constexpr (TransportPolicy::layered_air)
+                optics.profile = profile;
+            integrate_piece(r, ray, seg, path);
+        });
+    }
+
+    __device__ __forceinline__ void integrate_piece(RayState &r, int64_t ray, uint32_t seg,
+                                                    const PathSegment &path) {
+        r.sp_t = path.start();
+        r.sp_acc = 0.f;
+        if constexpr (TransportPolicy::fast_warm) {
+            const auto ends = endpoint_profiles(path, profile, lane);
+            float end_beta = 0.f;
+            if (lane < FW) {
+                r.sp_b = extinction_at(ends.start, ends.start_st, optics, lane);
+                end_beta = extinction_at(ends.end, ends.end_st, optics, lane);
+            }
+            constexpr int capacity = TransportPolicy::batch_size;
+            for (int step0 = 0; step0 < nq; step0 += capacity)
+                integrate_warm_batch(r, ray, seg, path, step0, min(capacity, nq - step0), end_beta);
+        } else {
+            const bool integrate_depth = lane < FW && !TransportPolicy::producer && sinv_mode != 2;
+            if (integrate_depth)
+                r.sp_b = beta_at(path, r.sp_t, optics, lane);
+            constexpr int capacity =
+                TransportPolicy::batched_points ? TransportPolicy::batch_size : 1;
+            for (int step0 = 0; step0 < nq; step0 += capacity) {
+                const int nb = min(capacity, nq - step0);
+                integrate_batch(r, ray, seg, path, step0, nb);
+            }
+            if (integrate_depth) {
+                const float end = path.end();
+                const float end_beta = beta_at(path, end, optics, lane);
+                r.sp_acc += simpson_piece(path, r.sp_t, end, r.sp_b, end_beta, optics, lane);
+                kah(r.tau_lane, r.tc_lane, r.sp_acc);
+            }
+        }
+    }
+
+    __device__ __forceinline__ void integrate_warm_batch(RayState &r, int64_t ray, uint32_t seg,
+                                                         const PathSegment &path, int step0, int nb,
+                                                         float end_beta) {
+        __syncwarp();
+        const NodeWeights node =
+            quadrature_node(step0 + lane, nq, lane < nb, gu, gw, r.gu_l, r.gw_l);
+        float tk = 0.f;
+        if (lane < nb)
+            tk = point_warm(pts[lane], r.p, r.d, r.B, frame->dl, r.global_st, path, node.u, node.w,
+                            h, nh, chi, nc, profile);
+        const bool is_last = step0 + nb == nq;
+        const auto panel = panel_bounds(path, lane, nb, is_last, tk, r.sp_t);
+        if (panel.active) {
+            profile_at(path.height(panel.midpoint()), profile, r.lane_mp, r.lane_mp_st);
+            r.lane_dt = path.width(panel.left, panel.right) / 6.f;
+        }
+        r.sp_t = __shfl_sync(0xffffffffu, tk, nb - 1);
+        __syncwarp();
+        for (int step = step0; step < step0 + nb; step++) {
+            const auto ownership = SampleLane::for_step<TransportPolicy::slim_rays>(lane, step, step0 + nb);
+            auto view = sample_view(pts, nullptr, step0, ownership.sample);
+            consume_sample(r, ray, seg, step, step0, path, node, ownership, view);
+        }
+        if (is_last) {
+            float mp_end[NCOMP];
+#pragma unroll
+            for (int k = 0; k < NCOMP; ++k)
+                mp_end[k] = __shfl_sync(0xffffffffu, r.lane_mp[k], nb);
+            const float mp_end_st = __shfl_sync(0xffffffffu, r.lane_mp_st, nb);
+            const float dt6_end = __shfl_sync(0xffffffffu, r.lane_dt, nb);
+            if (lane < FW) {
+                const float bm_end = extinction_at(mp_end, mp_end_st, optics, lane);
+                r.sp_acc += dt6_end * ((r.sp_b + end_beta) + 4.f * bm_end);
+                kah(r.tau_lane, r.tc_lane, r.sp_acc);
+            }
+        }
+    }
+
+    __device__ __forceinline__ void integrate_batch(RayState &r, int64_t ray, uint32_t seg,
+                                                    const PathSegment &path, int step0, int nb) {
+        if constexpr (TransportPolicy::batched_points) {
+            const NodeWeights node =
+                quadrature_node(step0 + lane, nq, lane < nb, gu, gw, r.gu_l, r.gw_l);
+            if (lane < nb)
+                evaluate_point(pts[lane], r.p, r.d, r.B, frame->dl, r.global_st, path,
+                               node.u, node.w, h, nh, chi, nc, profile, sun_h, nsh, sun_col,
+                               nsx, first, st_sun_col);
+            __syncwarp();
+        }
+        for (int step = step0; step < step0 + nb; step += TransportPolicy::sample_stride) {
+            SECTION_BEGIN()
+            const auto ownership =
+                SampleLane::for_step<TransportPolicy::slim_rays>(lane, step, step0 + nb);
+            auto view = sample_view(pts, samples + warp, step0, ownership.sample);
+            const NodeWeights node = quadrature_node(step, nq, true, gu, gw, r.gu_l, r.gw_l);
+            if constexpr (!TransportPolicy::batched_points) {
+                if (lane == 0)
+                    evaluate_point(samples[warp], r.p, r.d, r.B, frame->dl, r.global_st,
+                                   path, node.u, node.w, h, nh, chi, nc, profile, sun_h,
+                                   nsh, sun_col, nsx, first, st_sun_col);
+            }
+            SECTION_END(0)
+            consume_sample(r, ray, seg, step, step0, path, node, ownership, view);
+        }
+    }
+
+    template <class View>
+    __device__ __forceinline__ void consume_sample(RayState &r, int64_t ray, uint32_t seg, int step,
+                                                   int step0, const PathSegment &path,
+                                                   const NodeWeights &node,
+                                                   const SampleLane &ownership, const View &view) {
+        SampleScratch scratch;
+        if constexpr (TransportPolicy::fast_warm) {
+            initialize_source(r, ownership);
+            shade_corners(r, scratch, ray, seg, step, ownership, view);
+            attenuate_sample(r, scratch, ray, seg, step, step0, path, node, ownership, view);
+        } else {
+            Record &s = samples[warp];
+            SECTION_SYNC(__syncwarp());
+            SECTION_BEGIN_IF(first)
+            first_light_ground(s, r.y);
+            SECTION_END_IF(1, first)
+            if constexpr (TransportPolicy::warm || TransportPolicy::strato) {
+                SECTION_SYNC(__syncwarp());
+            }
+            SECTION_BEGIN()
+            initialize_source(r, ownership);
+            SECTION_END(3)
+            SECTION_SYNC(__syncwarp());
+            SECTION_BEGIN()
+            shade_corners(r, scratch, ray, seg, step, ownership, view);
+            SECTION_END(3)
+            SECTION_SYNC(__syncwarp());
+            SECTION_BEGIN()
+            attenuate_sample(r, scratch, ray, seg, step, step0, path, node, ownership, view);
+            SECTION_END(4)
+            if constexpr (!TransportPolicy::warm) {
+                SECTION_SYNC(__syncwarp());
+                if (lane < (phase == 1 ? 3 : 4)) {
+#pragma unroll
+                    for (int w = 0; w < FW; w++)
+                        kah(r.rad[4 * w + lane], r.rc[4 * w + lane], s.val[w][lane] * s.att[w]);
+                }
+                SECTION_SYNC(__syncwarp());
+            }
+        }
+    }
 
     // ---- Record accessors & sample views ----
 
@@ -324,9 +590,8 @@ template <class Record = Sample> struct Transport : TransportInputs {
 #endif
         if (lane < FW) {
             s.c32[0][lane] = accw;
-#ifdef STRATO
-            s.st_c32[0][lane] = st_acc;
-#endif
+            if constexpr (TransportPolicy::strato)
+                s.st_c32[0][lane] = st_acc;
         }
         __syncwarp();
     }
@@ -487,11 +752,9 @@ template <class Record = Sample> struct Transport : TransportInputs {
                 for (int k = 0; k < 4; ++k)
                     rm[k] = src[((int64_t)cell * TransportPolicy::source_rows + k) * FW +
                                 owner.wave];
-#ifdef LAYERED_AIR
-                const float density = view.sample.prof[0];
-#else
-                const float density = support_value(view.height(), hr[ir], true);
-#endif
+                const float density = TransportPolicy::layered_air
+                                          ? view.sample.prof[0]
+                                          : support_value(view.height(), hr[ir], true);
                 if (live)
                     aero = support_value(
                         view.height(), TransportPolicy::combined_sh ? aero : aero * ha[ir], false);
@@ -612,7 +875,7 @@ template <class Record = Sample> struct Transport : TransportInputs {
         }
     }
 
-    // ---- Source start, attenuation, and segment integration ----
+    // ---- Source and attenuation ----
 
     __device__ __forceinline__ void initialize_wave(RayState &r, int w) {
         if constexpr (TransportPolicy::warm) {
@@ -747,230 +1010,6 @@ template <class Record = Sample> struct Transport : TransportInputs {
         if constexpr (TransportPolicy::slim_rays)
             accumulate_pair<phase == 1 ? 3 : 4>(lane, ownership, scratch.paired, r.lane_rad,
                                                 r.lane_rc);
-    }
-
-    template <class View>
-    __device__ __forceinline__ void consume_sample(RayState &r, int64_t ray, uint32_t seg, int step,
-                                                   int step0, const PathSegment &path,
-                                                   const NodeWeights &node,
-                                                   const SampleLane &ownership, const View &view) {
-        SampleScratch scratch;
-        if constexpr (TransportPolicy::fast_warm) {
-            initialize_source(r, ownership);
-            shade_corners(r, scratch, ray, seg, step, ownership, view);
-            attenuate_sample(r, scratch, ray, seg, step, step0, path, node, ownership, view);
-        } else {
-            Record &s = samples[warp];
-            SECTION_SYNC(__syncwarp());
-            SECTION_BEGIN_IF(first)
-            first_light_ground(s, r.y);
-            SECTION_END_IF(1, first)
-            if constexpr (TransportPolicy::warm || TransportPolicy::strato) {
-                SECTION_SYNC(__syncwarp());
-            }
-            SECTION_BEGIN()
-            initialize_source(r, ownership);
-            SECTION_END(3)
-            SECTION_SYNC(__syncwarp());
-            SECTION_BEGIN()
-            shade_corners(r, scratch, ray, seg, step, ownership, view);
-            SECTION_END(3)
-            SECTION_SYNC(__syncwarp());
-            SECTION_BEGIN()
-            attenuate_sample(r, scratch, ray, seg, step, step0, path, node, ownership, view);
-            SECTION_END(4)
-            if constexpr (!TransportPolicy::warm) {
-                SECTION_SYNC(__syncwarp());
-                if (lane < (phase == 1 ? 3 : 4)) {
-#pragma unroll
-                    for (int w = 0; w < FW; w++)
-                        kah(r.rad[4 * w + lane], r.rc[4 * w + lane], s.val[w][lane] * s.att[w]);
-                }
-                SECTION_SYNC(__syncwarp());
-            }
-        }
-    }
-
-    __device__ __forceinline__ void integrate_warm_batch(RayState &r, int64_t ray, uint32_t seg,
-                                                         const PathSegment &path, int step0, int nb,
-                                                         float end_beta) {
-        __syncwarp();
-        const NodeWeights node =
-            quadrature_node(step0 + lane, nq, lane < nb, gu, gw, r.gu_l, r.gw_l);
-        float tk = 0.f;
-        if (lane < nb)
-            tk = point_warm(pts[lane], r.p, r.d, r.B, frame->dl, r.global_st, path, node.u, node.w,
-                            h, nh, chi, nc, profile);
-        const bool is_last = step0 + nb == nq;
-        const auto panel = panel_bounds(path, lane, nb, is_last, tk, r.sp_t);
-        if (panel.active) {
-            profile_at(path.height(panel.midpoint()), profile, r.lane_mp, r.lane_mp_st);
-            r.lane_dt = path.width(panel.left, panel.right) / 6.f;
-        }
-        r.sp_t = __shfl_sync(0xffffffffu, tk, nb - 1);
-        __syncwarp();
-        for (int step = step0; step < step0 + nb; step++) {
-            const auto ownership = SampleLane::for_step<TransportPolicy::slim_rays>(lane, step, step0 + nb);
-            auto view = sample_view(pts, nullptr, step0, ownership.sample);
-            consume_sample(r, ray, seg, step, step0, path, node, ownership, view);
-        }
-        if (is_last) {
-            float mp_end[NCOMP];
-#pragma unroll
-            for (int k = 0; k < NCOMP; ++k)
-                mp_end[k] = __shfl_sync(0xffffffffu, r.lane_mp[k], nb);
-            const float mp_end_st = __shfl_sync(0xffffffffu, r.lane_mp_st, nb);
-            const float dt6_end = __shfl_sync(0xffffffffu, r.lane_dt, nb);
-            if (lane < FW) {
-                const float bm_end = extinction_at(mp_end, mp_end_st, optics, lane);
-                r.sp_acc += dt6_end * ((r.sp_b + end_beta) + 4.f * bm_end);
-                kah(r.tau_lane, r.tc_lane, r.sp_acc);
-            }
-        }
-    }
-
-    __device__ __forceinline__ void integrate_piece(RayState &r, int64_t ray, uint32_t seg,
-                                                    const PathSegment &path) {
-        r.sp_t = path.start();
-        r.sp_acc = 0.f;
-        if constexpr (TransportPolicy::fast_warm) {
-            const auto ends = endpoint_profiles(path, profile, lane);
-            float end_beta = 0.f;
-            if (lane < FW) {
-                r.sp_b = extinction_at(ends.start, ends.start_st, optics, lane);
-                end_beta = extinction_at(ends.end, ends.end_st, optics, lane);
-            }
-            constexpr int capacity = TransportPolicy::batch_size;
-            for (int step0 = 0; step0 < nq; step0 += capacity)
-                integrate_warm_batch(r, ray, seg, path, step0, min(capacity, nq - step0), end_beta);
-        } else {
-            const bool integrate_depth = lane < FW && !TransportPolicy::producer && sinv_mode != 2;
-            if (integrate_depth)
-                r.sp_b = beta_at(path, r.sp_t, optics, lane);
-            constexpr int capacity =
-                TransportPolicy::batched_points ? TransportPolicy::batch_size : 1;
-            for (int step0 = 0; step0 < nq; step0 += capacity) {
-                const int nb = min(capacity, nq - step0);
-                if constexpr (TransportPolicy::batched_points) {
-                    const NodeWeights node =
-                        quadrature_node(step0 + lane, nq, lane < nb, gu, gw, r.gu_l, r.gw_l);
-                    if (lane < nb)
-                        evaluate_point(pts[lane], r.p, r.d, r.B, frame->dl, r.global_st, path,
-                                       node.u, node.w, h, nh, chi, nc, profile, sun_h, nsh, sun_col,
-                                       nsx, first, st_sun_col);
-                    __syncwarp();
-                }
-                for (int step = step0; step < step0 + nb; step += TransportPolicy::sample_stride) {
-                    SECTION_BEGIN()
-                    const auto ownership =
-                        SampleLane::for_step<TransportPolicy::slim_rays>(lane, step, step0 + nb);
-                    auto view = sample_view(pts, samples + warp, step0, ownership.sample);
-                    const NodeWeights node = quadrature_node(step, nq, true, gu, gw, r.gu_l, r.gw_l);
-                    if constexpr (!TransportPolicy::batched_points) {
-                        if (lane == 0)
-                            evaluate_point(samples[warp], r.p, r.d, r.B, frame->dl, r.global_st,
-                                           path, node.u, node.w, h, nh, chi, nc, profile, sun_h,
-                                           nsh, sun_col, nsx, first, st_sun_col);
-                    }
-                    SECTION_END(0)
-                    consume_sample(r, ray, seg, step, step0, path, node, ownership, view);
-                }
-            }
-            if (integrate_depth) {
-                const float end = path.end();
-                const float end_beta = beta_at(path, end, optics, lane);
-                r.sp_acc += simpson_piece(path, r.sp_t, end, r.sp_b, end_beta, optics, lane);
-                kah(r.tau_lane, r.tc_lane, r.sp_acc);
-            }
-        }
-    }
-
-    __device__ __forceinline__ void integrate_segments(RayState &r, int64_t ray) {
-        const RaySegments segments{r.p,   r.d,          ray_geometry[ray], edges,
-                                   edge_off[ray], edge_off[ray + 1], lower + ray};
-        segments.visit(profile, first, lane, [&](uint32_t seg, const PathSegment &path) {
-#ifdef LAYERED_AIR
-            optics.profile = profile;
-#endif
-            integrate_piece(r, ray, seg, path);
-        });
-    }
-
-    __device__ __forceinline__ void trace_ray(int cell, int64_t ray, const float *p,
-                                              const float *target, const float *B, float *y,
-                                              float *rad, float *rc, float *cd) {
-        (void)cell;
-        RayState r;
-        r.p = p;
-        r.B = B;
-        r.y = y;
-        r.rad = rad;
-        r.rc = rc;
-        r.cd = cd;
-        r.d = dirs + 3 * ray;
-        if (lane == 0) {
-            frame->global_st = hypotf(r.d[0], r.d[1]);
-            frame->project(target, r.d, B);
-        }
-        SECTION_SYNC(__syncwarp());
-        r.global_st = frame->global_st;
-        r.pu_r[0] = frame->pu[0];
-        r.pu_r[1] = frame->pu[1];
-        r.pu_r[2] = frame->pu[2];
-        r.pu_r[3] = frame->pu[3];
-        SECTION_BEGIN()
-        if constexpr ((!TransportPolicy::split_rays || !K_FIRST) && !TransportPolicy::slim_rays &&
-                      !(TransportPolicy::ground_fused && K_PHASE == 2)) {
-            sh_basis(r.d[2], r.global_st, lane, r.y, aa, bb, dd);
-        }
-        SECTION_END(2)
-        if (lane == 0) {
-            if constexpr (!TransportPolicy::split_rays)
-                projection_cosines(r.cd, r.d[0], r.global_st);
-            for (int k = 0; k < 4 * FW; k++) {
-                r.rad[k] = 0;
-                if constexpr (!TransportPolicy::fast_warm)
-                    r.rc[k] = 0;
-            }
-        }
-        SECTION_SYNC(__syncwarp());
-
-        if constexpr (TransportPolicy::preload) {
-            const int rw = TransportPolicy::slim_rays ? lane & 15 : lane;
-            if (rw < FW) {
-                for (int k = 0; k < NCOMP; ++k)
-                    r.ray_ext[k] = ext[k * FW + rw];
-                r.ray_st_ext = st_ext[rw];
-            }
-        }
-        if constexpr (first)
-            r.sunphase = hg(r.d[2], aerosol_g);
-        if constexpr (TransportPolicy::strato)
-            if (first && lane < FW)
-                r.strato_sunphase = mie_phase(r.d[2], lane, st_chi);
-        if (lane < nq && nq <= 32) {
-            r.gu_l = gu[lane];
-            r.gw_l = gw[lane];
-        }
-        integrate_segments(r, ray);
-        if constexpr (TransportPolicy::warm) {
-            if (lane < FW) {
-#pragma unroll
-                for (int k = 0; k < 4; k++)
-                    r.rad[4 * lane + k] = r.lane_rad[k];
-            }
-            __syncwarp();
-        }
-        boundary_and_query(ray, frame->pu, r.rad);
-
-        if constexpr (TransportPolicy::column_records && TransportPolicy::ray_dump) {
-            if (phase != 2) {
-                __syncwarp();
-                float *dump_ = slim_dump + (ray - ((const int64_t *)query)[5]) * 4 * FW;
-                for (int k = lane; k < 4 * FW; k += 32)
-                    dump_[k] = r.rad[k];
-            }
-        }
     }
 
     // ---- Cell storage, ray ordering, and projection ----
@@ -1298,51 +1337,10 @@ template <class Record = Sample> struct Transport : TransportInputs {
                 flux[cell * FW + w] = memory.ground[w].value() * (albedo / PI);
         }
     }
-
-    __device__ __forceinline__ void run() {
-        profile = ProfileParams{height,      sun_h + nsh, profile_table, profile_mask,
-                                air_surface, st_center,   st_sigma,      st_norm};
-        optics = ExtinctionParams{profile, ext, st_ext};
-        if constexpr (TransportPolicy::column_records) {
-            if constexpr (TransportPolicy::slim_rays)
-                sinv_mode = 2;
-            else
-                sinv_mode = (!first && phase != 2) ? ((const int *)query)[0] : 0;
-            column_rows = ColumnRecord::rows(query);
-            slim_base = ((const int64_t *)query)[2];
-        }
-        int cell = blockIdx.x, split_part = 0;
-        if (!select_cell(cell, split_part))
-            return;
-        tid = threadIdx.x;
-        lane = tid & 31;
-        warp = tid >> 5;
-        nwarps = blockDim.x >> 5;
-        initialize_layers();
-#ifdef EXP_SECTION_CLOCKS
-        if (lane == 0)
-            total_begin = clock64();
-#endif
-        extern __shared__ float4 shared_vectors[];
-        const SharedViews memory = bind_shared(cell, split_part, (float *)shared_vectors);
-        initialize_outputs(cell, memory);
-        if constexpr (TransportPolicy::split_rays)
-            trace_queued_rays(memory);
-        else
-            trace_cell_rays(cell, split_part, memory);
-        finish_cell(cell, split_part, memory);
-#ifdef EXP_SECTION_CLOCKS
-        if (lane == 0) {
-            section_cycles[7] = clock64() - total_begin;
-            int64_t slot = (((int64_t)cell * (FW / TW) + (int)blockIdx.y) * nwarps + warp) * 8;
-            for (int k = 0; k < 8; k++)
-                section_clocks[slot + k] = section_cycles[k];
-        }
-#endif
-    }
 };
 
 #ifndef FAST_FIRST
+// Bind the arguments from solve/transport_arguments.py to Transport::run.
 extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
     int cells, int nh, int nc, int nq, int nsh, int nsx, int first_arg, int phase_arg,
     int boundary_arg, const int64_t *cell_off, const float *starts, const float *targets,
@@ -1353,24 +1351,24 @@ extern "C" __global__ void SOS_LAUNCH_BOUNDS sos_fused(
     const float *ext, const float *asca, const float *sun_h, const float *sun_col, const float *gm,
     const int64_t *goff, const float *gdir, const float *gval, float height, float aerosol_g,
     float mix, float albedo, const float *src, const float *boundary, float *moments, float *flux,
-    float *query
+    float *query,
 #ifdef SINV
-    , float *slim_aero, int2 *vp_records, float *slim_dump
+    float *slim_aero, int2 *vp_records, float *slim_dump,
 #endif
-    , const float *src_sh
+    const float *src_sh,
 #ifdef STRATO
-    , const float *st_ext, const float *st_sca, const float *st_chi, const float *st_density,
-    const float *st_sun_col, const float *st_end_col, float st_center, float st_sigma, float st_norm
+    const float *st_ext, const float *st_sca, const float *st_chi, const float *st_density,
+    const float *st_sun_col, const float *st_end_col, float st_center, float st_sigma, float st_norm,
 #endif
-    , const float *profile_table, int profile_mask, float air_surface, float *moment_error,
+    const float *profile_table, int profile_mask, float air_surface, float *moment_error,
     const RayGeometry *ray_geometry
 #ifdef LPT_ACTIVE
     , const int *cell_order
+#endif
 #ifdef SPLIT_ACTIVE
     , float *split_scratch, ProjectionSum *split_flux, int *split_count
 #endif
-#endif
-        SECTION_PARAM
+    SECTION_PARAM
 #ifdef FL_SPLIT_ON
     , float *ray_rads, int *ray_sync
 #endif

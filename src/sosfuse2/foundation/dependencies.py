@@ -22,6 +22,7 @@ CUDA_HEADERS = (
     'backends/kernel/common/geometry.cuh',
     'backends/kernel/common/harmonics.cuh',
     'backends/kernel/common/panels.cuh',
+    'backends/kernel/common/visitors.cuh',
     'backends/kernel/common/ground.cuh',
     'backends/kernel/common/policy.cuh',
 )

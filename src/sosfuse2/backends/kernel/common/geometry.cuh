@@ -366,17 +366,8 @@ struct Sample : PointData {
     float c32[4][FW], att[FW];
 };
 
-static_assert(sizeof(PointData) == 300
-#ifdef STRATO
-                                       + 8
-#endif
-              ,
-              "E_POINTDATA_LAYOUT");
-static_assert(sizeof(Sample) == 300 + 36 * FW
-#ifdef STRATO
-                                    + 8 + 16 * FW
-#endif
-              ,
+static_assert(sizeof(PointData) == 300 + 8 * ProfilePolicy::strato, "E_POINTDATA_LAYOUT");
+static_assert(sizeof(Sample) == sizeof(PointData) + (36 + 16 * ProfilePolicy::strato) * FW,
               "E_SAMPLE_LAYOUT");
 
 template <class Record>
@@ -414,12 +405,7 @@ struct __align__(16) WarmPoint {
     float _pad[3];
 #endif
 };
-static_assert(sizeof(WarmPoint) == 144
-#ifdef STRATO
-                                       + 16
-#endif
-              ,
-              "E_WARMPOINT_LAYOUT");
+static_assert(sizeof(WarmPoint) == 144 + 16 * ProfilePolicy::strato, "E_WARMPOINT_LAYOUT");
 
 __device__ __noinline__ float point_warm(WarmPoint &s, const float *p, const float *d,
                                          const float *B, const float *dl, float st,

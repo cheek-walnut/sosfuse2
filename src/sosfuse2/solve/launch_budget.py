@@ -418,7 +418,9 @@ class LaunchBudget:
         log['gpu_seconds'] += seconds
         log['max_seconds'] = max(log['max_seconds'], seconds)
         if 'ranges' in log:
-            log['ranges'].append((kind, getattr(raw, 'name', kind), int(c0), int(units), seconds))
+            # The profiler distinguishes kernels with the same name by their compile options.
+            log['ranges'].append((kind, getattr(raw, 'name', kind), int(c0), int(units), seconds,
+                                  getattr(raw, 'options', ())))
         elif cum is not None and c1 is not None and c1 > c0:
             work = max(float(cum[c1] - cum[c0]), 1.0)
             predicted = self.predict_seconds(kind, work)

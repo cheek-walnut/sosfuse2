@@ -290,9 +290,9 @@ extern "C" __global__ void __launch_bounds__(256)
 #define SP_PARTS 1
 #endif
 #define SP_THREADS FAST_THREADS
-#define SP_MOMENTS (SP_THREADS / 2)
-#define SP_RAYS 32
-#define SP_WAVES ((FW + 1) / 2)
+constexpr int SP_MOMENTS = SP_THREADS / 2;
+constexpr int SP_RAYS = 32;
+constexpr int SP_WAVES = (FW + 1) / 2;
 
 extern "C" __global__ void __launch_bounds__(SP_THREADS)
     sos_slim_proj(int cells, int nw, long long ray_base, const int64_t *cell_off,
@@ -306,11 +306,14 @@ extern "C" __global__ void __launch_bounds__(SP_THREADS)
     if (cell >= cells)
         return;
     const int tid = threadIdx.x, mi = tid % SP_MOMENTS;
-    // Negative nw selects the ground-flux-only pass (final row 4 + K).
-    const int mb = nw == -1 ? 4 + K : (int)blockIdx.y * SP_MOMENTS;
-    const int moment = mb + mi, wbase = (tid / SP_MOMENTS) * SP_WAVES, nm = (4 + K) * FW;
-    const bool isM = moment < 4 + K, isF = moment == 4 + K;
-    const int sk = moment - 4, m = (isM && moment >= 4) ? LM.m[sk] : 0;
+    // The ground-only caller requests just the final projection row.
+    const int mb = nw == -1 ? NMOM : (int)blockIdx.y * SP_MOMENTS;
+    const int moment = mb + mi, wbase = (tid / SP_MOMENTS) * SP_WAVES, nm = NMOM * FW;
+    const bool is_moment = moment < NMOM, is_flux = moment == NMOM;
+    // projection_radiance stages four tensor rows followed by trace and flux.
+    const int row = is_flux ? 5 : min(moment, 4);
+    const bool harmonic = is_moment && moment >= 4;
+    const int order = harmonic ? LM.m[moment - 4] : 0;
     const float *target = targets + 9 * cell;
     const int64_t cb = cell_off[cell], ce = cell_off[cell + 1];
     ProjectionSum total[SP_WAVES] = {};
@@ -333,15 +336,15 @@ extern "C" __global__ void __launch_bounds__(SP_THREADS)
             projection_radiance<SP_THREADS>(tid, nr, rb, ray_base, ray_rads, weights, wg, rad);
             __syncthreads();
             float sum[SP_WAVES] = {};
-            if (isM || isF)
-                for (int r = 0; r < nr; r++) {
-                    const float yc = (moment < 4 || isF) ? 1.f : y[r][mi] * cd[r][m];
+            if (is_moment || is_flux) {
+                for (int r = 0; r < nr; ++r) {
+                    const float basis = harmonic ? y[r][mi] * cd[r][order] : 1.f;
 #pragma unroll
-                    for (int q = 0; q < SP_WAVES; q++)
+                    for (int q = 0; q < SP_WAVES; ++q)
                         if (wbase + q < FW)
-                            sum[q] +=
-                                rad[r][(isF ? 5 : moment < 4 ? moment : 4) * FW + wbase + q] * yc;
+                            sum[q] += rad[r][row * FW + wbase + q] * basis;
                 }
+            }
 #pragma unroll
             for (int q = 0; q < SP_WAVES; q++)
                 acc[q].add(sum[q]);
@@ -356,9 +359,9 @@ extern "C" __global__ void __launch_bounds__(SP_THREADS)
 #pragma unroll
     for (int q = 0; q < SP_WAVES; q++)
         if (wbase + q < FW) {
-            if (isM)
+            if (is_moment)
                 moments[(int64_t)cell * nm + moment * FW + wbase + q] = total[q].value();
-            else if (isF)
+            else if (is_flux)
                 flux[cell * FW + wbase + q] = total[q].value() * (albedo / PI);
         }
 }

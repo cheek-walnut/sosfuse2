@@ -6,25 +6,6 @@
 
 #include "config.cuh"
 
-// Split-transport role macros (solve/ksplit.py).
-#ifdef SLIM
-#define SLIM_ON 1
-#else
-#define SLIM_ON 0
-#endif
-#ifdef PROD
-#define PROD_ON 1
-#else
-#define PROD_ON 0
-#endif
-#ifdef RECORD
-#define REC_ON 1
-#else
-#define REC_ON 0
-#endif
-#define NOSH_ON (SLIM_ON || REC_ON)
-#define NOOUT_ON (PROD_ON || REC_ON)
-
 // Phase 0 uses global moment rows for first light, split rays, and fast or FW15 warm launches.
 #if K_PHASE == 0 && (K_FIRST || defined(WARM_RAYSPLIT) || FW == 15 || defined(FAST_WARM))
 #define ACC_IN_GLOBAL
@@ -38,10 +19,6 @@
 #define SPLIT_ACTIVE
 #endif
 #define SPLIT_S 2
-
-#if defined(STRATO) && K_FIRST && (K_PHASE == 0 || K_PHASE == 2)
-#define GF_ON
-#endif
 
 #if K_PHASE == 0 && ((K_FIRST && !defined(EXP_SECTION_CLOCKS)) || (!K_FIRST && defined(WARM_RAYSPLIT)))
 #define FL_SPLIT_ON
@@ -107,20 +84,10 @@ struct TransportPolicy : ProfilePolicy {
 #else
     static constexpr bool column_records = false;
 #endif
-#ifdef EXP_SECTION_CLOCKS
-    static constexpr bool clocks = true;
-#else
-    static constexpr bool clocks = false;
-#endif
 #ifdef GROUND_SH_L
     static constexpr bool ground_sh = true;
 #else
     static constexpr bool ground_sh = false;
-#endif
-#ifdef WARM_RAYSPLIT
-    static constexpr bool warm_raysplit = true;
-#else
-    static constexpr bool warm_raysplit = false;
 #endif
 #ifdef LAUNCH_RAY_LIMIT
     static constexpr bool ray_limit = true;
@@ -142,23 +109,60 @@ struct TransportPolicy : ProfilePolicy {
 #else
     static constexpr bool fast_first = false;
 #endif
+#ifdef LAYERED_AIR
+    static constexpr bool layered_air = true;
+#else
+    static constexpr bool layered_air = false;
+#endif
+
+    // The same flags guard the optional arguments in sos_fused.
+#ifdef ACC_IN_GLOBAL
+    static constexpr bool global_accum = true;
+#else
+    static constexpr bool global_accum = false;
+#endif
+#ifdef LPT_ACTIVE
+    static constexpr bool queue_cells = true;
+#else
+    static constexpr bool queue_cells = false;
+#endif
+#ifdef SPLIT_ACTIVE
+    static constexpr bool split_cells = true;
+#else
+    static constexpr bool split_cells = false;
+#endif
+#ifdef FL_SPLIT_ON
+    static constexpr bool split_rays = true;
+#else
+    static constexpr bool split_rays = false;
+#endif
+
+    // Split passes write columns (record), produce corner radiance (producer)
+    // or read it back (consumer). Only the consumer emits projected light.
+#ifdef RECORD
+    static constexpr bool record = true;
+#else
+    static constexpr bool record = false;
+#endif
+#ifdef PROD
+    static constexpr bool producer = true;
+#else
+    static constexpr bool producer = false;
+#endif
+#ifdef SLIM
+    static constexpr bool consumer = true;
+#else
+    static constexpr bool consumer = false;
+#endif
+
     static constexpr bool warm = !K_FIRST;
     static constexpr bool batched_points = (strato || fast_warm) && warm;
     static constexpr bool thin_layers = (strato || fast_warm) && FW == 15 && warm;
     static constexpr bool reduce_scatter = (strato || fast_warm) && FW == 15;
     static constexpr bool ground_fused = strato && K_FIRST && (K_PHASE == 0 || K_PHASE == 2);
-    static constexpr bool global_accum =
-        (K_FIRST || warm_raysplit || (warm && (fast_warm || FW == 15))) && K_PHASE == 0;
-    static constexpr bool split_rays =
-        (!clocks && K_FIRST && K_PHASE == 0) || (warm_raysplit && warm && K_PHASE == 0);
-    static constexpr bool sort_rays = batched_points && !(warm_raysplit && K_PHASE == 0);
-    static constexpr bool queue_cells = warm && !(warm_raysplit && K_PHASE == 0);
-    static constexpr bool split_cells = queue_cells && FW == 15 && (strato || !clocks);
-    static constexpr bool no_sh = NOSH_ON;
-    static constexpr bool no_output = NOOUT_ON;
-    static constexpr bool producer = PROD_ON;
-    static constexpr bool record = REC_ON;
-    static constexpr bool consumer = SLIM_ON;
+    static constexpr bool sort_rays = batched_points && queue_cells;
+    static constexpr bool no_sh = consumer || record;
+    static constexpr bool no_output = producer || record;
     static constexpr bool preload = column_records && consumer && (strato && FW == 15);
     static constexpr int batch_size = fast_warm ? FAST_BATCH : 16;
     static constexpr int sample_stride = slim_rays ? 2 : 1;
