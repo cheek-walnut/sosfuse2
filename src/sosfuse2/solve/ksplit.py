@@ -44,15 +44,6 @@ SLIM_PROJ_MOMENTS = 64  # includes the final flux row
 KSPLIT_BLOCK = 128  # split kernels only (168 registers: 12 warps/SM at 128 vs 8 at 256)
 
 
-def _available(xp, *, respect_limit=True):
-    """Free device space plus memory the allocator can reuse."""
-    pool = xp.get_default_memory_pool()
-    free = int(xp.cuda.runtime.memGetInfo()[0]) + int(pool.free_bytes())
-    if respect_limit and (limit := int(pool.get_limit())):
-        free = min(free, limit - int(pool.used_bytes()))
-    return free
-
-
 def _emit_fallback(kernel, state, decision):
     emit = getattr(kernel, 'ksplit_emit', None)
     if emit is not None:
@@ -108,10 +99,6 @@ class KsplitMixin(KsplitPlanMixin):
             slim_dump=kb.get('dump', np.uint64(0)),
         )
 
-    def ksplit_memory(self):
-        """Usable free bytes, including cached pool blocks and respecting its limit."""
-        return max(0, _available(self.xp))
-
     def ksplit_preflight(self, s, bundles):
         """One decision before any split allocation, over all phase-0/1 bundles.
 
@@ -146,7 +133,7 @@ class KsplitMixin(KsplitPlanMixin):
 
         sizing = StateBudget(self, s, bundles)
         while True:
-            live = self.ksplit_memory()
+            live = vram_budget.available_memory(self.xp)
             others = int(getattr(self, 'ksplit_other_bytes', lambda: 0)())
             result = sizing.evaluate(live, others)
             if result is not None:
@@ -223,7 +210,7 @@ class KsplitMixin(KsplitPlanMixin):
         aero = self.__dict__.get('ksplit_aero')
         resize = aero is None or aero.size < words
         need = column_record_bytes(points) + (vram_budget.aerosol_bytes(cap_points, W) if resize else 0)
-        free = _available(xp, respect_limit=False)
+        free = vram_budget.pool_headroom(xp, respect_limit=False)
         if need > 0.9 * free:
             raise MemoryError(
                 f'E_KSPLIT_MEMORY: KSPLIT needs {need / 1e9:.2f} GB of device memory for {points} points '
@@ -255,7 +242,7 @@ class KsplitMixin(KsplitPlanMixin):
         while True:
             aero = self.__dict__.get('ksplit_aero')
             held = int(aero.nbytes) if aero is not None else 0
-            free = _available(self.xp)
+            free = vram_budget.pool_headroom(self.xp)
             room = self.ksplit_room() if getattr(self, 'ksplit_hold', None) is not None else None
             if room is not None:
                 free = min(free, int(room) - sum(others.values()) - held)
@@ -428,19 +415,6 @@ class KsplitMixin(KsplitPlanMixin):
             )
         kb['hdr64'][2:3].fill(int(pc[c0]))
         return min(c1, hi)
-
-    def budget_end(self, kind, a, n, step, cum, initial=None):
-        """End of the next launch inside a fixed KSPLIT=2 chunk [a, n): the whole rest when its predicted time (predict_seconds,
-        the next_chunk_end model) fits the profile target, else next_chunk_end. Without this, next_chunk_end's 1.5x growth limit
-        restarts from the previous chunk's tail and splits every chunk into small underfilled launches."""
-        if cum is not None and self.__dict__.get('_launch_obs', {}).get(kind) and (not step or n <= a + step):
-            _, p, _ = self.device()
-            target = p['launch_target_seconds'] or self.PREDICT_CAP * (p['launch_budget_seconds'] or 0) or float('inf')
-            if self.predict_seconds(kind, cum[n] - cum[a]) <= min(
-                target, self.PREDICT_CAP * (p['launch_budget_seconds'] or float('inf'))
-            ):
-                return n
-        return self.next_chunk_end(kind, a, n, step, cum, initial)
 
     def ksplit_cells(self, launch, kind, raw, c0, c1):
         """Run one split kernel in budgeted cell ranges inside a fixed chunk."""

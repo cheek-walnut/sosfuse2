@@ -388,7 +388,7 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
             k.ksplit_verify = False
             k.K = 153
             k.host = np.asarray
-            k.ksplit_memory = lambda: free
+            k.xp = np
             k.ksplit_other_bytes = lambda: other
             k.config = lambda: SimpleNamespace(c3_fw15=False)
             k.ksplit_emit = lambda d: events.append(d)
@@ -401,11 +401,11 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
             )
             bundles = [(bundle, 0), (copy.copy(bundle), 1)]
 
-            def free_memory():
+            def free_memory(xp):
                 assert all(b.ksplit is None for b, _ in bundles), 'old spectral-chunk records counted as live'
                 return free
 
-            k.ksplit_memory = free_memory
+            monkeypatch.setattr('sosfuse2.backends.vram_budget.available_memory', free_memory)
             return k, s, bundles
 
         events = []
@@ -448,7 +448,7 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
 
         def wait():
             waits.append(True)
-            k.ksplit_memory = lambda: 8 << 30
+            monkeypatch.setattr('sosfuse2.backends.vram_budget.available_memory', lambda xp: 8 << 30)
             k.ksplit_other_bytes = lambda: 0
             return True
 

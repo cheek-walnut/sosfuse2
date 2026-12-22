@@ -58,13 +58,9 @@ class DeviceKernel:
 
     def __init__(self, xp):
         self.xp = xp
-        self.free = 0
 
     def host(self, value):
         return value.get() if isinstance(value, Array) else np.asarray(value)
-
-    def ksplit_memory(self):
-        return self.free
 
 
 def solve(kernel, waves, storage, monkeypatch, *, free=None):
@@ -82,7 +78,8 @@ def solve(kernel, waves, storage, monkeypatch, *, free=None):
         x = np.zeros((NS, SIZE, waves), 'f4')
         features = NS * SIZE + 6 * 7  # six stopping rows of seven views
         # place() sees room = free + 2 * x.nbytes - reserve
-        kernel.free = free(solver._apply_vram_reserve(x) - 2 * x.nbytes, RING * x.nbytes, RING * waves * features * 4)
+        room = free(solver._apply_vram_reserve(x) - 2 * x.nbytes, RING * x.nbytes, RING * waves * features * 4)
+        monkeypatch.setattr('sosfuse2.backends.vram_budget.available_memory', lambda xp: room)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         field, stats = solver.solve(max_eval=24, tolerance=1e-5)

@@ -29,7 +29,7 @@ def _cell_offsets(kernel, launch, bundle):
 
 def _radiance_budget(kernel, launch):
     tables = (2500 if 'strato_ext' in launch.c else 1200) << 20
-    return max(512 << 20, kernel.ksplit_memory() - tables - (1 << 30))
+    return max(512 << 20, vram_budget.available_memory(kernel.xp) - tables - (1 << 30))
 
 
 def _buffer_shape(kernel, launch, bundle, first):

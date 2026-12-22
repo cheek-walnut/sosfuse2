@@ -225,7 +225,7 @@ class FastTransportMixin:
                 launch, bundle, self.table_kernel(key, 'query_owners'), self.cell_work(bundle) * bundle.nq
             )
             counts = np.where(used, counts, 0)
-        if not _hg_fits(layout, counts, self.ksplit_memory(), _work_seconds(self.device()[1])):
+        if not _hg_fits(layout, counts, vram_budget.available_memory(self.xp), _work_seconds(self.device()[1])):
             return
         owners = np.flatnonzero(counts).astype('i4')
         name = 'hg_strato_direction_table' if layout.strato else 'hg_direction_table'
@@ -285,7 +285,7 @@ class FastTransportMixin:
         base = spec.key()
         label = spec.attribute_name()
         names = _fast_entries(layout, query=query, layered=self.config(layout.W).layered)
-        free = self.ksplit_memory()
+        free = vram_budget.available_memory(self.xp)
         programs = {}
         out = {'local_reserve_bytes': 0}
         for name in names:

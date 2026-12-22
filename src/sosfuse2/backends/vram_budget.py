@@ -10,6 +10,20 @@ KSPLIT_STATE_VRAM_GB = 5.1
 VPROD_STORE_BPP = 28
 
 
+def pool_headroom(xp, *, respect_limit=True):
+    """Free device space plus memory the allocator can reuse."""
+    pool = xp.get_default_memory_pool()
+    free = int(xp.cuda.runtime.memGetInfo()[0]) + int(pool.free_bytes())
+    if respect_limit and (limit := int(pool.get_limit())):
+        free = min(free, limit - int(pool.used_bytes()))
+    return free
+
+
+def available_memory(xp):
+    """Usable device bytes after enforcing the allocator limit."""
+    return max(0, pool_headroom(xp))
+
+
 def aero_w(W):
     """Aerosol record width in floats, padded for float4 stores."""
     return ((W + 3) // 4) * 4

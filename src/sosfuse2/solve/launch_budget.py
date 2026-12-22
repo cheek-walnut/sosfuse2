@@ -6,7 +6,7 @@ work array. The module-level helpers bound a chunk by static work rates before a
 LaunchBudgetMixin holds the Kernel methods: the profile and launch mode, the work proxies, the prediction from recent
 launches (predict_seconds, next_chunk_end), the cells that run side by side (side_by_side_end), the timed launch
 and the ranges of table work. The mixin reads self.xp
-and self.host and calls self.budget_end (solve/ksplit.py). The prediction and the chunk boundaries are host
+and self.host. The prediction and the chunk boundaries are host
 arithmetic and run without a device.
 Run after editing: python -m pytest -q src/sosfuse2/tests/test_launch_split.py src/sosfuse2/tests/test_launch_helpers.py
 """
@@ -365,6 +365,19 @@ class LaunchBudgetMixin:
                     f'(unit {c0}); not launched'
                 )
         return c1
+
+    def budget_end(self, kind, a, n, step, cum, initial=None):
+        """End of the next launch inside a fixed KSPLIT=2 chunk [a, n): the whole rest when its predicted time (predict_seconds,
+        the next_chunk_end model) fits the profile target, else next_chunk_end. Without this, next_chunk_end's 1.5x growth limit
+        restarts from the previous chunk's tail and splits every chunk into small underfilled launches."""
+        if cum is not None and self.__dict__.get('_launch_obs', {}).get(kind) and (not step or n <= a + step):
+            _, p, _ = self.device()
+            target = p['launch_target_seconds'] or self.PREDICT_CAP * (p['launch_budget_seconds'] or 0) or float('inf')
+            if self.predict_seconds(kind, cum[n] - cum[a]) <= min(
+                target, self.PREDICT_CAP * (p['launch_budget_seconds'] or float('inf'))
+            ):
+                return n
+        return self.next_chunk_end(kind, a, n, step, cum, initial)
 
     def multiprocessors(self):
         """Streaming multiprocessors of the CUDA device, read once (0 without a device)."""

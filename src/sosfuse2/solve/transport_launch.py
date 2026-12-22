@@ -275,7 +275,7 @@ def _transport_limits(kernel, launch, bundle, angular, resident):
         launch.flux_only,
         launch.step if launch.mode == 'fixed' else None,
         _work_seconds(profile),
-        kernel.ksplit_memory(),
+        vram_budget.available_memory(kernel.xp),
         resident,
         budget=_budget_seconds(profile),
         records=not kernel.config(launch.W).layered,

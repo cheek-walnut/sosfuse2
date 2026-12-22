@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sosfuse2.backends.vram_budget import aero_w
+from sosfuse2.backends.vram_budget import aero_w, available_memory
 from sosfuse2.solve import ksplit
 from sosfuse2.solve.ksplit_execution import verification_windows
 from sosfuse2.tests.test_transport_arguments import prepare, signature
@@ -73,7 +73,7 @@ def _record_fixture(monkeypatch, mode):
 @pytest.mark.parametrize('mode,resident', [(1, None), (2, 'device'), (3, 'host')])
 def test_record_then_reuse_and_repartition(monkeypatch, mode, resident):
     kernel, state, bundle = _record_fixture(monkeypatch, mode)
-    assert kernel.ksplit_memory() == 2 << 30
+    assert available_memory(kernel.xp) == 2 << 30
     holds = []
     kernel.ksplit_hold, kernel.ksplit_room = holds.append, lambda: None
     kernel.ksplit_preflight(state, [(bundle, 0)])

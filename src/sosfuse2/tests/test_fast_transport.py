@@ -307,7 +307,7 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda _: props),
                            driver=SimpleNamespace(occupancyMaxActiveBlocksPerMultiprocessor=lambda *_: 1))
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=cuda, asarray=np.asarray)
-    k.ksplit_memory = lambda: 1 << 30
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     monkeypatch.setattr(transport_launch, '_transport_limits', lambda *args: ([], []))
     k.source_is_zero = lambda src: False
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
@@ -335,11 +335,11 @@ def test_angular_launch_order_and_basis_cache(monkeypatch):
     assert sorted(attrs) == [33, 44, 44]
 
 
-def test_runtime_choices():
+def test_runtime_choices(monkeypatch):
     k = Kernel(L=32)
     k.backend = 'cupy'
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
-    k.ksplit_memory = lambda: 1 << 30
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     bins = FastTransport(32, 15, 'angular', sh_taps=3).bins
     co, pc = np.arange(5, dtype='i8') * bins, np.arange(5, dtype='i8') * 5000
     bundle = SimpleNamespace(_fast_vprod_meta=(co, pc), nq=24)
@@ -395,9 +395,9 @@ def test_runtime_choices():
     k.deterministic = False
     assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, False).angular
     need = budget.transport_scratch(5000, bins, 4, count(32), 15, True, False)
-    k.ksplit_memory = lambda: (64 << 20) + need + 4 * 4 * 16 * 4
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: (64 << 20) + need + 4 * 4 * 16 * 4)
     assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, True).angular
-    k.ksplit_memory = lambda: 0
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: 0)
     assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, True)
     k.backend = 'numpy'
     assert not transport_launch._use_fast_vprod(k, False, 0, 1, False)
@@ -405,10 +405,10 @@ def test_runtime_choices():
 
 @pytest.mark.parametrize('table_query', [False, True], ids=['monitor', 'table'])
 @pytest.mark.parametrize('nq', [FastTransport.BATCH - 1, FastTransport.BATCH])
-def test_query_policy_across_bundle_sizes(table_query, nq):
+def test_query_policy_across_bundle_sizes(table_query, nq, monkeypatch):
     k = Kernel(L=16, flags=())
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
-    k.ksplit_memory = lambda: 1 << 30
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     k.raw_kernel = lambda *args, **kwargs: None
     hg_bundles = []
     k.prepare_hg_table = lambda launch, layout, bundle: hg_bundles.append(bundle)
@@ -430,7 +430,7 @@ def test_query_policy_across_bundle_sizes(table_query, nq):
         assert hg_bundles == ([bundle] if table_query and nq >= FastTransport.BATCH else [])
 
 
-def test_direct_packed_source_budget():
+def test_direct_packed_source_budget(monkeypatch):
     nh, nc, width = 71, 109, 15
     cells = nh * nc
     k = Kernel(L=24, flags=('STRATO',))
@@ -443,9 +443,9 @@ def test_direct_packed_source_budget():
     packed = cells * 4 * 16 * 4
     assert packed == 1_981_184
     need = (64 << 20) + budget.transport_scratch(1, 1, cells, k.K, width, True, False) + packed
-    k.ksplit_memory = lambda: need - 1
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: need - 1)
     assert not transport_launch._prepare_fast_transport(k, launch, bundle, 0, False)
-    k.ksplit_memory = lambda: need
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: need)
     launch.fast = transport_launch._prepare_fast_transport(k, launch, bundle, 0, False)
     assert not launch.fast.angular and launch.fast.resident_bytes == packed
     original = launch.fast
@@ -453,7 +453,7 @@ def test_direct_packed_source_budget():
     with pytest.raises(fast_transport._FastResourceError, match='workspace'):
         transport_launch._select_transport_kernels(k, launch, bundle)
     assert launch.fast is original and original.kernels is None
-    k.ksplit_memory = lambda: need + 1
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: need + 1)
     transport_launch._select_transport_kernels(k, launch, bundle)
     assert launch.fast.chunks == [(0, 1)]
     assert launch.fast.kernels == {'local_reserve_bytes': 1}
@@ -495,18 +495,18 @@ def test_compiled_resource_fallbacks_and_cached_capacity(monkeypatch):
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda _: props),
                            driver=SimpleNamespace(occupancyMaxActiveBlocksPerMultiprocessor=lambda *_: occupancy[0]))
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=cuda)
-    k.ksplit_memory = lambda: 1 << 30
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     assembly = create_autospec(CompileTarget.transport_program, side_effect=CompileTarget.transport_program)
     monkeypatch.setattr(CompileTarget, 'transport_program', assembly)
     spec = FastTransport(32, 15, 'direct')
     selected = k.fast_vprod_kernels(spec, False)
     assert assembly.call_count == 1  # five entry points, one translation unit
     assert selected['shared_bytes'] == selected['sos_vprod_direct'].max_dynamic_shared_size_bytes == spec.direct_shared
-    k.ksplit_memory = lambda: 10
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: 10)
     with pytest.raises(fast_transport._FastResourceError, match='sos_fast_slim'):
         k.fast_vprod_kernels(spec, False)
     assert assembly.call_count == 1  # cache hit still checks the current memory budget
-    k.ksplit_memory = lambda: 1 << 30
+    monkeypatch.setattr(budget, 'available_memory', lambda xp: 1 << 30)
     k.raw.clear()
     props['sharedMemPerBlockOptin'] = props['sharedMemPerBlock']
     assert k.fast_vprod_kernels(spec, False)['shared_bytes'] == 0

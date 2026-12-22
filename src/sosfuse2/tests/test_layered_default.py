@@ -440,7 +440,7 @@ def layered_roles():
         yield k, layout, first, phase, options + (('-DLAUNCH_RAY_LIMIT',) if ray_limit else ())
 
 
-def test_layered_kernel_roles_and_symbol_free_source():
+def test_layered_kernel_roles_and_symbol_free_source(monkeypatch):
     from sosfuse2.checks import testkit
     from sosfuse2.tests.cuda_host import STUB
 
@@ -465,7 +465,8 @@ def test_layered_kernel_roles_and_symbol_free_source():
             assert result.returncode == 0, result.stderr
     # The fast warm pass of a state with shells: direct only, ray rows as its whole scratch, no aerosol accepted.
     k = source_solver.Kernel(L=16, flags=('LAYERED_AIR',))
-    k.backend, k.ksplit_memory, k.layer_edges_km = 'cupy', lambda: 1 << 30, EDGES
+    k.backend, k.layer_edges_km = 'cupy', EDGES
+    monkeypatch.setattr(vram_budget, 'available_memory', lambda xp: 1 << 30)
     k.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     co, pc = np.arange(5, dtype='i8') * 400, np.arange(5, dtype='i8') * 200000
     rays = NS(_fast_vprod_meta=(co, pc), nq=6, _layer_work_key=EDGES.tobytes())

@@ -9,7 +9,7 @@ import warnings
 
 import numpy as np
 
-from ..backends import vram_trace
+from ..backends import vram_budget, vram_trace
 
 RING = 4  # Maximum number of source and residual pairs per wavelength.
 
@@ -161,7 +161,7 @@ class AndersonHistory:
         features = x.shape[0] * x.shape[1] + stop_new[:, :, 0].size
         if iteration == 1 and on_device and not getattr(self.kernel, 'deterministic', False):
             # Keep Anderson rings in free device memory when warm transport retains headroom.
-            free_during_apply = self.kernel.ksplit_memory() + 2 * x.nbytes
+            free_during_apply = vram_budget.available_memory(self.kernel.xp) + 2 * x.nbytes
             room = free_during_apply - reserve(x)
             source_ring_bytes = RING * x.nbytes
             residual_ring_bytes = RING * self.waves * features * 4
@@ -179,7 +179,7 @@ class AndersonHistory:
             getattr(self.kernel, 'L', None),
             self.waves,
             features,
-            self.kernel.ksplit_memory() if on_device else 0,
+            vram_budget.available_memory(self.kernel.xp) if on_device else 0,
         ) and (not self.strato or self.pin)
 
     def candidate(self, iteration, x, evaluated, done, before, after, reserve):

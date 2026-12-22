@@ -18,7 +18,8 @@ def test_decision_items(mode, monkeypatch):
     k.K, k.ksplit_mode, k.ksplit_verify = 153, mode, False
     k.host = np.asarray
     k.config = lambda: SimpleNamespace(c3_fw15=True)
-    k.ksplit_memory = lambda: 2 << 30
+    k.xp = np
+    monkeypatch.setattr(vram, 'available_memory', lambda xp: 2 << 30)
     k.ksplit_other_bytes = lambda: 1 << 30
     state = SimpleNamespace(W=15, geo=SimpleNamespace(h=range(2), chi=range(3)))
     offsets = dict(cell_off=np.array([0, 1, 2]), edge_off=np.array([0, 4, 6]))

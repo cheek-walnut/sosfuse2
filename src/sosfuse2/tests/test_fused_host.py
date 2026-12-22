@@ -100,7 +100,6 @@ def _host_launches(folder, kernel, case, cells):
 
     if case.path != 'fused':
         kernel.backend = 'cupy'
-        kernel.ksplit_memory = lambda: 512 << 20
         kernel.fast_vprod_kernels = kernels
     kernel.raw_kernel = raw_kernel
     kernel.timed_launch = launch
@@ -183,7 +182,10 @@ def _check(folder, case):
     field = rng.normal(0., 1e-4, (state.geo.ns, source_size(state), state.W)).astype('f4')
     field[:, :3] += np.float32(.05)
     boundary = (rng.random((len(state.geo.chi), state.W)) * .01).astype('f4')
-    moments, flux, query = kernel.launch(bundle, state, field, first, phase, boundary, table_query=case.path == 'angular')
+    with pytest.MonkeyPatch.context() as patch:
+        if case.path != 'fused':
+            patch.setattr('sosfuse2.backends.vram_budget.available_memory', lambda xp: 512 << 20)
+        moments, flux, query = kernel.launch(bundle, state, field, first, phase, boundary, table_query=case.path == 'angular')
     _check_stages(launches, case)
 
     kernel.backend = 'numpy'
