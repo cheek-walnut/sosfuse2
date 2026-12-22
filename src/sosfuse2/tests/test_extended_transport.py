@@ -73,7 +73,7 @@ def test_spawn_and_payload(tmp_path, monkeypatch):
     transfer.promote_solver(s, geometry, 'numpy', 128, 1)
     payload = transfer.device_payload(s, geometry)
     restored = payload['solver']
-    transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2))
+    transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2, device=s.kernel.device_settings))
     assert payload['domain'] == restored.kernel.domain == d
     assert restored.kernel.domain.defines() == d.defines()
     with pytest.raises(RuntimeError, match='E_PROFILE_N_MISMATCH'):

@@ -7,6 +7,7 @@ so the service can install per-thread timers before loading them.
 """
 
 import copy
+from dataclasses import replace
 from types import SimpleNamespace
 
 from ..backends import vram_trace
@@ -61,8 +62,8 @@ def _transport_payload(bundle):
 def _kernel_fields(kernel):
     """Parameters fixed by the CPU solver, independent of the launch size."""
     return dict(
-        flags=kernel.flags,
-        transport=kernel.transport_settings,
+        # state_features adds automatic flags after the initial settings are read.
+        transport=replace(kernel.transport_settings, flags=kernel.flags),
         mlx=kernel.mlx,
         diagnostics=kernel.diagnostics,
         height=kernel.height,
@@ -73,7 +74,7 @@ def _kernel_fields(kernel):
     )
 
 
-def kernel_from_payload(payload, backend, threads, block_size=None, *, device=None):
+def kernel_from_payload(payload, backend, threads, block_size=None, *, device):
     from ..atmosphere.density import kernel_kwargs
     from ..solve.source_solver import Kernel
 
@@ -83,7 +84,6 @@ def kernel_from_payload(payload, backend, threads, block_size=None, *, device=No
         payload['g'],
         backend,
         payload['block_size'] if block_size is None else block_size,
-        flags=payload['flags'],
         transport=payload['transport'],
         mlx=payload['mlx'],
         diagnostics=payload['diagnostics'],
@@ -111,7 +111,7 @@ def promote_solver(s, geometry, backend, block_size, threads):
             'create the solver on the CUDA backend'
         )
 
-    kernel = kernel_from_payload(_kernel_fields(old), backend, threads, block_size, device=old.device)
+    kernel = kernel_from_payload(_kernel_fields(old), backend, threads, block_size, device=old.device_settings)
     # The state object survives promotion. Its prepared NumPy constants keep their keys.
     kernel.constants = old.constants
     s.kernel = kernel

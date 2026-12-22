@@ -24,7 +24,7 @@ def test_stage1_overrides_are_independent_and_in_compiler_order():
 def test_section_clocks_force_unsplit_and_preserve_production():
     flags = json.loads(paths.CONFIGS.joinpath('C3.json').read_text())['kernel_flags']
     assert resolve_config(flags).flags == tuple(sorted(flags))
-    k = Kernel(flags=flags + ['EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT'], L=16, transport=Transport(ksplit=3))
+    k = Kernel(L=16, transport=Transport(flags=tuple(flags + ['EXP_SECTION_CLOCKS', 'WARM_RAYSPLIT']), ksplit=3))
     assert k.ksplit_mode == 0
     assert 'EXP_SECTION_CLOCKS' in k.flags
     assert not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(k.flags)
@@ -37,7 +37,7 @@ def test_paired_sidecar_occupies_exactly_one_argument(tmp_path, instrumented):
 
     flags = A + ('SH_AUX_PAIR',) + (('EXP_SECTION_CLOCKS',) if instrumented else ())
     fixture = launch_fixture(
-        flags=flags, transport=Transport(ksplit=0), device=Device(profile='mac'),
+        transport=Transport(flags=flags, ksplit=0), device=Device(profile='mac'),
         diagnostics=Diagnostics(section_clocks=tmp_path),
     )
     run_launch(fixture, tmp_path)
@@ -101,7 +101,7 @@ def test_instrumented_precompile_does_not_schedule_split_kernels(tmp_path, monke
     precompile.main()
     assert len(jobs) == len(precompile.SPECS) + 1  # unsplit specializations and LUT only
     assert jobs[-1].name == 'strato_lut_build'
-    assert all(not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(job.flags) for job in jobs)
+    assert all(not {'FL_RAYSPLIT', 'WARM_RAYSPLIT'} & set(job.transport.flags) for job in jobs)
 
 
 def test_retired_sigma_invocation_and_fw1_preprocess():
@@ -133,7 +133,7 @@ def test_retired_sigma_invocation_and_fw1_preprocess():
 def test_transport_programs_reuse_only_matching_source_text():
     from sosfuse2.solve.transport_program import TransportProgram
 
-    kernel = Kernel(L=16, flags=('STRATO',))
+    kernel = Kernel(L=16, transport=Transport(flags=('STRATO',)))
 
     def inputs(waves, **switches):
         return TransportProgram.select(kernel.compile_target(), waves, **switches).inputs()
@@ -150,7 +150,7 @@ def test_transport_programs_reuse_only_matching_source_text():
 
 def test_compile_settings_are_fixed_for_a_pass():
     """Late changes to a solver must not mix different options, keys and diagnostics."""
-    kernel = Kernel(L=16, flags=('STRATO',), transport=Transport())
+    kernel = Kernel(L=16, transport=Transport(flags=('STRATO',)))
     kernel.stage1_flags = lambda: ()
     initial = kernel.transport_spec(15)
     key, label = initial.key(), initial.attribute_name()
@@ -273,15 +273,16 @@ def test_invalid_ksplit_rejected_by_planning_and_transport(monkeypatch, flags):
     monkeypatch.setenv('SOSFUSE2_KSPLIT', 'auto')
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
         ksplit_setting('cupy', flags, 16)
+    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', ','.join(flags))
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
-        Kernel(backend='numpy', flags=flags, L=16)
+        Kernel(backend='numpy', L=16)
 
 
 def test_ksplit_zero_records_reason_without_fallback(capsys, recwarn):
     from sosfuse2.jobs.pipeline_payload import install_constants
     from sosfuse2.solve.source_iteration import Solver
 
-    kernel = Kernel(backend='numpy', flags=(), L=16, transport=Transport())
+    kernel = Kernel(backend='numpy', L=16, transport=Transport())
     kernel.split.ksplit_emit = lambda _: pytest.fail('unexpected fallback')
     state = SimpleNamespace(kernel=kernel, W=1, geo=SimpleNamespace(ns=1))
     install_constants(kernel, state, {1: dict(W=1)})
@@ -352,7 +353,7 @@ def test_precompile_covers_fixed_splits_and_the_ground_order(tmp_path, monkeypat
 
     monkeypatch.setattr(source_solver, 'Kernel', Kernel)
     monkeypatch.setattr('sosfuse2.backends.compile_cache.configure', lambda *args, **kwargs: None)
-    precompile.one((('ground_sh', True), (), 128, str(tmp_path), 16, 15, 0.5))
+    precompile.one((('ground_sh', True), Transport(ground_sh=24), 128, str(tmp_path), 16, 15, 0.5))
     assert calls == [
         ('raw', (15, 1, 0, 0), dict(ground_sh_l=24)),
         ('raw', (15, 1, 2, 0), dict(ground_sh_l=24)),

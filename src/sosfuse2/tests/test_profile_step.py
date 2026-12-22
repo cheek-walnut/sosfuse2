@@ -12,6 +12,7 @@ Eight groups:
 The independent references are test-local; column_table.linear_columns is never used as one. About 30 s without a GPU.
 """
 
+from sosfuse2.backends.transport_settings import Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve.bundle_columns import end_columns
 from sosfuse2.foundation import paths, top
@@ -507,7 +508,6 @@ class Raw:
 
 def capture_kernel(step, W=15):
     from sosfuse2.backends.flags import resolve_config
-    from sosfuse2.backends.transport_settings import Transport
 
     runtime = SimpleNamespace(
         getDevice=lambda: 0,
@@ -516,7 +516,7 @@ def capture_kernel(step, W=15):
     transport = Transport(flags=resolve_config({'STRATO'}, W=W).flags, ksplit=0, fmad=False, fastmath=False)
     k = source_solver.Kernel(transport=transport, backend='numpy', L=16, **density.kernel_kwargs(step))
     k.xp = SimpleNamespace(RawKernel=Raw, cuda=SimpleNamespace(runtime=runtime))
-    k.budget.device = lambda: ('capture', {'stage1_defaults': ()}, 'test')
+    k.budget.device_profile = lambda: ('capture', {'stage1_defaults': ()}, 'test')
     return k
 
 
@@ -611,18 +611,19 @@ def test_g_consumption_checks_without_setup():
 
 
 def test_g_promotion_payload_restore_carry_step():
-    from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
+    from sosfuse2.backends.transport_settings import Device, Diagnostics
     from sosfuse2.jobs import pipeline_payload as transfer
     from unittest import mock
 
     calls = []
-    settings = dict(transport=Transport(ground_sh=16), device=Device(), mlx=Mlx(), diagnostics=Diagnostics(nvtx=True))
-    attributes = dict(settings, transport_settings=settings['transport'])
-    del attributes['transport']
+    settings = dict(transport=Transport(flags=('STRATO',), ground_sh=16), device=Device(), mlx=Mlx(), diagnostics=Diagnostics(nvtx=True))
+    attributes = dict(flags=settings['transport'].flags, transport_settings=settings['transport'], device_settings=settings['device'],
+                      mlx=settings['mlx'], diagnostics=settings['diagnostics'])
+    service_device = Device(cells=7)
 
     class Recorder:
-        def __init__(self, threads, height, g, backend, block_size, flags=None, L=32, **kw):
-            self.height, self.g, self.block_size, self.flags, self.L = height, g, block_size, flags, L
+        def __init__(self, threads, height, g, backend, block_size, L=32, **kw):
+            self.height, self.g, self.block_size, self.L = height, g, block_size, L
             self.profile_step_km = kw.get('profile_step_km', 0.5)
             self.domain = kw['domain']
             self.xp = np
@@ -637,7 +638,7 @@ def test_g_promotion_payload_restore_carry_step():
 
     for step in (0.5, 0.125):
         old = SimpleNamespace(
-            height=1.2, g=0.8, flags=('STRATO',), block_size=256, L=16, constants={}, profile_step_km=step,
+            height=1.2, g=0.8, block_size=256, L=16, constants={}, profile_step_km=step,
             domain=top.Domain(step_km=step), **attributes
         )
         s = SimpleNamespace(kernel=old, W=15, ext=0, rf=0, af=0, asca=0, geo=SimpleNamespace(ns=1, h=0, chi=0))
@@ -647,11 +648,11 @@ def test_g_promotion_payload_restore_carry_step():
             transfer.promote_solver(s, geo, 'cupy', 256, 2)
             payload = transfer.device_payload(s, geo)
             restored = payload['solver']
-            transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2))
+            transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2, device=service_device))
         assert s.kernel.profile_step_km == payload['profile_step_km'] == restored.kernel.profile_step_km == step
         expected = dict(domain=top.Domain(step_km=step), **density.kernel_kwargs(step))
         # The service supplies its own device settings.
-        assert calls == [dict(expected, **settings), dict(expected, **{**settings, 'device': None})]
+        assert calls == [dict(expected, **settings), dict(expected, **settings) | {'device': service_device}]
 
 
 def test_g_precompile_jobs_and_check_keys(monkeypatch, tmp_path):

@@ -8,17 +8,6 @@ from fractions import Fraction
 
 import numpy as np
 
-from ..backends.transport_settings import verify_tolerance
-
-
-def tolerances(env):
-    values = []
-    for name, default in (('RTOL', '1e-5'), ('ATOL', '1e-7')):
-        key = 'SOSFUSE2_KSPLIT_VERIFY_' + name
-        values.append(verify_tolerance(key, env.get(key, default)))
-    return tuple(values)
-
-
 # Arithmetic scratch is independent of the device transfer/window size. In
 # particular, 16M device words must never become 16M float64 comparison records.
 COMPARE_STAGE = 1 << 16

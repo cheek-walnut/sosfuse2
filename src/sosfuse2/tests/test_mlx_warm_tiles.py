@@ -12,6 +12,7 @@ import warnings
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Mlx
 from sosfuse2.backends import numpy_reference as ref
 from sosfuse2.backends.sh_layout import count
 from sosfuse2.foundation.top import Domain
@@ -59,7 +60,7 @@ def test_compact_warm_tiles(monkeypatch):
     small = subset(cells[25], np.arange(0, len(cells[25]['d']), 128))
     rays, y = ref.transport(small, c, field, return_basis=True)
     reference, _ = ref.project(small, rays, c, y)
-    value, _ = warm.evaluate([small], [c], field, None)
+    value, _ = warm.evaluate([small], [c], field, None, tile_samples=Mlx().tile_samples)
     assert np.linalg.norm(value[0]-reference)/np.linalg.norm(reference) < 1e-4
     original = warm._launch
     stages = defaultdict(float)
@@ -142,7 +143,7 @@ def test_long_path_and_boundary():
                      hits_ground=np.ones(len(g['d']), bool))
         y, basis = ref.transport(g, c, field, boundary=boundary, return_basis=True)
         expected, _ = ref.project(g, y, c, basis)
-        value, _ = warm.evaluate([g], [c], field, boundary)
+        value, _ = warm.evaluate([g], [c], field, boundary, tile_samples=Mlx().tile_samples)
         assert np.linalg.norm(value[0]-expected) / np.linalg.norm(expected) < 1e-4
 
 
@@ -192,7 +193,7 @@ def test_two_layer_dark_source():
     group = subset(cells[24], np.arange(0, len(cells[24]['d']), 121))
     y, basis = ref.transport(group, c, field, return_basis=True)
     target, _ = ref.project(group, y, c, basis)
-    actual, _ = warm.evaluate([group], [c], field, None)
+    actual, _ = warm.evaluate([group], [c], field, None, tile_samples=Mlx().tile_samples)
     error = np.linalg.norm(actual[0]-target, axis=0) / np.linalg.norm(target, axis=0)
     assert np.max(error) < 1e-3
 
@@ -280,7 +281,7 @@ def test_first_light_long_and_boundary(tmp_path):
     boundary = np.linspace(0.0, 0.2, len(c['chi']) * c['W']).reshape(-1, c['W'])
     val, y = ref.transport(g, c, None, first=True, boundary=boundary, return_basis=True)
     expected, _ = ref.project(g, val, c, y)
-    actual, flux = warm.evaluate([g], [c], None, boundary, first=True)
+    actual, flux = warm.evaluate([g], [c], None, boundary, first=True, tile_samples=Mlx().tile_samples)
     assert np.all(np.isfinite(actual)) and not np.any(flux)
     rel = np.linalg.norm(actual[0] - expected, axis=0) / np.linalg.norm(expected, axis=0)
     warnings.warn(f'first_light_long_and_boundary max_rel={float(np.max(rel)):.6g}')
@@ -393,7 +394,7 @@ def test_albedo_first_ground_and_warm(tmp_path):
         for i, g in enumerate(cells):
             val, y = ref.transport(g, c, zero, first=True, return_basis=True)
             ref_m1[i], ref_f1[i] = ref.project(g, val, c, y)
-        got_m1, got_f1 = mlx_ops.evaluate(geo, s, zero, True, 0, False, None)
+        got_m1, got_f1 = mlx_ops.evaluate(geo, s, zero, True, 0, False, None, tile_samples=Mlx().tile_samples)
         assert np.any(got_f1 > 0)
         for got, exp, axes in ((got_m1, ref_m1, (0, 1)), (got_f1, ref_f1, (0,))):
             sc = np.abs(exp).max(axis=axes)
@@ -412,7 +413,7 @@ def test_albedo_first_ground_and_warm(tmp_path):
             g = cells[i]
             val, y = ref.transport(g, c, field, first=False, return_basis=True)
             _, ref_fg[i] = ref.project(g, val, c, y, ground_only=True)
-        got_mg, got_fg = mlx_ops.evaluate(geo, s, field, False, 1, True, None)
+        got_mg, got_fg = mlx_ops.evaluate(geo, s, field, False, 1, True, None, tile_samples=Mlx().tile_samples)
         assert not np.any(got_mg)
         assert np.any(got_fg > 0)
         assert float((np.abs(got_fg - ref_fg).max(axis=0) / np.abs(ref_fg).max(axis=0)).max()) < 1e-3
@@ -424,7 +425,7 @@ def test_albedo_first_ground_and_warm(tmp_path):
         for i, g in enumerate(cells):
             val, y = ref.transport(g, c, field, first=False, boundary=boundary, return_basis=True)
             ref_mw[i], ref_fw[i] = ref.project(g, val, c, y)
-        got_mw, got_fw = mlx_ops.evaluate(geo, s, field, False, 0, False, boundary)
+        got_mw, got_fw = mlx_ops.evaluate(geo, s, field, False, 0, False, boundary, tile_samples=Mlx().tile_samples)
         assert np.any(got_fw > 0)
         for got, exp, axes in ((got_mw, ref_mw, (0, 1)), (got_fw, ref_fw, (0,))):
             sc = np.abs(exp).max(axis=axes)
@@ -460,7 +461,7 @@ def test_strato_albedo_first_ground_and_warm(tmp_path):
         for i, g in enumerate(cells):
             val, y = ref.transport(g, c, zero, first=True, return_basis=True)
             ref_m1[i], ref_f1[i] = ref.project(g, val, c, y)
-        got_m1, got_f1 = mlx_ops.evaluate(geo, s, zero, True, 0, False, None)
+        got_m1, got_f1 = mlx_ops.evaluate(geo, s, zero, True, 0, False, None, tile_samples=Mlx().tile_samples)
         assert got_m1 is not None
         sc = np.abs(ref_m1).max(axis=(0, 1))
         assert float((np.abs(got_m1 - ref_m1).max(axis=(0, 1)) / sc).max()) < 1e-3
@@ -477,7 +478,7 @@ def test_strato_albedo_first_ground_and_warm(tmp_path):
 
         # Phase 1 ground_only
         nchi = len(s.geo.chi)
-        got_mg, got_fg = mlx_ops.evaluate(geo, s, field, False, 1, True, None)
+        got_mg, got_fg = mlx_ops.evaluate(geo, s, field, False, 1, True, None, tile_samples=Mlx().tile_samples)
         assert not np.any(got_mg)
         if albedo > 0:
             ref_fg = np.zeros((nchi, c['W']), 'f8')
@@ -497,7 +498,7 @@ def test_strato_albedo_first_ground_and_warm(tmp_path):
         for i, g in enumerate(cells):
             val, y = ref.transport(g, c, field, first=False, boundary=boundary, return_basis=True)
             ref_mw[i], ref_fw[i] = ref.project(g, val, c, y)
-        got_mw, got_fw = mlx_ops.evaluate(geo, s, field, False, 0, False, boundary)
+        got_mw, got_fw = mlx_ops.evaluate(geo, s, field, False, 0, False, boundary, tile_samples=Mlx().tile_samples)
         scw = np.abs(ref_mw).max(axis=(0, 1))
         assert float((np.abs(got_mw - ref_mw).max(axis=(0, 1)) / scw).max()) < 1e-3
         if albedo > 0:

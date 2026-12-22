@@ -115,7 +115,7 @@ def test_reject_settings(tmp_path, changes, reduced, code):
 @pytest.mark.parametrize('mode', ['2', '3'])
 def test_reject_explicit_split(mode):
     with pytest.raises(ValueError, match=r'^E_KSPLIT_FLAGS:'):
-        Kernel(backend='cupy', flags=('STRATO',), L=24, transport=Transport(ksplit=int(mode)))
+        Kernel(backend='cupy', L=24, transport=Transport(flags=('STRATO',), ksplit=int(mode)))
 
 
 @pytest.mark.parametrize('phase,strato,error', [
@@ -134,9 +134,10 @@ def test_ground_sh_phase_guard(monkeypatch, phase, strato, error):
         kernel.setup(solver, 12)
 
 
-def test_reject_history():
+def test_reject_history(monkeypatch):
+    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'disk')
     with pytest.raises(ValueError, match=r'^E_ANDERSON_HISTORY:'):
-        history_probe('disk').solve()
+        history_probe(None).solve()
 
 
 def test_reject_ground_sh(tmp_path, monkeypatch):

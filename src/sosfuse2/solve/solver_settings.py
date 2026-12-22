@@ -9,7 +9,8 @@ from ..backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from ..precompute.preparation_settings import Preparation
 
 
-def parse_history(value: str) -> Literal['device', 'host']:
+def parse_history(environ: Mapping[str, str]) -> Literal['device', 'host']:
+    value = environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device')
     if value not in ('host', 'device'):
         raise ValueError('E_ANDERSON_HISTORY: expected device or host')
     return value
@@ -34,5 +35,5 @@ class SolverSettings:
             device=Device.from_environment(environ),
             mlx=Mlx.from_environment(environ),
             diagnostics=Diagnostics.from_environment(environ),
-            anderson_history=parse_history(environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device')),
+            anderson_history=parse_history(environ),
         )

@@ -223,7 +223,7 @@ class LaunchBudget:
 
     def freeze_sizing(self, observations=None):
         """Keep predicting from one warm-up while logging actual ranges and enforcing the device limit."""
-        self.device()
+        self.device_profile()
         if observations is not None:
             self._launch_obs = observations
         self.launch_log['ranges'] = []
@@ -232,7 +232,7 @@ class LaunchBudget:
     def launch_cells(self):
         return self.settings.cells or 0
 
-    def device(self):
+    def device_profile(self):
         """(name, profile, reason) from backends/configs/devices.json, read once per Kernel (device_profile.py)."""
         if getattr(self, '_device', None) is None:
             from ..backends.device_profile import select, cuda_device_name
@@ -252,7 +252,7 @@ class LaunchBudget:
 
     def launch_mode(self, ncell):
         """('single', ncell) | ('fixed', cells) | ('adaptive', None). SOSFUSE2_LAUNCH_CELLS keeps the old fixed split."""
-        name, p, _ = self.device()
+        name, p, _ = self.device_profile()
         fixed = p['launch_cells_fixed']
         if p.get('requires_split') and ncell > 1:
             # split profile: never a whole-grid launch; SOSFUSE2_LAUNCH_CELLS is only an upper bound under the predictive cap.
@@ -304,7 +304,7 @@ class LaunchBudget:
             cum is None
         ):  # no launch budget (cuda profile): fixed step, or the whole rest when the caller has none (KSPLIT=3 projection)
             return n if step is None else min(n, c0 + step)
-        _, p, _ = self.device()
+        _, p, _ = self.device_profile()
         initial = max(1, int(initial or p['launch_cells_initial'] or 1))
         obs = self.__dict__.setdefault('_launch_obs', {}).get(kind)
         if not obs:
@@ -341,7 +341,7 @@ class LaunchBudget:
         the next_chunk_end model) fits the profile target, else next_chunk_end. Without this, next_chunk_end's 1.5x growth limit
         restarts from the previous chunk's tail and splits every chunk into small underfilled launches."""
         if cum is not None and self.__dict__.get('_launch_obs', {}).get(kind) and (not step or n <= a + step):
-            _, p, _ = self.device()
+            _, p, _ = self.device_profile()
             target = p['launch_target_seconds'] or self.PREDICT_CAP * (p['launch_budget_seconds'] or 0) or float('inf')
             if self.predict_seconds(kind, cum[n] - cum[a]) <= min(
                 target, self.PREDICT_CAP * (p['launch_budget_seconds'] or float('inf'))
@@ -383,7 +383,7 @@ class LaunchBudget:
         floors = [o[1] / o[3] for o in obs if o[2] <= side and o[3] > 0]
         if not floors:
             return c1
-        _, p, _ = self.device()
+        _, p, _ = self.device_profile()
         cap = self.PREDICT_CAP * (p['launch_budget_seconds'] or float('inf'))
         largest = np.maximum.accumulate(np.diff(np.asarray(cum[c0:end + 1], 'f8')))
         summed = np.asarray(cum[c0 + 1:end + 1], 'f8') - float(cum[c0])
@@ -394,7 +394,7 @@ class LaunchBudget:
     def timed_launch(self, kind, raw, grid, block, args, shared, units, cum=None, c0=0, c1=None):
         """One RawKernel launch timed by CUDA events; post-launch budget check (detects, never preempts)."""
         xp = self.xp
-        _, p, _ = self.device()
+        _, p, _ = self.device_profile()
         if not p['launch_budget_seconds'] and cum is None and 'ranges' not in self.launch_log:
             # No budget and nothing to adapt (mac profile, host test doubles): launch exactly as before.
             raw(grid, block, args, shared_mem=shared)
@@ -444,7 +444,7 @@ class LaunchBudget:
     def table_ranges(self, name, a, end, work, *, max_span=None):
         # Count scalar quadrature/SH operations before the first observation,
         # including pages with just one very expensive owner.
-        profile = self.device()[1]
+        profile = self.device_profile()[1]
         step = profile['launch_cells_fixed'] or max_span
         if max_span is not None:
             step = min(step, max_span)

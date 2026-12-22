@@ -8,22 +8,23 @@ from unittest import mock
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import source_solver
 from sosfuse2.foundation.top import Domain
 from sosfuse2.jobs import pipeline_payload as transfer
 
 
 class Recorder:
-    made = []
-
-    def __init__(self, threads, height, g, backend, block_size, flags=None, L=32, domain=None):
-        self.height, self.g, self.block_size, self.flags, self.L = height, g, block_size, flags, L
-        self.domain = domain or Domain()
+    def __init__(self, threads, height, g, backend, block_size, L, domain, transport, device, mlx, diagnostics, **kwargs):
+        self.height, self.g, self.block_size, self.L = height, g, block_size, L
+        self.flags = transport.flags
+        self.domain = domain
+        self.transport_settings, self.device_settings = transport, device
+        self.mlx, self.diagnostics = mlx, diagnostics
         self.xp = np
         self.raw = {}
         self.attributes = {}
         self.constants = {}
-        Recorder.made.append(self)
 
     def sync(self):
         pass
@@ -31,7 +32,9 @@ class Recorder:
 
 @pytest.mark.parametrize('L', (16, 24, 32))
 def test_promote_and_payload_keep_L(L):
-    old = SimpleNamespace(height=1.2, g=0.8, flags=('SPECIALIZE',), block_size=256, L=L, constants={}, domain=Domain())
+    old = SimpleNamespace(height=1.2, g=0.8, block_size=256, L=L, constants={}, domain=Domain(),
+                          transport_settings=Transport(), flags=('STRATO',), device_settings=Device(),
+                          mlx=Mlx(), diagnostics=Diagnostics())
     s = SimpleNamespace(kernel=old, W=15, ext=0, rf=0, af=0, asca=0, geo=SimpleNamespace(ns=1, h=0, chi=0))
     geometry_instance = SimpleNamespace(s=None, bundle=None, ground_bundle=None)
     with mock.patch.object(source_solver, 'Kernel', Recorder), mock.patch.object(transfer, 'promote_bundle', lambda b, xp: b):
@@ -39,6 +42,7 @@ def test_promote_and_payload_keep_L(L):
         assert s.kernel.L == L
         payload = transfer.device_payload(s, geometry_instance)
         assert payload['L'] == L
+        assert payload['transport'].flags == old.flags and 'flags' not in payload
         restored = payload['solver']
-        transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2))
+        transfer.restore_geometry(payload, transfer.kernel_from_payload(payload, 'cupy', threads=2, device=Device()))
         assert restored.kernel.L == L

@@ -371,7 +371,7 @@ def test_precompile_uses_resolved_cache_over_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(source_solver, 'Kernel', lambda *a, **kw: NS(raw_kernel=lambda *a: None))
     monkeypatch.setenv('CUPY_CACHE_DIR', '')
     monkeypatch.delenv('CUPY_CACHE_DIR', raising=False)
-    precompile.one(((1, 0, 0), [], 128, str(cli_cache), 16, 1, 0.5))
+    precompile.one(((1, 0, 0), precompile.Transport(), 128, str(cli_cache), 16, 1, 0.5))
     assert cli_cache.is_dir()
     assert not env_cache.exists()
 

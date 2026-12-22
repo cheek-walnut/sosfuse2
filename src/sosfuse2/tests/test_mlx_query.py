@@ -155,7 +155,7 @@ def test_strato_query_and_unsupported_fallbacks():
 
     for first in (True, False):
         expected = ref.transport(g, c, field, first)
-        (got,) = mlx_ops.query([g], [c], field, first)
+        (got,) = mlx_ops.query([g], [c], field, first, tile_samples=Mlx().tile_samples)
         scale = np.abs(expected).max(axis=(0, 2))
         assert np.all(scale > 0)
         assert np.all(np.abs(got - expected).max(axis=(0, 2)) <= 1e-3 * scale)
@@ -210,14 +210,14 @@ def test_strato_query_and_unsupported_fallbacks():
     field_ext[:, 10 + K :, :] = rng.normal(0.0, 0.005, (ns_ext, K, c['W'])).astype('f4')
     for first in (True, False):
         expected_ext = ref.transport(g, c_ext, field_ext, first)
-        got_ext_list = mlx_ops.query([g], [c_ext], field_ext, first)
+        got_ext_list = mlx_ops.query([g], [c_ext], field_ext, first, tile_samples=Mlx().tile_samples)
         assert got_ext_list is not None
         (got_ext,) = got_ext_list
         scale_ext = np.abs(expected_ext).max(axis=(0, 2))
         assert np.all(scale_ext > 0)
         assert np.all(np.abs(got_ext - expected_ext).max(axis=(0, 2)) <= 1e-3 * scale_ext)
         geo_ext, s_ext = fake_geo_and_s(c_ext)
-        got_m, _ = mlx_ops.evaluate(geo_ext, s_ext, field_ext, first, 0, False, None)
+        got_m, _ = mlx_ops.evaluate(geo_ext, s_ext, field_ext, first, 0, False, None, tile_samples=Mlx().tile_samples)
         assert got_m is not None
         val_ref, y_ref = ref.transport(g, c_ext, field_ext, first, return_basis=True)
         exp_m, _ = ref.project(g, val_ref, c_ext, y_ref)
@@ -226,10 +226,10 @@ def test_strato_query_and_unsupported_fallbacks():
 
     bad = dict(c, tropo_lut=np.ones((5, c['W']), 'f4'), tropo_bins=4)
     geo, s = fake_geo_and_s(bad)
-    assert mlx_ops.query([g], [bad], field, False) is None
-    assert mlx_ops.query([g], [bad], field, True) is None
-    assert mlx_ops.evaluate(geo, s, field, False, 0, False, None) is None
-    assert mlx_ops.evaluate(geo, s, field, True, 0, False, None) is None
+    assert mlx_ops.query([g], [bad], field, False, tile_samples=Mlx().tile_samples) is None
+    assert mlx_ops.query([g], [bad], field, True, tile_samples=Mlx().tile_samples) is None
+    assert mlx_ops.evaluate(geo, s, field, False, 0, False, None, tile_samples=Mlx().tile_samples) is None
+    assert mlx_ops.evaluate(geo, s, field, True, 0, False, None, tile_samples=Mlx().tile_samples) is None
 
 
 @pytest.mark.parametrize('order', [16, 24])
@@ -249,13 +249,13 @@ def test_strato_w1_second_sh_plane_only(order):
 
     expected_q = ref.transport(g, c, field, False)
     assert np.max(np.abs(expected_q)) > 0.0
-    (got_q,) = mlx_ops.query([g], [c], field, False)
+    (got_q,) = mlx_ops.query([g], [c], field, False, tile_samples=Mlx().tile_samples)
     assert np.max(np.abs(got_q - expected_q)) <= 1e-3 * np.max(np.abs(expected_q))
 
     val_ref, y = ref.transport(g, c, field, False, return_basis=True)
     expected_m, _ = ref.project(g, val_ref, c, y)
     assert np.max(np.abs(expected_m)) > 0.0
-    got_m, _ = warm.evaluate([g], [c], field, None, first=False)
+    got_m, _ = warm.evaluate([g], [c], field, None, first=False, tile_samples=Mlx().tile_samples)
     assert np.max(np.abs(got_m[0] - expected_m)) <= 1e-3 * np.max(np.abs(expected_m))
 
 
@@ -288,13 +288,13 @@ def test_strato_cache_keys_single_dependency():
     for v in variants:
         for first in (True, False):
             exp_q = ref.transport(g0, v, field, first)
-            (got_q,) = mlx_ops.query([g0], [v], field, first)
+            (got_q,) = mlx_ops.query([g0], [v], field, first, tile_samples=Mlx().tile_samples)
             sc = np.abs(exp_q).max(axis=(0, 2))
             assert np.all(np.abs(got_q - exp_q).max(axis=(0, 2)) <= 1e-3 * sc)
 
             val_ref, y = ref.transport(g0, v, field, first, return_basis=True)
             exp_m, exp_f = ref.project(g0, val_ref, v, y)
-            got_m, got_f = warm.evaluate([g0], [v], field, None, first=first)
+            got_m, got_f = warm.evaluate([g0], [v], field, None, first=first, tile_samples=Mlx().tile_samples)
             scm = np.abs(exp_m).max(axis=0)
             assert np.all(np.abs(got_m[0] - exp_m).max(axis=0) <= 1e-3 * scm)
             scf = np.abs(exp_f)
@@ -336,7 +336,7 @@ def test_query_first_with_ground_and_shadow(ng):
     for scale, new_g in ((1.0, 0.68), (1.5, 0.68), (1.5, 0.80)):
         cc = dict(c, albedo=0.24 * scale, g=np.float32(new_g), gv=(gv * np.float32(scale)), gm=(gm * np.float32(scale)))
         expected = ref.transport(g, cc, src, True)
-        (got,) = mlx_ops.query([g], [cc], src, True)
+        (got,) = mlx_ops.query([g], [cc], src, True, tile_samples=Mlx().tile_samples)
         scale_ref = np.abs(expected).max(axis=(0, 2))
         assert np.all(np.abs(got - expected).max(axis=(0, 2)) <= 1e-3 * scale_ref)
         # Ensure shadowed ray itself receives nonzero ground contribution.
@@ -349,7 +349,7 @@ def test_query_shadow_crossing(delta):
     pytest.importorskip('mlx.core')
     g, c, src = single_ray([6371.0 - (5.0 + delta), 0.0, -300.0], 20.0, [0.0, 80.0])
     expected = ref.transport(g, c, src, True)
-    (actual,) = mlx_ops.query([g], [c], src, True)
+    (actual,) = mlx_ops.query([g], [c], src, True, tile_samples=Mlx().tile_samples)
     np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=0.0)
 
 
@@ -404,7 +404,7 @@ def test_query_rebuilds_changed_optics(order):
     field *= np.geomspace(1e-37, 1.0, cells).astype('f4')[:, None, None]
     for _ in range(2):
         expected = ref.transport(g, c, field)
-        (got,) = mlx_ops.query([g], [c], field, False)
+        (got,) = mlx_ops.query([g], [c], field, False, tile_samples=Mlx().tile_samples)
         scale = np.abs(expected).max(axis=(0, 2))
         assert np.all(np.abs(got - expected).max(axis=(0, 2)) <= 1e-3 * scale)
         c['ext'][:, 1:] *= np.float32(2.5)
@@ -421,10 +421,10 @@ def test_layered_constants_are_refused():
     c = dict(W=1, layer_buffer=np.zeros(4, 'f4'))
     extended = dict(W=1, domain=NS(top_km=120.0, lower_end=100.0))
     with pytest.raises(RuntimeError, match='^E_PROFILE_N_MISMATCH'):
-        mlx_ops.query([None], [extended], None, False)
+        mlx_ops.query([None], [extended], None, False, tile_samples=Mlx().tile_samples)
     for constants in ([c], [extended, c], [c, extended]):
         with pytest.raises(ValueError, match='^E_LAYERS_BACKEND'):
-            mlx_ops.query([None] * len(constants), constants, None, False)
+            mlx_ops.query([None] * len(constants), constants, None, False, tile_samples=Mlx().tile_samples)
 
 
 def _layered_beside_a_fallback(layered_first):
@@ -436,7 +436,7 @@ def _layered_beside_a_fallback(layered_first):
 def test_layered_query_constants_are_refused_beside_a_fallback(layered_first):
     """A NumPy fallback for one entry (a troposphere table) must not skip the shell check of another."""
     with pytest.raises(ValueError, match='^E_LAYERS_BACKEND'):
-        mlx_ops.query([None, None], _layered_beside_a_fallback(layered_first), None, False)
+        mlx_ops.query([None, None], _layered_beside_a_fallback(layered_first), None, False, tile_samples=Mlx().tile_samples)
 
 
 @pytest.mark.parametrize('layered_first', [True, False])
@@ -447,4 +447,4 @@ def test_layered_source_constants_are_refused_beside_a_fallback(layered_first):
     s = NS(geo=NS(ns=2, chi=[]), kernel=NS(setup=lambda _s, n: by_order[n]))
     geometry = NS(cell=lambda i: dict(nq=(8, 16)[i]))
     with pytest.raises(ValueError, match='^E_LAYERS_BACKEND'):
-        mlx_ops.evaluate(geometry, s, None, False, 0, False, None)
+        mlx_ops.evaluate(geometry, s, None, False, 0, False, None, tile_samples=Mlx().tile_samples)

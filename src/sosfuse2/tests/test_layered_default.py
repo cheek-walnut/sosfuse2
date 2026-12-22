@@ -1,6 +1,7 @@
 """Homogeneous air shells in the default transport: input, refusals, the NumPy mirror against closed forms and the
 opt-in shell observer, the unchanged default product, and CUDA against NumPy when a device is present."""
 
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.backends import sh_layout
 from sosfuse2.solve import ray_bundle
 import json
@@ -350,7 +351,7 @@ REFUSALS = [
     ('E_LAYERS_BACKEND', lambda f: solver(f, shells()), dict(SOSFUSE2_KSPLIT='3')),
     ('E_LAYERS_BACKEND', lambda f: solver(f, shells()), dict(SOS_PERSISTENT_ROOT='service')),
     ('E_KERNEL_FLAGS', lambda f: settings(f), dict(SOSFUSE2_KERNEL_FLAGS='LAYERED_AIR')),
-    ('E_LAYERS_FLAG', lambda f: source_solver.Kernel(flags=('LAYERED_AIR',)).setup(
+    ('E_LAYERS_FLAG', lambda f: source_solver.Kernel(transport=Transport(flags=('LAYERED_AIR',))).setup(
         solver(f, dict(base_state(), density=dict(density.LEGACY)))[0], 4)),
 ]
 
@@ -433,7 +434,7 @@ def test_default_profile_identity_fields_are_unchanged():
 
 
 def layered_roles():
-    k = source_solver.Kernel(L=16, flags=('LAYERED_AIR',))
+    k = source_solver.Kernel(L=16, transport=Transport(flags=('LAYERED_AIR',)))
     cfg = k.config(1)
     cases = ((True, 0, False, True), (True, 2, False, False), (False, 0, False, False), (False, 1, False, False),
              (False, 2, False, False))
@@ -467,10 +468,10 @@ def test_layered_kernel_roles_and_symbol_free_source(monkeypatch):
             result = syntax(direct)
             assert result.returncode == 0, result.stderr
     # The fast warm pass of a state with shells: direct only, ray rows as its whole scratch, no aerosol accepted.
-    k = source_solver.Kernel(L=16, flags=('LAYERED_AIR',))
+    k = source_solver.Kernel(L=16, transport=Transport(flags=('LAYERED_AIR',)))
     k.backend, k.layer_edges_km = 'cupy', EDGES
     monkeypatch.setattr(vram_budget, 'available_memory', lambda xp: 1 << 30)
-    k.budget.device = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
+    k.budget.device_profile = lambda: ('test', dict(launch_target_seconds=2.5, launch_budget_seconds=30), '')
     co, pc = np.arange(5, dtype='i8') * 400, np.arange(5, dtype='i8') * 200000
     rays = NS(_fast_vprod_meta=(co, pc), nq=6, _layer_work_key=EDGES.tobytes())
     launch = NS(c=dict(h=np.arange(2), chi=np.arange(2), asca=np.zeros(1, 'f4')), W=1, nr=int(co[-1]), mode='fixed',
@@ -705,7 +706,7 @@ def test_device_walk_keeps_grazing_tangents_and_thin_shells(layered, walk_binary
     plain, cut = (len(device_walk(walk_binary, s, edges, np.ones(61), p, d, solar=flag)[0]['pieces']) for flag in (False, True))
     assert cut - plain == 60
     raw = ray_bundle.Bundle([s.geo.pack(p, d, 4)], np).arrays
-    counter = source_solver.Kernel(L=s.kernel.L, flags=('LAYERED_AIR',))
+    counter = source_solver.Kernel(L=s.kernel.L, transport=Transport(flags=('LAYERED_AIR',)))
     counter.layer_edges_km = edges
     crossings, with_solar = launch_budget.layer_pieces(NS(arrays=ray_bundle.device_geometry(raw), nq=4, host_coordinates=raw), counter.xp, counter.host, counter.layer_edges_km)
     assert np.float32(d[0, 2]) == 1 and int(with_solar[-1]) - int(crossings[-1]) == 60
@@ -822,7 +823,7 @@ def test_shell_bookkeeping_on_the_host(layered):
     column = NS(arrays=ray_bundle.device_geometry(ray_bundle.Bundle([s.geo.pack(*whole, 12)], np).arrays), nq=12)
     work, cells = [], []
     for count in (49, 128):
-        other = source_solver.Kernel(L=k.L, flags=k.flags)
+        other = source_solver.Kernel(L=k.L, transport=Transport(flags=k.flags))
         other.layer_edges_km = np.r_[np.linspace(0, 70, count), 80.]
         assert int(launch_budget.layer_pieces(one, other.xp, other.host, other.layer_edges_km)[1][-1]) == 0
         work.append(launch_budget.layer_first_work(one, other.xp, other.host, other.layer_edges_km)[0][-1])
@@ -832,7 +833,7 @@ def test_shell_bookkeeping_on_the_host(layered):
     assert work == [12 * (1 + 49 / 16), 12 * (1 + 128 / 16)] and cells[1] - cells[0] == 128 - 49
     # Constants prepared by another kernel still carry the boundaries, and the upload record belongs to the array
     # that holds the shells: the same count with other air under an unchanged profile table is stale.
-    other = source_solver.Kernel(L=k.L, flags=k.flags, domain=k.domain, **density.kernel_kwargs(k.profile_step_km))
+    other = source_solver.Kernel(L=k.L, transport=Transport(flags=k.flags), domain=k.domain, **density.kernel_kwargs(k.profile_step_km))
     other.constants = k.constants
     c = other.setup(s, 8)
     assert np.array_equal(other.layer_edges_km, EDGES)

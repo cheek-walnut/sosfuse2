@@ -95,7 +95,7 @@ def test_cuda_single_ray_and_service_bundle(tmp_path):
     el, az = [32.], [47.]
     prepared = pipeline_tables.prepare_tables(s, hs, el, az, group=32, batch=len(hs))
     host = s.kernel
-    s.kernel = Kernel(1, host.height, host.g, 'cupy', flags=host.flags, L=host.L, domain=host.domain)
+    s.kernel = Kernel(1, host.height, host.g, 'cupy', transport=host.transport_settings, L=host.L, domain=host.domain)
     pipeline_payload.install_constants(s.kernel, s, {nq: c for (_, nq), c in host.constants.items()})
     source = np.zeros((s.geo.ns, source_size(s), s.W), 'f4')
     source[:, :3] = .01

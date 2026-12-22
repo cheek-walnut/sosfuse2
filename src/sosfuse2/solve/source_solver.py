@@ -199,7 +199,7 @@ class Kernel(KernelContext):
         if self.xp is np:
             from ..backends import mlx_backend
 
-            values = mlx_backend.query([geometry], [c], packed, first) if mlx_backend.enabled() else None
+            values = mlx_backend.query([geometry], [c], packed, first, mlx=self.mlx) if self.mlx.enabled else None
             if values is not None:
                 value = np.asarray(values[0])
             else:

@@ -1,6 +1,5 @@
 """Cross-check the host launch against the preprocessed CUDA signature without a GPU."""
 
-from functools import partial
 import re
 import subprocess
 from types import SimpleNamespace
@@ -13,7 +12,6 @@ from sosfuse2.backends.sh_layout import FastTransport
 from sosfuse2.checks import testkit
 from sosfuse2.solve import transport_launch
 from sosfuse2.solve.launch_budget import LaunchBudget
-from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.solve.transport_arguments import cell_arguments
 
 
@@ -48,9 +46,8 @@ def prepare(monkeypatch, width, flags, first, phase, split=False):
     from sosfuse2.tests.test_section_clocks_adversarial import launch_fixture
     from sosfuse2.backends.transport_settings import Device, Diagnostics, Transport
 
-    module = SimpleNamespace(Kernel=partial(Kernel, L=16))
     kernel, _, _, state, bundle, _ = launch_fixture(
-        module=module, flags=flags, W=width, cells=4, transport=Transport(ksplit=0),
+        L=16, W=width, cells=4, transport=Transport(flags=flags, ksplit=0),
         device=Device(profile='mac'), diagnostics=Diagnostics(),
     )
     kernel.xp = np
@@ -187,7 +184,7 @@ def test_first_ray_spans_keep_queue_local_and_projection_absolute(monkeypatch, m
     kernel.backend = 'cupy'
     copies = []
     kernel.host = lambda value: copies.append(value) or value.copy()
-    kernel.budget.device = lambda: ('test', dict(launch_cells_initial=2))
+    kernel.budget.device_profile = lambda: ('test', dict(launch_cells_initial=2))
     kernel.fl_project_kernel = lambda *args, **kw: 'project'
     kernel.budget.next_chunk_end = lambda kind, start, stop, step, work, initial: min(stop, start + 1)
     monkeypatch.setattr(ray_launch, '_radiance_budget', lambda launch: 4 * 4 * 15 * 4)

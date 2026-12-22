@@ -25,10 +25,12 @@ import multiprocessing as mp
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from sosfuse2.backends.flags import GROUND_FLUX, MOMENTS, QUERY, default_flags, deterministic, ksplit_request, resolve_config
+from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.backends.flags import GROUND_FLUX, MOMENTS, QUERY, ksplit_request, resolve_config
 from sosfuse2.foundation import top
 
 # (first, phase, boundary) launched by a state: first light, ground, warm with boundary, observer/table queries.
@@ -46,7 +48,7 @@ class CompileJob(NamedTuple):
     """All inputs for one worker. Only the worker creates a CUDA context."""
 
     name: str | tuple
-    flags: tuple[str, ...]
+    transport: Transport
     block_size: int
     cache: str
     L: int
@@ -100,9 +102,9 @@ def one(job):
     from sosfuse2.solve.source_solver import Kernel
 
     job = CompileJob(*job)
-    configure(job.cache, 'cupy', job.block_size, honor_env=False)
+    configure(job.cache, 'cupy', job.block_size, honor_env=False, transport=job.transport)
     k = Kernel(
-        1, backend='cupy', block_size=job.block_size, flags=job.flags, L=job.L, profile_step_km=job.step,
+        1, backend='cupy', block_size=job.block_size, transport=job.transport, L=job.L, profile_step_km=job.step,
         domain=job.domain or top.Domain(step_km=job.step),
     )
     started = time.perf_counter()
@@ -211,16 +213,17 @@ def main():
     a = p.parse_args()
     if not a.cache:
         p.error('E_PRECOMPILE: --cache or SOSFUSE2_COMPILE_CACHE required')
-    mode = deterministic()
+    transport = Transport.from_environment(os.environ)
     L, W, step, domain = resolve_inputs(a)
-    flags = set(default_flags())
+    flags = set(transport.flags)
     if not a.no_strato:
         flags.add('STRATO')
     config = resolve_config(flags, W=W)
+    transport = replace(transport, flags=config.flags)
     block_size = int(os.environ.get('SOSFUSE2_BLOCK_SIZE', '').strip() or 128)
     ray = _ray_limit(a.ray_limit)
     jobs = [
-        CompileJob(name, config.flags, block_size, a.cache, L, W, step, domain)
+        CompileJob(name, transport, block_size, a.cache, L, W, step, domain)
         for name in compile_specs(config, L, ray)
     ]
     started = time.perf_counter()
@@ -233,7 +236,7 @@ def main():
                 wall_seconds=time.perf_counter() - started,
                 jobs=a.jobs,
                 kernels=dict(results),
-                deterministic=mode,
+                deterministic=transport.deterministic,
                 flags=list(config.flags),
                 block_size=block_size,
                 ray_limit=ray,

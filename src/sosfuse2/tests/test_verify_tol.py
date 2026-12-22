@@ -3,7 +3,8 @@
 from sosfuse2.backends import vram_budget
 import numpy as np
 import pytest
-from sosfuse2.solve.ksplit_tolerance import compare_tol, compare_chunks, tolerances
+from sosfuse2.backends.transport_settings import Transport
+from sosfuse2.solve.ksplit_tolerance import compare_tol, compare_chunks
 
 
 def test_roundoff_and_unused_sentinel():
@@ -72,12 +73,14 @@ def test_zero_scale_and_tolerance():
 @pytest.mark.parametrize('key', ['RTOL', 'ATOL'])
 def test_env_invalid(value, key):
     with pytest.raises(ValueError, match='E_KSPLIT_VERIFY'):
-        tolerances({'SOSFUSE2_KSPLIT_VERIFY_' + key: value})
+        Transport.from_environment({'SOSFUSE2_KSPLIT_VERIFY_' + key: value})
 
 
 def test_env_defaults_and_override():
-    assert tolerances({}) == (1e-5, 1e-7)
-    assert tolerances({'SOSFUSE2_KSPLIT_VERIFY_RTOL': '0', 'SOSFUSE2_KSPLIT_VERIFY_ATOL': '.1'}) == (0.0, 0.1)
+    defaults = Transport.from_environment({})
+    assert (defaults.verify_rtol, defaults.verify_atol) == (1e-5, 1e-7)
+    settings = Transport.from_environment({'SOSFUSE2_KSPLIT_VERIFY_RTOL': '0', 'SOSFUSE2_KSPLIT_VERIFY_ATOL': '.1'})
+    assert (settings.verify_rtol, settings.verify_atol) == (0.0, 0.1)
 
 
 def test_projection_failure_propagates_and_global_scale(capsys):

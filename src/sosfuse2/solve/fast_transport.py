@@ -218,7 +218,7 @@ class FastExecutor:
                 launch_budget.cell_work(bundle, self.xp, self.host, edges) * bundle.nq,
             )
             counts = np.where(used, counts, 0)
-        if not _hg_fits(layout, counts, vram_budget.available_memory(self.xp), work_seconds(self.budget.device()[1])):
+        if not _hg_fits(layout, counts, vram_budget.available_memory(self.xp), work_seconds(self.budget.device_profile()[1])):
             return
         owners = np.flatnonzero(counts).astype('i4')
         name = 'hg_strato_direction_table' if layout.strato else 'hg_direction_table'
@@ -436,7 +436,7 @@ class _FastPass:
         """Budget before planning. The timed group includes the scan and sort kernels."""
         fast, launch = self.fast, self.launch
         group = launch.kind + ('_angular' if self.plan.angular else '_direct')
-        initial = fast.budget.device()[1]['launch_cells_initial']
+        initial = fast.budget.device_profile()[1]['launch_cells_initial']
         work = self.plan.work
         for start, limit in self.plan.chunks:
             a = start

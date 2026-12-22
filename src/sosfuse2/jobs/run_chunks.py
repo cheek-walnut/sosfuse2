@@ -324,7 +324,7 @@ def _solve_in_service(job, chunk, geometry, prepared, buffers, on_sent):
         chunk=chunk.index,
         on_sent=on_sent,
     )
-    trace = timings.pop('vram_trace', None) if job.trace is not None else None
+    trace = timings.pop('vram_trace', None)
     deferred = DeferredTable.capture(chunk.index, chunk.count, chunk.s, prepared, collected)
     chunk.s.kernel.constants.clear()
     _report_source(job, chunk.index, stats, timings, seconds)

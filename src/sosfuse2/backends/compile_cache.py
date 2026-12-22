@@ -8,6 +8,11 @@ from ..foundation import dependencies, paths
 from .transport_settings import Device, Transport
 
 
+# A solve adds these from the state. They stay out of the folder name, so that a single run,
+# the queue and precompile share one folder.
+AUTOMATIC_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR')
+
+
 def cache_key(gpu_name, compiler, block_size, *, transport: Transport):
     # Kernel sources only: CuPy keys every entry by the exact source text, NVRTC options, architecture and
     # compiler, so host-side Python edits need not orphan a deployment's compiled kernels.
@@ -21,9 +26,9 @@ def cache_key(gpu_name, compiler, block_size, *, transport: Transport):
         sources=sources,
         gpu_name=gpu_name,
         compiler=compiler,
-        flags=list(transport.flags),
+        flags=[name for name in transport.flags if name not in AUTOMATIC_FLAGS],
         block_size=int(block_size),
-        automatic_flags=['STRATO', 'TROPO_MIE', 'AEROSOL_2L'],
+        automatic_flags=list(AUTOMATIC_FLAGS),
         note='CuPy also keys each entry by exact source/options/architecture/compiler',
     )
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]

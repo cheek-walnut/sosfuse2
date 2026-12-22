@@ -43,7 +43,7 @@ def test_only_the_active_solver_contributes_quadrature_constants(tmp_path, refer
     with sender, receiver, wire_send(sender, payload, tmp_path, _quiet, 'S'):
         received = wire_recv(receiver, _quiet, 'S')
         assert set(received['constants']) == {4}
-        service_kernel = transfer.kernel_from_payload(received, 'numpy', threads=1)
+        service_kernel = transfer.kernel_from_payload(received, 'numpy', threads=1, device=kernel.device_settings)
         restored = transfer.restore_geometry(received, service_kernel)
         assert set(service_kernel.constants) == {(id(restored.s), 4)}
         values = service_kernel.setup(restored.s, 4)

@@ -443,7 +443,7 @@ class Rays:
         self.lanes = 16 if s.W == 15 else s.W
         self.kind = (bool(first), bool(curved), int(bundle.nq), int(s.W))
         self.limit = context.__dict__.setdefault('_refracted_windows', {}).get(self.kind, FIRST_WINDOW)
-        target = context.budget.device()[1].get('launch_target_seconds')
+        target = context.budget.device_profile()[1].get('launch_target_seconds')
         self.target = float(target) if target else 2.5
         self.crossings = None
 

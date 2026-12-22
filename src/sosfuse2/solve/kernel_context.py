@@ -67,7 +67,6 @@ class KernelContext:
         g=0.8,
         backend='numpy',
         block_size=128,
-        flags=None,
         L=32,
         *,
         profile_step_km=0.5,
@@ -84,15 +83,12 @@ class KernelContext:
         if transport is None or device is None or mlx is None or diagnostics is None:
             # Until callers pass settings.
             environ = dict(os.environ)
-            if transport is None:
-                if flags is not None:
-                    environ.pop('SOSFUSE2_KERNEL_FLAGS', None)
-                transport = Transport.from_environment(environ)
+            transport = transport or Transport.from_environment(environ)
             device = device or Device.from_environment(environ)
             mlx = mlx or Mlx.from_environment(environ)
             diagnostics = diagnostics or Diagnostics.from_environment(environ)
         self.transport_settings = transport
-        self.device = device
+        self.device_settings = device
         self.mlx = mlx
         self.diagnostics = diagnostics
         self.deterministic = transport.deterministic
@@ -106,7 +102,7 @@ class KernelContext:
         self.domain = domain or top.Domain(step_km=float(profile_step_km))
         self.profile_n = self.domain.n
         self.profile_step_km = self.domain.step_km
-        config = resolve_config(transport.flags if flags is None else flags)
+        config = resolve_config(transport.flags)
         self.flags = config.flags
         self.ground_sh_l = transport.ground_sh
         # Production default:
@@ -171,7 +167,7 @@ class KernelContext:
 
     @cached_property
     def budget(self):
-        return LaunchBudget(self.xp, self.device)
+        return LaunchBudget(self.xp, self.device_settings)
 
     def basis(self, dirs, L):
         count(L)
@@ -240,7 +236,7 @@ class KernelContext:
         return general_shared_bytes(self.L, cfg, warps, phase, first, slim_rays=variant == 'slimray')
 
     def stage1_flags(self):
-        return stage1_flags(self.budget.device()[1], self.transport_settings)
+        return stage1_flags(self.budget.device_profile()[1], self.transport_settings)
 
     def kernel_key(
         self,

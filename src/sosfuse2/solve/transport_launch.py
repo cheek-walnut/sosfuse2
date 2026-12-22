@@ -205,7 +205,7 @@ def _transport_geometry(context, bundle):
 
 
 def _transport_limits(context, launch, bundle, angular, resident):
-    profile = context.budget.device()[1]
+    profile = context.budget.device_profile()[1]
     return vram_budget.transport_chunks(
         *_transport_geometry(context, bundle),
         len(launch.c['h']) * len(launch.c['chi']),
@@ -246,7 +246,7 @@ def _angular_plan(context, launch, bundle, phase, layout, source_bytes):
             return None
         if len(owners) * dots > 4 * int(points[-1] - points[0]) * context.K:
             return None
-    if dots * layout.stride > TABLE_WORK_RATE * work_seconds(context.budget.device()[1]):
+    if dots * layout.stride > TABLE_WORK_RATE * work_seconds(context.budget.device_profile()[1]):
         return None
 
     # FP32 values and basis, one pointer per cell and one ID per live cell.
@@ -366,7 +366,7 @@ def _prepare_work_ranges(context, launch: LaunchPlan, bundle) -> WorkRanges:
                 launch, bundle, context.backend, context.host, context.transport_settings.fl_project
             )
 
-    device, profile = context.budget.device()[:2]
+    device, profile = context.budget.device_profile()[:2]
     if layer_first:
         # Shell boundaries subdivide stored segments. Check the actual sample count per block.
         rays, cells = layer_work
@@ -415,7 +415,7 @@ def _prepare_warm_work(context, launch, bundle, layered):
         work = samples + rays
         rate = LAYER_WARM_RATE
         layer_block_cap(
-            work, LAYER_WARM_BLOCK_RATE, context.budget.device()[1], 'a warm pass', query=launch.phase == QUERY
+            work, LAYER_WARM_BLOCK_RATE, context.budget.device_profile()[1], 'a warm pass', query=launch.phase == QUERY
         )
     else:
         work = samples * (4 * context.K) + rays * float(context.K)
@@ -503,7 +503,7 @@ def _cell_chunk_end(context, launch, start):
             end,
             1,
             launch.warm_rate,
-            context.budget.device()[1],
+            context.budget.device_profile()[1],
             budget=context.budget,
             kind=launch.kind,
         )
@@ -518,7 +518,7 @@ def _cell_chunk_end(context, launch, start):
             launch.warm_rate,
         )
     if launch.layer_work is not None:
-        end = bounded_end(launch.layer_work[1], start, end, 1, LAYER_FIRST_RATE, context.budget.device()[1])
+        end = bounded_end(launch.layer_work[1], start, end, 1, LAYER_FIRST_RATE, context.budget.device_profile()[1])
     if launch.ks and not launch.record:
         end = launch.split.ksplit_chunk(launch.kb, start, end)
     return end

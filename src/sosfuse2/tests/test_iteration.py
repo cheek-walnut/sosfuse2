@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 import numpy as np
 import pytest
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.solve.source_iteration import Solver
 
 
@@ -178,9 +179,10 @@ def test_host_history_matches_device_with_mixed_convergence():
     assert host_saved == expected_pair * active_updates
 
 
-def test_invalid_anderson_storage():
+def test_invalid_anderson_storage(monkeypatch):
+    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'unknown')
     with pytest.raises(ValueError, match='E_ANDERSON_HISTORY'):
-        Solver(SimpleNamespace(kernel=DummyKernel()), None, prepared=True, anderson_history='unknown')
+        Solver(SimpleNamespace(kernel=DummyKernel()), None, prepared=True)
 
 
 def test_documented_direct_and_runner_solve_defaults():
@@ -211,7 +213,6 @@ def test_ground_sh_order_reads_this_state_only():
 
 def test_numpy_solve_records_no_ground_table():
     from sosfuse2.backends.sh_layout import source_size
-    from sosfuse2.backends.transport_settings import Transport
     from sosfuse2.solve.source_solver import Kernel
 
     kernel = Kernel(backend='numpy', L=16, transport=Transport(ground_sh=24))

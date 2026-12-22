@@ -136,7 +136,7 @@ def launch_ray_ranges(queue, *, cell_span=None):
         cum = launch.cum[ray_base : ray_base + nrays + 1] - launch.cum[ray_base]
         span_args = tuple(cell_arguments(launch, s0, s1).values())
 
-    profile = budget.device()[1]
+    profile = budget.device_profile()[1]
     # Adaptive launches start with half the estimated rays in the initial cells.
     fixed = launch.mode == 'fixed'
     cells = launch.step if fixed else (profile['launch_cells_initial'] or 1)
@@ -202,7 +202,7 @@ def project_ray_ranges(queue, project_kernel, *, cell_span=None):
                 c1,
                 queue.modes,
                 vram_budget.FAST_WORK_RATE,
-                budget.device()[1],
+                budget.device_profile()[1],
                 budget=budget,
                 kind=kind,
             )

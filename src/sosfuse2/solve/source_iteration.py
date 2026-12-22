@@ -121,10 +121,10 @@ class Solver:
 
         # Until callers pass settings.
         if anderson_history is None:
-            anderson_history = os.environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device')
+            anderson_history = parse_history(os.environ)
         if export_moment is None:
             export_moment = os.environ.get('SOSFUSE2_EXPORT_MOMENT') == '1'
-        self.anderson_history = parse_history(anderson_history)
+        self.anderson_history = anderson_history
         self.export_moment = export_moment
         if not prepared:
             attach(accepted, accepted.ctx)

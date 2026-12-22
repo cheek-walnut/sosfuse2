@@ -13,7 +13,7 @@ from . import numpy_reference as ref
 from .arithmetic import cosine, polar_basis
 from .mlx_boundary import boundary_key as _boundary_key
 from .mlx_constants import constants as _constants
-from .mlx_inputs import DEFAULT_TILE_SAMPLES, validate_source as _validate_source
+from .mlx_inputs import validate_source as _validate_source
 from .mlx_rays import CompactRays, TileSize
 from .mlx_runtime import device as _device, launch as _launch
 from .mlx_source import (
@@ -546,7 +546,7 @@ def _tile_constants(c, devices, field, source, bins):
 
 
 def evaluate(
-    cells, constants, field, boundary, packed=None, *, first=False, ground_only=False, tile_samples=DEFAULT_TILE_SAMPLES
+    cells, constants, field, boundary, packed=None, *, first=False, ground_only=False, tile_samples
 ):
     """Each completed tile returns its reduced FP32 moments and Lambert flux in float64."""
     c = constants[0]

@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Mlx
 from sosfuse2.backends import numpy_reference as ref
 from sosfuse2.foundation.top import Domain
 from sosfuse2.solve.engine_core import basis_at
@@ -37,7 +38,7 @@ def test_solar_crossing_before_fp32_rounding(behind):
     assert bool(ref.sun_columns(q, c)[1][0]) != behind
     ray, y = ref.transport(g, c, src, first=True, return_basis=True)
     expected, _ = ref.project(g, ray, c, y)
-    actual, _ = warm.evaluate([g], [c], src, None, first=True)
+    actual, _ = warm.evaluate([g], [c], src, None, first=True, tile_samples=Mlx().tile_samples)
     assert np.linalg.norm(actual[0] - expected) <= 1e-4 * np.linalg.norm(expected)
 
 
@@ -50,5 +51,5 @@ def test_aerosol_only_at_high_altitude():
     ray, y = ref.transport(g, c, src, return_basis=True)
     expected, _ = ref.project(g, ray, c, y)
     assert np.linalg.norm(expected) > 0.
-    actual, _ = warm.evaluate([g], [c], src, None)
+    actual, _ = warm.evaluate([g], [c], src, None, tile_samples=Mlx().tile_samples)
     assert np.linalg.norm(actual[0] - expected) <= 1e-4 * np.linalg.norm(expected)

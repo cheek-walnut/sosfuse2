@@ -1,78 +1,23 @@
-"""Compare one setting at a time with the readers used by the solver."""
+"""Check five inputs per setting against explicit results or remaining legacy readers."""
 
-import os
 from operator import attrgetter
 from pathlib import Path
-from types import SimpleNamespace
 
-import numpy as np
 import pytest
 
 from sosfuse2.atmosphere import density, slant_columns
-from sosfuse2.backends import device_profile, flags, mlx_backend, vram_trace
-from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.foundation.host_limits import default_workers
 from sosfuse2.precompute import column_cache, column_parallel, ground_parallel, host_cache, sun_parallel
-from sosfuse2.solve import geometry_workers, ground_sh, ksplit_tolerance, source_iteration
-from sosfuse2.solve.kernel_context import KernelContext
+from sosfuse2.solve import geometry_workers
 from sosfuse2.solve.solver_settings import SolverSettings
 
 
-def arithmetic(name):
-    # A missing override follows the profile in both directions.
-    value = flags.stage1_override(name, os.environ.get('SOSFUSE2_' + name, ''))
-    transport = Transport(**{name.lower(): value})
-    off = name in flags.stage1_flags({}, transport)
-    on = name in flags.stage1_flags({'stage1_defaults': [name]}, transport)
-    return off if off == on else None
-
-
-def split_mode():
-    mode, reason = flags.ksplit_request('numpy', flags.resolve_config(), 16)
-    return None if reason == 'numpy' else int(mode)
-
-
-def aerosol_mb():
-    text = os.environ.get('SOSFUSE2_KSPLIT_AERO_MB', '').strip()
-    return float(text) if text else None
-
-
-def fallback():
-    # Read inline in SplitExecutor.ksplit_preflight, after the unsplit return.
-    value = os.environ.get('SOSFUSE2_KSPLIT_FALLBACK', '1')
-    if value not in ('0', '1'):
-        raise ValueError('E_KSPLIT_FALLBACK: expected 0 or 1')
-    return value == '1'
-
-
-def history():
-    state = SimpleNamespace(kernel=SimpleNamespace(xp=np), W=1)
-    solver = source_iteration.Solver(state, None, prepared=True)
-    solver._new_history()
-    return solver.timings['anderson_history']
-
-
-def profile():
-    name, _, reason = device_profile.select()
-    return name if reason == 'env SOSFUSE2_DEVICE_PROFILE' else None
-
-
-def seconds(key):
-    value = device_profile.select()[1][key]
-    if 'SOSFUSE2_' + key.upper() not in os.environ:
-        return None
-    return value or 0.0
-
-
-def reserve(name, default):
-    factor = device_profile.parse_reserve(name, os.environ.get(name, ''))
-    return default if factor is None else factor
-
-
-def pool_limit():
-    gib = 1024**3
-    limit = device_profile.pool_limit_bytes(9 * gib)
-    return None if limit == 8 * gib else limit / gib
+GROUND_ERROR = ValueError('E_GROUND_SH_L: expected 0,16,24,32')
+DETERMINISTIC_ERROR = ValueError('E_DETERMINISTIC: SOSFUSE2_DETERMINISTIC must be 0 or 1')
+FALLBACK_ERROR = ValueError('E_KSPLIT_FALLBACK: expected 0 or 1')
+RTOL_ERROR = ValueError('E_KSPLIT_VERIFY: SOSFUSE2_KSPLIT_VERIFY_RTOL must be finite and nonnegative')
+ATOL_ERROR = ValueError('E_KSPLIT_VERIFY: SOSFUSE2_KSPLIT_VERIFY_ATOL must be finite and nonnegative')
+HISTORY_ERROR = ValueError('E_ANDERSON_HISTORY: expected device or host')
 
 
 # Name, field, ordinary input, unusual input, old reader. For inline reads the
@@ -93,30 +38,47 @@ CASES = [
     ('COLUMN_CACHE_JOB', 'preparation.job_root', ' job ', 'off', column_cache.job_root),
     ('STRATO_ATTACH_CACHE', 'preparation.attach_cache', ' dir ', 'off', (None, None, None, Path('dir'), Path('off'))),
     ('KERNEL_FLAGS', 'transport.flags', ' STRATO,, WARM_RAYSPLIT ', 'bad',
-     lambda: flags.resolve_config(flags.default_flags()).flags),
-    ('GROUND_SH_L', 'transport.ground_sh', ' 24 ', '1', ground_sh.configured_order),
-    ('DETERMINISTIC', 'transport.deterministic', '1', ' 1 ', flags.deterministic),
-    ('FMAD', 'transport.fmad', ' 1 ', 'bad', lambda: arithmetic('FMAD')),
-    ('FASTMATH', 'transport.fastmath', ' 0 ', 'bad', lambda: arithmetic('FASTMATH')),
-    ('KSPLIT', 'transport.ksplit', ' 0 ', '4', split_mode),
-    ('KSPLIT_FALLBACK', 'transport.ksplit_fallback', '0', ' 1 ', fallback),
-    ('KSPLIT_AERO_MB', 'transport.ksplit_aero_mb', ' 1.5 ', 'bad', aerosol_mb),
+     ((), (), (), ('STRATO', 'WARM_RAYSPLIT'), ValueError("E_KERNEL_FLAG: unsupported flags ['bad']"))),
+    ('GROUND_SH_L', 'transport.ground_sh', ' 24 ', '1', (0, GROUND_ERROR, GROUND_ERROR, 24, GROUND_ERROR)),
+    ('DETERMINISTIC', 'transport.deterministic', '1', ' 1 ',
+     (False, DETERMINISTIC_ERROR, DETERMINISTIC_ERROR, True, DETERMINISTIC_ERROR)),
+    ('FMAD', 'transport.fmad', ' 1 ', 'bad',
+     (None, None, None, True, ValueError('E_STAGE1_FLAG: SOSFUSE2_FMAD must be 0 or 1'))),
+    ('FASTMATH', 'transport.fastmath', ' 0 ', 'bad',
+     (None, None, None, False, ValueError('E_STAGE1_FLAG: SOSFUSE2_FASTMATH must be 0 or 1'))),
+    ('KSPLIT', 'transport.ksplit', ' 0 ', '4',
+     (None, None, None, 0, ValueError("E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3 (got '4')"))),
+    ('KSPLIT_FALLBACK', 'transport.ksplit_fallback', '0', ' 1 ',
+     (True, FALLBACK_ERROR, FALLBACK_ERROR, False, FALLBACK_ERROR)),
+    ('KSPLIT_AERO_MB', 'transport.ksplit_aero_mb', ' 1.5 ', 'bad',
+     (None, None, None, 1.5, ValueError("could not convert string to float: 'bad'"))),
     ('FL_PROJECT', 'transport.fl_project', ' 1 ', 'bad', (False, False, False, True, False)),
-    ('KSPLIT_VERIFY', 'transport.verify', ' 1 ', 'bad', lambda: KernelContext().ksplit_verify),
-    ('KSPLIT_VERIFY_RTOL', 'transport.verify_rtol', ' 0 ', 'nan', lambda: ksplit_tolerance.tolerances(os.environ)[0]),
-    ('KSPLIT_VERIFY_ATOL', 'transport.verify_atol', ' 0.25 ', '-1', lambda: ksplit_tolerance.tolerances(os.environ)[1]),
-    ('DEVICE_PROFILE', 'device.profile', ' split ', 'bad', profile),
-    ('LAUNCH_BUDGET_SECONDS', 'device.budget_seconds', ' 10 ', 'inf', lambda: seconds('launch_budget_seconds')),
-    ('LAUNCH_TARGET_SECONDS', 'device.target_seconds', ' 2 ', '-1', lambda: seconds('launch_target_seconds')),
-    ('LAUNCH_PAUSE_MS', 'device.pause_ms', ' 0.5 ', 'off', lambda: device_profile.select()[1]['launch_pause_ms']),
-    ('LAUNCH_CELLS', 'device.cells', ' 0 ', '²', lambda: device_profile.select()[1]['launch_cells_fixed']),
-    ('POOL_LIMIT_GIB', 'device.pool_limit_gib', ' 1.5 ', 'nan', pool_limit),
-    ('FIELD_RESERVE', 'device.field_reserve', ' 2.5 ', '0', lambda: reserve('SOSFUSE2_FIELD_RESERVE', 30)),
-    ('FIELD_RESERVE_MIN', 'device.field_reserve_min', ' 1 ', '-1', lambda: reserve('SOSFUSE2_FIELD_RESERVE_MIN', None)),
+    ('KSPLIT_VERIFY', 'transport.verify', ' 1 ', 'bad', (False, False, False, True, False)),
+    ('KSPLIT_VERIFY_RTOL', 'transport.verify_rtol', ' 0 ', 'nan', (1e-5, RTOL_ERROR, RTOL_ERROR, 0.0, RTOL_ERROR)),
+    ('KSPLIT_VERIFY_ATOL', 'transport.verify_atol', ' 0.25 ', '-1', (1e-7, ATOL_ERROR, ATOL_ERROR, 0.25, ATOL_ERROR)),
+    ('DEVICE_PROFILE', 'device.profile', ' split ', 'bad',
+     (None, None, None, 'split', ValueError("E_DEVICE_PROFILE: unknown SOSFUSE2_DEVICE_PROFILE='bad'; choose ['cuda', 'mac', 'split']"))),
+    ('LAUNCH_BUDGET_SECONDS', 'device.budget_seconds', ' 10 ', 'inf',
+     (None, 0.0, 0.0, 10.0, ValueError("E_DEVICE_PROFILE: invalid SOSFUSE2_LAUNCH_BUDGET_SECONDS='inf'"))),
+    ('LAUNCH_TARGET_SECONDS', 'device.target_seconds', ' 2 ', '-1',
+     (None, 0.0, 0.0, 2.0, ValueError("E_DEVICE_PROFILE: invalid SOSFUSE2_LAUNCH_TARGET_SECONDS='-1'"))),
+    ('LAUNCH_PAUSE_MS', 'device.pause_ms', ' 0.5 ', 'off',
+     (None, ValueError("E_DEVICE_PROFILE: invalid SOSFUSE2_LAUNCH_PAUSE_MS=''"),
+      ValueError("E_DEVICE_PROFILE: invalid SOSFUSE2_LAUNCH_PAUSE_MS='  '"), 0.5,
+      ValueError("E_DEVICE_PROFILE: invalid SOSFUSE2_LAUNCH_PAUSE_MS='off'"))),
+    ('LAUNCH_CELLS', 'device.cells', ' 0 ', '²',
+     (None, None, None, 0, ValueError('E_LAUNCH_CELLS: SOSFUSE2_LAUNCH_CELLS must be a non-negative integer'))),
+    ('POOL_LIMIT_GIB', 'device.pool_limit_gib', ' 1.5 ', 'nan',
+     (None, None, None, 1.5, ValueError("E_DEVICE_PROFILE: invalid SOSFUSE2_POOL_LIMIT_GIB='nan'"))),
+    ('FIELD_RESERVE', 'device.field_reserve', ' 2.5 ', '0',
+     (30, 30, 30, 2.5, ValueError("E_DEVICE_PROFILE: invalid SOSFUSE2_FIELD_RESERVE='0'"))),
+    ('FIELD_RESERVE_MIN', 'device.field_reserve_min', ' 1 ', '-1',
+     (None, None, None, 1.0, ValueError("E_DEVICE_PROFILE: invalid SOSFUSE2_FIELD_RESERVE_MIN='-1'"))),
     ('COMPILE_CACHE', 'device.compile_cache', ' dir ', 'off', (None, None, None, Path('dir'), Path('off'))),
-    ('VRAM_TRACE', 'device.vram_trace', '1', ' 1 ', lambda: vram_trace.enabled('cupy')),
-    ('MLX', 'mlx.enabled', ' 1 ', 'yes', mlx_backend.enabled),
-    ('MLX_TILE_SAMPLES', 'mlx.tile_samples', ' 16 ', '0', mlx_backend.tile_samples),
+    ('VRAM_TRACE', 'device.vram_trace', '1', ' 1 ', (False, False, False, True, False)),
+    ('MLX', 'mlx.enabled', ' 1 ', 'yes', (False, False, False, True, ValueError('E_MLX: SOSFUSE2_MLX must be 0 or 1'))),
+    ('MLX_TILE_SAMPLES', 'mlx.tile_samples', ' 16 ', '0',
+     (1 << 20, 1 << 20, 1 << 20, 16, ValueError("E_MLX_TILE_SAMPLES: SOSFUSE2_MLX_TILE_SAMPLES must be a positive integer, got '0'"))),
     ('MLX_EVAL_SHADOW', 'mlx.eval_shadow', ' 1 ', 'bad', (False, False, False, True, False)),
     ('MLX_QUERY_SHADOW', 'mlx.query_shadow', ' 1 ', 'bad', (False, False, False, True, False)),
     ('SECTION_CLOCKS_DIR', 'diagnostics.section_clocks', ' dir ', 'off', (None, None, None, Path('dir'), Path('off'))),
@@ -124,7 +86,7 @@ CASES = [
     ('VPROD_DUMP', 'diagnostics.vprod_dump', ' dir ', 'off', (None, None, None, 'dir', 'off')),
     ('WF_DUMP', 'diagnostics.wf_dump', ' dir ', 'off', (None, None, '  ', ' dir ', 'off')),
     ('EXPORT_MOMENT', 'diagnostics.export_moment', '1', ' 1 ', (False, False, False, True, False)),
-    ('ANDERSON_HISTORY', 'anderson_history', 'host', ' host ', history),
+    ('ANDERSON_HISTORY', 'anderson_history', 'host', ' host ', ('device', HISTORY_ERROR, HISTORY_ERROR, 'host', HISTORY_ERROR)),
 ]
 
 
@@ -146,16 +108,15 @@ def test_readers(monkeypatch, name, field, ordinary, unusual, reader, case):
                 legacy.setenv(key, value)
             expected = reader() if callable(reader) else reader[case]
     except (ValueError, OverflowError) as old:
-        with pytest.raises(type(old)) as new:
+        expected = old
+    if isinstance(expected, Exception):
+        with pytest.raises(type(expected)) as new:
             SolverSettings.from_environment(environ)
-        assert str(new.value) == str(old)
+        assert str(new.value) == str(expected)
         return
     # The old readers already applied the machine or profile default.
     if name.endswith('_WORKERS') and case < 3:
         assert expected == default_workers()
-        expected = None
-    if name == 'LAUNCH_PAUSE_MS' and value is None:
-        assert expected == device_profile.profiles()['mac']['launch_pause_ms']
         expected = None
     actual = attrgetter(field)(SolverSettings.from_environment(environ))
     assert type(actual) is type(expected)

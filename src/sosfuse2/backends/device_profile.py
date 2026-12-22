@@ -166,7 +166,7 @@ def field_reserve_factors(device):
     return requested, minimum
 
 
-def reserved_field_bytes(field_bytes, factor=30):
+def reserved_field_bytes(field_bytes, factor):
     """Reserve whole bytes for a state's source fields, using integer arithmetic for the default."""
     size = factor * int(field_bytes)
     if isinstance(size, float) and not math.isfinite(size):

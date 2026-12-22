@@ -378,7 +378,7 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
         runtime = SimpleNamespace(getDevice=lambda: 0, getDeviceProperties=lambda _: dict(sharedMemPerBlock=1 << 30))
         kernel = source_solver.Kernel(backend='numpy', L=16, profile_step_km=.25, domain=top.Domain(96., .25, (96.,), 'vacuum'))
         kernel.xp = SimpleNamespace(RawKernel=Raw, cuda=SimpleNamespace(runtime=runtime))
-        kernel.budget.device = lambda: ('capture', {'stage1_defaults': ()}, 'test')
+        kernel.budget.device_profile = lambda: ('capture', {'stage1_defaults': ()}, 'test')
         raw = kernel.raw_kernel(15)
         assert all(option in raw.options for option in kernel.domain.defines())
         assert ('TOP_KM', 96.) in next(iter(kernel.raw))

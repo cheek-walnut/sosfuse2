@@ -1,5 +1,6 @@
 """Host physics and interface rules; no network, GPU, or redistributed CIA data."""
 
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.solve import endpoint_cells
 import copy
 import hashlib
@@ -383,8 +384,9 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
 
     for mode in (1, 2, 3):
 
-        def objects(free, other=0):
+        def objects(free, other=0, *, transport=Transport()):
             k = Kernel.__new__(Kernel)
+            k.transport_settings = transport
             k.visitor_plans = None
             k.ksplit_mode = mode
             k.ksplit = True
@@ -412,21 +414,16 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
             return k, s, bundles
 
         events = []
-        monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', '0')
-        k, s, bundles = objects(1024)
+        k, s, bundles = objects(1024, transport=Transport(ksplit_fallback=False))
         with pytest.raises(MemoryError, match='E_KSPLIT_MEMORY: .*SOSFUSE2_KSPLIT_FALLBACK=1'):
             k.split.ksplit_preflight(s, bundles)
         assert k.ksplit_mode == mode and not events
-        monkeypatch.delenv('SOSFUSE2_KSPLIT_FALLBACK', raising=False)
         k, s, bundles = objects(1024)
         assert k.split.ksplit_preflight(s, bundles)['effective'] == 0 and len(events) == 1  # unset allows the recorded fallback
         events.clear()
-        k, s, bundles = objects(1024)
-        monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', 'yes')
         with pytest.raises(ValueError, match='E_KSPLIT_FALLBACK'):
-            k.split.ksplit_preflight(s, bundles)
-        monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', '1')
-        k, s, bundles = objects(1024)
+            Transport.from_environment({'SOSFUSE2_KSPLIT_FALLBACK': 'yes'})
+        k, s, bundles = objects(1024, transport=Transport(ksplit_fallback=True))
         d = k.split.ksplit_preflight(s, bundles)
         assert d['effective'] == 0 and len(events) == 1 and d['peak'] > d['budget']
         k.split.ksplit_preflight(s, bundles)
@@ -441,11 +438,9 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
         assert event['event'] == 'PHASE' and event['phase'] == 'KSPLIT_FALLBACK'
         assert event['id'] == 'S2' and event['effective'] == 0 and event['reason']
         assert all(event[key] > 0 for key in ('pid', 'timestamp_ns', 'monotonic_ns'))
-        monkeypatch.setenv('SOSFUSE2_KSPLIT_FALLBACK', '0')
-        k, s, bundles = objects(1024)
+        k, s, bundles = objects(1024, transport=Transport(ksplit_fallback=False))
         with pytest.raises(MemoryError, match='E_KSPLIT_MEMORY'):
             k.split.ksplit_preflight(s, bundles)
-        monkeypatch.delenv('SOSFUSE2_KSPLIT_FALLBACK')
         k, s, bundles = objects(1024, 8 << 30)
         waits = []
 
@@ -507,9 +502,7 @@ def test_lut_launch_only(monkeypatch):
         def __call__(self, grid, block, args):
             calls.append(('launch', self.name, grid, block, args))
 
-    monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
-    monkeypatch.setenv('SOSFUSE2_DETERMINISTIC', '1')
-    k = source_solver.Kernel(flags=('STRATO',))
+    k = source_solver.Kernel(transport=Transport(flags=('STRATO',), ksplit=0, deterministic=True))
     k.xp = SimpleNamespace(empty=np.empty, RawKernel=Raw)
     program = k.strato_lut_program(15)
     coeff = np.ones((33, 15), 'f4')
@@ -605,7 +598,7 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
                 geom = endpoint_cells.TransientGeometry(s, scope)
                 pipeline_payload.prepare_geometry(s, geom, True)
                 result = pe.persistent_chunk(
-                    s, geom, dict(batches=[], group=32), args, f'ABA{i}', lambda *a, **kw: None
+                    s, geom, dict(batches=[], group=32), args, f'ABA{i}', lambda *a, **kw: None, chunk=i
                 )
                 results.append(result[0])
             np.testing.assert_array_equal(results[0], results[2])

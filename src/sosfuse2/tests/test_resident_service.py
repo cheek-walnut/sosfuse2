@@ -41,7 +41,7 @@ def payload():
     return dict(
         solver=SimpleNamespace(geo=SimpleNamespace(ns=1), W=1, strato=None),
         L=16,
-        flags=(),
+        transport=Transport(),
         anderson_history='device',
         constants={},
         groups={},
@@ -291,4 +291,30 @@ def test_request_settings_and_independent_tracing(tmp_path, monkeypatch, tracing
     assert source.timings['anderson_history'] == 'host'
     if trace:
         assert trace.chunk == chunk.index
-    assert source.trace is None
+    assert 'vram_trace' not in source.timings
+    assert (source.trace is not None) == (tracing == 'service')
+
+
+def test_cupy_service_settings(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    device = Device(pool_limit_gib=5, field_reserve=7)
+    request = payload()
+    transport = request['transport'] = Transport(flags=('STRATO',), ksplit=0)
+    lib = SimpleNamespace(configure=Mock(), ksplit_setting=Mock(return_value='0'))
+    service = execution.ResidentService(tmp_path, 'cupy', tmp_path / 'lock', 2, lib, device)
+    pool = Mock()
+    pool.free_bytes.return_value = pool.used_bytes.return_value = 0
+    xp = Mock()
+    xp.get_default_memory_pool.return_value = pool
+    xp.cuda.runtime.memGetInfo.return_value = (9 << 30, 10 << 30)
+    monkeypatch.setattr(service, 'kernel', lambda *args: SimpleNamespace(xp=xp))
+    monkeypatch.setattr(execution, 'wire_recv', lambda *args: request)
+    conn = SimpleNamespace(recv=lambda: ('S', 4, 128, 1, 1e-3))
+    chunk = execution._ResidentChunk(service, conn, None)
+    chunk.receive()
+    service.start_device(request, 1, 128)
+    lib.configure.assert_called_once_with(tmp_path / 'nvrtc_cache', 'cupy', 128, device=device, transport=transport)
+    lib.ksplit_setting.assert_called_once_with('cupy', transport.flags, 16, W=1, transport=transport)
+    pool.set_limit.assert_called_once_with(size=5 << 30)
+    assert chunk.items['source_fields'] == 7 * execution.admission_field_bytes(request['solver'])

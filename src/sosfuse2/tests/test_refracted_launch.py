@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.solve import refracted_transport as rt, source_solver
 from sosfuse2.tests.test_section_clocks_adversarial import launch_fixture
 from sosfuse2.tests.test_transport_arguments import parameters, preprocess
@@ -10,9 +11,9 @@ from sosfuse2.tests.test_transport_arguments import parameters, preprocess
 
 def fixture(monkeypatch, width, first, curved, *, cells=7):
     flags = ('STRATO', 'AEROSOL_2L') if width == 15 else ()
-    kernel, _, _, state, bundle, field = launch_fixture(flags=flags, W=width, cells=cells)
+    kernel, _, _, state, bundle, field = launch_fixture(transport=Transport(flags=flags), W=width, cells=cells)
     kernel.xp = np
-    kernel.budget.device = lambda: ('test', {}, None)
+    kernel.budget.device_profile = lambda: ('test', {}, None)
     c = kernel.setup()
     dc = kernel.constants_device()
     c.update(h=dc['h'], chi=dc['chi'], solar_beams=('beam',) * width)

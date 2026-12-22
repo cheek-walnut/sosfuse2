@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Mlx
 from sosfuse2.atmosphere import density as density_mod
 from sosfuse2.atmosphere.stratosphere import cell_density as strato_cell_density
 from sosfuse2.atmosphere.tropo_profile import profile32
@@ -226,22 +227,22 @@ def test_extended_80km_ulp_boundary_and_o4(upper_air):
     for g in (g_upper, g_tangent, g_lower):
         for first in (True, False):
             exp_q = ref.transport(g, c, field, first)
-            (got_q,) = mlx_ops.query([g], [c], field, first)
+            (got_q,) = mlx_ops.query([g], [c], field, first, tile_samples=Mlx().tile_samples)
             _assert_close_rel(got_q, exp_q, wave_axis=1)
 
             val_ref, y_ref = ref.transport(g, c, field, first, return_basis=True)
             exp_m, _ = ref.project(g, val_ref, c, y_ref)
-            got_m, _ = warm.evaluate([g], [c], field, None, first=first)
+            got_m, _ = warm.evaluate([g], [c], field, None, first=first, tile_samples=Mlx().tile_samples)
             _assert_close_rel(got_m[0], exp_m)
 
     # Both rays have only upper scattering nodes. The tangent's first Simpson
     # midpoint, however, rounds to 80 km and contributes lower extinction.
     for g in (g_upper, g_tangent):
         for first in (True, False):
-            (q_base,) = mlx_ops.query([g], [c], field, first)
-            (q_heavy,) = mlx_ops.query([g], [c_heavy], field, first)
-            m_base, _ = warm.evaluate([g], [c], field, None, first=first)
-            m_heavy, _ = warm.evaluate([g], [c_heavy], field, None, first=first)
+            (q_base,) = mlx_ops.query([g], [c], field, first, tile_samples=Mlx().tile_samples)
+            (q_heavy,) = mlx_ops.query([g], [c_heavy], field, first, tile_samples=Mlx().tile_samples)
+            m_base, _ = warm.evaluate([g], [c], field, None, first=first, tile_samples=Mlx().tile_samples)
+            m_heavy, _ = warm.evaluate([g], [c_heavy], field, None, first=first, tile_samples=Mlx().tile_samples)
             if upper_air == 'vacuum':
                 np.testing.assert_array_equal(q_base, 0.0)
                 np.testing.assert_array_equal(m_base, 0.0)
@@ -312,12 +313,12 @@ def test_extended_boundary_cell_no_leakage(upper_air, W, combine):
 
     for field in (field_sh, field_mix):
         exp_q = ref.transport(g, c, field, False)
-        (got_q,) = mlx_ops.query([g], [c], field, False)
+        (got_q,) = mlx_ops.query([g], [c], field, False, tile_samples=Mlx().tile_samples)
         _assert_close_rel(got_q, exp_q, wave_axis=1)
 
         val_ref, y_ref = ref.transport(g, c, field, False, return_basis=True)
         exp_m, _ = ref.project(g, val_ref, c, y_ref)
-        got_m, _ = warm.evaluate([g], [c], field, None, first=False)
+        got_m, _ = warm.evaluate([g], [c], field, None, first=False, tile_samples=Mlx().tile_samples)
         _assert_close_rel(got_m[0], exp_m)
 
     # Explicitly exercise the angular-table (ANG) path in warm._tile on the boundary cell when combined.
@@ -372,14 +373,14 @@ def test_extended_domain_switch_cache_keys():
     for c_cur in (c_neff, c_vac, c_neff):
         for first in (True, False):
             exp_q = ref.transport(g, c_cur, field_ext, first)
-            (got_q,) = mlx_ops.query([g], [c_cur], field_ext, first)
+            (got_q,) = mlx_ops.query([g], [c_cur], field_ext, first, tile_samples=Mlx().tile_samples)
             _assert_close_rel(got_q, exp_q, wave_axis=1)
             if not first:
                 q_res.append(got_q)
 
             val_ref, y_ref = ref.transport(g, c_cur, field_ext, first, boundary=boundary, return_basis=True)
             exp_m, exp_f = ref.project(g, val_ref, c_cur, y_ref)
-            got_m, got_f = warm.evaluate([g], [c_cur], field_ext, boundary, packed, first=first)
+            got_m, got_f = warm.evaluate([g], [c_cur], field_ext, boundary, packed, first=first, tile_samples=Mlx().tile_samples)
             _assert_close_rel(got_m[0], exp_m)
             _assert_close_rel(got_f[0], exp_f)
             if not first:
@@ -406,11 +407,11 @@ def test_extended_domain_switch_cache_keys():
     for c_cur, f_cur in ((c_neff, field_ext), (c_80, field_80), (c_neff, field_ext)):
         for first in (True, False):
             exp_q = ref.transport(g_low, c_cur, f_cur, first)
-            (got_q,) = mlx_ops.query([g_low], [c_cur], f_cur, first)
+            (got_q,) = mlx_ops.query([g_low], [c_cur], f_cur, first, tile_samples=Mlx().tile_samples)
             _assert_close_rel(got_q, exp_q, wave_axis=1)
             val_ref, y_ref = ref.transport(g_low, c_cur, f_cur, first, return_basis=True)
             exp_m, exp_f = ref.project(g_low, val_ref, c_cur, y_ref)
-            got_m, got_f = warm.evaluate([g_low], [c_cur], f_cur, None, packed_low, first=first)
+            got_m, got_f = warm.evaluate([g_low], [c_cur], f_cur, None, packed_low, first=first, tile_samples=Mlx().tile_samples)
             _assert_close_rel(got_m[0], exp_m)
             _assert_close_rel(got_f[0], exp_f)
 
@@ -483,11 +484,11 @@ def test_extended_200km_orders_albedo_twilight(order):
 
     for first in (True, False):
         exp_q = ref.transport(g, c, field, first)
-        (got_q,) = mlx_ops.query([g], [c], field, first)
+        (got_q,) = mlx_ops.query([g], [c], field, first, tile_samples=Mlx().tile_samples)
         _assert_close_rel(got_q, exp_q, wave_axis=1)
         val_ref, y_ref = ref.transport(g, c, field, first, return_basis=True)
         exp_m, exp_f = ref.project(g, val_ref, c, y_ref)
-        got_m, got_f = warm.evaluate([g], [c], field, None, first=first)
+        got_m, got_f = warm.evaluate([g], [c], field, None, first=first, tile_samples=Mlx().tile_samples)
         _assert_close_rel(got_m[0], exp_m)
         _assert_close_rel(got_f[0], exp_f)
 
@@ -502,10 +503,10 @@ def _check_independent_rays(cells, c, field, packed=None):
     for first in (True, False):
         value, y = ref.transport(g, c, field, first, return_basis=True)
         assert np.all(np.max(np.abs(value), axis=2) > 0)
-        queries = mlx_ops.query(cells, constants, field, first)
-        m, f = warm.evaluate(cells, constants, field, None, packed, first=first)
+        queries = mlx_ops.query(cells, constants, field, first, tile_samples=Mlx().tile_samples)
+        m, f = warm.evaluate(cells, constants, field, None, packed, first=first, tile_samples=Mlx().tile_samples)
         if not first:
-            _, ground = warm.evaluate(cells, constants, field, None, first=False, ground_only=True)
+            _, ground = warm.evaluate(cells, constants, field, None, first=False, ground_only=True, tile_samples=Mlx().tile_samples)
         for i, cell in enumerate(cells):
             ray = value[i:i + 1]
             context = f"direction={cell['d'][0]}, first={first}"
@@ -607,7 +608,7 @@ def test_extended_invalid_profile_query(invalid):
     elif invalid == 'domain':
         c['domain'] = _extended_constants(upper_air='vacuum', with_optics=False)['domain']
     g = _ray_group([[R + 80, 0, 0]], [[1, 0, 0]], [[0, 1]], [[True]])
-    for lookup in (lambda: ref.transport(g, c, None, True), lambda: mlx_ops.query([g], [c], None, True)):
+    for lookup in (lambda: ref.transport(g, c, None, True), lambda: mlx_ops.query([g], [c], None, True, tile_samples=Mlx().tile_samples)):
         with pytest.raises(RuntimeError, match='E_PROFILE_N_MISMATCH'):
             lookup()
 

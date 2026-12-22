@@ -144,7 +144,7 @@ def test_angular_cache_shared_across_quadratures_but_not_states(monkeypatch):
     from sosfuse2.solve.source_solver import Kernel
 
     flags = json.loads(paths.CONFIGS.joinpath('C3.json').read_text())['kernel_flags']
-    kernel = Kernel(backend='numpy', flags=flags + ['STRATO'], L=16, transport=Transport(ground_sh=16))
+    kernel = Kernel(backend='numpy', L=16, transport=Transport(flags=tuple(flags + ['STRATO']), ground_sh=16))
     c = {
         name: np.ones(1, 'f4')
         for name in (

@@ -5,6 +5,7 @@ No full-grid mode. GPU exceptions propagate: do not retry them. Occupancy is
 CUDA's resource-based resident-block limit, not measured achieved occupancy.
 """
 
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.foundation import paths
 import argparse
 import json
@@ -104,7 +105,7 @@ def benchmark(out, repeats=3, all_cells=False, seed=None):
     query_bundle = state_bundle(s, raws, 32)
     records = []
     for tile in (None,):
-        s.kernel = Kernel(backend='cupy', block_size=256, flags=SELECTED + (() if tile is None else (tile,)))
+        s.kernel = Kernel(backend='cupy', block_size=256, transport=Transport(flags=SELECTED + (() if tile is None else (tile,))))
         for name, first, phase, bd in (
             ('first', True, 0, None),
             ('ground', False, 1, None),

@@ -3,7 +3,7 @@
 import numpy as np
 
 from .flags import GROUND_FLUX, MOMENTS
-from .mlx_inputs import DEFAULT_TILE_SAMPLES, check_extended_profile as _check_extended_profile
+from .mlx_inputs import check_extended_profile as _check_extended_profile
 
 
 def _refuse_layers(constants):
@@ -30,7 +30,7 @@ def _supported(c, first=False):
     return not c.get('sh_combine', False)
 
 
-def evaluate(geometry, s, field, first, phase, ground_only, boundary, *, tile_samples=DEFAULT_TILE_SAMPLES):
+def evaluate(geometry, s, field, first, phase, ground_only, boundary, *, tile_samples):
     count = len(s.geo.chi) if ground_only else s.geo.ns
     cells = [geometry.cell(i) for i in range(count)]
     by_order = {n: s.kernel.setup(s, n) for n in {g['nq'] for g in cells}}
@@ -62,7 +62,7 @@ def evaluate(geometry, s, field, first, phase, ground_only, boundary, *, tile_sa
     )
 
 
-def query(packs, constants, field, first, *, tile_samples=DEFAULT_TILE_SAMPLES):
+def query(packs, constants, field, first, *, tile_samples):
     """Integrate the four observer tensor components for each input ray."""
     _refuse_layers(constants)
     if not all(_supported(c, first=first) for c in constants):

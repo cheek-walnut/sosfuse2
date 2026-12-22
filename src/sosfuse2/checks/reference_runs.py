@@ -168,7 +168,7 @@ def worker(kind, fx, out, backend):
         launches.append(getattr(k.budget, 'launch_log', {}).get('launches'))
     sources = [np.concatenate(c, axis=-1) for c in sources]
     radiance = [np.concatenate(c, axis=-2) for c in radiance]
-    device = dict(profile=k.budget.device()[0])
+    device = dict(profile=k.budget.device_profile()[0])
     if backend == 'cupy':
         import cupy
 

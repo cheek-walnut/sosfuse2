@@ -11,6 +11,7 @@ Run: python -B -m sosfuse2.tests.test_r17_port
 7 stage1 wiring: cuda S2 NVRTC options/keys, env 0 override, separate memo, fl_project options.
 """
 
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve.bundle_columns import end_columns
 from sosfuse2.foundation import paths
@@ -334,12 +335,12 @@ class Stage1Wiring(unittest.TestCase):
     separate memo entries, identical fl_project options. Fake RawKernel; no CUDA."""
 
     def kernel(self, profile_name, **overrides):
-        from sosfuse2.backends.transport_settings import Device, Transport
+        from sosfuse2.backends.transport_settings import Device
 
         flags = sorted(set(json.loads((HERE / 'backends/configs/C3.json').read_text())['kernel_flags']) | {'STRATO'})
         k = source_solver.Kernel(
-            1, backend='numpy', block_size=256, flags=flags,
-            device=Device(profile=profile_name), transport=Transport(**overrides),
+            1, backend='numpy', block_size=256, device=Device(profile=profile_name),
+            transport=Transport(flags=tuple(flags), **overrides),
         )
         props = dict(sharedMemPerBlockOptin=1 << 20, sharedMemPerBlock=49152, multiProcessorCount=68)
         k.xp = SimpleNamespace(
@@ -400,7 +401,6 @@ class Stage1Wiring(unittest.TestCase):
             self.assertEqual((project.name, project.options, project.code), ('fl_project', first.options, first.code))
             self.assertIn('-DLAUNCH_RAY_LIMIT', first.options)
             self.assertEqual(first.options[1:4], s2 if stage1 else exact)
-        from sosfuse2.backends.transport_settings import Transport
 
         with self.assertRaisesRegex(ValueError, 'E_STAGE1_FLAG'):
             Transport.from_environment({'SOSFUSE2_FASTMATH': 'on'})

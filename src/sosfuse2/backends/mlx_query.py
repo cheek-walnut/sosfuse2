@@ -11,7 +11,7 @@ import numpy as np
 from . import numpy_reference as ref
 from .arithmetic import basis
 from .mlx_constants import constants as _constants, optical_key
-from .mlx_inputs import DEFAULT_TILE_SAMPLES, domain_key as _domain_key, validate_source as _validate_source
+from .mlx_inputs import domain_key as _domain_key, validate_source as _validate_source
 from .mlx_rays import (
     live_segments as _live_segments,
     segment_heights as _segment_heights,
@@ -384,7 +384,7 @@ def _query_pack(g, observer, output, pending):
         observer.run(plan, output[rows], pending)
 
 
-def query(packs, constants, field, first, *, tile_samples=DEFAULT_TILE_SAMPLES):
+def query(packs, constants, field, first, *, tile_samples):
     if not first:
         for c in {id(c): c for c in constants}.values():
             _validate_source(c, field)

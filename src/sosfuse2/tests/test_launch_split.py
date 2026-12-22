@@ -27,7 +27,7 @@ class FakeXP:
 
 def kernel(profile_env, seconds=()):
     k = LaunchBudget(FakeXP(seconds), Device.from_environment(profile_env))
-    k.device()
+    k.device_profile()
     return k
 
 
@@ -72,10 +72,10 @@ class LaunchSplit(unittest.TestCase):
         k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'split'})
         sizes = self.run_chunks(k, lambda u: 0.02 * u)
         self.assertEqual(sum(sizes), 1500)
-        self.assertEqual(sizes[0], k.device()[1]['launch_cells_initial'] // LaunchBudget.PROBE_DIVISOR)
+        self.assertEqual(sizes[0], k.device_profile()[1]['launch_cells_initial'] // LaunchBudget.PROBE_DIVISOR)
         for a, b in zip(sizes, sizes[1:-1]):
             self.assertLessEqual(b, max(int(1.5 * a), a + 1))
-        self.assertLessEqual(k.launch_log['max_seconds'], k.device()[1]['launch_target_seconds'] * 1.5)
+        self.assertLessEqual(k.launch_log['max_seconds'], k.device_profile()[1]['launch_target_seconds'] * 1.5)
 
     def test_latency_floor_does_not_collapse_chunks(self):
         # t = 0.8 s + 0.01 s/cell (measured: one cell ~0.8 s): chunks must grow past a few cells, not stay at 1.
@@ -189,7 +189,7 @@ class LaunchSplit(unittest.TestCase):
             k.timed_launch('kind', lambda *a, **kw: None, (c1 - c0,), (256,), (), 0, c1 - c0, cum, c0, c1)
             sizes.append(c1 - c0)
             c0 = c1
-        self.assertEqual(sizes[0], k.device()[1]['launch_cells_initial'] // LaunchBudget.PROBE_DIVISOR)
+        self.assertEqual(sizes[0], k.device_profile()[1]['launch_cells_initial'] // LaunchBudget.PROBE_DIVISOR)
         self.assertLessEqual(max(sizes), 408)
         self.assertLessEqual(k.launch_log['max_seconds'], 4.0)
 
@@ -242,7 +242,7 @@ def test_layered_caps_of_observer_queries(monkeypatch):
     work = np.array([0.0, 4e7])  # far above both block caps
     kernel = SimpleNamespace(
         backend='cupy', L=4, K=1, raw_kernel=lambda *a, **k: None,
-        xp=np, host=np.asarray, layer_edges_km=None, budget=SimpleNamespace(device=lambda: ('test', profile)),
+        xp=np, host=np.asarray, layer_edges_km=None, budget=SimpleNamespace(device_profile=lambda: ('test', profile)),
         config=lambda W=None: SimpleNamespace(layered=True, split_first=False, split_warm=False),
     )
     monkeypatch.setattr(transport_launch.launch_budget, 'layer_first_work', lambda bundle, xp, host, edges: (work, work))

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.atmosphere.components import canonical_state, optics_state, physics
 from sosfuse2.jobs.run_storage import write_source
 from sosfuse2.outputs import radiance_table
@@ -23,7 +24,7 @@ def test_refracted_ray_matches_constant_air_solution(tmp_path, width, first):
     from sosfuse2.solve.source_solver import Kernel
     from sosfuse2.tests.cuda_host import run_host_kernel
 
-    kernel = Kernel(L=16, flags=('STRATO',) if width == 15 else ())
+    kernel = Kernel(L=16, transport=Transport(flags=('STRATO',) if width == 15 else ()))
     run_host_kernel(tmp_path, 'refracted_ray', kernel, compile_options(kernel, width, first))
 
 

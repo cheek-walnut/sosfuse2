@@ -14,7 +14,7 @@ import json
 import math
 import os
 from pathlib import Path
-from sosfuse2.backends.transport_settings import Device, Diagnostics
+from sosfuse2.backends.transport_settings import Device, Diagnostics, Transport
 import re
 import subprocess
 import sys
@@ -115,11 +115,11 @@ class FakeRaw:
                 counters[c, tile, warp] = values + [sum(values) + 3]
 
 
-def launch_fixture(module=source_solver, flags=(), W=15, cells=5, block=256, **settings):
-    kernel = module.Kernel(flags=flags, block_size=block, **settings)
+def launch_fixture(module=source_solver, W=15, cells=5, block=256, **settings):
+    kernel = module.Kernel(block_size=block, **settings)
     xp = FakeXP()
     kernel.xp = xp
-    raw = FakeRaw(FLAG in flags)
+    raw = FakeRaw(FLAG in kernel.flags)
     kernel.raw_kernel = lambda *a, **k: raw
     kernel.sync = lambda: None
     kernel.memory = lambda: None
@@ -278,12 +278,12 @@ class FlagAdversarial(unittest.TestCase):
         ):
             with self.subTest(token=token):
                 with self.assertRaisesRegex(ValueError, 'E_KERNEL_FLAG'):
-                    source_solver.Kernel(flags=(token,))
+                    source_solver.Kernel(transport=Transport(flags=(token,)))
 
     def test_empty_explicit_flags_override_environment_and_duplicates_are_idempotent(self):
         with patch.dict(os.environ, {'SOSFUSE2_KERNEL_FLAGS': FLAG}):
-            self.assertEqual(source_solver.Kernel(flags=()).flags, ())
-            self.assertEqual(source_solver.Kernel(flags=(FLAG, FLAG)).flags, (FLAG,))
+            self.assertEqual(source_solver.Kernel(transport=Transport()).flags, ())
+            self.assertEqual(source_solver.Kernel(transport=Transport(flags=(FLAG, FLAG))).flags, (FLAG,))
 
     def test_compile_options_and_cache_isolate_clock_flag_and_tile_stage(self):
         compiled = []
@@ -303,7 +303,7 @@ class FlagAdversarial(unittest.TestCase):
             getDevice=lambda: 0, getDeviceProperties=lambda device: {'sharedMemPerBlock': 200000}
         )
         flags = A + ('LANE_ATTEN',)  # Current Simpson path; keep immutable baseline A/B unchanged.
-        kernel = source_solver.Kernel(flags=flags)
+        kernel = source_solver.Kernel(transport=Transport(flags=flags))
         kernel.xp = xp
         with patch.object(source_solver, 'stage', lambda *a, **k: contextlib.nullcontext()):
             off_first = kernel.raw_kernel(15, first=1, phase=0)
@@ -322,7 +322,7 @@ class FlagAdversarial(unittest.TestCase):
 
 class LaunchAdversarial(unittest.TestCase):
     def test_missing_clock_directory_fails_before_numeric_launch(self):
-        fixture = launch_fixture(flags=(FLAG,), diagnostics=Diagnostics())
+        fixture = launch_fixture(transport=Transport(flags=(FLAG,)), diagnostics=Diagnostics())
         kernel, xp, raw, state, bundle, field = fixture
         with self.assertRaisesRegex(ValueError, 'E_SECTION_CLOCK_OUTPUT'):
             kernel.launch(bundle, state, field)
@@ -334,8 +334,8 @@ class LaunchAdversarial(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for flags, chunk in itertools.product(((), A), (0, 2)):
                 with self.subTest(flags=flags, chunk=chunk):
-                    before = launch_fixture(original, flags)
-                    after = launch_fixture(source_solver, flags, device=Device(cells=chunk))
+                    before = launch_fixture(original, flags=flags)
+                    after = launch_fixture(transport=Transport(flags=flags), device=Device(cells=chunk))
                     bo, br = run_launch(before, Path(directory) / 'before', module=original, chunk=chunk)
                     ao, ar = run_launch(after, Path(directory) / 'after', chunk=chunk)
                     self.assertEqual((br, ar), ([], []))
@@ -362,7 +362,7 @@ class LaunchAdversarial(unittest.TestCase):
             for flags, W, block, chunk, phase in cases:
                 with self.subTest(flags=flags, W=W, block=block, chunk=chunk, phase=phase):
                     fixture = launch_fixture(
-                        flags=flags + (FLAG,), W=W, block=block, device=Device(cells=chunk),
+                        transport=Transport(flags=flags + (FLAG,)), W=W, block=block, device=Device(cells=chunk),
                         diagnostics=Diagnostics(section_clocks=Path(directory)),
                     )
                     kernel, xp, raw, state, bundle, field = fixture
@@ -393,7 +393,7 @@ class LaunchAdversarial(unittest.TestCase):
 
     def test_new_buffer_each_launch_raw_artifacts_provenance_and_events(self):
         with tempfile.TemporaryDirectory() as directory:
-            fixture = launch_fixture(flags=A + (FLAG,), diagnostics=Diagnostics(section_clocks=Path(directory)))
+            fixture = launch_fixture(transport=Transport(flags=A + (FLAG,)), diagnostics=Diagnostics(section_clocks=Path(directory)))
             out1, reports1 = run_launch(fixture, directory)
             counters1 = fixture[2].counter_views[-1]
             counters1.fill(2**63)  # allocator/prior-launch poison cannot affect a fresh buffer
@@ -421,7 +421,7 @@ class LaunchAdversarial(unittest.TestCase):
 
     def test_clock_on_off_on_does_not_leak_argument_or_buffer(self):
         with tempfile.TemporaryDirectory() as directory:
-            fixture = launch_fixture(flags=A + (FLAG,), diagnostics=Diagnostics(section_clocks=Path(directory)))
+            fixture = launch_fixture(transport=Transport(flags=A + (FLAG,)), diagnostics=Diagnostics(section_clocks=Path(directory)))
             _, first = run_launch(fixture, directory)
             fixture[0].flags = tuple(sorted(A))
             fixture[2].clocks = False

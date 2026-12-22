@@ -704,7 +704,7 @@ def test_persistent_disconnect_preserves_reason(tmp_path, monkeypatch):
 
     monkeypatch.setattr(source_iteration, 'Solver', disconnected)
     with pytest.raises(RuntimeError, match='E_PERSISTENT_SERVICE_LOST: ConnectionResetError: connection reset'):
-        pipeline_execution.persistent_chunk(None, None, None, SimpleNamespace(), 'one', lambda *a, **kw: None)
+        pipeline_execution.persistent_chunk(None, None, None, SimpleNamespace(), 'one', lambda *a, **kw: None, chunk=0)
     assert closed == [True]
 
 

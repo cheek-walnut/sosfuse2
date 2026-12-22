@@ -112,7 +112,7 @@ def _persistent_connection(root):
         conn.close()
 
 
-def _prepare_observer(s, geometry, options, anderson_history):
+def _prepare_observer(s, geometry, options):
     """Capture the fixed observer bundle once and return its CPU replay function."""
     import numpy as np
     from ..solve.source_iteration import Solver
@@ -125,9 +125,7 @@ def _prepare_observer(s, geometry, options, anderson_history):
         prepared.update(raws=raws, bundle=bundle)
         return [np.zeros((len(g['d']), s.W, 4), 'f4') for g in raws]
 
-    observer = Solver(
-        s, geometry, prepared=True, box_evaluate=capture, anderson_history=anderson_history, export_moment=False
-    )
+    observer = Solver(s, geometry, prepared=True, box_evaluate=capture, anderson_history='device', export_moment=False)
     observer.boxes_fixed(np.empty(0, 'f4'))
 
     def observe(values):
@@ -145,7 +143,7 @@ def _prepare_observer(s, geometry, options, anderson_history):
 
 
 def persistent_chunk(
-    s, geometry, tables, a, name, emit, *, tol=None, shared=None, on_sent=None, chunk=0, anderson_history=None
+    s, geometry, tables, a, name, emit, *, tol=None, shared=None, on_sent=None, chunk, anderson_history=None
 ):
     """The CPU worker owns preparation and replays the observer between evaluations."""
     import sys
@@ -158,8 +156,8 @@ def persistent_chunk(
             # Until callers pass settings.
             from ..solve.solver_settings import parse_history
 
-            anderson_history = parse_history(os.environ.get('SOSFUSE2_ANDERSON_HISTORY', 'device'))
-        prepared, observe = _prepare_observer(s, geometry, a, anderson_history)
+            anderson_history = parse_history(os.environ)
+        prepared, observe = _prepare_observer(s, geometry, a)
         payload = persistent_payload(
             s, geometry, tables, prepared, a.backend, shared, chunk=chunk, anderson_history=anderson_history
         )
@@ -308,7 +306,10 @@ class ResidentService:
         return kernel_from_payload(payload, self.backend, threads, block_size, device=self.device)
 
     def start_device(self, payload, threads, block_size):
-        """Before the first admission: set the compile cache, load the array module and apply the pool limit."""
+        """Before the first admission: set the compile cache, load the array module and apply the pool limit.
+
+        The first request names the cache directory. CuPy keys each entry separately.
+        """
         self.lib.configure(
             self.root / 'nvrtc_cache', self.backend, block_size, device=self.device, transport=payload['transport']
         )
@@ -475,7 +476,7 @@ class _ResidentChunk:
             service.active_limit > 1
             and service.backend == 'cupy'
             and service.lib.ksplit_setting(
-                service.backend, payload['flags'], payload['L'], W=state.W, transport=payload['transport']
+                service.backend, payload['transport'].flags, payload['L'], W=state.W, transport=payload['transport']
             )
             in ('1', '2', '3')
         )
