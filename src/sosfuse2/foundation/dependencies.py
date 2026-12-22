@@ -285,6 +285,7 @@ FILES = {
     'backends/mlx_backend.py': {},
     'backends/mlx_boundary.py': {},
     'backends/mlx_constants.py': {},
+    'backends/mlx_inputs.py': {},
     'backends/mlx_ops.py': {},
     'backends/mlx_query.py': {},
     'backends/mlx_query_kernel.py': {},

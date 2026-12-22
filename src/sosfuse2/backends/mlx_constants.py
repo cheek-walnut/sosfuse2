@@ -7,7 +7,7 @@ import numpy as np
 
 from . import numpy_reference as ref
 from .arithmetic import norm_constants
-from .mlx_ops import _check_extended_profile, _domain_key
+from .mlx_inputs import _check_extended_profile, _domain_key
 from .mlx_runtime import DeviceCache, _device, _launch
 
 

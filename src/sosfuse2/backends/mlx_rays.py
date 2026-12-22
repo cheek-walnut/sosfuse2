@@ -11,7 +11,7 @@ from ..foundation.top import Domain
 from . import numpy_reference as ref
 from .arithmetic import split
 from .mlx_boundary import _boundary_all, _boundary_key
-from .mlx_ops import _domain_key
+from .mlx_inputs import _domain_key
 from .mlx_runtime import _device
 
 

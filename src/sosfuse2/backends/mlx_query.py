@@ -8,10 +8,10 @@ from typing import NamedTuple
 import mlx.core as mx
 import numpy as np
 
-from . import mlx_backend, numpy_reference as ref
+from . import mlx_inputs, numpy_reference as ref
 from .arithmetic import basis
 from .mlx_constants import _constants, optical_key
-from .mlx_ops import _domain_key, _validate_source
+from .mlx_inputs import _domain_key, _validate_source
 from .mlx_rays import _live_segments, _segment_heights, _shadow_interval, _shadow_rank
 from .mlx_runtime import DeviceCache, _device, compile_kernel
 
@@ -380,7 +380,7 @@ def _query_pack(g, observer, output, pending):
 
 
 def query(packs, constants, field, first):
-    limit = mlx_backend.tile_samples()
+    limit = mlx_inputs.tile_samples()
     if not first:
         for c in {id(c): c for c in constants}.values():
             _validate_source(c, field)

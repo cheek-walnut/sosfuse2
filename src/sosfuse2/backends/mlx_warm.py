@@ -10,11 +10,11 @@ import mlx.core as mx
 import numpy as np
 
 from ..foundation.harmonics import mode_indices
-from . import mlx_backend, numpy_reference as ref
+from . import mlx_inputs, numpy_reference as ref
 from .arithmetic import cosine, polar_basis
 from .mlx_boundary import _boundary_key
 from .mlx_constants import _constants
-from .mlx_ops import _validate_source
+from .mlx_inputs import _validate_source
 from .mlx_rays import CompactRays, TileSize
 from .mlx_runtime import _device, _launch
 from .sh_layout import count
@@ -688,7 +688,7 @@ def evaluate(cells, constants, field, boundary, packed=None, *, first=False, gro
         packed = CompactRays(cells, include_empty=boundary is not None, upward_only=ground_only)
     # Fixed physical capacities let the allocator reuse the preceding tile's
     # buffers. Every kernel dispatch and reduction still uses the actual counts.
-    tiles = list(packed.tiles(mlx_backend.tile_samples()))
+    tiles = list(packed.tiles(mlx_inputs.tile_samples()))
     capacity = packed.capacity(tiles)
     pool_limit = _pool_limit(c, capacity, tiles, moments, first)
     devices = {}

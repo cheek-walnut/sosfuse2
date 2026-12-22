@@ -634,7 +634,7 @@ def validate(output, backend='numpy', full=True, block_size=128, *, full_source=
 
     load_record()  # E_SELFTEST_RECORD_MISSING before any work
     source = full_source_path(full_source) if full else None
-    before = capture(source)
+    before = capture(source, (LEGACY, LEGACY_META) if legacy_available() else ())
     report = dict(backend=backend, risk_class='D1', arithmetic_cases=cases())
     TIMERS.reset()
     timings = {}
@@ -652,7 +652,7 @@ def validate(output, backend='numpy', full=True, block_size=128, *, full_source=
         timings['parity'] = TIMERS.snapshot()
     # Stage timings go in a separate file and do not affect the validation result.
     (output / 'timings.json').write_text(json.dumps(timings, indent=2, sort_keys=True) + '\n')
-    after = capture(source)
+    after = capture(source, (LEGACY, LEGACY_META) if legacy_available() else ())
     report['reference_inputs_unchanged'] = same(before, after)
     (output / 'reference_inputs_sha256.json').write_text(json.dumps(before, indent=2) + '\n')
     report['pass'] = (

@@ -17,10 +17,9 @@ than the bound is one tile by itself.
 import os
 
 from .flags import GROUND_FLUX, MOMENTS
+from .mlx_inputs import DEFAULT_TILE_SAMPLES, TILE_ENV, tile_samples  # noqa: F401
 
 ENV = 'SOSFUSE2_MLX'
-TILE_ENV = 'SOSFUSE2_MLX_TILE_SAMPLES'
-DEFAULT_TILE_SAMPLES = 1 << 20
 coverage = {}
 
 
@@ -29,21 +28,6 @@ def enabled():
     if value not in ('', '0', '1'):
         raise ValueError(f'E_MLX: {ENV} must be 0 or 1')
     return value == '1'
-
-
-def tile_samples():
-    """Upper bound on the path samples one device tile may hold (SOSFUSE2_MLX_TILE_SAMPLES, default 2**20)."""
-    value = os.environ.get(TILE_ENV, '').strip()
-    if not value:
-        return DEFAULT_TILE_SAMPLES
-    try:
-        n = int(value)
-    except ValueError:
-        pass
-    else:
-        if n > 0:
-            return n
-    raise ValueError(f'E_MLX_TILE_SAMPLES: {TILE_ENV} must be a positive integer, got {value!r}')
 
 
 def mode_name(first, phase, ground_only):
