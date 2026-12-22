@@ -18,7 +18,6 @@ from sosfuse2.asset_tools.prepare_minor_absorbers import prepare
 from sosfuse2.atmosphere import minor_absorbers
 from sosfuse2.backends import device_profile
 from sosfuse2.backends.flags import GROUND_FLUX
-from sosfuse2.checks.numerical_checks import within_tol
 from sosfuse2.checks.reference_compare import RTOL
 from sosfuse2.foundation import paths
 from sosfuse2.foundation.atomic_io import atomic_output
@@ -165,18 +164,22 @@ def change(before, now):
 
 
 def compare(reference, outputs):
+    """Largest error of each stage, relative to the largest component of the same cell or ray and wavelength.
+
+    A polarization component can cross zero, where an error relative to itself would flag harmless rounding.
+    """
     errors = {}
     for key, actual in outputs.items():
-        ref = reference[key]
-        stage = key.split('_')[0]
-        ok = within_tol(actual, ref, rtol=RTOL)
+        ref, stage = reference[key], key.split('_')[0]
         error = np.inf
         if actual.shape == ref.shape and np.isfinite(actual).all():
-            # Relative to the reference, with the same small floor as within_tol for values near zero.
-            scale = np.abs(ref) + 1e-12 / RTOL * np.abs(ref).max()
+            scale = np.abs(ref)
+            if ref.ndim == 3:  # rays end with four Stokes components, moments keep components in the middle
+                scale = scale.max(axis=-1 if stage == 'view' else 1, keepdims=True)
+            scale = np.maximum(scale, 1e-12 * scale.max())
             error = float(np.max(np.abs(actual - ref) / np.where(scale > 0, scale, 1)))
-        previous, passed = errors.get(stage, (0., True))
-        errors[stage] = max(previous, error), passed and ok
+        previous, _ = errors.get(stage, (0., True))
+        errors[stage] = max(previous, error), max(previous, error) <= RTOL
     return errors
 
 
