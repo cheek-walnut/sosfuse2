@@ -7,8 +7,9 @@ not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are describe
 
 Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full grid: alone, in a persistent queue, and with refraction. Cache keys of package code change, so geometry, column and observer caches are rebuilt once.
 
-- **Fix.** Table queries of the first-light kernel wait for all lanes before the next ray. A warp with several rays could
-  read the direction of the next one. Tables of the check states did not change.
+- **Fix.** The first-light and general transport kernels wait for all lanes of a warp before the next ray or sample
+  overwrites its shared memory. CUDA does not promise that order without the barrier. Tables of the check states did
+  not change, and neither did the time.
 - **CUDA sources.** Each kernel family now has its own file in `backends/kernel/` and shares headers
   in `common/`. The [kernel map](../src/sosfuse2/backends/kernel/README.md) links timing rows to the
   loops that do the work.

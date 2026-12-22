@@ -102,6 +102,7 @@ void run_segment(int mode, int ray, int seg, int lower, double a, double b,
             const int end = std::min(nq, first + capacity);
             const int j = first + lane;
             const auto batch_node = quadrature_node(j, nq, j < end, u.data(), wu.data(), r.gu_l, r.gw_l);
+            __syncwarp();  // as at the start of Transport::integrate_batch
             if (j < end)
                 evaluate_point(batch[lane], p, d, basis, dl, st, path,
                                batch_node.u, batch_node.w, heights, k.nh, angles, k.nc,
@@ -109,6 +110,8 @@ void run_segment(int mode, int ray, int seg, int lower, double a, double b,
             __syncwarp();
             for (int step = first; step < end; step += TransportPolicy::sample_stride) {
                 const auto owner = SampleLane::for_step(lane, step, end);
+                if constexpr (!(TransportPolicy::batched_points && TransportPolicy::slim_rays))
+                    __syncwarp();
                 auto view = transport.sample_view(batch, &sample, first, owner.sample);
                 std::fill_n(r.lane_rad, 4, 0.f);
                 std::fill_n(r.lane_rc, 4, 0.f);
@@ -121,7 +124,6 @@ void run_segment(int mode, int ray, int seg, int lower, double a, double b,
                     if (TransportPolicy::slim_rays)
                         attenuation[(step + 1) * FW + lane] = r.lane_rad[1];
                 }
-                __syncwarp();
             }
         }
     };

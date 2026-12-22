@@ -39,6 +39,7 @@ CASES = {
     'first_moments': Case(True, 0, 64),
     'first_query': Case(True, 2, 32),
     'warm_moments': Case(False, 0, 64),
+    'general_query': Case(False, 2, 64),
     'angular_moments': Case(False, 0, 128, path='angular'),
     'angular_query': Case(False, 2, 128, path='angular'),
     'warm_query': Case(False, 2, 128, path='direct'),

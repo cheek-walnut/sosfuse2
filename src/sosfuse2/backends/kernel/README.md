@@ -55,7 +55,7 @@ With Clang and the test dependencies, these compile the real loops for the CPU:
 ```sh
 # sos_vprod and sos_vprod_direct, against a double-precision sum
 python -m pytest -q src/sosfuse2/tests/test_fused_host.py -k 'split or staged or global'
-# First light, against the exact solution for constant air (it does not cover the ground phase)
+# First light, against the exact solution for constant air (air scattering of ground light is not covered)
 python -m pytest -q src/sosfuse2/tests/test_fast_transport.py -k first_ray
 ```
 
