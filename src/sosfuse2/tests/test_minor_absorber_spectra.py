@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.atmosphere import component_options
 from sosfuse2.atmosphere import components as C
 from sosfuse2.atmosphere import density as D
 from sosfuse2.asset_tools import generate_minor_absorbers as G
@@ -370,7 +371,7 @@ def test_identity_q16_sources_and_loss(asset, tmp_path):
     )
     with pytest.raises(ValueError, match='E_OPTICS_STATE_MIXED'):
         radiance_table.load_source(source, s, [550.0])
-    with C._s1_reference():
+    with component_options.s1_reference():
         assert C.physics() == C.S1_REFERENCE
         with pytest.raises(ValueError, match='E_PHYSICS_REFERENCE'):
             C.production_only()

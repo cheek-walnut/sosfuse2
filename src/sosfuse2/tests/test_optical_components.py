@@ -233,9 +233,9 @@ def test_zero_minor_coefficients_keep_legacy_values():
     f = partial(coefficients, json.loads(p.read_text()))
     params = dict(aer=0.1, ang=1.3, ozone_DU=280.0)
     w = np.array([400.0, 550.0, 700.0])
-    from sosfuse2.atmosphere.components import _s1_reference
+    from sosfuse2.atmosphere.component_options import s1_reference
 
-    with _s1_reference():
+    with s1_reference():
         e = f(w, params)
     spec = json.loads(p.read_text())
     legacy = np.stack(
