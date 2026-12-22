@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from sosfuse2.backends.transport_settings import Mlx
+from sosfuse2.atmosphere.column_settings import ColumnSettings
 from sosfuse2.atmosphere import density as density_mod
 from sosfuse2.atmosphere.stratosphere import cell_density as strato_cell_density
 from sosfuse2.atmosphere.tropo_profile import profile32
@@ -92,7 +93,7 @@ def _extended_constants(
     ext = np.broadcast_to(np.array([0.05, 0.08, 0.01, 0.004, 0.002], 'f4')[:, None], (5, W)).copy()
     ext *= np.linspace(1.0, 0.6, W, dtype='f4')[None, :]
     c = dict(
-        domain=domain,
+        columns=ColumnSettings(), domain=domain,
         L=L,
         W=W,
         u=u,
@@ -113,7 +114,7 @@ def _extended_constants(
         gd=dirs,
         gv=gv,
     )
-    old_ns = NS(domain=domain, probe=NS(boundaries=partial(shells.boundaries, domain=domain), gl=shells.gl))
+    old_ns = NS(columns=c['columns'], table_cache=None, domain=domain, probe=NS(boundaries=partial(shells.boundaries, domain=domain), gl=shells.gl))
     if optics is not None:
         optics['old'] = old_ns
         c['density_optics'] = optics

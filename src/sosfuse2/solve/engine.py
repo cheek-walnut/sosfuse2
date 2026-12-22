@@ -259,10 +259,10 @@ class EngineContext(Mapping):
         """Install the cached solar and ground columns when host preparation succeeds."""
         from ..precompute import host_cache
 
-        if not host_cache.enabled():
+        if not self.preparation.host_cache:
             return False
         try:
-            solver.geo.sun.col = host_cache.corrected_sun(solver, optics, method=method)
+            solver.geo.sun.col = host_cache.corrected_sun(solver, optics, method, self.preparation.sun_workers)
             if not defer_ground:
                 host_cache.prepare_ground(solver, self, optics, method=method)
         except host_cache.CacheUnavailable:
@@ -274,7 +274,12 @@ class EngineContext(Mapping):
 
         return cells(solver, self, 'strato', getattr(solver, 'density_optics', None), profile, suncol, method=method)
 
-    def __init__(self, b, height, g, profile, prepare_ground, domain=None):
+    def __init__(self, b, height, g, profile, prepare_ground, domain, *,
+                 preparation, threads, anderson_history, export_moment):
+        self.preparation = preparation
+        self.threads = threads
+        self.anderson_history = anderson_history
+        self.export_moment = export_moment
         self.domain = domain or Domain()
         self.Z = self.domain.top_km
         self.b = b
@@ -407,7 +412,7 @@ class Geometry:
         return z
 
 
-def _medium(state, domain, obs, spec, aerosol):
+def _medium(state, domain, obs, spec, aerosol, columns, table_cache):
     """Bind the geometry routines and wavelength data to one atmospheric profile."""
     from ..atmosphere import components, density, minor_absorbers
     from ..rays import ray_columns
@@ -426,6 +431,8 @@ def _medium(state, domain, obs, spec, aerosol):
         gl=shell_segments.gl, frame=shell_segments.frame, boundaries=partial(shell_segments.boundaries, domain=domain)
     )
     medium = types.SimpleNamespace(
+        columns=columns,
+        table_cache=table_cache,
         R=R,
         Z=domain.top_km,
         domain=domain,
@@ -463,7 +470,7 @@ def _medium(state, domain, obs, spec, aerosol):
     return medium
 
 
-def _context(medium, aerosol, prepare_ground):
+def _context(medium, aerosol, prepare_ground, preparation, threads, anderson_history, export_moment):
     """Keep the CPU engine's nested bindings local to this state."""
     domain = medium.domain
     height = medium.AER_HEIGHT
@@ -496,7 +503,10 @@ def _context(medium, aerosol, prepare_ground):
     )
     # Cell heights sample the profile directly. Ray segments clamp heights below the surface.
     profile = ExponentialProfile(height, clamp=False) if aerosol is None else aerosol.profile
-    return EngineContext(b, height, medium.NORMAL['g'], profile, prepare_ground, domain)
+    return EngineContext(
+        b, height, medium.NORMAL['g'], profile, prepare_ground, domain, preparation=preparation,
+        threads=threads, anderson_history=anderson_history, export_moment=export_moment,
+    )
 
 
 def create(
@@ -514,6 +524,7 @@ def create(
     prepare_ground=True,
     aerosol=None,
     domain=None,
+    settings=None,
 ):
     """Create a solver, its private context, and the selected settings.
 
@@ -541,8 +552,15 @@ def create(
         raise ValueError('E_LAYERS_BACKEND: the native CPU kernel does not read homogeneous shells')
     domain = domain or Domain(step_km=density.profile_step_km(state))
     obs = OBS if observer_km is None else observer_km
-    medium = _medium(state, domain, obs, spec, aerosol)
-    ctx = _context(medium, aerosol, prepare_ground)
+    if settings is None:
+        from .solver_settings import SolverSettings
+
+        settings = SolverSettings.from_environment(paths.child_env())
+    medium = _medium(state, domain, obs, spec, aerosol, settings.columns, settings.preparation.table_cache)
+    ctx = _context(
+        medium, aerosol, prepare_ground, settings.preparation, threads,
+        settings.anderson_history, settings.diagnostics.export_moment,
+    )
     H = ctx.AER_HEIGHT
     h, ch, nmu, nphi, path_n = preset_grid(mode)
     if grid is not None:

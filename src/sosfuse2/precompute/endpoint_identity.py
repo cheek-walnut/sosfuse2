@@ -105,7 +105,7 @@ def check(gm):
         )
 
 
-def identity(s):
+def _grid(s):
     """Common-layer identity: grid + quadrature counts + geometry rules file + upstream hashes; no scale height."""
     files = {'sosfuse2/' + name: source_identity.file_sha(ROOT / name) for name in UPSTREAM}
     for name in dependencies.files('endpoint_identity'):
@@ -123,10 +123,24 @@ def identity(s):
         layer='common: all endpoint arrays; end_col[:,1] replaced per scale height',
         files=files,
     )
-    from ..atmosphere.slant_columns import identity as column_identity
-
-    content['column_method'] = column_identity()
     from ..atmosphere.slant_columns import molecular
 
     content['minor_profiles'] = [molecular(None, k) for k in (2, 3)]
+    return content
+
+
+def grid_identity(s):
+    """Solar and ground columns have their own integration rules."""
+    return _signature(_grid(s))
+
+
+def identity(s):
+    from ..atmosphere.slant_columns import identity as column_identity
+
+    content = _grid(s)
+    content['column_method'] = column_identity(s.ctx.b.sh.old.columns.main_method)
+    return _signature(content)
+
+
+def _signature(content):
     return content, hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:20]

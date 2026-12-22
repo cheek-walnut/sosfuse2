@@ -64,7 +64,11 @@ def prepare(monkeypatch, width, flags, first, phase, split=False):
         dc.update({name: np.ones(2, 'f4') for name in fields})
         constants.update({name: dc[name] for name in fields}, ha=np.ones(2), hr=np.ones(2), chi=np.ones(2),
                          strato_profile=dict(center=20., sigma=2., norm=1.))
-        bundle.strato_columns = {(20., 2., 1.): np.full(4, .25, 'f4')}
+        from sosfuse2.atmosphere.column_settings import ColumnSettings
+        from sosfuse2.solve.bundle_columns import strato_key
+
+        constants['columns'] = ColumnSettings()
+        bundle.strato_columns = {strato_key(constants['strato_profile'], constants['columns']): np.full(4, .25, 'f4')}
     field = np.ones((4, rows, width), 'f4')
     boundary = np.full((2, width), 2., 'f4')
     monkeypatch.setattr(transport_launch, 'section_clock_directory', lambda k: 'clocks' if k.config(width).instrumented else None)

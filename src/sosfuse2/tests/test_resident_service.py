@@ -239,7 +239,7 @@ def test_transport_buffers_die_before_releasing_the_pool(retain_pool, reuse_endp
 @pytest.mark.parametrize('tracing', ['neither', 'worker', 'service'])
 def test_request_settings_and_independent_tracing(tmp_path, monkeypatch, tracing):
     from contextlib import nullcontext
-    from functools import partial
+    from sosfuse2.solve.solver_settings import SolverSettings
     from sosfuse2.backends import vram_trace
     from sosfuse2.jobs import run_chunks, pipeline_tables
     from sosfuse2.solve.source_solver import Kernel as TransportKernel
@@ -255,7 +255,6 @@ def test_request_settings_and_independent_tracing(tmp_path, monkeypatch, tracing
     service.lib.solve_chunk = solve
     state = payload()
 
-    monkeypatch.setattr(execution, 'persistent_chunk', partial(execution.persistent_chunk, anderson_history='host'))
     kernel = TransportKernel(
         L=16, transport=Transport(deterministic=True, ksplit=0, fmad=True, fastmath=False, ground_sh=16),
         device=Device(cells=12), mlx=Mlx(tile_samples=128), diagnostics=Diagnostics(nvtx=True),
@@ -264,7 +263,8 @@ def test_request_settings_and_independent_tracing(tmp_path, monkeypatch, tracing
     geometry = SimpleNamespace(bundle=state['bundle'], ground_bundle=state['ground_bundle'], groups={})
     chunk = SimpleNamespace(index=7, count=1, s=s)
     args = SimpleNamespace(backend='numpy', max_eval=4, block_size=128, threads=1)
-    job = SimpleNamespace(args=args, name='S', inputs=SimpleNamespace(cfg={'anderson_tol': 1e-3}), trace=None)
+    inputs = SimpleNamespace(cfg={'anderson_tol': 1e-3}, settings=SolverSettings(anderson_history='host'))
+    job = SimpleNamespace(args=args, name='S', inputs=inputs, trace=None)
     client, server = Pipe()
     monkeypatch.setenv('SOS_PERSISTENT_ROOT', str(tmp_path))
     monkeypatch.setattr(execution, '_persistent_connection', lambda root: client)

@@ -46,7 +46,7 @@ def test_apply_reuses_coefficients_and_preserves_the_input_moments(strato):
     flux = np.zeros((1, s.W))
     moments = np.random.default_rng(94).random((2, 4 + kernel.K, s.W))
     geometry = SimpleNamespace(evaluate=lambda *a, **kw: (moments.copy(), flux))
-    solver = Solver(s, geometry, prepared=True, export_moment=True)
+    solver = Solver(s, geometry, prepared=True, anderson_history='device', export_moment=True)
     solver.first_moments = np.zeros_like(moments)
     solver.first_flux = flux
     field = np.zeros((2, 10 + (1 + strato) * kernel.K, s.W), 'f4')
@@ -72,7 +72,7 @@ def checks():
     contraction[:, :, 0] = 0
     forcing = np.linspace(0.01, 0.2, ns * 571 * waves, dtype='f4').reshape(ns, 571, waves)
     expected = forcing / (1 - contraction)
-    solver = Solver(SimpleNamespace(W=waves, geo=SimpleNamespace(ns=ns), kernel=DummyKernel()), None, prepared=True)
+    solver = Solver(SimpleNamespace(W=waves, geo=SimpleNamespace(ns=ns), kernel=DummyKernel()), None, prepared=True, anderson_history='device', export_moment=False)
     solver.apply = lambda field: forcing + contraction * field
     solver.boxes = lambda field: np.broadcast_to(field[0, 0], (5, 7, waves)).copy()
     field, stats = solver.solve(max_eval=16, tolerance=0.005)
@@ -86,7 +86,7 @@ def checks():
         for row in stats['history'][first_done + 1 :]
     )
     try:
-        unconverged = Solver(SimpleNamespace(W=waves, geo=SimpleNamespace(ns=ns), kernel=DummyKernel()), None, prepared=True)
+        unconverged = Solver(SimpleNamespace(W=waves, geo=SimpleNamespace(ns=ns), kernel=DummyKernel()), None, prepared=True, anderson_history='device', export_moment=False)
         unconverged.apply = lambda field: field + forcing
         unconverged.boxes = solver.boxes
         unconverged.solve(max_eval=2, tolerance=0.005)
@@ -159,7 +159,7 @@ def test_host_history_matches_device_with_mixed_convergence():
     def run(storage):
         kernel = Kernel()
         state = SimpleNamespace(W=shape[2], geo=SimpleNamespace(ns=shape[0]), kernel=kernel, strato={})
-        solver = Solver(state, None, prepared=True, anderson_history=storage)
+        solver = Solver(state, None, prepared=True, anderson_history=storage, export_moment=False)
         solver.apply = lambda x: forcing + contraction * x
         solver.observer = lambda x: np.broadcast_to(x[0, 0], (7, 7, shape[2])).copy()
         field, stats = solver.solve(max_eval=24, tolerance=1e-5)
@@ -179,10 +179,11 @@ def test_host_history_matches_device_with_mixed_convergence():
     assert host_saved == expected_pair * active_updates
 
 
-def test_invalid_anderson_storage(monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'unknown')
+def test_invalid_anderson_storage():
+    from sosfuse2.solve.solver_settings import SolverSettings
+
     with pytest.raises(ValueError, match='E_ANDERSON_HISTORY'):
-        Solver(SimpleNamespace(kernel=DummyKernel()), None, prepared=True)
+        SolverSettings.from_environment({'SOSFUSE2_ANDERSON_HISTORY': 'unknown'})
 
 
 def test_documented_direct_and_runner_solve_defaults():
@@ -200,7 +201,7 @@ def test_ground_sh_order_reads_this_state_only():
     other = SimpleNamespace()
     kernel = SimpleNamespace(xp=np, ground_sh_l=24, device_constants={})
     s.kernel = kernel
-    solver = Solver(s, None, prepared=True)
+    solver = Solver(s, None, prepared=True, anderson_history='device', export_moment=False)
     assert solver.ground_sh_order() == 0
     kernel.device_constants[(id(s), 12)] = {'h': None}
     kernel.device_constants[(id(other), 12)] = {'ground_sh': None}
@@ -208,7 +209,7 @@ def test_ground_sh_order_reads_this_state_only():
     kernel.device_constants[(id(s), 24)] = {'ground_sh': None}
     assert solver.ground_sh_order() == 24
     plain = SimpleNamespace(W=1, geo=SimpleNamespace(ns=1), kernel=DummyKernel())
-    assert Solver(plain, None, prepared=True).ground_sh_order() == 0
+    assert Solver(plain, None, prepared=True, anderson_history='device', export_moment=False).ground_sh_order() == 0
 
 
 def test_numpy_solve_records_no_ground_table():
@@ -218,7 +219,7 @@ def test_numpy_solve_records_no_ground_table():
     kernel = Kernel(backend='numpy', L=16, transport=Transport(ground_sh=24))
     assert kernel.ground_sh_l == 24
     s = SimpleNamespace(W=1, geo=SimpleNamespace(ns=1), kernel=kernel)
-    solver = Solver(s, None, prepared=True)
+    solver = Solver(s, None, prepared=True, anderson_history='device', export_moment=False)
     forcing = np.full((1, source_size(s), 1), 0.1, 'f4')
     solver.apply = lambda field: forcing + 0.5 * field
     solver.boxes = lambda field: np.broadcast_to(field[0, 0], (5, 7, 1)).copy()
@@ -235,7 +236,7 @@ def test_anderson_handles_zero_wavelength_without_invalid_divide(storage):
     forcing[:, :, 1] = 0.0
     contraction = np.array([0.4, 0.0, 0.6], dtype='f4')[None, None, :]
     state = SimpleNamespace(W=waves, geo=SimpleNamespace(ns=ns), kernel=DummyKernel())
-    solver = Solver(state, None, prepared=True, anderson_history=storage)
+    solver = Solver(state, None, prepared=True, anderson_history=storage, export_moment=False)
     solver.apply = lambda field: forcing + contraction * field
     solver.boxes = lambda field: np.broadcast_to(field[0, 0], (5, 7, waves)).copy()
     with np.errstate(invalid='raise', divide='raise'):

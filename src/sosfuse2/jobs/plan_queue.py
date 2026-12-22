@@ -154,9 +154,7 @@ def _groups(rows, items):
     return groups
 
 
-def _inputs(a, ids, files, columns, attach_root):
-    from sosfuse2.precompute import host_cache
-
+def _inputs(a, ids, files, columns, attach_root, host_cache_enabled):
     return dict(
         states=str(a.states.resolve()),
         states_sha256=files['states_sha256'],
@@ -171,7 +169,7 @@ def _inputs(a, ids, files, columns, attach_root):
         geometry_layers=a.geometry_layers,
         column_cache=str(Path(columns).resolve()),
         attach_cache=str(attach_root.resolve()) if attach_root is not None else 'off',
-        host_cache_enabled=host_cache.enabled(),
+        host_cache_enabled=host_cache_enabled,
         options=profile_options(a),
     )
 
@@ -207,9 +205,10 @@ def plan_queue(a):
         raise ValueError('E_PLAN_ARGUMENTS: positive --column-workers required')
     res = resources(a, len(ids))
     workers = res['workers']
-    inputs = _inputs(a, ids, files, columns, attach_root)
     started = time.monotonic()
     rows, items, probes, geometry, costs = collect(a, cfg, states, columns, attach_root)
+    preparation = next(iter(probes.values())).scope.preparation
+    inputs = _inputs(a, ids, files, columns, attach_root, preparation.host_cache)
     lists = order(rows, items, costs, a.gpus, workers, res['column_speedup'])
     groups = _groups(rows, items)
     cold = cold_costs(items, res['column_speedup'])

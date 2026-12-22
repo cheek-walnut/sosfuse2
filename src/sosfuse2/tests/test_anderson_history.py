@@ -67,7 +67,7 @@ def solve(kernel, waves, storage, monkeypatch, *, free=None):
     """Solve x = forcing + contraction * x. free(reserve, source ring, residual ring) sets the free device bytes."""
     forcing, contraction = problem(waves)
     state = SimpleNamespace(W=waves, geo=SimpleNamespace(ns=NS), kernel=kernel)
-    solver = Solver(state, None, prepared=True, anderson_history=storage)
+    solver = Solver(state, None, prepared=True, anderson_history=storage, export_moment=False)
     if kernel.xp is np:
         solver.apply = lambda x: forcing + contraction * x
         solver.observer = lambda x: np.broadcast_to(x[0, 0], (7, 7, waves)).copy()
@@ -140,7 +140,7 @@ def test_device_allocation_failure_continues_on_the_host(name, monkeypatch):
 def test_nonfinite_source_of_a_converged_wavelength_is_reported():
     forcing, contraction = problem(3)
     state = SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel())
-    solver = Solver(state, None, prepared=True, anderson_history='device')
+    solver = Solver(state, None, prepared=True, anderson_history='device', export_moment=False)
     calls = []
 
     def apply(x):
@@ -160,7 +160,7 @@ def test_nonfinite_observer_box_is_reported():
     """A non-finite stopping box with a finite source stops at once instead of running to E_NOT_CONVERGED."""
     forcing, contraction = problem(3)
     state = SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel())
-    solver = Solver(state, None, prepared=True, anderson_history='device')
+    solver = Solver(state, None, prepared=True, anderson_history='device', export_moment=False)
     calls = []
     boxes = []
 
@@ -190,7 +190,7 @@ def _monitored_solver(observer, calls):
         return forcing + contraction * x
 
     state = SimpleNamespace(W=3, geo=SimpleNamespace(ns=NS), kernel=HostKernel())
-    solver = Solver(state, None, prepared=True, anderson_history='device')
+    solver = Solver(state, None, prepared=True, anderson_history='device', export_moment=False)
     solver.apply = apply
     solver.observer = observer
     return solver

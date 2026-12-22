@@ -6,7 +6,6 @@ of production geometry residency. All mutable paths are under the caller's cache
 
 import hashlib
 import json
-import os
 import shutil
 import time
 from functools import partial
@@ -33,12 +32,12 @@ def normal_state():
     return next(s for s in json.loads((paths.ASSETS / 'states_v1.json').read_text())['states'] if s['id'] == 'normal')
 
 
-def create(output, grid='selftest', wavelengths=(550.0,), backend='numpy', block_size=128, state=None):
+def create(output, grid='selftest', wavelengths=(550.0,), backend='numpy', block_size=128, state=None, *, settings=None):
     with stage('solver_create'):
-        return _create(output, grid, wavelengths, backend, block_size, state)
+        return _create(output, grid, wavelengths, backend, block_size, state, settings)
 
 
-def _create(output, grid, wavelengths, backend, block_size, state):
+def _create(output, grid, wavelengths, backend, block_size, state, settings):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     engine = load_engine()
@@ -47,20 +46,28 @@ def _create(output, grid, wavelengths, backend, block_size, state):
 
     from ..atmosphere.density import profile_step_km, kernel_kwargs
 
+    if settings is None:
+        from .solver_settings import SolverSettings
+
+        settings = SolverSettings.from_environment(paths.child_env())
     kw = kernel_kwargs(profile_step_km(state))  # Kernel compiles the state's PROFILE node count (none at 0.5).
-    s, scope, settings = engine.create(
+    s, scope, grid_settings = engine.create(
         state,
         output,
         grid,
         4,
         wavelengths,
         prepare_ground=False,
-        kernel_factory=partial(source_solver.Kernel, backend=backend, block_size=block_size, **kw),
+        settings=settings,
+        kernel_factory=partial(
+            source_solver.Kernel, backend=backend, block_size=block_size, **kw,
+            transport=settings.transport, device=settings.device, mlx=settings.mlx, diagnostics=settings.diagnostics,
+        ),
         aerosol=tropo_profile.engine_hooks(state),
     )
     scope.attach_profiles(s, state)
     s.geo.pack = lambda p, d, n: pack(p, d, n, s, scope, ground=False)
-    return s, scope, settings
+    return s, scope, grid_settings
 
 
 def filled_transient(s, scope):
@@ -107,7 +114,7 @@ def identity(s, version):
     )
     from ..atmosphere.slant_columns import identity as column_identity
 
-    content['column_method'] = column_identity()
+    content['column_method'] = column_identity(s.ctx.b.sh.old.columns.main_method)
     from ..atmosphere.slant_columns import molecular
 
     content['minor_profiles'] = [molecular(None, k) for k in (2, 3)]
@@ -121,7 +128,7 @@ def identity(s, version):
     return content, hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:20]
 
 
-def aerosol_column(arrays, height, chunk=50_000, workers=None, profile=None, domain=Domain()):
+def aerosol_column(arrays, height, chunk=50_000, profile=None, domain=Domain(), *, workers, method, table_cache):
     """end_columns[:,1] from cached endpoints, operation-identical to
     the total column calculation used by pack() (the integrate(...) call in this module).
 
@@ -137,7 +144,7 @@ def aerosol_column(arrays, height, chunk=50_000, workers=None, profile=None, dom
     """
     from ..atmosphere import slant_columns as ct
 
-    if ct.method() != 'gl24':
+    if method != 'gl24':
         spec = ct.descriptor('exp', height=float(height)) if profile is None else profile.descriptor()
         spec = ct.lower_descriptor(spec, domain)
         dirs = arrays['dirs']
@@ -148,15 +155,10 @@ def aerosol_column(arrays, height, chunk=50_000, workers=None, profile=None, dom
             hi = min(lo + 32768, len(dirs))
             owner = np.searchsorted(co, np.arange(lo, hi), side='right') - 1
             end = arrays['edges'][arrays['edge_off'][lo + 1 : hi + 1].astype('i8') - 1]
-            out[lo:hi] = ct.column(spec, starts[owner], dirs[lo:hi], end)
+            out[lo:hi] = ct.column(spec, starts[owner], dirs[lo:hi], end, method=method, table_cache=table_cache)
         return out
     from concurrent.futures import ThreadPoolExecutor
 
-    if workers is None:
-        try:
-            workers = int(os.environ.get('OMP_NUM_THREADS', '4'))
-        except ValueError:
-            workers = 4  # an OMP_NUM_THREADS such as '4,2' or '' is not a worker count
     R = 6371.0
     H = float(height)
     cell_off = np.asarray(arrays['cell_off'], 'i8')
@@ -260,7 +262,7 @@ class ResidentGeometry(EndpointCells):
         return self.root / ('endpoints_' + legacy)
 
     def packed(self):
-        return PackedCache(self.cache / 'packed')
+        return PackedCache(self.cache / 'packed', workers=self.scope.preparation.geometry_workers)
 
     def write_cells(self, write, workers, ncell, progress):
         """Compute this geometry's cells in the worker pool. PackedCache.build calls it for cached_cell."""
@@ -380,7 +382,11 @@ class TwoLayerGeometry(ResidentGeometry):
         return self.cache / 'aerosol' / f'{name}.f4'
 
     def recompute_column(self, host, height):
-        return aerosol_column(host, height, profile=tropo_profile.column_function(self.s), domain=self.s.kernel.domain)
+        old = self.scope.b.sh.old
+        return aerosol_column(
+            host, height, profile=tropo_profile.column_function(self.s), domain=self.s.kernel.domain,
+            workers=self.scope.threads, method=old.columns.main_method, table_cache=old.table_cache,
+        )
 
     def build_packed(self):
         journal = self.cache / 'packed' / 'journal.jsonl'
@@ -423,7 +429,7 @@ class TwoLayerGeometry(ResidentGeometry):
         from ..precompute import host_cache
 
         optics = getattr(self.s, 'density_optics', None)
-        if host_cache.enabled() and optics is not None:
+        if self.scope.preparation.host_cache and optics is not None:
             end_col[:, MOLECULAR_COLUMNS] = host_cache.endpoint_columns(
                 self.s,
                 host,
@@ -437,10 +443,10 @@ class TwoLayerGeometry(ResidentGeometry):
         if 'strato' in joint:
             for bundle in (self.bundle, self.ground_bundle):
                 bundle.prepared_strato = joint['strato'][: bundle.rays]
-        if host_cache.enabled() and optics is not None:
+        if self.scope.preparation.host_cache and optics is not None:
             # Installed bytes already include the density correction. Prefixes
             # share those exact bytes, including the current state's col1.
-            key = density_key(optics)
+            key = density_key(optics, self.scope.b.sh.old.columns)
             self.bundle.density_columns = {key: self.bundle.arrays['end_col']}
             self.ground_bundle.density_columns = {key: self.ground_bundle.arrays['end_col']}
 

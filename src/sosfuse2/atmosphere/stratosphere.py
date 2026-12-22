@@ -231,9 +231,7 @@ def _column_nodes(p, d, old, n):
         lower = (ra <= rb)[:, None]
         t = np.where(lower, a + (b - a) * u * u, b - (b - a) * (1 - u) ** 2)
         ds = np.where(lower, 2 * (b - a) * u * wu, 2 * (b - a) * (1 - u) * wu)
-        if (
-            os.environ.get('SOSFUSE2_STRATO_HOST_COMPONENT_RADIUS', '1') != '0'
-        ):  # Default on: measured bit-identical and approximately twice as fast.
+        if old.columns.strato_component_radius:
             radius2 = np.square(pa[:, None, 0] + t * da[:, None, 0])
             for axis in (1, 2):
                 radius2 += np.square(pa[:, None, axis] + t * da[:, None, axis])
@@ -251,13 +249,13 @@ def columns(p, d, old, profile, n=24):
     """Same accepted segment decomposition and GL order as old total_columns."""
     p = np.broadcast_to(p, np.shape(d))
     out = np.zeros(len(d))
-    mode = os.environ.get('SOSFUSE2_STRATO_HOST_NOPREFIX')
-    if mode == '1':
+    mode = old.columns.strato_walk
+    if mode == 'nodes':
         for active, r, ds in _column_nodes(p, d, old, n):
             out[active] += np.sum(density(r - 6371.0, profile) * ds, axis=1)
         return out
     geometry = old.geometry_segments
-    if mode is None and density is COLUMN_DENSITY and type(old) is SimpleNamespace:
+    if mode == 'native' and density is COLUMN_DENSITY and type(old) is SimpleNamespace:
         native = vars(old).get('_strato_quadrature')
         if (type(native) is tuple and len(native) == 2 and native[0] is geometry
                 and native[1](p, d, geometry, profile, n, out, np)):
@@ -326,6 +324,13 @@ def geometry_parameters(state):
     return {k: v for k, v in state.get('parameters', {}).items() if k not in ATTACH_OPTICS_PARAMS}
 
 
+def walk_key(columns):
+    """Only the node walk chooses how to sum the radius components."""
+    if columns.strato_walk == 'nodes':
+        return ('nodes', columns.strato_component_radius)
+    return (columns.strato_walk,)
+
+
 def _geometry_key(s, scope, profile):
     """Everything the per-cell ground geometry below reads, except the state optics combined afterwards.
     Unknown dependence is fail-safe only if it shows in these inputs."""
@@ -340,17 +345,19 @@ def _geometry_key(s, scope, profile):
         h.update(name.encode())
         h.update(bytes.fromhex(source_identity.file_sha(paths.PKG / name)))
     d = getattr(s, 'density_optics', None)
+    columns = scope.b.sh.old.columns
     # Include the PROFILE identity and ground-ray method, not only the sun.col bytes.
     h.update(
         json.dumps(
             dict(
                 domain=getattr(scope, 'domain', Domain()).identity(),
+                walk=walk_key(columns),
                 profile=[profile['center'], profile['sigma'], profile['norm']],
                 cfg=s.geo.cfg,
                 params=geometry_parameters(s.fuse_state),
                 density=None
                 if d is None
-                else [d['meta'].get('asset_sha256'), d['mask'], profile_identity(d)['sha256'], _sun_method(s)],
+                else [d['meta'].get('asset_sha256'), d['mask'], profile_identity(d)['sha256'], columns.sun_method],
             ),
             sort_keys=True,
             default=str,
@@ -359,18 +366,11 @@ def _geometry_key(s, scope, profile):
     return h.hexdigest()[:24]
 
 
-def _sun_method(s):
-    """The PROFILE method density.attach resolved for this solver's sun table (density.sun_method when attach did not run)."""
-    from .density import sun_method
-
-    return getattr(s, 'density_sun_method', None) or sun_method()
-
-
 def ground_geometry(s, scope, old, profile):
     """(suncol, per-cell [loc,w,sc,lit,col,st,ssc,ec,re]): the state-independent, expensive part of attach.
     Memoized by _geometry_key for recent grids. STRATO_ATTACH_CACHE=<dir> adds the on-disk copy."""
 
-    root = os.environ.get('STRATO_ATTACH_CACHE', '').strip()
+    root = scope.preparation.attach_cache
     key = _geometry_key(s, scope, profile)
     with _GEOM_LOCK:
         if key in _GEOM_MEMO:
@@ -386,7 +386,7 @@ def ground_geometry(s, scope, old, profile):
         _remember_geometry(key, suncol, geom)
         return suncol, geom
     suncol = solar_grid(s, old, profile)
-    geom = scope.strato_ground_cells(s, profile, suncol, _sun_method(s))
+    geom = scope.strato_ground_cells(s, profile, suncol, old.columns.sun_method)
     _remember_geometry(key, suncol, geom)
     if path is not None:
         off = np.r_[0, np.cumsum([len(g[0]) for g in geom])].astype('i8')

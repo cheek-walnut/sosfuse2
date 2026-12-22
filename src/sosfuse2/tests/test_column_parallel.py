@@ -16,7 +16,8 @@ from sosfuse2.solve.bundle_columns import end_columns
 import contextlib
 import io
 import json
-import os
+from sosfuse2.atmosphere.column_settings import ColumnSettings
+from sosfuse2.precompute.preparation_settings import Preparation
 import tempfile
 import unittest
 from functools import partial
@@ -62,7 +63,7 @@ class ColumnParallelTests(unittest.TestCase):
             cls.p = plan_survey.probe(
                 state, rv.settings_for(options), tp.DATA['geometry_cache'], Path(tmp)
             )
-        host, _ = endpoint_cells.PackedCache(tp.DATA['geometry_cache'] / tp.geometry_signature() / 'packed').open()
+        host, _ = endpoint_cells.PackedCache(tp.DATA['geometry_cache'] / tp.geometry_signature() / 'packed', workers=None).open()
         cls.rays = rays = 404496
         co = np.asarray(host['cell_off'])
         cls.cells = cells = int(np.searchsorted(co, rays))
@@ -86,11 +87,10 @@ class ColumnParallelTests(unittest.TestCase):
         bundle.rays = self.rays
         bundle.cells = self.cells
         text = io.StringIO()
-        with (
-            mock.patch.dict(os.environ, {'SOSFUSE2_COLUMN_WORKERS': str(workers), 'SOSFUSE2_COLUMN_METHOD': 'gl24'}),
-            contextlib.redirect_stdout(text),
-        ):
-            os.environ.pop('SOSFUSE2_COLUMN_CACHE', None)
+        self.p.old.columns = ColumnSettings(main_method='gl24')
+        self.p.scope.preparation = Preparation(column_workers=workers)
+        self.c.update(columns=self.p.old.columns, preparation=self.p.scope.preparation)
+        with contextlib.redirect_stdout(text):
             if kind == 'strato':
                 value = end_columns(self.kernel, bundle, self.c, 'strato')
             elif kind == 'density':
@@ -120,7 +120,7 @@ class ColumnParallelTests(unittest.TestCase):
         freeze = column_parallel.freeze
         flaky = lambda namespace, names: freeze(
             SimpleNamespace(
-                geometry_segments=partial(flaky_segments, namespace.geometry_segments), probe=namespace.probe
+                 **(vars(namespace) | dict(geometry_segments=partial(flaky_segments, namespace.geometry_segments)))
             ),
             names,
         )
@@ -152,7 +152,7 @@ def spawn_columns(tmp_path, monkeypatch, *, two_layer=False, drift=False):
     base = old.total_columns(p, dirs, 24)
     serial = density.correct_columns(p, dirs, base, old, optics, 24)
     out = base.copy()
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'gl24')
+    old.columns = ColumnSettings(main_method='gl24')
     monkeypatch.setattr(column_parallel, 'MIN_RAYS', 1)
     monkeypatch.setattr(column_parallel, 'CHUNK', 4)
     monkeypatch.setattr(column_parallel, 'TASK_CHUNKS', 1)
@@ -214,8 +214,8 @@ def test_partial_worker_then_serial_retry_keeps_global_cell_ownership(kind, tmp_
         out = np.full(len(dirs), np.nan, 'f4')
         expected = stratosphere.columns(origins, dirs, old, parameter, 24).astype('f4')
 
-    def partial_build(result, method, points, offsets, directions, engine, profile):
-        names = ['geometry_segments', 'probe'] if method == 'density' else ['geometry_segments']
+    def partial_build(result, method, points, offsets, directions, engine, profile, count):
+        names = ['geometry_segments', 'probe', 'columns']
         frozen = column_parallel.freeze(engine, names)
         column_parallel._init(frozen, method, points, offsets, profile, column_parallel.SOURCE_HASHES)
         selected = slice(2, 15)
@@ -230,7 +230,7 @@ def test_partial_worker_then_serial_retry_keeps_global_cell_ownership(kind, tmp_
     monkeypatch.setattr(column_parallel, 'CHUNK', 4)
     monkeypatch.setattr(column_parallel, 'parallel_columns', partial_build)
     coordinates = dict(starts=starts, cell_off=offsets, dirs=dirs)
-    assert column_parallel.fill_columns(out, kind, coordinates, old, parameter) is out
+    assert column_parallel.fill_columns(out, kind, coordinates, old, parameter, 2) is out
     np.testing.assert_array_equal(out, expected)
 
 
@@ -238,11 +238,10 @@ def test_strato_table_threads_keep_irregular_cell_ownership(monkeypatch):
     from sosfuse2.atmosphere import column_sidecars, stratosphere
     from sosfuse2.rays import shell_segments
 
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'table-v1')
     monkeypatch.setattr(column_parallel, 'MIN_RAYS', 1)
     monkeypatch.setattr(column_parallel, 'TASK_CHUNKS', 1)
     monkeypatch.setattr(column_parallel, 'CHUNK', 4)
-    old = SimpleNamespace(probe=shell_segments)
+    old = SimpleNamespace(probe=shell_segments, columns=ColumnSettings(), table_cache=None)
     starts, offsets, dirs = irregular_cells()
     profile = stratosphere.profile_config({})
     serial = np.zeros(len(dirs), 'f4')

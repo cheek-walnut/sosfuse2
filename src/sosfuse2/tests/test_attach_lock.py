@@ -1,6 +1,7 @@
 """attach_lock_name (precompute.attach_cache): synthetic state dicts, no solver, no CuPy."""
 
 from sosfuse2.foundation import paths
+from sosfuse2.atmosphere.column_settings import ColumnSettings
 import copy
 import json
 import types
@@ -9,6 +10,7 @@ import numpy as np
 from sosfuse2.precompute.attach_cache import attach_lock_name
 from sosfuse2.atmosphere.stratosphere import _geometry_key, profile_config
 
+SCOPE = types.SimpleNamespace(b=types.SimpleNamespace(sh=types.SimpleNamespace(old=types.SimpleNamespace(columns=ColumnSettings()))))
 STATES = json.loads((paths.FIXTURES / 'states_lutv2_strato_usstd.json').read_text())['states']
 
 
@@ -47,7 +49,7 @@ class AttachLockName(unittest.TestCase):
             cfg=dict(nmu=1, nphi=2, path_n=4),
             sun=types.SimpleNamespace(h=np.arange(2.0), x=np.arange(3.0), col=np.ones((2, 3))),
         )
-        key = lambda state: _geometry_key(types.SimpleNamespace(geo=geo, fuse_state=state), None, profile_config(state))
+        key = lambda state: _geometry_key(types.SimpleNamespace(geo=geo, fuse_state=state), SCOPE, profile_config(state))
         a = key(self.base)
         for change in (
             dict(ssa=0.001),
@@ -81,7 +83,7 @@ class AttachLockName(unittest.TestCase):
         ]
         names = {}
         for state in states:
-            key = _geometry_key(types.SimpleNamespace(geo=geo, fuse_state=state), None, profile_config(state))
+            key = _geometry_key(types.SimpleNamespace(geo=geo, fuse_state=state), SCOPE, profile_config(state))
             names.setdefault(key, set()).add(attach_lock_name(state))
         self.assertTrue(all(len(v) == 1 for v in names.values()), names)
         self.assertEqual(len(names), 2)  # 21 km s3 and 22 km s5 in the test set

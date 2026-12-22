@@ -105,7 +105,7 @@ def test_attach_geometry_key_covers_the_files_of_the_ground_preparation(monkeypa
 
     s, profile = solver(), {'center': 21.0, 'sigma': 3.0, 'norm': 1.0}
     real = content_identity.file_sha
-    base = stratosphere._geometry_key(s, None, profile)
+    base = stratosphere._geometry_key(s, s.ctx, profile)
     used = (incoming_quadrature.incoming, shell_segments.frame, shell_segments.boundaries, shell_segments.SunGeometry.lookup)
     names = {str(Path(inspect.getsourcefile(f)).resolve().relative_to(paths.PKG)) for f in used}
     assert names == {'rays/incoming_quadrature.py', 'rays/shell_segments.py'}
@@ -116,7 +116,7 @@ def test_attach_geometry_key_covers_the_files_of_the_ground_preparation(monkeypa
             return 'f' * 64 if str(Path(path).resolve().relative_to(paths.PKG)) == _name else value
 
         monkeypatch.setattr(stratosphere.source_identity, 'file_sha', changed)
-        assert stratosphere._geometry_key(s, None, profile) != base, name
+        assert stratosphere._geometry_key(s, s.ctx, profile) != base, name
         monkeypatch.setattr(stratosphere.source_identity, 'file_sha', real)
 
 
@@ -163,7 +163,8 @@ def test_ground_boundary_columns_follow_the_column_method(monkeypatch, method, d
     from sosfuse2.backends import numpy_reference
     from sosfuse2.rays import column_table
 
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', method)
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
+
     calls = []
     edges = np.ones((3, 2))
 
@@ -185,7 +186,7 @@ def test_ground_boundary_columns_follow_the_column_method(monkeypatch, method, d
     monkeypatch.setattr(stratosphere, 'columns', columns)
     base = np.ones((3, 5))
     g = dict(p=np.array([0.0, 0.0, 6371.1]), d=np.eye(3), end_columns=base, edges=edges)
-    c = dict(strato_old='old-s', strato_profile='profile')
+    c = dict(columns=ColumnSettings(main_method=method), strato_old='old-s', strato_profile='profile')
     if density:
         c['density_optics'] = dict(old='old-d', mask=1)  # air selected, ozone not
     endcol, stcol = numpy_reference.boundary_end_columns(g, c, True)
@@ -211,7 +212,7 @@ def test_ground_boundary_columns_of_real_rays_agree_between_methods(tmp_path, mo
     from sosfuse2.jobs.pipeline_payload import PreparedSegments
     from sosfuse2.rays import column_table, shell_segments
 
-    monkeypatch.setenv('SOSFUSE2_COLUMN_TABLE_CACHE', str(tmp_path))
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
     old = types.SimpleNamespace(
         probe=types.SimpleNamespace(boundaries=shell_segments.boundaries), geometry_segments=None, domain=None
     )
@@ -225,11 +226,13 @@ def test_ground_boundary_columns_of_real_rays_agree_between_methods(tmp_path, mo
     g = dict(p=p, d=d, end_columns=np.zeros((3, 5)), edges=edges)
     reference = None
     for method in ('exact', 'table-v1'):
-        monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', method)
         column_table._MEMO.clear()
         prepared = PreparedSegments.__new__(PreparedSegments)  # as in the queue service: no probe, only the domain
         prepared.domain, prepared.rows = column_table.Domain(), {}
-        _, stcol = numpy_reference.boundary_end_columns(g, dict(strato_old=prepared, strato_profile=profile), True)
+        prepared.columns = ColumnSettings(main_method=method)
+        prepared.table_cache = str(tmp_path)
+        constants = dict(columns=prepared.columns, strato_old=prepared, strato_profile=profile)
+        _, stcol = numpy_reference.boundary_end_columns(g, constants, True)
         assert stcol.dtype == np.float32 and (stcol > 0).all()
         reference = stcol if reference is None else reference
         np.testing.assert_allclose(stcol, reference, rtol=1e-4)

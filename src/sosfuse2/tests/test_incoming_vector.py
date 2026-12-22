@@ -2,12 +2,11 @@
 
 # ruff: noqa: F821  -- accepted_ring_edges/accepted are verbatim copies of the original engine code, rebound at run time to the
 # engine module globals (sh, R, ...) with types.FunctionType (see the test body), so those names are not module names here.
-import os
 from pathlib import Path
 import tempfile
 import types
 import unittest
-from unittest import mock
+from sosfuse2.solve.solver_settings import SolverSettings, Preparation
 import numpy as np
 from sosfuse2.checks.numerical_checks import assert_equivalent
 from sosfuse2.solve import ray_geometry
@@ -110,11 +109,9 @@ def accepted(r, chi, nmu, nphi, a=4.0, rings=True):
 
 class IncomingTests(unittest.TestCase):
     def test_original_loop_bytes(self):
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch.dict(os.environ, {'SOSFUSE2_SUN_WORKERS': '1', 'SOSFUSE2_GROUND_WORKERS': '1'}),
-        ):
-            _, scope, _ = ray_geometry.create(Path(tmp), 'selftest', [550.0], 'numpy')
+        settings = SolverSettings(preparation=Preparation(sun_workers=1, ground_workers=1))
+        with tempfile.TemporaryDirectory() as tmp:
+            _, scope, _ = ray_geometry.create(Path(tmp), 'selftest', [550.0], 'numpy', settings=settings)
         legacy = scope.b.legacy
         env = dict(np=np, R=6371.0, sh=scope.b.sh)
         env['ring_edges'] = types.FunctionType(accepted_ring_edges.__code__, env)

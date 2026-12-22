@@ -2,7 +2,6 @@
 
 import json
 import multiprocessing
-import os
 import time
 import types
 from concurrent.futures import ProcessPoolExecutor
@@ -18,17 +17,8 @@ _STATE = None
 _SOURCE_DRIFT = None
 
 
-def workers():
-    raw = os.environ.get(ENV, '').strip()
-    if not raw:
-        return default_workers()
-    try:
-        value = int(raw)
-        if value > 0:
-            return value
-    except ValueError:
-        pass
-    raise ValueError('E_GROUND_WORKERS: expected positive integer')
+def workers(count):
+    return default_workers() if count is None else count
 
 
 def _functions(scope, sun):
@@ -105,8 +95,8 @@ def _cell(f, data, kind, task):
     return loc, w, sc, lit, col, st, ssc, ec, re
 
 
-def _map(f, data, kind, tasks):
-    count = workers()
+def _map(f, data, kind, tasks, count):
+    count = workers(count)
     started = time.monotonic()
     if count > 1 and len(tasks) > 1:
         result, reason = 'parallel', None
@@ -133,25 +123,23 @@ def _map(f, data, kind, tasks):
     return [_cell(f, data, kind, task) for task in tasks]
 
 
-def cells(s, scope, kind, optics=None, profile=None, suncol=None, method=None):
-    """method: density.sun_method() value for the PROFILE columns (resolved here when omitted), shipped to every worker."""
-    from ..atmosphere.density import SUN_METHODS, sun_method
+def cells(s, scope, kind, optics=None, profile=None, suncol=None, *, method):
+    from ..atmosphere.density import SUN_METHODS
 
-    method = 'gl' if optics is None else sun_method() if method is None else method
     if method not in SUN_METHODS:
         raise ValueError('E_SUN_METHOD: expected gl or exact')
     g = s.geo
     sun = types.SimpleNamespace(h=g.sun.h, x=g.sun.x, col=g.sun.col, domain=g.sun.domain)
     optics = None if optics is None else {k: v for k, v in optics.items() if k != 'old'}
     data = (g.h, g.chi, 6371.0 if kind == 'strato' else scope.b.R, sun, optics, profile, suncol, method)
-    return _map(_functions(scope, g.sun), data, kind, list(range(g.ns)))
+    return _map(_functions(scope, g.sun), data, kind, list(range(g.ns)), scope.preparation.ground_workers)
 
 
 def aerosol(scope, sun, p, d):
     if not len(d):
         return np.empty(0)
     tasks = [(p[lo : lo + 8192], d[lo : lo + 8192]) for lo in range(0, len(d), 8192)]
-    return np.concatenate(_map(_functions(scope, sun), None, 'aerosol', tasks))
+    return np.concatenate(_map(_functions(scope, sun), None, 'aerosol', tasks, scope.preparation.ground_workers))
 
 
 _REFRACTED_GEOMETRY = {}
@@ -170,7 +158,9 @@ def refracted_ground_geometry(s, scope, layer):
         return [(loc, w, col, st, np.cos(ec), re < 6371.0 + 1e-5) for loc, w, _, _, col, st, _, ec, re in held]
     import hashlib
 
-    from ..atmosphere.density import profile_identity, sun_method
+    from ..atmosphere.density import profile_identity
+
+    method = scope.b.sh.old.columns.sun_method
 
     optics = s.density_optics
     digest = hashlib.sha256()
@@ -179,12 +169,12 @@ def refracted_ground_geometry(s, scope, layer):
     digest.update(json.dumps(dict(
         state=s.fuse_state, cfg=s.geo.cfg, radius=scope.b.R, domain=getattr(scope, 'domain', None) and scope.domain.identity(),
         layer=layer and [layer['profile'][k] for k in ('center', 'sigma', 'norm')],
-        density=[optics['mask'], profile_identity(optics)['sha256'], sun_method()],
+        density=[optics['mask'], profile_identity(optics)['sha256'], method],
     ), sort_keys=True, default=str).encode())
     key = digest.hexdigest()
     if key not in _REFRACTED_GEOMETRY:
         _REFRACTED_GEOMETRY.clear()  # one state at a time
-        _REFRACTED_GEOMETRY[key] = cells(s, scope, 'refracted', optics, layer['profile'] if layer else None)
+        _REFRACTED_GEOMETRY[key] = cells(s, scope, 'refracted', optics, layer['profile'] if layer else None, method=method)
     return _REFRACTED_GEOMETRY[key]
 
 

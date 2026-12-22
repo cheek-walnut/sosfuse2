@@ -17,10 +17,9 @@ import numpy as np
 
 from ..atmosphere.components import check_external_optics, optics_table_hashes
 from ..backends import vram_trace
-from ..precompute import attach_cache
 from ..solve import configuration
 from .geometry_lease import register_geometry
-from .run_inputs import RunInputs, create_configured
+from .run_inputs import RunInputs, create_configured, create_cached
 from .run_session import RunResources, configure_compile_cache
 from .solve_worker import chunk_summary, phase, solve_chunk
 
@@ -143,7 +142,7 @@ def _build_chunk(job, index, *, prepare_table=False):
         geometry_cache=a.geometry_cache,
     )
     report = partial(phase, job.name, 'attach_cache', chunk=index)
-    s, scope = attach_cache.cached(inputs.state, create, report=report)
+    s, scope = create_cached(inputs.state, create, inputs.settings, report=report)
     check_external_optics(inputs.external_optics, optics_table_hashes(inputs.state, external_only=True, solver=s))
     return Chunk(index, waves, s, scope, _query_plan(job, s) if prepare_table else None)
 
@@ -260,7 +259,7 @@ def _solve_source(job, chunk, geometry):
     _report_source(job, chunk.index, stats, timings, seconds)
     host = s.kernel.host(held.field)
     moment = None
-    if os.environ.get('SOSFUSE2_EXPORT_MOMENT') == '1':
+    if held.solver.export_moment:
         # One extra apply() on the converged source: its radiance moments (4 coherency + K scalar SH) are consistent with
         # the source that table.npz is made from (the loop's last apply saw the pre-mixing iterate). Enabled by SOSFUSE2_EXPORT_MOMENT.
         held.solver.apply(held.field)
@@ -323,6 +322,7 @@ def _solve_in_service(job, chunk, geometry, prepared, buffers, on_sent):
         shared=buffers,
         chunk=chunk.index,
         on_sent=on_sent,
+        anderson_history=job.inputs.settings.anderson_history,
     )
     trace = timings.pop('vram_trace', None)
     deferred = DeferredTable.capture(chunk.index, chunk.count, chunk.s, prepared, collected)

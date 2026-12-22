@@ -120,7 +120,7 @@ def _prepare_observer(s, geometry, options):
     prepared = {}
 
     def capture(_s, raws, _field, _first, _group, _bundle):
-        bundle = query_bundle(raws, 32 if options.fixed_boxes else 64, np)
+        bundle = query_bundle(raws, 32 if options.fixed_boxes else 64, np, geometry_workers=s.ctx.preparation.geometry_workers)
         prepare_bundle(s.kernel, s.kernel.setup(s, bundle.nq), bundle)
         prepared.update(raws=raws, bundle=bundle)
         return [np.zeros((len(g['d']), s.W, 4), 'f4') for g in raws]
@@ -143,7 +143,7 @@ def _prepare_observer(s, geometry, options):
 
 
 def persistent_chunk(
-    s, geometry, tables, a, name, emit, *, tol=None, shared=None, on_sent=None, chunk, anderson_history=None
+    s, geometry, tables, a, name, emit, *, tol=None, shared=None, on_sent=None, chunk, anderson_history
 ):
     """The CPU worker owns preparation and replays the observer between evaluations."""
     import sys
@@ -152,11 +152,6 @@ def persistent_chunk(
     with _persistent_connection(root) as conn:
         if os.environ.get('SOS_PERSISTENT_TEST_PREP_FAIL') == name:
             raise RuntimeError('E_PERSISTENT_PREPARE_INJECTED')
-        if anderson_history is None:
-            # Until callers pass settings.
-            from ..solve.solver_settings import parse_history
-
-            anderson_history = parse_history(os.environ)
         prepared, observe = _prepare_observer(s, geometry, a)
         payload = persistent_payload(
             s, geometry, tables, prepared, a.backend, shared, chunk=chunk, anderson_history=anderson_history

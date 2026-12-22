@@ -40,7 +40,8 @@ def test_density_attach_failure_can_be_retried(monkeypatch):
     s.prepare_ground = prepare_ground
     scope = NS(b=NS(sh=NS(old=old)), prepare_cached_profile=lambda *args: False)
     monkeypatch.setattr(density, 'build', lambda *a: dict(scale=2., mask=0))
-    monkeypatch.setattr(density, 'sun_method', lambda: 'exact')
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
+    old.columns = ColumnSettings(sun_method='exact')
     original = old.total_columns
     with pytest.raises(RuntimeError, match='E_TEST'):
         density.attach(s, scope)
@@ -61,7 +62,8 @@ def test_density_attach_failure_restores_absorption_slot(monkeypatch):
     s.prepare_ground = prepare_ground
     scope = NS(b=NS(sh=NS(old=old)), prepare_cached_profile=lambda *args: False)
     monkeypatch.setattr(density, 'build', lambda *a: dict(scale=2., mask=0, absorption_wavelength_nm=500.0))
-    monkeypatch.setattr(density, 'sun_method', lambda: 'exact')
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
+    old.columns = ColumnSettings(sun_method='exact')
     with pytest.raises(RuntimeError, match='E_TEST'):
         density.attach(s, scope)
     assert s.ext[0, 0] == 2 and s.ext[2, 0] == 5

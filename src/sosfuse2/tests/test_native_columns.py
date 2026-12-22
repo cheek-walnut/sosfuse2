@@ -16,9 +16,11 @@ from sosfuse2.rays import column_table as ct, ray_columns as rays, shell_segment
 
 
 def model(domain):
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
+
     aerosol = tropo_profile.ExponentialProfile(1.2, clamp=True)
     geometry = partial(shell.geometry_segments, aerosol, domain=domain)
-    old = SimpleNamespace(domain=domain, profiles=partial(shell.profiles, aerosol, domain=domain),
+    old = SimpleNamespace(columns=ColumnSettings(), domain=domain, profiles=partial(shell.profiles, aerosol, domain=domain),
                           probe=SimpleNamespace(gl=shell.gl, boundaries=partial(shell.boundaries, domain=domain)),
                           geometry_segments=geometry, _strato_quadrature=(geometry, rays.strato_columns))
     z = np.arange(domain.n) * domain.step_km
@@ -80,7 +82,6 @@ def test_partial_native_sum_is_discarded(monkeypatch, family):
 def test_sun_segments_exact_and_layer(monkeypatch, tmp_path, top_km, limit, upper):
     lib = native()
     monkeypatch.setattr(top, 'NORMALIZATION_TOP_KM', limit)
-    monkeypatch.setenv(sun_parallel.ENV, '1')
     domain = top.Domain(top_km, .5, (top_km,), upper)
     old, optics = model(domain)
     h = np.array([0., .1, 13., limit - .1, limit, top_km])
@@ -99,8 +100,8 @@ def test_sun_segments_exact_and_layer(monkeypatch, tmp_path, top_km, limit, uppe
     p, d = np.concatenate((point, point)), np.concatenate((d, -d))
     edges = np.tile([0., 1e-6], (len(p), 1))
     def calculate():
-        base = sun_parallel.rows(old, h, x, shell.R, 32)
-        corrected = sun_parallel.rows(old, h, x, shell.R, 32, base, optics)
+        base = sun_parallel.rows(old, h, x, shell.R, 32, method='gl', count=1)
+        corrected = sun_parallel.rows(old, h, x, shell.R, 32, base, optics, method='gl', count=1)
         return (base, corrected, stratosphere.solar_grid(solver, old, layer),
                 rays.integrate(p, d, old, optics=optics, edges=edges)[1],
                 stratosphere.columns(p, d, old, layer),
@@ -140,7 +141,7 @@ def test_profile_tables(monkeypatch, tmp_path, ground):
 def test_native_keys(monkeypatch, setting):
     def keys():
         spec = ct.descriptor('exp', height=8.)
-        return (Path(native()._name), ct.table_key(spec)['source'], shell.SunGeometry.identity(1, 1.2, None))
+        return (Path(native()._name), ct.table_key(spec, method='table-v1')['source'], shell.SunGeometry.identity(1, 1.2, None))
     before = keys()
     if setting == 'source':
         source = native_columns.source() + '\n/* distinct input */\n'
@@ -159,21 +160,20 @@ def test_reject_wrong_native_buffer(bad):
 
 
 def test_disk_tables_invalidate_after_source_edit(tmp_path, monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_COLUMN_TABLE_CACHE', str(tmp_path))
     monkeypatch.setattr(ct, 'NA', 4)
     monkeypatch.setattr(ct, 'NX', 4)
     build = Mock(side_effect=lambda *_: np.full((4, 4), float(build.call_count)))
     monkeypatch.setattr(ct, 'build_table', build)
     monkeypatch.setattr(ct, '_MEMO', ct.OrderedDict())
     spec = ct.descriptor('exp', height=8.)
-    first = ct.tables(spec)['ground']
+    first = ct.tables(spec, str(tmp_path))['ground']
     ct._MEMO.clear()
-    np.testing.assert_array_equal(ct.tables(spec)['ground'], first)
+    np.testing.assert_array_equal(ct.tables(spec, str(tmp_path))['ground'], first)
     assert build.call_count == 2
     source = native_columns.source() + '\n/* distinct input */\n'
     monkeypatch.setattr(native_columns, 'source', lambda: source)
     ct._MEMO.clear()
-    assert not np.array_equal(ct.tables(spec)['ground'], first)
+    assert not np.array_equal(ct.tables(spec, str(tmp_path))['ground'], first)
     assert build.call_count == 4
 
 
@@ -315,7 +315,6 @@ def test_tiny_columns_with_absolute_floors(tmp_path, monkeypatch):
 
 def test_grazing_rows_keep_scalar_rounding(monkeypatch, tmp_path):
     native()
-    monkeypatch.setenv(sun_parallel.ENV, '1')
     monkeypatch.setattr(top, 'NORMALIZATION_TOP_KM', 79.8)
     domain = top.Domain(200., .5, (200.,), 'us76_neff')
     old, optics = model(domain)
@@ -326,8 +325,8 @@ def test_grazing_rows_keep_scalar_rounding(monkeypatch, tmp_path):
     heights = np.array([58.327126961464046])
     x = np.linspace(0, 1, 80)
     def rows():
-        base = sun_parallel.rows(old, heights, x, ct.R, 32)
-        return base, sun_parallel.rows(old, heights, x, ct.R, 32, base, optics)
+        base = sun_parallel.rows(old, heights, x, ct.R, 32, method='gl', count=1)
+        return base, sun_parallel.rows(old, heights, x, ct.R, 32, base, optics, method='gl', count=1)
     result = rows()
     no_compiler(monkeypatch, tmp_path)
     for got, reference in zip(result, rows()):
@@ -353,7 +352,6 @@ def test_linear_column_and_noncontiguous_rays(monkeypatch, tmp_path):
 def test_solar_hooks_keep_row_inputs(monkeypatch, hook):
     from dataclasses import dataclass
 
-    monkeypatch.setenv(sun_parallel.ENV, '1')
     old, optics = model(top.Domain())
     h, x = np.array([4., 9.]), np.linspace(0, 1, 5)
     base = np.zeros((len(h), len(x), 5))
@@ -395,23 +393,22 @@ def test_solar_hooks_keep_row_inputs(monkeypatch, hook):
 
     with monkeypatch.context() as ordinary:
         ordinary.setattr(sun_parallel, '_native_rows', lambda *args: False)
-        expected = sun_parallel.rows(old, h, x, ct.R, 8, base, optics)
+        expected = sun_parallel.rows(old, h, x, ct.R, 8, base, optics, method='gl', count=1)
         trace = calls.copy()
     calls.clear()
-    actual = sun_parallel.rows(old, h, x, ct.R, 8, base, optics)
+    actual = sun_parallel.rows(old, h, x, ct.R, 8, base, optics, method='gl', count=1)
     assert calls == trace and calls
     np.testing.assert_array_equal(actual, expected)
 
 
 def test_probe_and_shell_domains_are_independent(monkeypatch):
     native()
-    monkeypatch.setenv(sun_parallel.ENV, '1')
     domain = top.Domain(200., .5, (200.,), 'us76_neff')
     old, _ = model(domain)
     old.probe.boundaries = partial(shell.boundaries, domain=top.Domain(120., .5, (120.,), 'vacuum'))
     h, x = np.array([0., 3., 12.]), np.linspace(0, 1, 21)
-    got = sun_parallel.rows(old, h, x, ct.R, 16)
-    want = [sun_parallel._row(old, y, x, ct.R, 16, None, None) for y in h]
+    got = sun_parallel.rows(old, h, x, ct.R, 16, method='gl', count=1)
+    want = [sun_parallel._row(old, y, x, ct.R, 16, None, None, 'gl') for y in h]
     np.testing.assert_allclose(got, want, rtol=1e-12, atol=0.)
 
 

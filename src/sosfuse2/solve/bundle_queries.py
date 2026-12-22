@@ -80,17 +80,17 @@ def query_groups(raws, group):
     return groups, sizes
 
 
-def query_bundle(raws, group, xp, *, refraction=False):
+def query_bundle(raws, group, xp, *, geometry_workers, refraction=False):
     """Pack one batch and remember the raw pack sizes for both scattering orders."""
     from .ray_bundle import Bundle
 
     if group == 1:
         # Each sightline keeps its own frame. Avoid one Python dictionary per ray.
-        bundle = Bundle(raws, xp, per_ray=True, refraction=refraction)
+        bundle = Bundle(raws, xp, per_ray=True, refraction=refraction, geometry_workers=geometry_workers)
         bundle.sizes = [len(g['d']) for g in raws]
     else:
         groups, sizes = query_groups(raws, group)
-        bundle = Bundle(groups, xp, refraction=refraction)
+        bundle = Bundle(groups, xp, refraction=refraction, geometry_workers=geometry_workers)
         bundle.sizes = sizes
     return bundle
 
@@ -103,7 +103,10 @@ def state_bundle(s, raws, group):
     if s.kernel.xp is np:
         return None
     with stage('table_bundle'):
-        return query_bundle(raws, group, s.kernel.xp, refraction=hasattr(s, 'solar_beams'))
+        return query_bundle(
+            raws, group, s.kernel.xp, refraction=hasattr(s, 'solar_beams'),
+            geometry_workers=s.ctx.preparation.geometry_workers,
+        )
 
 
 def launch_query(s, field, first, bundle, table_query):
@@ -136,8 +139,8 @@ def evaluate_query(s, raws, field, first, group, bundle=None, *, table_query=Fal
             constants = [kernel.setup(s, g['nq']) for g in raws]
             from sosfuse2.backends import mlx_backend
 
-            if mlx_backend.enabled():
-                values = mlx_backend.query(raws, constants, packed, first)
+            if kernel.mlx.enabled:
+                values = mlx_backend.query(raws, constants, packed, first, mlx=kernel.mlx)
                 if values is not None:
                     return values
             return [numpy_reference.transport(g, c, packed, first, statistics=kernel.metrics) for g, c in zip(raws, constants)]

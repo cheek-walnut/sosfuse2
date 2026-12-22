@@ -643,17 +643,18 @@ def test_partial_spectral_chunk_keeps_last_lane_and_uses_same_layout(physical, g
     from sosfuse2.atmosphere import density
 
     waves = np.linspace(400, 700, physical, dtype='f4')
-    inputs = SimpleNamespace(name='chunk', state={}, external_optics={}, prepare=tmp_path, cfg={})
+    from sosfuse2.solve.solver_settings import SolverSettings
+
+    inputs = SimpleNamespace(settings=SolverSettings(), name='chunk', state={}, external_optics={}, prepare=tmp_path, cfg={})
     args = SimpleNamespace(backend='numpy', block_size=128, geometry_cache=None)
     job = run_chunks.ChunkJob(args, inputs, grid=None, waves=[None] * (groups - 1) + [waves], held=None,
                               persistent=False, trace=None)
     created = []
     def create(path, cfg, wavelengths, *args, **kw):
         created.append(wavelengths)
-        return SimpleNamespace(kernel=SimpleNamespace(xp=np, profile_n=161, split=SimpleNamespace())), None
+        return SimpleNamespace(kernel=SimpleNamespace(xp=np, profile_n=161, split=SimpleNamespace())), SimpleNamespace()
 
     monkeypatch.setattr(run_chunks, 'create_configured', create)
-    monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)
     events = []
     monkeypatch.setattr(run_chunks, 'phase', lambda *args, **kw: events.append((args, kw)))
     monkeypatch.setattr(density, 'evidence', lambda *args: {})

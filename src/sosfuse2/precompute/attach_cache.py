@@ -49,49 +49,43 @@ def _first_writer(ready):
     yield False
 
 
-def _assemble(create, folder, setting, before):
+def _assemble(create, folder, before):
     """Link published inputs, run the builder in isolation, then publish new geometry."""
     with TemporaryDirectory(prefix='overlay-', dir=folder) as root:
         private = Path(root)
         for name in before:
             os.link(folder / name, private / name)
-        os.environ['STRATO_ATTACH_CACHE'] = root
-        try:
-            solver, scope = create()
-        finally:
-            os.environ['STRATO_ATTACH_CACHE'] = setting
+        solver, scope = create(private)
         for name in _published(private) - before:
             os.replace(private / name, folder / name)
     return solver, scope
 
 
-def cached(state, create, *, report=None):
-    """Call create() exactly once and return its (solver, scope) pair.
+def cached(state, create, folder, *, report=None):
+    """Call create(attach_cache) exactly once and return its (solver, scope) pair.
 
     The geometry-only prefetch uses the same publication path without a phase
     record. A following worker can count that publication as a cache hit.
     """
     start = time.monotonic()
-    setting = os.environ.get('STRATO_ATTACH_CACHE', '')
-    if not setting.strip():
-        pair = create()
+    if folder is None:
+        pair = create(None)
         if report is not None:
             report(result='disabled', seconds=time.monotonic() - start)
         return pair
 
-    folder = Path(setting.strip())
     folder.mkdir(parents=True, exist_ok=True)
     group = attach_lock_name(state)
     result = 'unused'
     details = dict(lock=group, lock_wait_seconds=0.0)
     if group is None:
-        pair = create()
+        pair = create(folder)
     else:
         ready = folder / f'{group}.done'
         with _first_writer(ready) as locked:
             details.update(locked=locked, lock_wait_seconds=time.monotonic() - start)
             before = _published(folder)
-            pair = _assemble(create, folder, setting, before)
+            pair = _assemble(create, folder, before)
             solver, scope = pair
             optics = getattr(solver, 'strato', None)
             if optics is not None:

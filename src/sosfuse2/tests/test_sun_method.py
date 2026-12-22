@@ -1,4 +1,4 @@
-"""SOSFUSE2_SUN_METHOD (density.sun_method) = exact PROFILE columns of the sun table and first-ground rays.
+"""SOSFUSE2_SUN_METHOD (ColumnSettings.sun_method) = exact PROFILE columns of the sun table and first-ground rays.
 
 CPU only; every cache root is a temporary folder. The reference is GL64/GL128 between the PROFILE knot crossings and the
 tangent point (no antiderivative), as measured in a larger sweep (observed maxima).
@@ -8,7 +8,6 @@ import contextlib
 import io
 import json
 import math
-import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
@@ -16,6 +15,9 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from sosfuse2.atmosphere.column_settings import ColumnSettings
+from sosfuse2.precompute.preparation_settings import Preparation
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.checks.numerical_checks import assert_equivalent
 
 from sosfuse2.atmosphere import density, stratosphere as st
@@ -111,9 +113,9 @@ class SunMethodTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.tmp.name)
-        with mock.patch.dict(os.environ, SERIAL), mock.patch.object(host_cache, 'ROOT', cls.root / 'hc'):
-            os.environ.pop(density.SUN_METHOD_ENV, None)
-            s, cls.scope, _ = ray_geometry.create(cls.root / 'prepare', 'selftest', [550.0], 'numpy')
+        with mock.patch.object(host_cache, 'ROOT', cls.root / 'hc'):
+            settings = SolverSettings.from_environment(SERIAL)
+            s, cls.scope, _ = ray_geometry.create(cls.root / 'prepare', settings=settings)
         cls.old = cls.scope.b.sh.old
         s.geo.h = np.array([0.0, 0.1, 25.0])
         s.geo.chi = np.deg2rad([0.0, 80.0, 93.0])
@@ -138,8 +140,7 @@ class SunMethodTests(unittest.TestCase):
         cls.external = dict(external641(), old=cls.old)
         cls.h = np.array([0.0, 0.1, 13.0, 40.0, 80.0])
         cls.x = np.linspace(0, 1, 21)
-        with mock.patch.dict(os.environ, SERIAL):
-            cls.base = sp.rows(cls.old, cls.h, cls.x, R, 32)
+        cls.base = sp.rows(cls.old, cls.h, cls.x, R, 32, method='gl', count=1)
 
     @classmethod
     def tearDownClass(cls):
@@ -147,22 +148,17 @@ class SunMethodTests(unittest.TestCase):
 
     def rows(self, optics, method, workers=1):
         log = io.StringIO()
-        with mock.patch.dict(os.environ, {sp.ENV: str(workers)}), contextlib.redirect_stdout(log):
-            out = sp.rows(self.old, self.h, self.x, R, 32, self.base, optics, method)
+        with contextlib.redirect_stdout(log):
+            out = sp.rows(self.old, self.h, self.x, R, 32, self.base, optics, method=method, count=workers)
         return out, [json.loads(l) for l in log.getvalue().splitlines()]
 
     def test_1_switch_values(self):
         for value, want in ((None, 'gl'), ('', 'gl'), (' gl ', 'gl'), ('exact', 'exact')):
-            with mock.patch.dict(os.environ, {} if value is None else {density.SUN_METHOD_ENV: value}):
-                if value is None:
-                    os.environ.pop(density.SUN_METHOD_ENV, None)
-                self.assertEqual(density.sun_method(), want)
+            environ = {} if value is None else {density.SUN_METHOD_ENV: value}
+            self.assertEqual(ColumnSettings.from_environment(environ).sun_method, want)
         for value in ('GL', 'gl32', 'exact ' + 'x'):
-            with (
-                mock.patch.dict(os.environ, {density.SUN_METHOD_ENV: value}),
-                self.assertRaisesRegex(ValueError, 'E_SUN_METHOD'),
-            ):
-                density.sun_method()
+            with self.assertRaisesRegex(ValueError, 'E_SUN_METHOD'):
+                ColumnSettings.from_environment({density.SUN_METHOD_ENV: value})
         with self.assertRaisesRegex(ValueError, 'E_SUN_METHOD'):
             self.rows(self.optics[3], 'exact32')
         with self.assertRaisesRegex(ValueError, 'E_SUN_METHOD'):
@@ -217,15 +213,15 @@ class SunMethodTests(unittest.TestCase):
         self.assertEqual(events[0]['result'], 'fallback')
         self.assertEqual(events[0]['reason'], 'E_TEST_SUN_WORKER')
         assert_equivalent(actual, expected)
-        with mock.patch.dict(os.environ, {density.SUN_METHOD_ENV: 'exact'}):  # omitted method = the switch
-            assert_equivalent(self.rows(self.external, None)[0], expected)
+        settings = ColumnSettings.from_environment({density.SUN_METHOD_ENV: 'exact'})
+        assert_equivalent(self.rows(self.external, settings.sun_method)[0], expected)
 
     def test_5_ground_cells_host_and_strato(self):
         profile = st.profile_config({})
         suncol = np.zeros(self.s.geo.sun.col.shape[:2])
 
         def run(kind, method, workers):
-            with mock.patch.dict(os.environ, {gp.ENV: str(workers)}), contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(self.scope, 'preparation', Preparation(ground_workers=workers)), contextlib.redirect_stdout(io.StringIO()):
                 return gp.cells(self.s, self.scope, kind, self.external, profile, suncol, method=method)
 
         for kind in ('host', 'strato'):
@@ -268,7 +264,6 @@ class SunMethodTests(unittest.TestCase):
         def create(state, method, cache, name, forbid=False):
             env = dict(SERIAL, SOSFUSE2_HOST_CACHE=cache, **{density.SUN_METHOD_ENV: method})
             patches = [
-                mock.patch.dict(os.environ, env),
                 mock.patch.object(host_cache, 'ROOT', self.root / 'keys'),
                 mock.patch.object(host_cache, 'cached', record),
                 contextlib.redirect_stdout(io.StringIO()),
@@ -281,7 +276,7 @@ class SunMethodTests(unittest.TestCase):
             with contextlib.ExitStack() as stack:
                 for patch in patches:
                     stack.enter_context(patch)
-                s, _, _ = ray_geometry.create(self.root / name, 'selftest', [550.0], 'numpy', state=state)
+                s, _, _ = ray_geometry.create(self.root / name, 'selftest', [550.0], 'numpy', state=state, settings=SolverSettings.from_environment(env))
             return {k: getattr(s, k) for k in ('gm', 'goff', 'gdir', 'gval', 'ext', 'hr')} | dict(
                 sun=s.geo.sun.col, method=s.density_sun_method
             )
@@ -326,8 +321,8 @@ class SunMethodTests(unittest.TestCase):
                     if density_optics is None
                     else NS(geo=geo, fuse_state=state, density_optics=density_optics)
                 )
-                with mock.patch.dict(os.environ, {density.SUN_METHOD_ENV: method}):
-                    keys[density_optics is None, method] = st._geometry_key(s, None, profile)
+                with mock.patch.object(self.old, 'columns', ColumnSettings(sun_method=method)):
+                    keys[density_optics is None, method] = st._geometry_key(s, self.scope, profile)
         self.assertEqual(keys[True, 'gl'], keys[True, 'exact'])  # no PROFILE: the method reads nothing
         self.assertNotEqual(keys[False, 'gl'], keys[False, 'exact'])
 

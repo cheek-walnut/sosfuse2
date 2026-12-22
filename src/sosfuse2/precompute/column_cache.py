@@ -4,7 +4,6 @@ from dataclasses import dataclass, replace
 import fcntl
 import hashlib
 import json
-import os
 from pathlib import Path
 import time
 import warnings
@@ -48,12 +47,18 @@ def cache_key(kernel, bundle, c, kind):
         else {k: repr(float(c['strato_profile'][k])) for k in ('center', 'sigma', 'norm')}
     )
 
+    columns = c['columns']
+    method = method_identity(columns.main_method)
+    if kind == 'strato' and columns.main_method == 'gl24':
+        from ..atmosphere.stratosphere import walk_key
+
+        method = dict(method, walk=walk_key(columns))
     return hashlib.sha256(
         json.dumps(
             dict(
                 version=3,
                 domain=getattr(kernel, 'domain', Domain()).identity(),
-                method=method_identity(),
+                method=method,
                 kind=kind,
                 rays={k: hashes[k] for k in names},
                 parameters=parameters,
@@ -64,12 +69,6 @@ def cache_key(kernel, bundle, c, kind):
             sort_keys=True,
         ).encode()
     ).hexdigest()
-
-
-def job_root():
-    """SOSFUSE2_COLUMN_CACHE_JOB (run_state: its --work-root); unset = no first-use comparison."""
-    text = os.environ.get('SOSFUSE2_COLUMN_CACHE_JOB', '').strip()
-    return Path(text) if text else None
 
 
 def direct(build, shape):
@@ -186,13 +185,13 @@ def cached_columns(kernel, bundle, c, kind, build):
     started = time.monotonic()
     access = _Access()
     shape = (bundle.rays,) if kind == 'strato' else bundle.arrays['end_col'].shape
-    folder = os.environ.get('SOSFUSE2_COLUMN_CACHE')
+    folder = c['preparation'].column_cache
     try:
         if not folder:
             return build()
         access = _Access(result='miss')
         access = replace(access, key=cache_key(kernel, bundle, c, kind))
-        job = job_root()
+        job = c['preparation'].job_root
         root = Path(folder)
         root.mkdir(parents=True, exist_ok=True)
         path = root / (access.key + '.npy')

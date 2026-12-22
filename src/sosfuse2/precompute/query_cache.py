@@ -77,7 +77,7 @@ def get_or_capture(solver, heights, elevation, azimuth, capture):
     """Call capture at most once, including when an optional cache write fails."""
     if (
         getattr(solver, 'host_cache_root', None) is None
-        or not host_cache.enabled()
+        or not solver.ctx.preparation.host_cache
         or getattr(solver, 'observer_refraction', False)
     ):
         return capture()

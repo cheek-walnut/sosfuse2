@@ -8,7 +8,6 @@ Tables are independent of optical coefficients and are cached per profile.
 from collections import OrderedDict
 from functools import lru_cache
 import hashlib
-import os
 from pathlib import Path
 
 import numpy as np
@@ -25,13 +24,6 @@ _MEMO_MAX_PROFILES = 9
 _MEMO = OrderedDict()
 
 
-def method():
-    value = os.environ.get('SOSFUSE2_COLUMN_METHOD', 'table-v1').strip()
-    if value not in ('gl24', 'table-v1', 'exact'):
-        raise ValueError('E_COLUMN_METHOD: expected gl24, table-v1 or exact')
-    return value
-
-
 @lru_cache(None)
 def source_hash():
     h = hashlib.sha256()
@@ -42,9 +34,9 @@ def source_hash():
     return h.hexdigest()
 
 
-def identity():
+def identity(method):
     sources = bytes.fromhex(source_hash()) + bytes.fromhex(native_columns.source_hash())
-    return dict(method=method(), mapping=MAPPING, boundary=BOUNDARY, na=NA, nx=NX,
+    return dict(method=method, mapping=MAPPING, boundary=BOUNDARY, na=NA, nx=NX,
                 source=hashlib.sha256(sources).hexdigest())
 
 
@@ -265,14 +257,13 @@ def _fill_table(out, spec, ground, a, x, u, w, rho, hlo, ztop):
     return True
 
 
-def table_key(spec):
-    return dict(**identity(), profile=spec)
+def table_key(spec, method):
+    return dict(**identity(method), profile=spec)
 
 
-def tables(spec):
-    key = table_key(spec)
+def tables(spec, root):
+    key = table_key(spec, 'table-v1')
     token = array_cache.digest(key)
-    root = os.environ.get('SOSFUSE2_COLUMN_TABLE_CACHE') or os.environ.get('SOSFUSE2_COLUMN_CACHE')
     memo_key = (root, token)
     if memo_key in _MEMO:
         _MEMO.move_to_end(memo_key)
@@ -582,8 +573,8 @@ def minor_pair(optics, rho, sa, sb, describe, integrate):
     return _squared_walk(loops, square, z, u, w, rho, sa, sb, linear)
 
 
-def column(spec, p, d, end, coords=None):
-    if method() == 'exact':
+def column(spec, p, d, end, coords=None, *, method, table_cache):
+    if method == 'exact':
         return exact_columns(spec, p, d, end)
     c = coordinates(p, d, end, spec.get('domain', {}).get('top_km', Z)) if coords is None else coords
     out = np.zeros(len(d))
@@ -616,7 +607,7 @@ def column(spec, p, d, end, coords=None):
         out[direct] = direct_columns(spec, np.broadcast_to(p, d.shape)[direct], d[direct], end[direct])
     use = ~(short | direct | outside)
     if use.any():
-        G = tables(spec)
+        G = tables(spec, table_cache)
         for ground, name in ((True, 'ground'), (False, 'tangent')):
             m = use & (c['ground'] == ground)
             if not m.any():
@@ -641,10 +632,13 @@ def integrate(p, d, old, *, legacy=False, optics=None, profile=None, edges=None)
     domain = getattr(old, 'domain', Domain())
     c = coordinates(p, d, end, domain.top_km)
 
+    def integrate_profile(spec):
+        return column(spec, p, d, end, c, method=old.columns.main_method, table_cache=old.table_cache)
+
     base = (
         np.column_stack(
             [
-                column(lower_descriptor(spec, domain), p, d, end, c)
+                integrate_profile(lower_descriptor(spec, domain))
                 for spec in (
                     molecular(None, 0),
                     aerosol(old),
@@ -658,7 +652,7 @@ def integrate(p, d, old, *, legacy=False, optics=None, profile=None, edges=None)
         else None
     )
     corrected = (
-        np.column_stack([column(molecular(optics, k), p, d, end, c) for k in range(4)]) if optics is not None else None
+        np.column_stack([integrate_profile(molecular(optics, k)) for k in range(4)]) if optics is not None else None
     )
-    st = column(strato(profile), p, d, end, c) if profile is not None else None
+    st = integrate_profile(strato(profile)) if profile is not None else None
     return base, corrected, st

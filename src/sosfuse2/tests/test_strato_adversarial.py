@@ -455,10 +455,15 @@ class TransportChecks(unittest.TestCase):
 
     # The 2048-row chunk loop and its sidecar belong to the gl24 column method; the default table-v1 method fills the
     # columns from the table and never reaches them.
-    @patch.dict(os.environ, {'SOSFUSE2_COLUMN_METHOD': 'gl24'})
     def test_A18_bounded_endpoint_sidecar_and_profile_identity(self):
         from types import SimpleNamespace
 
+        from copy import copy
+        from sosfuse2.atmosphere.column_settings import ColumnSettings
+
+        old = copy(self.old)
+        old.columns = ColumnSettings(main_method='gl24')
+        constants = dict(self.c, strato_old=old, columns=old.columns)
         heights = np.array([50.0, 0.0, 25.0, 35.0])
         offset = np.array([0, 0, 1, 2049, 4097], 'i8')
         starts = np.column_stack([np.zeros(4), np.zeros(4), 6371.0 + heights])
@@ -473,14 +478,14 @@ class TransportChecks(unittest.TestCase):
 
         with patch.object(st, 'columns', side_effect=observed):
             from sosfuse2.solve.bundle_columns import end_columns
-            actual = end_columns(self.s.kernel, bundle, self.c, 'strato')
+            actual = end_columns(self.s.kernel, bundle, constants, 'strato')
         self.assertEqual(sizes, [2048, 2048, 1])
         starts_repeated = np.repeat(starts, np.diff(offset), axis=0)
         expected = original(starts_repeated, dirs, self.old, self.s.strato['profile'], 24).astype('f4')
         np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=0)
         with patch.object(st, 'columns', side_effect=AssertionError('unchanged immutable bundle should reuse sidecar')):
-            self.assertIs(end_columns(self.s.kernel, bundle, self.c, 'strato'), actual)
-        changed = dict(self.c)
+            self.assertIs(end_columns(self.s.kernel, bundle, constants, 'strato'), actual)
+        changed = dict(constants)
         changed['strato_profile'] = st.profile_config(state(center_km=30.0))
         other = end_columns(self.s.kernel, bundle, changed, 'strato')
         self.assertGreater(float(np.max(abs(other - actual))), 0.1)

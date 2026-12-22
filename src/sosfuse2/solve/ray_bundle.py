@@ -151,7 +151,7 @@ def shadow_interval(p, d, cylinder_offset):
     return np.where(active, np.clip(lo, -bound, bound), 0), np.where(active, np.clip(hi, -bound, bound), 0)
 
 
-def device_paths(host):
+def device_paths(host, geometry_workers):
     """Derive FP32 ray and interval constants from original CSR in disjoint ray batches."""
     from concurrent.futures import ThreadPoolExecutor
     from ..foundation.top import NORMALIZATION_TOP_KM
@@ -192,7 +192,7 @@ def device_paths(host):
         edges[e0:e1, 1] = np.where(above, -length, length)
 
     chunks = range(0, len(dirs), chunk)
-    threads = min(len(chunks), workers()) if len(chunks) > 1 else 1
+    threads = min(len(chunks), workers(geometry_workers)) if len(chunks) > 1 else 1
     if threads == 1:
         for lo in chunks:
             fill(lo)
@@ -254,14 +254,14 @@ def layer_paths(p, d, edges_km):
     return np.column_stack([gap, 256 * shell + above, first]).astype('f4')
 
 
-def device_geometry(host):
+def device_geometry(host, geometry_workers):
     """Assemble kernel inputs from raw host CSR or the prepared service payload."""
     from ..rays.shell_segments import R
 
     starts = np.asarray(host['starts'], dtype='f8')
     radius = np.linalg.norm(starts, axis=1)
     origins = np.column_stack((starts, radius - R, radius)).astype('f4')
-    paths = {} if 'ray_geometry' in host else device_paths(host)
+    paths = {} if 'ray_geometry' in host else device_paths(host, geometry_workers)
     return dict(
         host, starts=origins, targets=np.asarray(host['targets'], 'f4'), dirs=np.asarray(host['dirs'], 'f4'), **paths
     )
@@ -270,7 +270,7 @@ def device_geometry(host):
 def upload_geometry(bundle, host, xp, label):
     arrays = host
     if xp is not np:
-        arrays = device_geometry(host)
+        arrays = device_geometry(host, bundle.geometry_workers)
         bundle.host_coordinates = {k: host[k] for k in ('starts', 'targets', 'dirs', 'cell_off')}
     bundle.arrays = {}
     for name, value in arrays.items():
@@ -297,34 +297,8 @@ class Bundle:
     csr_vector packs consecutive groups with equal edge width in one array call.
     """
 
-    # Sidecars are method-scoped even when an existing host Bundle is reused.
-    # Properties also cover __new__ bundles and device promotion's setters.
-    def _columns(self, kind):
-        from ..atmosphere.slant_columns import method
-
-        return self.__dict__.setdefault('_' + kind + '_methods', {}).setdefault(method(), {})
-
-    @property
-    def density_columns(self):
-        return self._columns('density')
-
-    @density_columns.setter
-    def density_columns(self, value):
-        from ..atmosphere.slant_columns import method
-
-        self._density_methods = dict(self.__dict__.get('_density_methods', {}), **{method(): value})
-
-    @property
-    def strato_columns(self):
-        return self._columns('strato')
-
-    @strato_columns.setter
-    def strato_columns(self, value):
-        from ..atmosphere.slant_columns import method
-
-        self._strato_methods = dict(self.__dict__.get('_strato_methods', {}), **{method(): value})
-
-    def __init__(self, groups, xp=np, loop=False, *, refraction=False, per_ray=False):
+    def __init__(self, groups, xp=np, loop=False, *, geometry_workers, refraction=False, per_ray=False):
+        self.geometry_workers = geometry_workers
         with stage('bundle_pack'):
             if groups[0].get('curved_view'):
                 self.curved_view = True
@@ -340,9 +314,10 @@ class Bundle:
             upload_geometry(self, arrays, xp, 'geometry.bundle')
 
     @classmethod
-    def from_packed(cls, host, xp, *, nq, refraction=False, replace=None):
+    def from_packed(cls, host, xp, *, nq, geometry_workers, refraction=False, replace=None):
         """Upload a packed cache, optionally replacing the height-dependent columns."""
         bundle = cls.__new__(cls)
+        bundle.geometry_workers = geometry_workers
         bundle.nq = nq
         bundle.cells = len(host['starts'])
         bundle.rays = int(host['cell_off'][-1])
@@ -393,6 +368,7 @@ class Bundle:
         bundle.arrays = a
         bundle.cells = cells
         bundle.rays = rays
+        bundle.geometry_workers = self.geometry_workers
         bundle.nq = self.nq
         bundle.bytes = sum(v.nbytes for v in a.values())
         return bundle
@@ -411,6 +387,7 @@ def packed_bundles(s, host, *, replace=None, stats=None):
             host,
             kernel.xp,
             nq=s.geo.cfg['path_n'],
+            geometry_workers=s.ctx.preparation.geometry_workers,
             refraction=hasattr(s, 'solar_beams'),
             replace=replace,
         )

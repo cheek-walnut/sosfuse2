@@ -110,7 +110,7 @@ def run(a):
     """Solve all chunks and publish the source and tables under one output lock."""
     _check_run_options(a)
     run_options.set_thread_env(a.threads, os.environ)
-    inputs = resolve_inputs(a)
+    inputs = resolve_inputs(a, os.environ, persistent=bool(os.environ.get('SOS_PERSISTENT_ROOT')))
     with locked_run(a, inputs) as held:
         grid = _prepare_run_grid(a, inputs)
         job = solve_wavelength_chunks(a, inputs, grid, held)

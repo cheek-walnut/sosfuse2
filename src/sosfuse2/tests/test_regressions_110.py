@@ -16,7 +16,7 @@ import pytest
 
 from sosfuse2.jobs import cache_pull, cache_store, cache_transfer, cache_units
 from sosfuse2.precompute import column_parallel
-from sosfuse2.rays import column_table
+from sosfuse2.atmosphere.column_settings import ColumnSettings
 from sosfuse2.atmosphere import density, tropo_profile
 from sosfuse2.checks import reference_checks, testkit
 from sosfuse2.outputs import radiance_table, quantized_table
@@ -32,11 +32,11 @@ from sosfuse2.atmosphere.components import canonical_state, optics_state, physic
 
 
 def test_density_parallel_really_runs_and_matches_serial(monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'gl24')
     monkeypatch.setattr(column_parallel, 'CHUNK', 2)
     monkeypatch.setattr(column_parallel, 'TASK_CHUNKS', 1)
     monkeypatch.setattr(column_parallel, 'MIN_RAYS', 1)
     old = test_optical_components.old_solver()
+    old.columns = ColumnSettings(main_method='gl24')
     optics = test_optical_components.atmosphere(True)
     starts = np.array([[0.0, 0.0, 6371.0], [0.0, 0.0, 6381.0]])
     dirs = np.array([[0.0, 0.0, 1.0], [0.2, 0.0, np.sqrt(0.96)], [0.0, 0.0, 1.0], [0.6, 0.0, 0.8]])
@@ -49,11 +49,11 @@ def test_density_parallel_really_runs_and_matches_serial(monkeypatch):
     np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=0)
 
 
-def test_default_workers_and_column_method(monkeypatch):
-    monkeypatch.delenv(column_parallel.ENV, raising=False)
-    monkeypatch.delenv('SOSFUSE2_COLUMN_METHOD', raising=False)
-    assert column_parallel.workers() == column_parallel.default_workers()
-    assert column_table.method() == 'table-v1'
+def test_default_workers_and_column_method():
+    from sosfuse2.precompute.preparation_settings import Preparation
+
+    assert column_parallel.workers(Preparation().column_workers) == column_parallel.default_workers()
+    assert ColumnSettings().main_method == 'table-v1'
 
 
 @pytest.mark.parametrize('name', ['identity.json', 'source_height.json'])
@@ -442,7 +442,6 @@ def test_strato_v1_without_full_source_still_reports(tmp_path, monkeypatch):
 def test_common_geometry_identity_tracks_endpoint_sources(tmp_path, monkeypatch):
     from sosfuse2.precompute import endpoint_identity as gc
 
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'gl24')
     original_root = gc.ROOT
     for name in gc.UPSTREAM:
         target = tmp_path / name

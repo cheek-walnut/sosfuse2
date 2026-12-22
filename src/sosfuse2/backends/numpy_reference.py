@@ -674,14 +674,14 @@ def _transport(g, c, field, first=False, boundary=None, statistics=None, return_
 
 def boundary_end_columns(g, c, strat):
     """(component end columns, stratospheric end column or None) of the rays that end on the ground. The columns of the
-    selected density profiles and of the stratospheric layer follow the column method (atmosphere/slant_columns.method), like
+    selected density profiles and of the stratospheric layer follow the column method, like
     the sidecars of the CUDA host preparation (source_solver.Kernel density_end_columns and strato_end_columns): the
     GL24 walk for gl24, the column table or the exact integral otherwise, over the cached ray ends of `g`. Without
     density optics the cached end columns are used as they are."""
     from ..atmosphere.components import MOLECULAR_COLUMNS
     from ..atmosphere import slant_columns
 
-    walk = slant_columns.method() == 'gl24'
+    walk = (strat or 'density_optics' in c) and c['columns'].main_method == 'gl24'
     starts = np.ascontiguousarray(np.broadcast_to(g['p'], np.shape(g['d'])))
     endcol = g['end_columns']
     if 'density_optics' in c:

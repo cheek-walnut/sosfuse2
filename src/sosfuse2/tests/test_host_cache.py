@@ -17,6 +17,8 @@ from unittest.mock import patch
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
 import numpy as np
+from sosfuse2.precompute.preparation_settings import Preparation
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.checks.numerical_checks import assert_equivalent
 from sosfuse2.precompute import host_cache as hc
 
@@ -99,23 +101,19 @@ class CacheTests(unittest.TestCase):
                 if aod == 0:
                     current['parameters']['albedo'] = 0.0
                 wl = [550.0] if W == 1 else 360 + (np.arange(15) + 0.5) * 470 / 15
-                with patch.dict(os.environ, SOSFUSE2_HOST_CACHE='0'):
-                    a, _ = runner.create_configured(Path(folder) / f'off{i}', cfg, wl, 'numpy', current)
+                a, _ = runner.create_configured(Path(folder) / f'off{i}', cfg, wl, 'numpy', current, settings=SolverSettings(preparation=Preparation(host_cache=False)))
                 with (
-                    patch.dict(os.environ, SOSFUSE2_HOST_CACHE='1'),
                     patch.object(ground_parallel, 'aerosol', no_aerosol) if i == 2 else contextlib.nullcontext(),
                 ):
-                    b, _ = runner.create_configured(Path(folder) / 'reused', cfg, wl, 'numpy', current)
+                    b, _ = runner.create_configured(Path(folder) / 'reused', cfg, wl, 'numpy', current, settings=SolverSettings())
                 for name, value in vars(a).items():
                     if isinstance(value, np.ndarray):
                         assert_equivalent(getattr(b, name), value, rtol=1e-3)
                 assert_equivalent(b.geo.sun.col, a.geo.sun.col, rtol=1e-3)
             # Default profiles still require one real prepare_ground after the skipped constructors.
             state.pop('density')
-            with patch.dict(os.environ, SOSFUSE2_HOST_CACHE='0'):
-                a, _ = runner.create_configured(Path(folder) / 'default_off', cfg, [550.0], 'numpy', state)
-            with patch.dict(os.environ, SOSFUSE2_HOST_CACHE='1'):
-                b, _ = runner.create_configured(Path(folder) / 'default_on', cfg, [550.0], 'numpy', state)
+            a, _ = runner.create_configured(Path(folder) / 'default_off', cfg, [550.0], 'numpy', state, settings=SolverSettings(preparation=Preparation(host_cache=False)))
+            b, _ = runner.create_configured(Path(folder) / 'default_on', cfg, [550.0], 'numpy', state, settings=SolverSettings(preparation=Preparation(host_cache=True)))
             for name in ('gm', 'goff', 'gdir', 'gval'):
                 assert_equivalent(getattr(b, name), getattr(a, name), rtol=1e-3)
 
@@ -131,13 +129,13 @@ class CacheTests(unittest.TestCase):
         wl, hs, el, az = radiance_table.axes(True)
         ee, aa = np.meshgrid(el, az, indexing='ij')
         dummy = np.empty(0, 'f4')
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, SOSFUSE2_HOST_CACHE='1'):
+        with tempfile.TemporaryDirectory() as folder:
             states = [normal_state(), normal_state()]
             states[1]['parameters'].update(scale_height_km=3.0, aod550=0.02)
             fresh = None
             for i, state in enumerate(states):
                 s, _ = runner.create_configured(
-                    Path(folder) / f'p{i}', cfg, wl, 'numpy', state, geometry_cache=Path(folder) / 'geo'
+                    Path(folder) / f'p{i}', cfg, wl, 'numpy', state, geometry_cache=Path(folder) / 'geo', settings=SolverSettings()
                 )
                 if fresh is None:
                     fresh = [radiance_table.capture_rays(s, hs[j], ee, aa, dummy) for j in range(len(hs))]
@@ -233,19 +231,18 @@ class CacheTests(unittest.TestCase):
             cache = folder / 'custom-cache'
             blocked = folder / 'blocked'
             blocked.touch()
-            with patch.object(host_cache, 'ROOT', folder / 'unused'), patch.dict(os.environ, SOSFUSE2_HOST_CACHE='1'):
+            with patch.object(host_cache, 'ROOT', folder / 'unused'):
                 normal, _ = runner.create_configured(
-                    folder / 'normal', cfg, [550.0], 'numpy', state, geometry_cache=cache
+                    folder / 'normal', cfg, [550.0], 'numpy', state, geometry_cache=cache, settings=SolverSettings()
                 )
                 # sun, ground, and the ground aerosol column of this scale height
                 self.assertEqual(len(list(cache.glob('endpoints_*/host_cache/*.hcache'))), 3)
                 self.assertFalse((folder / 'unused').exists())
                 with self.assertWarnsRegex(RuntimeWarning, 'E_HOST_CACHE_UNWRITABLE'):
                     fallback, _ = runner.create_configured(
-                        folder / 'fallback', cfg, [550.0], 'numpy', state, geometry_cache=blocked
+                        folder / 'fallback', cfg, [550.0], 'numpy', state, geometry_cache=blocked, settings=SolverSettings()
                     )
-            with patch.dict(os.environ, SOSFUSE2_HOST_CACHE='0'):
-                old, _ = runner.create_configured(folder / 'off', cfg, [550.0], 'numpy', state)
+            old, _ = runner.create_configured(folder / 'off', cfg, [550.0], 'numpy', state, settings=SolverSettings(preparation=Preparation(host_cache=False)))
             for obj in (normal, fallback):
                 for name, value in vars(old).items():
                     if isinstance(value, np.ndarray):
@@ -262,10 +259,9 @@ def test_query_capture_distinguishes_mixed_axis_precision(tmp_path, monkeypatch)
     from sosfuse2.rays import shell_segments
     from sosfuse2.solve.engine_core import observer_rays
 
-    monkeypatch.setenv('SOSFUSE2_HOST_CACHE', '1')
     monkeypatch.setattr(endpoint_identity, 'identity', lambda s: ({}, 'geometry'))
     sky = SimpleNamespace(OBS=0.1, old=SimpleNamespace(probe=shell_segments))
-    ctx = SimpleNamespace(b=SimpleNamespace(sh=sky, R=6371.0))
+    ctx = SimpleNamespace(preparation=Preparation(), b=SimpleNamespace(sh=sky, R=6371.0))
     solver = SimpleNamespace(host_cache_root=tmp_path, geo=SimpleNamespace(), ctx=ctx)
     el = np.array([1.25, 25.5], 'f4')
     az = np.array([5.0, 36.0], 'f8')
@@ -286,10 +282,9 @@ def test_query_capture_handles_uneven_packs_and_optional_cache_failures(tmp_path
     from types import SimpleNamespace
     from sosfuse2.precompute import endpoint_identity, query_cache
 
-    monkeypatch.setenv('SOSFUSE2_HOST_CACHE', '1')
     monkeypatch.setattr(endpoint_identity, 'identity', lambda s: ({}, 'geometry'))
     grid = SimpleNamespace(sh=SimpleNamespace(OBS=0.1), R=6371.0)
-    solver = SimpleNamespace(host_cache_root=tmp_path, ctx=SimpleNamespace(b=grid), geo=SimpleNamespace())
+    solver = SimpleNamespace(host_cache_root=tmp_path, ctx=SimpleNamespace(b=grid, preparation=Preparation()), geo=SimpleNamespace())
     axes = np.array([0.5, 7.0])
     calls = []
 

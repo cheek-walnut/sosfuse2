@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 
 import numpy as np
 
@@ -89,19 +88,6 @@ def column_identity(optics):
 
 SUN_METHOD_ENV = 'SOSFUSE2_SUN_METHOD'
 SUN_METHODS = ('gl', 'exact')
-
-
-def sun_method():
-    """The one reading of SOSFUSE2_SUN_METHOD.
-
-    gl (unset/empty = default) = the accepted rules: GL32 solar-table rows, GL24 cell->ground rays.
-    exact = the selected PROFILE columns of those two tables by the FP64 closed form (exact_profile_columns).
-    Main-ray endpoint columns (correct_columns, column_table.method) never read it. Callers resolve it once and pass
-    the value to their workers; host_cache (sun02/ground) and stratosphere._geometry_key key on it."""
-    value = os.environ.get(SUN_METHOD_ENV, '').strip() or 'gl'
-    if value not in SUN_METHODS:
-        raise ValueError('E_SUN_METHOD: expected gl or exact')
-    return value
 
 
 def exact_profile_columns(p, d, end, optics, selected=(0, 1, 2, 3)):
@@ -235,7 +221,7 @@ def _attach(s, scope, defer_ground):
     s.ext[0] *= optics['scale']
     if optics['mask'] & 1:
         s.hr = profiles(s.geo.h, optics)[:, 0]
-    method = sun_method()  # once for the sun table and the first-ground rays, cached or not
+    method = old.columns.sun_method
     s.density_sun_method = method  # run record (run_state meta.json profile.sun_method); not part of optics
     if scope.prepare_cached_profile(s, optics, method, defer_ground):
         s.density_optics = optics

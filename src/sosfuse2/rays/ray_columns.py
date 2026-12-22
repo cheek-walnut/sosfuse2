@@ -363,7 +363,7 @@ def _profile_integrals(p, d, old, n, *, legacy, optics, profile, edges, main):
     if main:
         from ..atmosphere import slant_columns
 
-        if slant_columns.method() != 'gl24':
+        if old.columns.main_method != 'gl24':
             return slant_columns.integrate(p, d, old, legacy=legacy, optics=optics, profile=profile, edges=edges)
     if segments is DEFAULT_SEGMENTS:
         _check_directions(d)

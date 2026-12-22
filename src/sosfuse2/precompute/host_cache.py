@@ -40,20 +40,16 @@ def default_root():
     return Path(ROOT) if ROOT is not None else paths.work_root() / 'geometry_cache'
 
 
-def enabled():
-    return os.environ.get('SOSFUSE2_HOST_CACHE', '1') != '0'
-
-
 def cache_event(kind, result, started):
     """Report a timed host-cache lookup under the current state ID."""
     worker_phase('host_cache', kind=kind, result=result, seconds=time.monotonic() - started)
 
 
-def context(s, optics):
-    from .endpoint_identity import identity
+def context(s, optics, *, endpoint=False):
+    from .endpoint_identity import grid_identity, identity
     from ..atmosphere.density import DEFAULTS, column_identity
 
-    common, signature = identity(s)
+    common, signature = identity(s) if endpoint else grid_identity(s)
     # Include the complete common identity, not only its shortened directory name. Profile: effective table bytes,
     # grid N/step, mask, scale, normalization and origin; options/asset/mask alone do not separate injected tables.
     # Additional sources cover sun_parallel rows, ground_parallel cells, density corrections, column workers and methods,
@@ -75,7 +71,7 @@ def context(s, optics):
     return root / ('endpoints_' + signature) / 'host_cache', key
 
 
-def sun_geometry(old, scale, folder, height, shared=None):
+def sun_geometry(old, scale, folder, height, count, shared=None):
     # The SunGeometry file carries an identity (code, components, aerosol profile, scale; shell_segments.SunGeometry.identity) and a
     # mismatch rebuilds it, so the folders below are for reuse, not safety: they keep states from replacing one file in turn
     # when a caller reuses a prepare folder for a different state; scale 1 keeps its old folder.
@@ -108,7 +104,7 @@ def sun_geometry(old, scale, folder, height, shared=None):
             target.mkdir(parents=True, exist_ok=True)
             with (target / '.build.lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                seconds = prebuild(old, scale, target)
+                seconds = prebuild(old, scale, target, count)
                 sun = old.SunGeometry(scale, target)
         except OSError as error:
             # Shared root: also a write that fails after the lock opened (prebuild's mkstemp/replace).
@@ -135,10 +131,7 @@ def sun_geometry(old, scale, folder, height, shared=None):
     return sun
 
 
-def corrected_sun(s, optics, method=None):
-    from ..atmosphere.density import sun_method
-
-    method = sun_method() if method is None else method  # density.attach passes its one resolution
+def corrected_sun(s, optics, method, count):
     sun = s.geo.sun
     folder, key = context(s, optics)
     key.update(
@@ -153,7 +146,7 @@ def corrected_sun(s, optics, method=None):
     def build():
         from .sun_parallel import rows
 
-        grid = rows(optics['old'], sun.h, sun.x, 6371.0, 32, sun.col, optics, method)
+        grid = rows(optics['old'], sun.h, sun.x, 6371.0, 32, sun.col, optics, method=method, count=count)
         return dict(columns=grid[..., MOLECULAR_COLUMNS])
 
     result = sun.col.copy()
@@ -162,7 +155,7 @@ def corrected_sun(s, optics, method=None):
 
 
 def endpoint_columns(s, host, optics, folder=None, signature=None, prepared=None):
-    default, key = context(s, optics)
+    default, key = context(s, optics, endpoint=True)
     folder = default if folder is None else Path(folder) / 'host_cache'
     key.update(
         kind='endpoint02',
@@ -176,12 +169,12 @@ def endpoint_columns(s, host, optics, folder=None, signature=None, prepared=None
         if prepared is not None:
             return dict(columns=prepared)
         from . import column_parallel as cp
-        from ..atmosphere.slant_columns import method
+        count = s.ctx.preparation.column_workers
 
         starts, offsets, dirs = (host[name] for name in ('starts', 'cell_off', 'dirs'))
-        if method() != 'gl24' or (cp.workers() > 1 and len(dirs) >= cp.MIN_RAYS):
+        if optics['old'].columns.main_method != 'gl24' or (cp.workers(count) > 1 and len(dirs) >= cp.MIN_RAYS):
             full = np.array(host['end_col'], 'f4')
-            if cp.parallel_columns(full, 'density', starts, offsets, dirs, optics['old'], optics):
+            if cp.parallel_columns(full, 'density', starts, offsets, dirs, optics['old'], optics, count):
                 return dict(columns=np.ascontiguousarray(full[:, MOLECULAR_COLUMNS]))
             del full
         # The serial path only needs the four molecular columns and one temporary chunk.
@@ -216,15 +209,12 @@ def aerosol_identity(s):
     )
 
 
-def prepare_ground(s, scope, optics, method=None):
+def prepare_ground(s, scope, optics, method):
     """Cache geometry and evaluate the ground term for each wavelength.
 
     The geometric candidate mask only avoids columns for provably zero-weight
     rays. The accepted value>0 take mask is evaluated afresh for every state.
     """
-    from ..atmosphere.density import sun_method
-
-    method = sun_method() if method is None else method
     b = scope.b
     old = b.sh.old
     g = s.geo

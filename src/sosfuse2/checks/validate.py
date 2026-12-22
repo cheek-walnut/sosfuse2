@@ -605,7 +605,7 @@ def parity(output, block_size, field):
             src[:, 571:] = src[:, 10:571] * np.float32(0.1)
         from ..solve.ray_bundle import Bundle
 
-        bundle = Bundle([g], s.kernel.xp)
+        bundle = Bundle([g], s.kernel.xp, geometry_workers=s.ctx.preparation.geometry_workers)
         for first in (True, False):
             ref, Y = numpy_reference.transport(g, c, src, first, return_basis=True)
             moment, flux = numpy_reference.project(g, ref, c, Y)

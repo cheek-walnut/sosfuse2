@@ -78,21 +78,21 @@ class ColumnCacheFirstUse(unittest.TestCase):
     def columns(self, job, cache=True):
         """Fresh Bundle each call (its memo would otherwise answer); the production method end to end."""
         bundle = SimpleNamespace(rays=200, cells=3, arrays=dict(self.arrays))
-        env = {'SOSFUSE2_COLUMN_WORKERS': '1', 'SOSFUSE2_STRATO_HOST_NOPREFIX': '1'}
-        if cache:
-            env['SOSFUSE2_COLUMN_CACHE'] = str(self.tmp / 'columns')
-        if job:
-            env['SOSFUSE2_COLUMN_CACHE_JOB'] = str(self.tmp / job)
+        from sosfuse2.atmosphere.column_settings import ColumnSettings
+        from sosfuse2.precompute.preparation_settings import Preparation
+
+        root = str(self.tmp / 'columns') if cache else None
+        preparation = Preparation(column_workers=1, column_cache=root, table_cache=root, job_root=self.tmp / job if job else None)
+        self.old.columns = ColumnSettings(strato_walk='nodes')
+        self.old.table_cache = preparation.table_cache
+        self.c.update(columns=self.old.columns, preparation=preparation)
         stdout = io.StringIO()
         with (
-            patch.dict(os.environ, env),
             contextlib.redirect_stdout(stdout),
             warnings.catch_warnings(record=True) as caught,
         ):
             warnings.simplefilter('always')
             out = end_columns(SimpleNamespace(host=np.asarray, xp=np), bundle, self.c, 'strato')
-        os.environ.pop('SOSFUSE2_COLUMN_CACHE', None)
-        os.environ.pop('SOSFUSE2_COLUMN_CACHE_JOB', None)
         events = phase_events(stdout.getvalue())
         self.assertEqual(len(events), 1, stdout.getvalue())
         return np.asarray(out), events[0], [str(w.message) for w in caught]

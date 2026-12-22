@@ -31,16 +31,19 @@ def effective_tol(settings):
 AUTO_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR')
 
 
-def numerical_environment(scope):
+def numerical_environment(scope, environ=None):
     """Settings of the invocation that generated a table. A query can reuse an older source."""
-    from sosfuse2.atmosphere.density import sun_method
-    from sosfuse2.backends import mlx_backend
-    from sosfuse2.foundation.host_limits import THREAD_ENV
-    from sosfuse2.atmosphere.slant_columns import method as column_method
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
+    from sosfuse2.backends.transport_settings import Mlx
 
-    # Every run calls this first: an unreadable switch stops here, not at the first host evaluation.
-    mlx_backend.enabled()
-    mlx_backend.tile_samples()
+    if environ is None:
+        environ = os.environ
+    Mlx.from_environment(environ)
+    return numerical_record(scope, environ, ColumnSettings.from_environment(environ))
+
+
+def numerical_record(scope, environ, columns):
+    from sosfuse2.foundation.host_limits import THREAD_ENV
 
     # Include explicit overrides only. Unset values may depend on the device, geometry or memory.
     # Preserve whitespace because some switches distinguish an empty value from an unset one.
@@ -55,15 +58,15 @@ def numerical_environment(scope):
     )
     keys = ['SOSFUSE2_' + name for name in names]
     keys.extend(THREAD_ENV)
-    return dict(scope=scope, sun_method=sun_method(), column_method=column_method(),
-                overrides={key: os.environ[key] for key in keys if key in os.environ})
+    return dict(scope=scope, sun_method=columns.sun_method, column_method=columns.main_method,
+                overrides={key: environ[key] for key in keys if key in environ})
 
 
-def kernel_settings(block_size=None):
+def kernel_settings(block_size=None, *, transport=None):
     """Resolve the kernel variant and block size. None selects default transport with block 128."""
     from sosfuse2.backends.flags import KERNEL_FLAGS, default_flags, resolve_config
 
-    flags = list(resolve_config(default_flags()).flags)
+    flags = list(resolve_config(default_flags() if transport is None else transport.flags).flags)
     allowed = [f for f in KERNEL_FLAGS if f not in AUTO_FLAGS]
     if set(flags) - set(allowed):
         raise ValueError(
@@ -77,7 +80,7 @@ def kernel_settings(block_size=None):
     block = int(text or 128) if block_size is None else block_size
     from sosfuse2.solve.ground_sh import configured_order, GRID_INTERVALS
 
-    ground_order = configured_order()
+    ground_order = configured_order() if transport is None else transport.ground_sh
     if not flags and block == 128 and not ground_order:
         return None
     settings = dict(flags=flags, block_size=block, source='env SOSFUSE2_KERNEL_FLAGS/SOSFUSE2_BLOCK_SIZE')
@@ -293,9 +296,9 @@ def _read_json(path):
     return json.loads(path.read_text())
 
 
-def settings_for(a, *, read_json=_read_json):
+def settings_for(a, *, read_json=_read_json, transport=None):
     raw = read_json(a.settings_json) if a.settings_json else {}
-    return validate_settings(raw, reduced=a.reduced, block_size=getattr(a, 'block_size', None))
+    return validate_settings(raw, reduced=a.reduced, block_size=getattr(a, 'block_size', None), transport=transport)
 
 
 def default_table_settings(reduced):
@@ -310,7 +313,7 @@ def default_table_settings(reduced):
     )
 
 
-def validate_settings(raw, *, reduced, block_size=None):
+def validate_settings(raw, *, reduced, block_size=None, transport=None):
     """Apply grid defaults and execution options to a single decoded settings document."""
     from sosfuse2.atmosphere import spectral
 
@@ -350,7 +353,7 @@ def validate_settings(raw, *, reduced, block_size=None):
     _resolve_grid_counts(cfg, raw, reduced, domain, day_step)
     _validate_observer(cfg, domain)
     # After the settings_json key check, so a settings file can never set or override it.
-    kernel = kernel_settings(block_size)
+    kernel = kernel_settings(block_size, transport=transport)
     if kernel is not None:
         cfg['kernel'] = kernel
     block = spectral.block(spectral_raw, wl, 'wavelengths_nm' in raw)
@@ -436,24 +439,39 @@ def configured_grid(cfg, domain, mode, heights, chi, *_counts):
     return heights, chi, cfg['nmu'], cfg['nphi'], cfg['path_n']
 
 
-def check_layer_backend(cfg, backend, state):
+def backend_checks(transport, environ):
+    """Only '1' enables these switches, but any nonzero text excludes layers and refraction."""
+    from dataclasses import replace
+
+    if environ is None:
+        return transport
+    return replace(
+        transport,
+        verify=environ.get('SOSFUSE2_KSPLIT_VERIFY', '').strip() not in ('', '0'),
+        fl_project=environ.get('SOSFUSE2_FL_PROJECT', '').strip() not in ('', '0'),
+    )
+
+
+def check_layer_backend(cfg, backend, state, transport, mlx, *, persistent):
     """Refuse the transports that do not read homogeneous shells, before any preparation."""
     from sosfuse2.atmosphere import density
 
     if density.layers(state) is None:
         return
-    from ..backends import mlx_backend
-
     recorded = cfg.get('kernel') or {}
     if not isinstance(recorded, dict):
         raise ValueError('E_LAYERS_BACKEND: unreadable kernel settings')
     reasons = [] if backend in ('numpy', 'cupy') else [f'backend {backend}']
-    reasons += ['MLX transport'] if mlx_backend.enabled() else []
-    reasons += ['persistent service'] if os.environ.get('SOS_PERSISTENT_ROOT') else []
-    reasons += ['kernel flags or ground SH'] if any(
-        v.get('flags') or v.get('ground_sh') for v in (recorded, kernel_settings() or {})) else []
-    reasons += ['SOSFUSE2_' + k for k in ('KSPLIT', 'KSPLIT_VERIFY', 'FL_PROJECT')
-                if os.environ.get('SOSFUSE2_' + k, '').strip() not in ('', '0')]
+    reasons += ['MLX transport'] if mlx.enabled else []
+    reasons += ['persistent service'] if persistent else []
+    if recorded.get('flags') or recorded.get('ground_sh') or transport.flags or transport.ground_sh:
+        reasons.append('kernel flags or ground SH')
+    if transport.ksplit:
+        reasons.append('SOSFUSE2_KSPLIT')
+    if transport.verify:
+        reasons.append('SOSFUSE2_KSPLIT_VERIFY')
+    if transport.fl_project:
+        reasons.append('SOSFUSE2_FL_PROJECT')
     if reasons:
         raise ValueError('E_LAYERS_BACKEND: homogeneous shells need standalone NumPy or default CUDA transport; found '
                          + ', '.join(reasons))
@@ -607,24 +625,21 @@ def refraction_metadata(cfg):
     ))
 
 
-def check_refraction_backend(cfg, backend):
+def check_refraction_backend(cfg, backend, transport, mlx, *, persistent):
     if cfg.get('observer_refraction') and not cfg.get('solar_refraction'):
         raise ValueError('E_REFRACTION_VIEW: observer_refraction requires solar_refraction')
     if cfg.get('solar_refraction'):
-        from ..backends import mlx_backend
-
         recorded = cfg.get('kernel') or {}
         if not isinstance(recorded, dict):
             raise ValueError('E_REFRACTION_BACKEND: unreadable kernel settings')
-        variants = (recorded, kernel_settings() or {})
-        switches = ('KSPLIT', 'KSPLIT_VERIFY', 'DETERMINISTIC', 'FASTMATH', 'FMAD', 'FL_PROJECT')
-        if (backend not in ('numpy', 'cupy') or mlx_backend.enabled() or os.environ.get('SOS_PERSISTENT_ROOT')
-                or any(v.get('flags') or v.get('ground_sh') for v in variants)
-                or any(os.environ.get('SOSFUSE2_' + k, '').strip() not in ('', '0') for k in switches)):
+        if (backend not in ('numpy', 'cupy') or mlx.enabled or persistent
+                or recorded.get('flags') or recorded.get('ground_sh') or transport.flags or transport.ground_sh
+                or transport.ksplit or transport.verify or transport.deterministic or transport.fastmath
+                or transport.fmad or transport.fl_project):
             raise ValueError('E_REFRACTION_BACKEND: select standalone NumPy or default CUDA transport')
 
 
-def state_settings(a, *, geometry_only=False, resolve=None):
+def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, settings=None, environ=None):
     """Return the effective state and its cfg using only the input options and assets.
 
     Geometry prefetch validates grid settings before state overrides, preserving its CLI
@@ -633,15 +648,23 @@ def state_settings(a, *, geometry_only=False, resolve=None):
     found = [s for s in read_states(a.states, True) if s['id'] == a.id and s.get('runnable')]
     if len(found) != 1:
         raise ValueError(f'E_STATE_ID: exactly one runnable state {a.id!r} required in {a.states}')
+    if settings is None:
+        from ..foundation import paths
+        from .solver_settings import SolverSettings
+
+        if environ is None:
+            environ = paths.child_env()
+        settings = SolverSettings.from_environment(environ)
     if geometry_only:
-        cfg = settings_for(a)
+        cfg = settings_for(a, transport=settings.transport)
         state = effective_state(found[0], a)
     else:
         state = effective_state(found[0], a)
-        cfg = settings_for(a)
-    if not geometry_only:
-        check_refraction_backend(cfg, getattr(a, 'backend', 'numpy'))
-        check_layer_backend(cfg, getattr(a, 'backend', 'numpy'), state)
+        cfg = settings_for(a, transport=settings.transport)
+        backend = getattr(a, 'backend', 'numpy')
+        transport = backend_checks(settings.transport, environ)
+        check_refraction_backend(cfg, backend, transport, settings.mlx, persistent=persistent)
+        check_layer_backend(cfg, backend, state, transport, settings.mlx, persistent=persistent)
     if resolve is None:
         resolve = resolve_settings
     return state, resolve(cfg, state)

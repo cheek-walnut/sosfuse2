@@ -118,13 +118,14 @@ def column_access(tmp_path, monkeypatch):
 
     events = []
     bundle = SimpleNamespace(rays=2)
-    monkeypatch.setenv('SOSFUSE2_COLUMN_CACHE', str(tmp_path / 'columns'))
-    monkeypatch.setenv('SOSFUSE2_COLUMN_CACHE_JOB', str(tmp_path / 'job'))
+    from sosfuse2.precompute.preparation_settings import Preparation
+
+    config = dict(preparation=Preparation(column_cache=str(tmp_path / 'columns'), job_root=tmp_path / 'job'))
     monkeypatch.setattr(column_cache, 'cache_key', lambda *_: '7' * 64)
     monkeypatch.setattr(column_cache, 'worker_phase', lambda _, **event: events.append(event))
 
     def lookup():
-        value = column_cache.cached_columns(None, bundle, {}, 'strato', lambda: np.array([-0.0, 1], 'f4'))
+        value = column_cache.cached_columns(None, bundle, config, 'strato', lambda: np.array([-0.0, 1], 'f4'))
         assert value.tobytes() == np.array([-0.0, 1], 'f4').tobytes()
         return events[-1]
 

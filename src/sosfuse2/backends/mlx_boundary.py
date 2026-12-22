@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ..atmosphere import slant_columns
+from ..atmosphere.stratosphere import walk_key
 from . import numpy_reference as ref
 
 
@@ -16,7 +16,7 @@ _GL2 = (0.5 - 0.5 / math.sqrt(3.0), 0.5 + 0.5 / math.sqrt(3.0))
 def _ground_integrator(constants):
     """Use shell quadrature only for profiles whose cutoffs lie on knots."""
     domain = constants.get('domain')
-    if domain is None or slant_columns.method() == 'gl24':
+    if domain is None or constants['columns'].main_method == 'gl24':
         return None
     if ref.support_extended(domain):
         for edge in (domain.lower_end, domain.air_end):
@@ -173,16 +173,19 @@ def boundary_key(constants):
     """Identify boundary data for reuse."""
     opt = constants.get('density_optics')
     strat = 'strato_ext' in constants
+    method = constants['columns'].main_method if strat or opt is not None else None
     st_key = None
     if strat:
         sp = constants['strato_profile']
         st_key = (float(sp['center']), float(sp['sigma']), float(sp['norm']), sp.get('end_km'))
+        if method == 'gl24':
+            st_key += walk_key(constants['columns'])
     dom = getattr(opt.get('old'), 'domain', constants.get('domain')) if opt is not None else constants.get('domain')
     dom_key = None if dom is None else (dom.top_km, dom.step_km, dom.lower_end, dom.air_end)
     if opt is None:
-        return (slant_columns.method(), None, dom_key, st_key)
+        return (method, None, dom_key, st_key)
     return (
-        slant_columns.method(),
+        method,
         int(opt['mask']),
         opt.get('air_surface'),
         dom_key,

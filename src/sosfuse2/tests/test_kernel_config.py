@@ -203,7 +203,7 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
     cfg.update(L=16, wavelengths=waves, wavelengths_nm=np.linspace(450, 650, waves).tolist())
     s, scope = prepare(tmp_path, monkeypatch, state, cfg)
     geometry = TransientGeometry(s, scope)
-    bundle = Bundle([geometry.cell(i) for i in range(3)])
+    bundle = Bundle([geometry.cell(i) for i in range(3)], geometry_workers=None)
     transfer.prepare_bundle(s.kernel, s.kernel.setup(s, bundle.nq), bundle)
     payload = transfer.device_payload(s, SimpleNamespace(bundle=bundle, ground_bundle=bundle))
 
@@ -291,7 +291,7 @@ def test_ksplit_zero_records_reason_without_fallback(capsys, recwarn):
         assert kernel.setup(s, 1) == dict(W=1)
         return np.empty(0), np.empty(0)
 
-    solver = Solver(state, SimpleNamespace(evaluate=first_light), prepared=True)
+    solver = Solver(state, SimpleNamespace(evaluate=first_light), prepared=True, anderson_history='device', export_moment=False)
     solver.initialize()
     decision = solver.timings['ksplit']
     assert decision == state.ksplit_decision == dict(requested=0, effective=0, reason='numpy', items=dict(peak={}, reserve={}))

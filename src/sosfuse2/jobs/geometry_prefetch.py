@@ -7,11 +7,11 @@ import threading
 import time
 from functools import partial
 
-from ..precompute import attach_cache
+from ..solve.solver_settings import SolverSettings
 from ..solve import configuration
 from . import run_options
 from .geometry_lease import alive, lease_lock, register_geometry, release_geometry
-from .run_inputs import create_configured
+from .run_inputs import create_configured, create_cached
 from .run_storage import atomic_json
 from .solve_worker import phase
 
@@ -26,7 +26,8 @@ def geometry_only(a):
         )
     if a.lease_pid is not None and (a.lease_pid < 1 or a.lease_pid == os.getpid() or not alive(str(a.lease_pid))):
         raise RuntimeError('E_PREFETCH_LEASE_PID')
-    state, cfg = configuration.state_settings(a, geometry_only=True)
+    settings = SolverSettings.from_environment(os.environ)
+    state, cfg = configuration.state_settings(a, geometry_only=True, settings=settings)
     name = a.out_name or a.id
     output = a.work_root / 'prefetch' / name
     output.mkdir(parents=True, exist_ok=True)
@@ -35,10 +36,10 @@ def geometry_only(a):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError('E_PREFETCH_BUSY') from exc
-        _prefetch_geometry(a, output, name, state, cfg)
+        _prefetch_geometry(a, output, name, state, cfg, settings)
 
 
-def _prefetch_geometry(a, output, name, state, cfg):
+def _prefetch_geometry(a, output, name, state, cfg, settings):
     """Publish the ready record and transfer the temporary lease while holding the prefetch lock."""
     import numpy as np
     from ..foundation.host_limits import monitor
@@ -63,7 +64,7 @@ def _prefetch_geometry(a, output, name, state, cfg):
             state,
             geometry_cache=a.geometry_cache,
         )
-        s, scope = attach_cache.cached(state, create)
+        s, scope = create_cached(state, create, settings)
         leased = register_geometry(s, scope, a.geometry_cache, a.geometry_layers)
         status = prepare_cache(leased, a.geometry_cache)
         if 'cupy' in sys.modules:

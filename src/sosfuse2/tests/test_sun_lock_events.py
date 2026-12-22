@@ -61,7 +61,7 @@ def test_concurrent_sun_builds_are_serialized(tmp_path):
     peak = []
     built = []
 
-    def prebuild(old, scale, folder):
+    def prebuild(old, scale, folder, count):
         active.append(1)
         peak.append(len(active))
         time.sleep(0.2)
@@ -80,7 +80,7 @@ def test_concurrent_sun_builds_are_serialized(tmp_path):
 
     old = SimpleNamespace(SunGeometry=Sun, Z=80.0)
     with mock.patch.object(sun_parallel, 'prebuild', prebuild), ThreadPoolExecutor(max_workers=3) as pool:
-        futs = [pool.submit(host_cache.sun_geometry, old, 4, tmp_path, 1.2) for _ in range(3)]
+        futs = [pool.submit(host_cache.sun_geometry, old, 4, tmp_path, 1.2, 1) for _ in range(3)]
         for f in futs:
             f.result()
     assert max(peak) == 1 and len(built) == 1
@@ -89,7 +89,7 @@ def test_concurrent_sun_builds_are_serialized(tmp_path):
 def _fake(tmp_path):
     built = []
 
-    def prebuild(old, scale, folder):
+    def prebuild(old, scale, folder, count):
         time.sleep(0.1)
         path = folder / 'sun_columns.npz'
         if not path.exists():
@@ -113,7 +113,7 @@ def test_states_share_one_table_through_the_geometry_cache(tmp_path):
     shared = tmp_path / 'geometry'
     states = [tmp_path / f'state{i}' for i in range(3)] + [tmp_path / 'state3' / 'aerosol_profile' / 'tagA']
     with mock.patch.object(sun_parallel, 'prebuild', prebuild), ThreadPoolExecutor(max_workers=len(states)) as pool:
-        futs = [pool.submit(host_cache.sun_geometry, old, 4, s, 1.2, shared=shared) for s in states]
+        futs = [pool.submit(host_cache.sun_geometry, old, 4, s, 1.2, 1, shared=shared) for s in states]
         for f in futs:
             f.result()
     # One table for the three plain states, a separate one for the aerosol profile; nothing in the state folders.
@@ -130,7 +130,7 @@ def test_unwritable_shared_root_falls_back_to_the_state_folder(tmp_path):
         mock.patch.object(sun_parallel, 'prebuild', prebuild),
         pytest.warns(RuntimeWarning, match='HOST_SUN_SHARED_UNAVAILABLE'),
     ):
-        host_cache.sun_geometry(old, 4, tmp_path / 'state', 1.2, shared=shared)
+        host_cache.sun_geometry(old, 4, tmp_path / 'state', 1.2, 1, shared=shared)
     assert built == [tmp_path / 'state' / 'host_sun' / 'scale4' / (1.2).hex()]
 
 
@@ -146,7 +146,7 @@ def test_profile_code_change_misses_the_shared_table(tmp_path):
             return real(self) + edit if self == paths.PKG / 'atmosphere/tropo_profile.py' else real(self)
 
         with mock.patch.object(sun_parallel, 'prebuild', prebuild), mock.patch.object(Path, 'read_bytes', read_bytes):
-            host_cache.sun_geometry(old, 4, state, 1.2, shared=shared)
+            host_cache.sun_geometry(old, 4, state, 1.2, 1, shared=shared)
     assert len(built) == 2 and built[0] != built[1]
 
 
@@ -155,14 +155,14 @@ def test_shared_write_failure_after_lock_falls_back_with_errno(tmp_path):
     old, prebuild, built = _fake(tmp_path)
     shared = tmp_path / 'geometry'
 
-    def refusing(old_, scale, folder):
+    def refusing(old_, scale, folder, count):
         if shared in folder.parents:
             raise PermissionError(13, 'Permission denied')
-        prebuild(old_, scale, folder)
+        prebuild(old_, scale, folder, count)
 
     with (
         mock.patch.object(sun_parallel, 'prebuild', refusing),
         pytest.warns(RuntimeWarning, match='HOST_SUN_SHARED_UNAVAILABLE: .* errno=13'),
     ):
-        host_cache.sun_geometry(old, 4, tmp_path / 'state', 1.2, shared=shared)
+        host_cache.sun_geometry(old, 4, tmp_path / 'state', 1.2, 1, shared=shared)
     assert built == [tmp_path / 'state' / 'host_sun' / 'scale4' / (1.2).hex()]

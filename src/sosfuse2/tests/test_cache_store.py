@@ -137,7 +137,7 @@ def endpoints(root, sig, complete=True, height=1.2):
     put(root, f'{e}/identity.json', '{"version": 3}\n')
     put(root, f'{e}/source_height.json', json.dumps(dict(height=height)) + '\n')
     folder = root / e / 'packed'
-    packed = PackedCache(folder)
+    packed = PackedCache(folder, workers=None)
     def cell(index):
         host = {k: np.zeros((2, *TRAIL.get(k, ())), DTYPES[k]) for k in FIELDS}
         host['dirs'].fill(height)

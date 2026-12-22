@@ -18,8 +18,9 @@ def prepare_geometry(s, geometry, reduced):
     import numpy as np
 
     if reduced:
-        geometry.bundle = Bundle([geometry.cell(i) for i in range(s.geo.ns)], np)
-        geometry.ground_bundle = Bundle([geometry.cell(i) for i in range(len(s.geo.chi))], np)
+        workers = s.ctx.preparation.geometry_workers
+        geometry.bundle = Bundle([geometry.cell(i) for i in range(s.geo.ns)], np, geometry_workers=workers)
+        geometry.ground_bundle = Bundle([geometry.cell(i) for i in range(len(s.geo.chi))], np, geometry_workers=workers)
         geometry.stats['compact_bytes'] = geometry.bundle.bytes
     else:
         geometry.prepare()
@@ -51,7 +52,7 @@ def _transport_payload(bundle):
     from ..solve.ray_bundle import device_paths
 
     if not hasattr(bundle, '_device_paths'):
-        bundle._device_paths = device_paths(bundle.arrays)
+        bundle._device_paths = device_paths(bundle.arrays, bundle.geometry_workers)
     result = copy.copy(bundle)
     result.arrays = dict(bundle.arrays, **bundle._device_paths)
     del result._device_paths
@@ -125,6 +126,10 @@ class PreparedSegments:
         from ..foundation.top import Domain
 
         self.domain = getattr(old, 'domain', Domain())  # rays/column_table.integrate reads the top of the calculation
+        self.columns = old.columns
+        self.table_cache = old.table_cache
+        if old.columns.strato_walk == 'nodes':
+            self.probe = old.probe
         self.rows = {
             self.key(g['p'], g['d'], 24): list(old.geometry_segments(g['p'], g['d'], 24)) for g in groups.values()
         }
@@ -150,7 +155,7 @@ def _prepared_constants(s, geometry, reference):
     for (owner, nq), original in s.kernel.constants.items():
         if owner != id(s):
             continue
-        c = {k: v for k, v in original.items() if k != 'strato_old'}
+        c = {k: v for k, v in original.items() if k not in ('strato_old', 'preparation')}
         if 'density_optics' in c:
             c['density_optics'] = {k: v for k, v in c['density_optics'].items() if k != 'old'}
         for bundle in (geometry.bundle, geometry.ground_bundle):

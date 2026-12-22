@@ -60,7 +60,7 @@ def default_options(monkeypatch):
 
 def history_probe(history):
     kernel = SimpleNamespace(xp=SimpleNamespace(zeros=stop_before_transport))
-    return Solver(SimpleNamespace(kernel=kernel, geo=SimpleNamespace(ns=1), W=1), None, prepared=True, anderson_history=history)
+    return Solver(SimpleNamespace(kernel=kernel, geo=SimpleNamespace(ns=1), W=1), None, prepared=True, anderson_history=history, export_moment=False)
 
 
 def test_pairwise_coverage():
@@ -134,10 +134,11 @@ def test_ground_sh_phase_guard(monkeypatch, phase, strato, error):
         kernel.setup(solver, 12)
 
 
-def test_reject_history(monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_ANDERSON_HISTORY', 'disk')
+def test_reject_history():
+    from sosfuse2.solve.solver_settings import SolverSettings
+
     with pytest.raises(ValueError, match=r'^E_ANDERSON_HISTORY:'):
-        history_probe(None).solve()
+        SolverSettings.from_environment({'SOSFUSE2_ANDERSON_HISTORY': 'disk'})
 
 
 def test_reject_ground_sh(tmp_path, monkeypatch):

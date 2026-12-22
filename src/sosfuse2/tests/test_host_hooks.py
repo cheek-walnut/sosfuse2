@@ -10,6 +10,7 @@ import pytest
 from sosfuse2.atmosphere import density, density_profiles, minor_absorbers as minor, native_columns, stratosphere, tropo_profile
 from sosfuse2.foundation import content_identity as identity, top
 from sosfuse2.jobs.pipeline_payload import PreparedSegments
+from sosfuse2.atmosphere.column_settings import ColumnSettings
 from sosfuse2.precompute import column_parallel
 from sosfuse2.rays import column_table as ct, ray_columns as rays, shell_segments as shell
 
@@ -18,7 +19,7 @@ def geometry(aerosol=None):
     domain = top.Domain()
     aerosol = aerosol if aerosol is not None else tropo_profile.ExponentialProfile(1.4, clamp=True)
     old = NS(
-        domain=domain,
+        columns=ColumnSettings(), table_cache=None, domain=domain,
         profiles=partial(shell.profiles, aerosol, domain=domain),
         geometry_segments=partial(shell.geometry_segments, aerosol, domain=domain),
         probe=NS(gl=shell.gl, boundaries=partial(shell.boundaries, domain=domain)),
@@ -118,14 +119,13 @@ def test_o4_path_and_error_order(asset, monkeypatch):
 
 @pytest.mark.parametrize('form', ['prepared', 'worker', 'custom'])
 def test_strato_geometry_provider(monkeypatch, form):
-    monkeypatch.delenv('SOSFUSE2_STRATO_HOST_NOPREFIX', raising=False)
     p, d = ray()
     old = geometry()
     profile = stratosphere.profile_config({})
     if form == 'prepared':
         old = PreparedSegments(old, {0: dict(p=p, d=d)})
     elif form == 'worker':
-        old = column_parallel.thaw(column_parallel.freeze(old, ['geometry_segments']))
+        old = column_parallel.thaw(column_parallel.freeze(old, ['geometry_segments', 'columns']))
     else:
         def rows(p, d, n):
             yield np.array([0]), None, np.array([[6392.]]), np.array([[7.]]), None
@@ -151,12 +151,11 @@ def test_strato_uses_geometry_bindings(monkeypatch, owner, name):
     record(monkeypatch, owner, name, events)
     profile = stratosphere.profile_config({})
     with monkeypatch.context() as m:
-        m.setenv('SOSFUSE2_STRATO_HOST_NOPREFIX', '0')
+        m.setattr(old, 'columns', ColumnSettings(strato_walk='segments'))
         expected = stratosphere.columns(p, d, old, profile)
     expected_calls = events.copy()
     assert expected_calls
     events.clear()
-    monkeypatch.delenv('SOSFUSE2_STRATO_HOST_NOPREFIX', raising=False)
     actual = stratosphere.columns(p, d, old, profile)
     assert events == expected_calls
     np.testing.assert_allclose(actual, expected, rtol=1e-14)
@@ -173,12 +172,12 @@ def test_strato_probe_is_distinct_from_shell_and_explicit_opt_in(monkeypatch):
         return u, w * 2
 
     old.probe.gl = gl
-    monkeypatch.setenv('SOSFUSE2_STRATO_HOST_NOPREFIX', '0')
+    old.columns = ColumnSettings(strato_walk='segments')
     expected = stratosphere.columns(p, d, old, profile)
-    monkeypatch.delenv('SOSFUSE2_STRATO_HOST_NOPREFIX')
+    old.columns = ColumnSettings()
     np.testing.assert_allclose(stratosphere.columns(p, d, old, profile), expected, rtol=1e-14)
     assert calls == []
-    monkeypatch.setenv('SOSFUSE2_STRATO_HOST_NOPREFIX', '1')
+    old.columns = ColumnSettings(strato_walk='nodes')
     np.testing.assert_allclose(stratosphere.columns(p, d, old, profile), 2 * expected, rtol=1e-14)
     assert calls == [24]
 
@@ -349,12 +348,19 @@ def test_build_table_preserves_rows(monkeypatch, name):
 
 def test_main_method_delegates_before_geometry(monkeypatch, optics):
     events = []
-    monkeypatch.setattr(ct, 'method', lambda: events.append('method') or 'exact')
+    class Medium:
+        @property
+        def columns(self):
+            events.append('method')
+            return ColumnSettings(main_method='exact')
+
+    old = Medium()
+
     def compute(p, d, old, **kwargs):
         events.append(('integrate', kwargs))
         return 'selected'
     monkeypatch.setattr(ct, 'integrate', compute)
-    assert rays.integrate(*ray(), object(), main=True, optics=optics) == 'selected'
+    assert rays.integrate(*ray(), old, main=True, optics=optics) == 'selected'
     assert events == ['method', ('integrate', dict(legacy=False, optics=optics, profile=None, edges=None))]
 
 
@@ -447,7 +453,6 @@ def test_geometry_prefix_validates_a_cold_profile(monkeypatch, tmp_path):
     old = geometry()
     density.no2_asset.cache_clear()
     monkeypatch.setattr(density.paths, 'ASSETS', tmp_path)
-    monkeypatch.delenv('SOSFUSE2_STRATO_HOST_NOPREFIX', raising=False)
     try:
         with pytest.raises(FileNotFoundError):
             stratosphere.columns(*ray(), old, stratosphere.profile_config({}), 8)
@@ -547,11 +552,10 @@ def test_strato_stateful_hook_matches_prefix(monkeypatch, custom):
     else:
         monkeypatch.setattr(np.polynomial.legendre, 'leggauss', tapped(np.polynomial.legendre.leggauss))
     with monkeypatch.context() as m:
-        m.setenv('SOSFUSE2_STRATO_HOST_NOPREFIX', '0')
+        m.setattr(old, 'columns', ColumnSettings(strato_walk='segments'))
         expected = stratosphere.columns(p, d, old, profile)
     expected_calls = list(calls)
     calls.clear()
-    monkeypatch.delenv('SOSFUSE2_STRATO_HOST_NOPREFIX', raising=False)
     got = stratosphere.columns(p, d, old, profile)
     assert calls == expected_calls and calls
     np.testing.assert_allclose(got, expected, rtol=1e-13)

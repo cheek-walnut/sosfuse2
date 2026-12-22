@@ -35,7 +35,7 @@ def host_ray(p, d, edges, lower):
 
 
 def panels(native, host, u, segment=0):
-    a = device_geometry(host)
+    a = device_geometry(host, geometry_workers=None)
     nodes = np.asarray(u, 'f4')
     h, widths = np.empty_like(nodes), np.empty_like(nodes)
     lit = np.empty(len(nodes), 'i4')
@@ -140,10 +140,8 @@ def test_prepared_path_batches_preserve_ray_order(monkeypatch):
     row.update(starts=np.array([[6371., 0., 0.], [6571., 0., 0.]]),
                dirs=np.tile(row['dirs'], (n, 1)), edges=np.tile(row['edges'], n),
                edge_off=np.arange(n + 1, dtype='u4') * 3, cell_off=np.array([0, n - 2, n]))
-    monkeypatch.setenv('SOSFUSE2_GEOMETRY_WORKERS', '1')
-    serial = device_paths(row)
-    monkeypatch.setenv('SOSFUSE2_GEOMETRY_WORKERS', '2')
-    parallel = device_paths(row)
+    serial = device_paths(row, 1)
+    parallel = device_paths(row, 2)
     for key in serial:
         np.testing.assert_allclose(parallel[key], serial[key], rtol=1e-5, atol=0)
     for paths in (serial, parallel):  # segment starts are copied from the prepared edges, not computed
@@ -164,8 +162,8 @@ def test_geometry_upload_and_prefix(monkeypatch):
              edges=np.array([[0., 1000., 1000.01], [0., 10., 20.]]), lower=np.ones((2, 2), bool),
              end_fraction=np.zeros(2), end_index=np.zeros(2), end_columns=np.ones((2, 5)),
              hits_ground=np.array([True, False]), nq=8)
-    host = Bundle([g, g], np)
-    direct = Bundle([g, g], xp)
+    host = Bundle([g, g], np, geometry_workers=None)
+    direct = Bundle([g, g], xp, geometry_workers=None)
     promoted = promote_bundle(host, xp)
     wire = _transport_payload(host)
     next_group = _transport_payload(host)
@@ -173,8 +171,11 @@ def test_geometry_upload_and_prefix(monkeypatch):
     assert wire.arrays['edges'] is next_group.arrays['edges']
     assert wire.arrays['starts'] is host.arrays['starts'] and wire.arrays['dirs'] is host.arrays['dirs']
     assert host.arrays['edges'].ndim == 1 and '_device_paths' not in wire.__dict__
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
+    from sosfuse2.precompute.preparation_settings import Preparation
+
     resident = ResidentGeometry.__new__(ResidentGeometry)
-    resident.s = SimpleNamespace(kernel=SimpleNamespace(xp=xp, sync=lambda: None, host=np.asarray),
+    resident.s = SimpleNamespace(ctx=SimpleNamespace(preparation=Preparation()), kernel=SimpleNamespace(xp=xp, sync=lambda: None, host=np.asarray),
                                   geo=SimpleNamespace(cfg={'path_n': 8}, chi=[0]))
     resident.stats = {}
     resident.install(host.arrays, [dict(samples=32)]*2)
@@ -198,7 +199,7 @@ def test_geometry_upload_and_prefix(monkeypatch):
 
     used = []
 
-    def integrate(out, kind, starts, offsets, dirs, old, optics):
+    def integrate(out, kind, starts, offsets, dirs, old, optics, count):
         np.testing.assert_array_equal(starts, host.arrays['starts'])
         np.testing.assert_array_equal(dirs, host.arrays['dirs'])
         np.testing.assert_array_equal(offsets, host.arrays['cell_off'])
@@ -211,7 +212,7 @@ def test_geometry_upload_and_prefix(monkeypatch):
     monkeypatch.setattr('sosfuse2.atmosphere.density.profile_identity', lambda _: {'sha256': 'density'})
     kernel = SimpleNamespace(xp=xp, host=np.asarray)
     service = promote_bundle(wire, xp)
-    strato = dict(strato_profile=dict(center=20., sigma=3., norm=1.), strato_old=None)
+    strato = dict(columns=ColumnSettings(), preparation=Preparation(), strato_profile=dict(center=20., sigma=3., norm=1.), strato_old=None)
     end_columns(kernel, service, strato, 'strato')
-    end_columns(kernel, service, dict(density_optics=dict(old=None)), 'density')
+    end_columns(kernel, service, dict(columns=ColumnSettings(), preparation=Preparation(), density_optics=dict(old=None)), 'density')
     assert used == ['strato', 'density']

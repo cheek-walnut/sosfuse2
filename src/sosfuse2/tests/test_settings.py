@@ -1,14 +1,10 @@
-"""Check five inputs per setting against explicit results or remaining legacy readers."""
+"""Check five inputs per setting against explicit results."""
 
 from operator import attrgetter
 from pathlib import Path
 
 import pytest
 
-from sosfuse2.atmosphere import density, slant_columns
-from sosfuse2.foundation.host_limits import default_workers
-from sosfuse2.precompute import column_cache, column_parallel, ground_parallel, host_cache, sun_parallel
-from sosfuse2.solve import geometry_workers
 from sosfuse2.solve.solver_settings import SolverSettings
 
 
@@ -20,22 +16,26 @@ ATOL_ERROR = ValueError('E_KSPLIT_VERIFY: SOSFUSE2_KSPLIT_VERIFY_ATOL must be fi
 HISTORY_ERROR = ValueError('E_ANDERSON_HISTORY: expected device or host')
 
 
-# Name, field, ordinary input, unusual input, old reader. For inline reads the
-# tuple gives the old results for absent, empty, whitespace, ordinary and unusual.
+COLUMN_ERROR = ValueError('E_COLUMN_METHOD: expected gl24, table-v1 or exact')
+SUN_ERROR = ValueError('E_SUN_METHOD: expected gl or exact')
 CASES = [
-    ('COLUMN_METHOD', 'columns.main_method', ' gl24 ', 'gl', slant_columns.method),
-    ('SUN_METHOD', 'columns.sun_method', ' exact ', 'gl24', density.sun_method),
+    ('COLUMN_METHOD', 'columns.main_method', ' gl24 ', 'gl', ('table-v1', COLUMN_ERROR, COLUMN_ERROR, 'gl24', COLUMN_ERROR)),
+    ('SUN_METHOD', 'columns.sun_method', ' exact ', 'gl24', ('gl', 'gl', 'gl', 'exact', SUN_ERROR)),
     ('STRATO_HOST_NOPREFIX', 'columns.strato_walk', '1', ' 1 ',
      ('native', 'segments', 'segments', 'nodes', 'segments')),
     ('STRATO_HOST_COMPONENT_RADIUS', 'columns.strato_component_radius', '0', ' 0 ', (True, True, True, False, True)),
-    ('COLUMN_WORKERS', 'preparation.column_workers', ' 4 ', '0', column_parallel.workers),
-    ('SUN_WORKERS', 'preparation.sun_workers', ' 4 ', 'bad', sun_parallel.workers),
-    ('GROUND_WORKERS', 'preparation.ground_workers', ' 4 ', '-1', ground_parallel.workers),
-    ('GEOMETRY_WORKERS', 'preparation.geometry_workers', ' 4 ', 'bad', geometry_workers.workers),
-    ('HOST_CACHE', 'preparation.host_cache', '0', ' 0 ', host_cache.enabled),
+    ('COLUMN_WORKERS', 'preparation.column_workers', ' 4 ', '0',
+     (None, None, None, 4, ValueError('E_COLUMN_WORKERS: SOSFUSE2_COLUMN_WORKERS must be a positive integer'))),
+    ('SUN_WORKERS', 'preparation.sun_workers', ' 4 ', 'bad',
+     (None, None, None, 4, ValueError('E_SUN_WORKERS: expected positive integer'))),
+    ('GROUND_WORKERS', 'preparation.ground_workers', ' 4 ', '-1',
+     (None, None, None, 4, ValueError('E_GROUND_WORKERS: expected positive integer'))),
+    ('GEOMETRY_WORKERS', 'preparation.geometry_workers', ' 4 ', 'bad',
+     (None, None, None, 4, ValueError('E_GEOMETRY_WORKERS: SOSFUSE2_GEOMETRY_WORKERS must be a positive integer'))),
+    ('HOST_CACHE', 'preparation.host_cache', '0', ' 0 ', (True, True, True, False, True)),
     ('COLUMN_CACHE', 'preparation.column_cache', ' cache ', 'off', (None, None, '  ', ' cache ', 'off')),
     ('COLUMN_TABLE_CACHE', 'preparation.table_cache', ' tables ', 'off', (None, None, '  ', ' tables ', 'off')),
-    ('COLUMN_CACHE_JOB', 'preparation.job_root', ' job ', 'off', column_cache.job_root),
+    ('COLUMN_CACHE_JOB', 'preparation.job_root', ' job ', 'off', (None, None, None, Path('job'), Path('off'))),
     ('STRATO_ATTACH_CACHE', 'preparation.attach_cache', ' dir ', 'off', (None, None, None, Path('dir'), Path('off'))),
     ('KERNEL_FLAGS', 'transport.flags', ' STRATO,, WARM_RAYSPLIT ', 'bad',
      ((), (), (), ('STRATO', 'WARM_RAYSPLIT'), ValueError("E_KERNEL_FLAG: unsupported flags ['bad']"))),
@@ -96,29 +96,25 @@ def env_name(name):
 
 @pytest.mark.parametrize('name,field,ordinary,unusual,reader', CASES, ids=[row[0] for row in CASES])
 @pytest.mark.parametrize('case', range(5), ids=['absent', 'empty', 'spaces', 'ordinary', 'unusual'])
-def test_readers(monkeypatch, name, field, ordinary, unusual, reader, case):
-    for row in CASES:
-        monkeypatch.delenv(env_name(row[0]), raising=False)
+def test_readers(name, field, ordinary, unusual, reader, case):
     value = (None, '', '  ', ordinary, unusual)[case]
     key = env_name(name)
     environ = {} if value is None else {key: value}
-    try:
-        with monkeypatch.context() as legacy:
-            if value is not None:
-                legacy.setenv(key, value)
-            expected = reader() if callable(reader) else reader[case]
-    except (ValueError, OverflowError) as old:
-        expected = old
+    expected = reader[case]
     if isinstance(expected, Exception):
         with pytest.raises(type(expected)) as new:
             SolverSettings.from_environment(environ)
         assert str(new.value) == str(expected)
         return
-    # The old readers already applied the machine or profile default.
-    if name.endswith('_WORKERS') and case < 3:
-        assert expected == default_workers()
-        expected = None
     actual = attrgetter(field)(SolverSettings.from_environment(environ))
+    if name.endswith('_WORKERS') and case < 3:
+        from sosfuse2.foundation.host_limits import default_workers
+        from sosfuse2.precompute import column_parallel, ground_parallel, sun_parallel
+        from sosfuse2.solve import geometry_workers
+
+        pool = {'COLUMN_WORKERS': column_parallel, 'SUN_WORKERS': sun_parallel,
+                'GROUND_WORKERS': ground_parallel, 'GEOMETRY_WORKERS': geometry_workers}
+        assert pool[name].workers(actual) == default_workers()
     assert type(actual) is type(expected)
     assert actual == expected
 

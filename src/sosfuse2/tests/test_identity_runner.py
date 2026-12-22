@@ -517,7 +517,7 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
     monkeypatch.setattr(ray_geometry_cpu, 'ensure_column', lambda _: 'mock')
     monkeypatch.setattr(device_profile, 'smi_device_name', lambda: None)
     monkeypatch.setattr(compile_cache, 'configure', lambda *_: None)
-    monkeypatch.setattr(source_iteration, 'Solver', lambda *a, **kw: SimpleNamespace(timings={'solve_worker': {}}))
+    monkeypatch.setattr(source_iteration, 'Solver', lambda *a, **kw: SimpleNamespace(export_moment=False, timings={'solve_worker': {}}))
     monkeypatch.setattr(run_chunks, 'solve_chunk', lambda *_: (np.zeros((1, 1, 15)), {'evaluations': 1}))
     monkeypatch.setattr(run_chunks, 'chunk_summary', lambda *_: {})
     monkeypatch.setattr(radiance_table, 'make_table', lambda *_: (np.zeros((1, 1, 1, 15)), None))
@@ -704,7 +704,7 @@ def test_persistent_disconnect_preserves_reason(tmp_path, monkeypatch):
 
     monkeypatch.setattr(source_iteration, 'Solver', disconnected)
     with pytest.raises(RuntimeError, match='E_PERSISTENT_SERVICE_LOST: ConnectionResetError: connection reset'):
-        pipeline_execution.persistent_chunk(None, None, None, SimpleNamespace(), 'one', lambda *a, **kw: None, chunk=0)
+        pipeline_execution.persistent_chunk(None, None, None, SimpleNamespace(), 'one', lambda *a, **kw: None, chunk=0, anderson_history='device')
     assert closed == [True]
 
 
@@ -712,10 +712,10 @@ def test_query_cache_uses_source_identity(tmp_path, monkeypatch):
     from sosfuse2.precompute import endpoint_identity, host_cache
     from sosfuse2.jobs import pipeline_tables
 
-    monkeypatch.setattr(host_cache, 'enabled', lambda: True)
+    from sosfuse2.precompute.preparation_settings import Preparation
     monkeypatch.setattr(endpoint_identity, 'identity', lambda solver: ({}, 'geometry'))
     solver = SimpleNamespace(host_cache_root=tmp_path, geo=SimpleNamespace(),
-                             ctx=SimpleNamespace(b=SimpleNamespace(sh=SimpleNamespace(OBS=0.1), R=6371.0)))
+                             ctx=SimpleNamespace(preparation=Preparation(), b=SimpleNamespace(sh=SimpleNamespace(OBS=0.1), R=6371.0)))
     observed = []
 
     class KeyCaptured(Exception):

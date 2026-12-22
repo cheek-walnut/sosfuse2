@@ -211,7 +211,8 @@ def test_refracted_ground_keeps_the_per_cell_values(tmp_path):
     ext = np.vstack((s.ext, layer['ext']))
     albedo = s.fuse_state['parameters']['albedo']
     lit_below_horizon = 0
-    for cell, (loc, w, col, st, mu, hit) in enumerate(cells(s, scope, 'refracted', s.density_optics, layer['profile'])):
+    rows = cells(s, scope, 'refracted', s.density_optics, layer['profile'], method=scope.b.sh.old.columns.sun_method)
+    for cell, (loc, w, col, st, mu, hit) in enumerate(rows):
         beams = [beam.sample(0.0, mu, ext[:, j]) for j, beam in enumerate(s.solar_beams)]
         direct = np.column_stack([light * np.maximum(0, local) for light, _, local in beams])
         value = albedo / np.pi * direct * np.exp(-(col @ s.ext + st[:, None] * layer['ext'])) * (w * hit)[:, None]
@@ -389,7 +390,7 @@ def test_cuda_limb_crossings_and_radiance_of_grazing_rays(cuda15, monkeypatch):
     seen = set()
     for index, (p, d) in enumerate(starts):
         raw = gpu.geo.pack(p, d, nq)
-        found = limb_crossings(kernel, Bundle([raw], kernel.xp, refraction=True), gpu)
+        found = limb_crossings(kernel, Bundle([raw], kernel.xp, refraction=True, geometry_workers=None), gpu)
         radiance = kernel.transport(raw, gpu, gpu.dummy, True)[:, :, 0, :3].sum(-1)
         for lane in lanes:
             beam = gpu.solar_beams[lane]
@@ -414,7 +415,7 @@ def test_cuda_limb_crossings_and_radiance_of_grazing_rays(cuda15, monkeypatch):
     monkeypatch.setattr(kernel, 'transport', lambda raw, s, field, first=False: raws.append(raw) or np.zeros((len(raw['d']), s.W, 2, 4)),
                         raising=False)
     gpu.query(-6.0, np.array([0.9, 3.0, 30.0]), np.array([0.5, 120.0, 60.0]), gpu.dummy, True)
-    found = limb_crossings(kernel, Bundle(raws, kernel.xp, refraction=True), gpu)
+    found = limb_crossings(kernel, Bundle(raws, kernel.xp, refraction=True, geometry_workers=None), gpu)
     for lane in lanes:
         count, margin = _probe_crossings(raws[0], gpu.solar_beams[lane], curved=True)
         assert count.max() == 1
@@ -459,19 +460,17 @@ def test_refraction_backend_and_settings(tmp_path, monkeypatch):
     cfg = {'solar_refraction': True}
     from sosfuse2.solve.configuration import check_refraction_backend
 
-    monkeypatch.setenv('SOSFUSE2_MLX', '0')
-    check_refraction_backend(cfg, 'cupy')
-    monkeypatch.setenv('SOSFUSE2_MLX', '1')
+    from sosfuse2.backends.transport_settings import Mlx, Transport
+    check_refraction_backend(cfg, 'cupy', Transport(), Mlx(), persistent=False)
+    from sosfuse2.solve.solver_settings import SolverSettings
     with pytest.raises(ValueError, match='E_REFRACTION_BACKEND'):
-        create_configured(tmp_path, cfg, [550.0], 'numpy', {})
+        create_configured(tmp_path, cfg, [550.0], 'numpy', {}, settings=SolverSettings(mlx=Mlx(enabled=True)))
 
-    monkeypatch.setenv('SOSFUSE2_MLX', '0')
     for name, value in [('SOSFUSE2_KSPLIT', '1'), ('SOSFUSE2_KERNEL_FLAGS', 'WARM_RAYSPLIT'),
                         ('SOS_PERSISTENT_ROOT', str(tmp_path))]:
-        with monkeypatch.context() as env:
-            env.setenv(name, value)
-            with pytest.raises(ValueError, match='E_REFRACTION_BACKEND'):
-                check_refraction_backend(cfg, 'cupy')
+        with pytest.raises(ValueError, match='E_REFRACTION_BACKEND'):
+            check_refraction_backend(cfg, 'cupy', Transport.from_environment({name: value}), Mlx(),
+                                     persistent=name == 'SOS_PERSISTENT_ROOT')
 
 
 def stored_source(root, s, **options):

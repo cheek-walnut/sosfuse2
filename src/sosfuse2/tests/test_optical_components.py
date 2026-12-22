@@ -122,7 +122,6 @@ def test_squared_linear_cell_average():
 
 @pytest.mark.parametrize('ray', ['vertical', 'tangent', 'short'])
 def test_minor_columns_independent_and_refinement(ray, monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'exact')
     p = np.array([0.0, 0.0, 6371.0 + (0 if ray == 'vertical' else 11.37)])
     d = np.array([0.0, 0.0, 1.0]) if ray == 'vertical' else np.array([1.0, 0.0, 0.0])
     end = 80.0 if ray == 'vertical' else 0.0003 if ray == 'short' else 300.0
@@ -131,7 +130,7 @@ def test_minor_columns_independent_and_refinement(ray, monkeypatch):
         for step in (0.5, 0.25, 0.125):
             o = atmosphere(table, step)
             for k, f in zip((2, 3), functions(o)):
-                got = ct.column(ct.molecular(o, k), p[None], d[None], np.array([end]))[0]
+                got = ct.column(ct.molecular(o, k), p[None], d[None], np.array([end]), method='exact', table_cache=None)[0]
                 want = independent(f, p, d, end, density.grid(len(o['table'])))
                 assert got == pytest.approx(want, rel=2e-7, abs=2e-8)
             if not table:
@@ -144,8 +143,10 @@ def test_minor_columns_independent_and_refinement(ray, monkeypatch):
 def test_all_column_consumers(path, monkeypatch):
     from sosfuse2.precompute.sun_parallel import _row
 
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'exact')
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
+
     old = old_solver()
+    old.columns = ColumnSettings(main_method='exact')
     for table in (False, True):
         o = atmosphere(table)
         p = np.array([0.0, 0.0, 6391.0])
@@ -268,8 +269,8 @@ def test_column_keys_depend_on_shapes_not_amounts():
         for v in (a, b)
     ]
     oa, ob = map(density.build, states)
-    assert ct.table_key(ct.molecular(oa, 3)) != ct.table_key(ct.molecular(ob, 3))
-    assert ct.table_key(ct.molecular(oa, 2)) == ct.table_key(ct.molecular(ob, 2))
+    assert ct.table_key(ct.molecular(oa, 3), method='table-v1') != ct.table_key(ct.molecular(ob, 3), method='table-v1')
+    assert ct.table_key(ct.molecular(oa, 2), method='table-v1') == ct.table_key(ct.molecular(ob, 2), method='table-v1')
     changed = copy.deepcopy(states[0])
     changed['parameters'] = dict(no2_du=1.2)
     assert density.column_identity(oa) == density.column_identity(density.build(changed))
@@ -400,7 +401,6 @@ def test_sun_table_identity_rebuilds_stale_and_reuses_current(tmp_path, monkeypa
 
     from sosfuse2.precompute import sun_parallel
 
-    monkeypatch.setenv('SOSFUSE2_SUN_WORKERS', '1')
     old = sun_scope()
     folder = tmp_path / 'state'
     folder.mkdir()
@@ -415,7 +415,7 @@ def test_sun_table_identity_rebuilds_stale_and_reuses_current(tmp_path, monkeypa
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         again = old.SunGeometry(1, folder)  # current identity: reused, not rebuilt
-        assert sun_parallel.prebuild(old, 1, folder) is None
+        assert sun_parallel.prebuild(old, 1, folder, count=1) is None
     assert again.build_seconds == 0.0 and np.array_equal(again.col, sun.col)
     other = sun_scope(height=2.0)  # same folder, another aerosol height
     assert other.SunGeometry.identity(1) != old.SunGeometry.identity(1)
@@ -427,7 +427,7 @@ def test_sun_table_identity_rebuilds_stale_and_reuses_current(tmp_path, monkeypa
     # prebuild (the parallel writer the host cache runs first) refuses to skip a stale file as well
     np.savez(path, h=h, x=x, col=np.zeros((81, 401, 3)))
     with pytest.warns(RuntimeWarning, match='SUN_TABLE_STALE: .*no identity'):
-        assert sun_parallel.prebuild(old, 1, folder) is not None
+        assert sun_parallel.prebuild(old, 1, folder, count=1) is not None
     assert old.SunGeometry.stored_identity(path) == old.SunGeometry.identity(1)
     with warnings.catch_warnings():
         warnings.simplefilter('error')

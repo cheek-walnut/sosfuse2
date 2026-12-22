@@ -350,7 +350,7 @@ def host(out):
 
     apply_ok = {}
     for label, solver in (('mie', sm), ('hg', s)):
-        fs = Solver(solver, Unit(), prepared=True)
+        fs = Solver(solver, Unit(), prepared=True, anderson_history='device', export_moment=False)
         got = fs.apply(np.zeros((solver.geo.ns, 571, solver.W), 'f4'))[:, 10:571]
         eig = eigen_by_sh(solver.tropo) if label == 'mie' else solver.af[:, None]
         want = (np.float32(2) * eig.astype('f4') * solver.asca.astype('f4')[None, :]).astype('f4')
@@ -420,7 +420,7 @@ def gpu(out, only=None):
         src[:, :571] = rng.random((s.geo.ns, 571, s.W), dtype=np.float32) * np.float32(1e-3)
         if strato:
             src[:, 571:] = src[:, 10:571] * np.float32(0.1)
-        bundle = Bundle([g], s.kernel.xp)
+        bundle = Bundle([g], s.kernel.xp, geometry_workers=None)
         for first in (True, False):
             ref, Y = numpy_reference.transport(g, c, src, first, return_basis=True)
             moment, flux = numpy_reference.project(g, ref, c, Y)

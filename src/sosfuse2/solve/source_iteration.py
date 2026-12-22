@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 import math
-import os
 import time
 
 import numpy as np
@@ -15,7 +14,6 @@ from ..foundation.harmonics import eigen_by_sh
 from ..foundation.timers import TIMERS, stage
 from ..foundation import dependencies, paths, top
 from .anderson import AndersonHistory
-from .solver_settings import parse_history
 
 
 _SOURCE_METRICS = (paths.PKG / dependencies.METRICS_CUDA_SOURCE).read_text(encoding='utf-8')
@@ -119,13 +117,8 @@ class Solver:
     ):
         from ..atmosphere.stratosphere import attach
 
-        # Until callers pass settings.
-        if anderson_history is None:
-            anderson_history = parse_history(os.environ)
-        if export_moment is None:
-            export_moment = os.environ.get('SOSFUSE2_EXPORT_MOMENT') == '1'
-        self.anderson_history = anderson_history
-        self.export_moment = export_moment
+        self.anderson_history = accepted.ctx.anderson_history if anderson_history is None else anderson_history
+        self.export_moment = accepted.ctx.export_moment if export_moment is None else export_moment
         if not prepared:
             attach(accepted, accepted.ctx)
         self.s = accepted
@@ -168,11 +161,13 @@ class Solver:
                     self.geometry.prepare()
                 else:
                     self.geometry.bundle = Bundle(
-                        [self.geometry.cell(i) for i in range(s.geo.ns)], xp, refraction=hasattr(s, 'solar_beams')
+                        [self.geometry.cell(i) for i in range(s.geo.ns)], xp,
+                        refraction=hasattr(s, 'solar_beams'), geometry_workers=s.ctx.preparation.geometry_workers,
                     )
             if self.geometry.ground_bundle is None:
                 self.geometry.ground_bundle = Bundle(
-                    [self.geometry.cell(i) for i in range(len(s.geo.chi))], xp, refraction=hasattr(s, 'solar_beams')
+                    [self.geometry.cell(i) for i in range(len(s.geo.chi))], xp,
+                    refraction=hasattr(s, 'solar_beams'), geometry_workers=s.ctx.preparation.geometry_workers,
                 )
             bundles = [(self.geometry.ground_bundle, GROUND_FLUX), (self.geometry.bundle, MOMENTS)]
             for bundle, _ in bundles:

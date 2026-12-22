@@ -1,10 +1,9 @@
 """Boundary, profile, method and cache rules of the default table-v1 endpoint method."""
 
 import json
-import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from sosfuse2.atmosphere.column_settings import ColumnSettings
 
 import numpy as np
 from sosfuse2.rays import column_table as ct
@@ -130,20 +129,17 @@ class ColumnTableTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.env = patch.dict(os.environ, SOSFUSE2_COLUMN_METHOD='table-v1', SOSFUSE2_COLUMN_TABLE_CACHE=cls.tmp.name)
-        cls.env.start()
 
     @classmethod
     def tearDownClass(cls):
         ct._MEMO.clear()
-        cls.env.stop()
         cls.tmp.cleanup()
 
     def test_boundaries_all_profiles(self):
         names, p, d, end = boundary_rays()
         for spec in supported_profiles():
             with self.subTest(profile=spec['kind'], height=spec.get('height'), center=spec.get('center')):
-                got = ct.column(spec, p, d, end)
+                got = ct.column(spec, p, d, end, method='table-v1', table_cache=self.tmp.name)
                 ref = ct.direct_columns(spec, p, d, end, 96)
                 self.assertTrue(np.isfinite(got).all())
                 self.assertTrue((got >= 0).all())
@@ -160,7 +156,7 @@ class ColumnTableTests(unittest.TestCase):
         self.assertGreater(c['xb'][0], 0)
         for h in (0.6, 1.2):
             spec = ct.descriptor('exp', height=h)
-            got = ct.column(spec, p, d, np.array([0.01]))
+            got = ct.column(spec, p, d, np.array([0.01]), method='table-v1', table_cache=self.tmp.name)
             np.testing.assert_allclose(got, ct.direct_columns(spec, p, d, np.array([0.01]), 96), rtol=0, atol=1e-8)
 
     def test_fallback_predicates_both_sides(self):
@@ -182,7 +178,7 @@ class ColumnTableTests(unittest.TestCase):
         _, p, d, end = boundary_rays()
         c = ct.coordinates(p, d, end)
         for spec in supported_profiles()[7:9]:
-            got = ct.column(spec, p, d, end)
+            got = ct.column(spec, p, d, end, method='table-v1', table_cache=self.tmp.name)
             exact = ct.linear_columns(spec, c['rho'], c['sa'], c['sb'])
             assert_equivalent(got[c['direct']], exact[c['direct']])
 
@@ -191,29 +187,36 @@ class ColumnTableTests(unittest.TestCase):
         end = np.maximum(end, 0.01)
         outputs = []
         for h in (1.2, 0.6, 1.2):
-            outputs.append(ct.column(ct.descriptor('exp', height=h), p, d, end).astype('f4'))
+            outputs.append(ct.column(ct.descriptor('exp', height=h), p, d, end, method='table-v1', table_cache=self.tmp.name).astype('f4'))
         for h, expected in zip((1.2, 0.6, 1.2), outputs):
-            with tempfile.TemporaryDirectory() as fresh, patch.dict(os.environ, SOSFUSE2_COLUMN_TABLE_CACHE=fresh):
-                got = ct.column(ct.descriptor('exp', height=h), p, d, end).astype('f4')
+            with tempfile.TemporaryDirectory() as fresh:
+                got = ct.column(ct.descriptor('exp', height=h), p, d, end, method='table-v1', table_cache=fresh).astype('f4')
                 assert_equivalent(got, expected, rtol=1e-3)
         assert_equivalent(outputs[2], outputs[0], rtol=1e-3)
 
     def test_method_separation_disk_and_memory(self):
         from sosfuse2.solve.ray_bundle import Bundle
 
+        from sosfuse2.solve.bundle_columns import density_key, strato_key
+        from sosfuse2.atmosphere import density
+
         bundle = Bundle.__new__(Bundle)
+        bundle.strato_columns = {}
+        bundle.density_columns = {}
         keys = []
+        profile = dict(center=21., sigma=3., norm=1.)
+        optics = density.build({})
         for method in ('gl24', 'table-v1'):
-            with patch.dict(os.environ, SOSFUSE2_COLUMN_METHOD=method):
-                keys.append(ct.table_key(ct.descriptor('exp', height=1.2)))
-                self.assertNotIn('x', bundle.strato_columns)
-                bundle.strato_columns['x'] = method
-                bundle.density_columns = {'x': method}
+            columns = ColumnSettings(main_method=method)
+            keys.append(ct.table_key(ct.descriptor('exp', height=1.2), method))
+            self.assertNotIn(strato_key(profile, columns), bundle.strato_columns)
+            bundle.strato_columns[strato_key(profile, columns)] = method
+            bundle.density_columns[density_key(optics, columns)] = method
         self.assertNotEqual(keys[0], keys[1])
         for method in ('gl24', 'table-v1'):
-            with patch.dict(os.environ, SOSFUSE2_COLUMN_METHOD=method):
-                self.assertEqual(bundle.strato_columns['x'], method)
-                self.assertEqual(bundle.density_columns['x'], method)
+            columns = ColumnSettings(main_method=method)
+            self.assertEqual(bundle.strato_columns[strato_key(profile, columns)], method)
+            self.assertEqual(bundle.density_columns[density_key(optics, columns)], method)
 
     def test_ssa_and_g_reuse(self):
         for key in ('ssa', 'g'):
@@ -221,8 +224,8 @@ class ColumnTableTests(unittest.TestCase):
             b = json.loads(json.dumps(a))
             b['parameters'][key] = 0.98
             specs = [ct.descriptor('exp', height=s['parameters']['scale_height_km']) for s in (a, b)]
-            self.assertEqual(ct.table_key(specs[0]), ct.table_key(specs[1]))
-            self.assertIs(ct.tables(specs[0]), ct.tables(specs[1]))
+            self.assertEqual(ct.table_key(specs[0], method='table-v1'), ct.table_key(specs[1], method='table-v1'))
+            self.assertIs(ct.tables(specs[0], self.tmp.name), ct.tables(specs[1], self.tmp.name))
 
     def test_promoted_bundle_does_not_overwrite_host_memo(self):
         import copy
@@ -236,9 +239,7 @@ class ColumnTableTests(unittest.TestCase):
         self.assertEqual(device.strato_columns['x'][0], 2.0)
 
     def test_default_method(self):
-        with patch.dict(os.environ):
-            os.environ.pop('SOSFUSE2_COLUMN_METHOD', None)
-            self.assertEqual(ct.method(), 'table-v1')
+        self.assertEqual(ColumnSettings.from_environment({}).main_method, 'table-v1')
 
     def test_exact_reference_matches_independent_integral(self):
         # Check B reference path vs the check A reference (closed form / GL64 on XYZ radius), boundary rays plus random rays.
@@ -251,20 +252,18 @@ class ColumnTableTests(unittest.TestCase):
         p = np.vstack([p, q])
         d = np.vstack([d, v])
         end = np.concatenate([end, rng.uniform(0, 300, n)])
-        with patch.dict(os.environ, SOSFUSE2_COLUMN_METHOD='exact'):
-            for spec in supported_profiles():
-                with self.subTest(profile=spec['kind'], height=spec.get('height'), center=spec.get('center')):
-                    got = ct.column(spec, p, d, end)
-                    want = np.maximum(reference(spec, p, d, end), 0)
-                    # The closed form of the triangle subtracts primitives of the size of the Earth radius
-                    # squared, which leaves up to 1e-7 relative on rays that graze a knot; the others reach 1e-9.
-                    rtol = 1e-6 if spec['kind'] == 'triangle' else 1e-9
-                    np.testing.assert_allclose(got, want, rtol=rtol, atol=1e-12)
+        for spec in supported_profiles():
+            with self.subTest(profile=spec['kind'], height=spec.get('height'), center=spec.get('center')):
+                got = ct.column(spec, p, d, end, method='exact', table_cache=None)
+                want = np.maximum(reference(spec, p, d, end), 0)
+                # The closed form of the triangle subtracts primitives of the size of the Earth radius
+                # squared, which leaves up to 1e-7 relative on rays that graze a knot; the others reach 1e-9.
+                rtol = 1e-6 if spec['kind'] == 'triangle' else 1e-9
+                np.testing.assert_allclose(got, want, rtol=rtol, atol=1e-12)
 
     def test_invalid_method_is_visible(self):
-        with patch.dict(os.environ, SOSFUSE2_COLUMN_METHOD='typo'):
-            with self.assertRaisesRegex(ValueError, 'E_COLUMN_METHOD'):
-                ct.method()
+        with self.assertRaisesRegex(ValueError, 'E_COLUMN_METHOD'):
+            ColumnSettings.from_environment({'SOSFUSE2_COLUMN_METHOD': 'typo'})
 
 
 if __name__ == '__main__':

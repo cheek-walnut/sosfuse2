@@ -15,6 +15,8 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from sosfuse2.precompute.preparation_settings import Preparation
+from sosfuse2.solve.solver_settings import SolverSettings
 
 from sosfuse2.atmosphere import component_options, density, stratosphere
 from sosfuse2.foundation.top import resolve
@@ -73,14 +75,14 @@ class GeometryParallelTests(unittest.TestCase):
     def build(cls, name, count, g=None):
         g = g or cls.resident(name)
         log = io.StringIO()
-        with mock.patch.dict(os.environ, {gp.ENV: str(count)}), contextlib.redirect_stdout(log):
+        with mock.patch.object(g.scope, "preparation", Preparation(geometry_workers=count)), contextlib.redirect_stdout(log):
             g.build_packed()
         events = [json.loads(line) for line in log.getvalue().splitlines() if '"geometry_parallel"' in line]
         return g, events
 
     def assert_same(self, g):
-        a, _ = endpoint_cells.PackedCache(self.serial.cache / 'packed').open()
-        b, _ = endpoint_cells.PackedCache(g.cache / 'packed').open()
+        a, _ = endpoint_cells.PackedCache(self.serial.cache / 'packed', workers=None).open()
+        b, _ = endpoint_cells.PackedCache(g.cache / 'packed', workers=None).open()
         self.assertEqual(set(a), set(b))
         for key in a:
             assert_equivalent(b[key], a[key], rtol=1e-3)
@@ -130,10 +132,10 @@ class GeometryParallelTests(unittest.TestCase):
 
     def test_packed_cache_keeps_its_worker_count(self):
         g = self.resident('selected')
-        with mock.patch.dict(os.environ, {gp.ENV: '2'}):
+        with mock.patch.object(g.scope, 'preparation', Preparation(geometry_workers=2)):
             packed = g.packed()
         log = io.StringIO()
-        with mock.patch.dict(os.environ, {gp.ENV: '1'}), contextlib.redirect_stdout(log):
+        with mock.patch.object(g.scope, 'preparation', Preparation(geometry_workers=1)), contextlib.redirect_stdout(log):
             packed.build(self.s.geo.ns, g.cached_cell)
         events = [json.loads(line) for line in log.getvalue().splitlines() if '"geometry_parallel"' in line]
         self.assertEqual([(e['result'], e['workers']) for e in events], [('parallel', 2)])
@@ -150,7 +152,7 @@ class GeometryParallelTests(unittest.TestCase):
     def test_unsupported_callback_reports_serial_fallback(self):
         g = self.resident('callback')
         log = io.StringIO()
-        with mock.patch.dict(os.environ, {gp.ENV: '2'}), contextlib.redirect_stdout(log):
+        with mock.patch.object(g.scope, 'preparation', Preparation(geometry_workers=2)), contextlib.redirect_stdout(log):
             g.packed().build(self.s.geo.ns, lambda i: g.cached_cell(i))
         events = [json.loads(line) for line in log.getvalue().splitlines()]
         self.assertEqual([(e['phase'], e['result']) for e in events], [('geometry_parallel', 'fallback')])
@@ -180,9 +182,6 @@ def init_small_column_tables(*args):
 
 
 def test_extended_direct_callback_reuses_column_tables(tmp_path, monkeypatch, capsys):
-    for env in ('SOSFUSE2_COLUMN_CACHE', 'SOSFUSE2_COLUMN_TABLE_CACHE'):
-        monkeypatch.delenv(env, raising=False)
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'table-v1')
     monkeypatch.setattr(column_table, 'NA', 32)
     monkeypatch.setattr(column_table, 'NX', 32)
     monkeypatch.setattr(column_table, '_MEMO', OrderedDict())
@@ -195,6 +194,7 @@ def test_extended_direct_callback_reuses_column_tables(tmp_path, monkeypatch, ca
             tmp_path / 'solver',
             'full',
             1,
+            settings=SolverSettings(),
             kernel_factory=lambda threads, height, g: SimpleNamespace(xp=np, height=height, domain=domain),
             grid=lambda *args: (np.array([0., 4., 120.]), np.deg2rad([0., 80., 90., 110.]), 2, 8, 4),
             sun_geometry=lambda *args: None,
@@ -208,13 +208,13 @@ def test_extended_direct_callback_reuses_column_tables(tmp_path, monkeypatch, ca
     serial = register_geometry(solver, scope, tmp_path / 'serial', layers=2)
     parallel = register_geometry(solver, scope, tmp_path / 'parallel', layers=2)
 
-    monkeypatch.setenv(gp.ENV, '1')
+    scope.preparation = Preparation(geometry_workers=1)
     with mock.patch.object(column_table, 'build_table', wraps=column_table.build_table) as build:
         serial.build_packed()
     # Two cumulative tables (ground and tangent) for each of the nine profiles.
     assert build.call_count == 18
 
-    monkeypatch.setenv(gp.ENV, '2')
+    scope.preparation = Preparation(geometry_workers=2)
     with mock.patch.object(gp, '_init', init_small_column_tables):
         parallel.build_packed()
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"geometry_parallel"' in line]

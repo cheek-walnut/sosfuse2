@@ -13,6 +13,7 @@ from sosfuse2.solve import source_solver, ray_geometry
 from sosfuse2.precompute import host_cache
 from sosfuse2.jobs import run_state as v3
 from sosfuse2.solve import configuration
+from sosfuse2.solve.solver_settings import SolverSettings, Preparation
 from sosfuse2.rays.shell_segments import grids as base_grids
 
 H, CHI = base_grids(1)
@@ -48,10 +49,10 @@ def solver_grid(tmp_path, cfg):
         patch.object(engine_core, 'Solver', StopSolver),
         patch.object(source_solver, 'Kernel', return_value=None),
         patch.object(host_cache, 'sun_geometry', return_value=None),
-        patch.dict('os.environ', SOSFUSE2_HOST_CACHE='0'),
         pytest.raises(Captured) as caught,
     ):
-        v3.create_configured(tmp_path / 'prepare', cfg, cfg['wavelengths_nm'][:1], 'numpy', state)
+        choices = SolverSettings(preparation=Preparation(host_cache=False))
+        v3.create_configured(tmp_path / 'prepare', cfg, cfg['wavelengths_nm'][:1], 'numpy', state, settings=choices)
     return caught.value.geo
 
 
@@ -252,8 +253,8 @@ def test_same_size_grids_stay_apart(tmp_path):
     geo_a, geo_b = solver_grid(tmp_path, a), solver_grid(tmp_path, b)
     assert not np.array_equal(geo_a.chi, geo_b.chi)
     assert (
-        endpoint_identity.identity(SimpleNamespace(geo=geo_a))[1]
-        != endpoint_identity.identity(SimpleNamespace(geo=geo_b))[1]
+        endpoint_identity.identity(SimpleNamespace(geo=geo_a, ctx=geo_a.ctx))[1]
+        != endpoint_identity.identity(SimpleNamespace(geo=geo_b, ctx=geo_b.ctx))[1]
     )
 
 
@@ -287,10 +288,10 @@ def test_query_n_reaches_the_observer_queries_only(tmp_path):
                 patch.object(source_solver, 'Kernel', return_value=None),
                 patch.object(host_cache, 'sun_geometry', return_value=None),
                 patch.object(tropo_profile, 'attach', attach),
-                patch.dict('os.environ', SOSFUSE2_HOST_CACHE='0'),
                 pytest.raises(Built) as built,
             ):
-                v3.create_configured(tmp_path / 'prepare', cfg, cfg['wavelengths_nm'][:1], 'numpy', state)
+                choices = SolverSettings(preparation=Preparation(host_cache=False))
+                v3.create_configured(tmp_path / 'prepare', cfg, cfg['wavelengths_nm'][:1], 'numpy', state, settings=choices)
             seen = []
             s = engine_core.Solver.__new__(engine_core.Solver)
             s.ctx, s.geo = built.value.solver.ctx, built.value.solver.geo

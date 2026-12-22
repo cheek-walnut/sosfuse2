@@ -14,7 +14,7 @@ from ..precompute import column_parallel as cp
 from ..precompute.packed_cache import SerialPackedCache as SerialPackedCache
 from ..foundation.top import Domain
 from .endpoint_cells import EndpointCells, PackedCache as PackedCache
-from .geometry_workers import ENV as ENV, worker_event, worker_setting as worker_setting, workers
+from .geometry_workers import ENV as ENV, worker_event, workers
 
 _GEOMETRY = None
 _SOURCE_DRIFT = None
@@ -26,6 +26,7 @@ def freeze(g):
     return cp.freeze(
         NS(
             domain=getattr(old, 'domain', Domain()),
+            columns=old.columns, table_cache=old.table_cache,
             incoming=b.legacy.incoming,
             frame=old.probe.frame,
             boundaries=old.probe.boundaries,
@@ -35,7 +36,7 @@ def freeze(g):
             aerosol_descriptor=old.aerosol_descriptor,
             basis_at=g.scope.basis_at,
         ),
-        ('incoming', 'frame', 'boundaries', 'total_columns', 'gl', 'profiles', 'basis_at', 'aerosol_descriptor'),
+        ('columns', 'table_cache', 'incoming', 'frame', 'boundaries', 'total_columns', 'gl', 'profiles', 'basis_at', 'aerosol_descriptor'),
     )
 
 
@@ -46,7 +47,7 @@ def _init(frozen, geo, legacy, optics, profile, sources):
         return
     f = cp.thaw(frozen)
     old = NS(
-        domain=f.domain,
+        domain=f.domain, columns=f.columns, table_cache=f.table_cache,
         probe=NS(frame=f.frame, boundaries=f.boundaries, gl=f.gl),
         total_columns=f.total_columns,
         profiles=f.profiles,

@@ -238,10 +238,12 @@ def sun_scope(height=1.2):
 
     from sosfuse2.rays import shell_segments as columns
     from sosfuse2.solve.engine import SunGeometryBinder
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
     from sosfuse2.atmosphere.tropo_profile import ExponentialProfile
 
     aerosol = ExponentialProfile(height, clamp=True)
     return SimpleNamespace(
+        columns=ColumnSettings(), table_cache=None,
         R=columns.R,
         Z=columns.Z,
         probe=SimpleNamespace(gl=columns.gl, frame=columns.frame, boundaries=columns.boundaries),

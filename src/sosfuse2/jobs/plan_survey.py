@@ -38,7 +38,7 @@ def recording(records):
             asked.update(folder=folder, key=key)
         raise _Skip(key['kind'])
 
-    def skip_ground(s, scope, optics, method=None):  # method: density.attach's sun_method (③ 0(b))
+    def skip_ground(s, scope, optics, method):
         asked.clear()
         try:
             return ground(s, scope, optics, method)
@@ -115,13 +115,13 @@ def geometry_layer(s, root, layers, kernel):
     signature = geometry_class(layers).cache_identity(s)[1]
     folder = Path(root) / ('endpoints_' + signature)
     out = dict(signature=signature, folder=folder, complete=False, bundles={}, host=None)
-    packed = gm.PackedCache(folder / 'packed')
+    packed = gm.PackedCache(folder / 'packed', workers=s.ctx.preparation.geometry_workers)
     if not packed.complete() or (layers == 2 and not (folder / 'source_height.json').is_file()):
         return out
     host, records = packed.open()
     if len(records) != s.geo.ns:
         return out
-    state = SimpleNamespace(kernel=kernel, geo=s.geo)
+    state = SimpleNamespace(kernel=kernel, geo=s.geo, ctx=s.ctx)
     main, ground, _ = packed_bundles(state, host)
     out.update(complete=True, host=host, bundles=dict(main=main, ground=ground))
     return out
@@ -166,7 +166,6 @@ class _WorkItems:
     """Probe once per optical class. Several states can depend on one cache item."""
 
     def __init__(self, a, cfg, columns, attach_root):
-        from ..precompute import host_cache
         from ..solve.source_solver import Kernel
 
         self.args = a
@@ -175,7 +174,6 @@ class _WorkItems:
         self.attach_root = attach_root
         self.costs = cost_profile(a)
         self.kernel = Kernel(backend='numpy')
-        self.host_enabled = host_cache.enabled()
         self.items = {}
         self.probes = {}
         self.geometry = {}
@@ -205,7 +203,7 @@ class _WorkItems:
         records = list(p.records)
         if (
             getattr(p.s, 'density_optics', None) is not None
-            and self.host_enabled
+            and p.scope.preparation.host_cache
             and a.geometry_layers == 2
             and g['complete']
         ):
@@ -246,7 +244,7 @@ class _WorkItems:
             row['strato'] = {k: profile[k] for k in ('center', 'sigma', 'norm')}
             self._columns(row, p, profile)
             self._attach(row, p, state, profile)
-        if row['density'] is not None and self.host_enabled:
+        if row['density'] is not None and p.scope.preparation.host_cache:
             self._host_items(row, p)
         if self.args.geometry_layers == 2 and g['complete']:
             self._aerosol(row, state, p.s.kernel.height, g)
@@ -274,7 +272,7 @@ class _WorkItems:
             )
             return
 
-        config = dict(strato_old=p.old, strato_profile=profile)
+        config = dict(strato_old=p.old, strato_profile=profile, columns=p.old.columns)
         for name in ('main', 'ground'):
             bundle = g['bundles'][name]
             key = column_cache.cache_key(p.s.kernel, bundle, config, 'strato')

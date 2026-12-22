@@ -40,7 +40,7 @@ def prepare_tables(s, hs, el, az, group, batch):
     for part in batches:
         captured = captured_queries(s, hs, part, ee, aa, dummy)
         flat = [g for raws in captured for g in raws]
-        bundle = query_bundle(flat, group, np)
+        bundle = query_bundle(flat, group, np, geometry_workers=s.ctx.preparation.geometry_workers)
         prepare_bundle(s.kernel, s.kernel.setup(s, bundle.nq), bundle)
         prepared.append(dict(part=part, captured=captured, flat=flat, bundle=bundle))
     return dict(

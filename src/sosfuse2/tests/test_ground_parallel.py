@@ -3,12 +3,14 @@
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 import numpy as np
+from sosfuse2.atmosphere.column_settings import ColumnSettings
+from sosfuse2.precompute.preparation_settings import Preparation
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.precompute import column_parallel as cp, ground_parallel as gp, host_cache
 from sosfuse2.atmosphere import density, stratosphere as st
 from sosfuse2.solve import ray_geometry
@@ -24,7 +26,7 @@ def fail_cell(task):
 
 
 def accepted(s, scope, kind, optics=None, profile=None, suncol=None, method=None):
-    # method: host_cache.prepare_ground passes density.sun_method(); this GL24 reference is the default only.
+    # This GL24 reference covers only the default solar method.
     assert method in (None, 'gl'), method
     old = scope.b.sh.old
     rows = []
@@ -58,8 +60,8 @@ class GroundTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        with mock.patch.dict(os.environ, {'SOSFUSE2_SUN_WORKERS': '1', gp.ENV: '1', 'SOSFUSE2_SUN_METHOD': 'gl'}):
-            s, cls.scope, _ = ray_geometry.create(Path(cls.tmp.name) / 'prepare', 'selftest', [550.0], 'numpy')
+        settings = SolverSettings(preparation=Preparation(sun_workers=1, ground_workers=1))
+        s, cls.scope, _ = ray_geometry.create(Path(cls.tmp.name) / 'prepare', settings=settings)
         # Real incoming quadratures at illuminated, terminator, shadow and altitude cells.
         s.geo.h = np.array([0.1, 25.0])
         s.geo.chi = np.deg2rad([80.0, 93.0])
@@ -83,7 +85,7 @@ class GroundTests(unittest.TestCase):
     def mapped(self, call, workers, fail=False):
         log = io.StringIO()
         with (
-            mock.patch.dict(os.environ, {gp.ENV: str(workers), 'SOSFUSE2_SUN_METHOD': 'gl'}),
+            mock.patch.object(self.scope, 'preparation', Preparation(ground_workers=workers)),
             contextlib.redirect_stdout(log),
         ):
             if fail:
@@ -103,7 +105,7 @@ class GroundTests(unittest.TestCase):
             args = (self.s, self.scope, kind, optics, self.profile, self.suncol)
             expected = accepted(*args)
             for count, fail in ((1, False), (2, False), (2, True)):
-                self.check_close(expected, self.mapped(lambda: gp.cells(*args), count, fail))
+                self.check_close(expected, self.mapped(lambda: gp.cells(*args, method='gl'), count, fail))
 
     def test_aerosol_chunks(self):
         p = np.broadcast_to([0.0, 0.0, 6372.0], (8193, 3))
@@ -121,7 +123,7 @@ class GroundTests(unittest.TestCase):
                 mock.patch.object(host_cache, 'context', return_value=(Path(self.tmp.name), {})),
                 mock.patch.object(host_cache, 'cached', side_effect=lambda folder, key, build, **kw: build()),
             ):
-                host_cache.prepare_ground(self.s, self.scope, self.optics)
+                host_cache.prepare_ground(self.s, self.scope, self.optics, 'gl')
             return [getattr(self.s, k).copy() for k in ('gm', 'goff', 'gdir', 'gval')]
 
         with mock.patch.object(gp, 'cells', accepted):
@@ -131,7 +133,7 @@ class GroundTests(unittest.TestCase):
 
     def test_strato_entry_and_noprefix(self):
         with (
-            mock.patch.dict(os.environ, {'STRATO_ATTACH_CACHE': '', 'SOSFUSE2_STRATO_HOST_NOPREFIX': '1', 'SOSFUSE2_SUN_METHOD': 'gl'}),
+            mock.patch.object(self.old, 'columns', ColumnSettings(strato_walk='nodes')),
             mock.patch.object(st, 'solar_grid', return_value=self.suncol),
         ):
             expected = accepted(
@@ -187,11 +189,11 @@ class GroundTests(unittest.TestCase):
                 self.assertEqual(cp.default_workers(), 4)
             with self.assertRaises(ValueError):
                 self.check_close([[np.ones(2), np.ones(2)]], [[np.ones(2)]])
-        with mock.patch.dict(os.environ, {gp.ENV: ''}), mock.patch.object(gp, 'default_workers', return_value=3):
-            self.assertEqual(gp.workers(), 3)
+        with mock.patch.object(gp, 'default_workers', return_value=3):
+            self.assertEqual(gp.workers(Preparation.from_environment({gp.ENV: ''}).ground_workers), 3)
         for value in ('0', '-1', 'invalid'):
-            with mock.patch.dict(os.environ, {gp.ENV: value}), self.assertRaisesRegex(ValueError, 'E_GROUND_WORKERS'):
-                gp.workers()
+            with self.assertRaisesRegex(ValueError, 'E_GROUND_WORKERS'):
+                Preparation.from_environment({gp.ENV: value})
 
 
 def test_ground_values_keep_dark_cells_and_spectral_underflow():

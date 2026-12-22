@@ -248,15 +248,15 @@ def test_sun_grid_serial_parallel_and_cache_shape(tmp_path):
         old = SimpleNamespace(R=s.R, Z=domain.top_km, domain=domain, SunGeometry=binder)
         with patch.object(s, 'total_columns', side_effect=lambda aerosol, p, d, n, **kw: np.zeros((len(d), 5))):
             direct = binder(1, serial)
-        with patch.object(sun_parallel, 'rows', side_effect=lambda old, h, x, radius, n: np.zeros((len(h), len(x), 5))) as rows:
-            sun_parallel.prebuild(old, 1, parallel_table)
+        with patch.object(sun_parallel, 'rows', side_effect=lambda old, h, x, radius, n, **kw: np.zeros((len(h), len(x), 5))) as rows:
+            sun_parallel.prebuild(old, 1, parallel_table, 2)
         h, x = rows.call_args.args[1:3]
         np.testing.assert_allclose(h, direct.h, rtol=1e-3, atol=0)
         np.testing.assert_allclose(x, direct.x, rtol=1e-3, atol=0)
         assert len(h) == 81 and len(x) == 401
         np.testing.assert_allclose(h[-1], 96, rtol=1e-3, atol=0)
         with patch.object(sun_parallel, 'prebuild', return_value=None):
-            cached = host_cache.sun_geometry(old, 1, parallel, 1.2)
+            cached = host_cache.sun_geometry(old, 1, parallel, 1.2, 1)
         np.testing.assert_allclose(cached.h, h, rtol=1e-3, atol=0)
         np.testing.assert_allclose(cached.x, x, rtol=1e-3, atol=0)
         assert len(s.sun_grid(2)[0]) == 161
@@ -344,7 +344,9 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
         s = SimpleNamespace(geo=SimpleNamespace(h=np.array([0., 96.]), chi=np.array([0., 1.]), cfg={}, sun=sun),
                             fuse_state={})
         sun_factory = lambda scale, folder: SimpleNamespace(h=np.empty(81), x=np.empty(401))
-        old = SimpleNamespace(R=6371., Z=96., SunGeometry=sun_factory)
+        from sosfuse2.atmosphere.column_settings import ColumnSettings
+        old = SimpleNamespace(R=6371., Z=96., SunGeometry=sun_factory, columns=ColumnSettings())
+        s.ctx = SimpleNamespace(b=SimpleNamespace(sh=SimpleNamespace(old=old)))
         root = Path(sys.argv[1])
         reads = Path.read_bytes
         def altered(p):
@@ -357,11 +359,11 @@ def test_cache_sources_and_kernel_keys_separate_grids(tmp_path):
                 def sun(scale, folder):
                     folders.append(str(folder)); return sun_factory(scale, folder)
                 old.SunGeometry = sun
-                host_cache.sun_geometry(old, 1, root / 'local', 1.2, shared=root / 'shared')
+                host_cache.sun_geometry(old, 1, root / 'local', 1.2, 1, shared=root / 'shared')
             return dict(column=column_table.source_hash(),
                         sun=json.loads(shell_segments.SunGeometry.identity(1, 1.2, {'kind':'exp'}))['sources']['top.py'],
                         endpoint=endpoint_identity.identity(s)[1], worker=column_parallel.source_hashes()['foundation/top.py'],
-                        strato=stratosphere._geometry_key(s, None, {'center': 21., 'sigma': 3., 'norm': 1.}),
+                        strato=stratosphere._geometry_key(s, s.ctx, {'center': 21., 'sigma': 3., 'norm': 1.}),
                         package=content_identity.package_hashes()['sosfuse2/foundation/top.py'],
                         engine=engine.fingerprint()['sosfuse2/foundation/top.py'], folder=folders[0])
         with patch.object(density_profiles, 'no2_asset', return_value=(z, 1 + z/100, 'synthetic')):

@@ -16,6 +16,8 @@ import pytest
 
 from sosfuse2.foundation import top, paths
 from sosfuse2.atmosphere import density
+from sosfuse2.atmosphere.column_settings import ColumnSettings
+from sosfuse2.precompute.preparation_settings import Preparation
 from sosfuse2.backends import numpy_reference as nr
 from sosfuse2.jobs import run_state as rs
 from sosfuse2.solve import configuration
@@ -70,12 +72,16 @@ def test_domains_and_cache_identity(tmp_path):
         k = source_solver.Kernel(backend='numpy', L=16, domain=d)
         keys.append(k.kernel_key((), 1, 1, 0, 0, 0))
         assert f'-DTOP_KM={T}.0f' in d.defines()
-        ctx = engine.EngineContext(NS(), 1.2, .8, None, False, d)
+        from sosfuse2.solve.solver_settings import SolverSettings
+        settings = SolverSettings()
+        ctx = engine.EngineContext(NS(sh=NS(old=NS(columns=settings.columns))), 1.2, .8, None, False, d,
+                                   preparation=settings.preparation, threads=1,
+                                   anderson_history=settings.anderson_history, export_moment=False)
         assert ctx.Z == T
         optical = density.build(state(), d)
-        columns.append(ct.table_key(ct.molecular(optical, 0)))
+        columns.append(ct.table_key(ct.molecular(optical, 0), method='table-v1'))
         suns.append(shell.SunGeometry.identity(1, 1.2, {}, d))
-        fake = NS(kernel=k, geo=NS(h=np.array([0., 80., T]), chi=np.array([0., 1.]), cfg={}), fuse_state=state())
+        fake = NS(kernel=k, ctx=ctx, geo=NS(h=np.array([0., 80., T]), chi=np.array([0., 1.]), cfg={}), fuse_state=state())
         endpoints.append(endpoint_identity.identity(fake))
         folders.append(engine.cell_folder(tmp_path, [0, 80], [0, 1], {}, d))
         tools.append(reference_checks.toolkey(dict(device={}, config=dict(flags=[], stage1=[], async_=False, L=16, block=128,
@@ -184,8 +190,7 @@ def test_support_integrals_and_shells(monkeypatch):
     exact = density.exact_profile_columns(p, rays, end, optics)[:, 0]
     np.testing.assert_allclose(exact, ref, rtol=1e-6, atol=1e-12)
     for method in ('exact', 'table-v1'):
-        monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', method)
-        got = ct.column(spec, p, rays, end)
+        got = ct.column(spec, p, rays, end, method=method, table_cache=None)
         np.testing.assert_allclose(got, ref, rtol=1e-3, atol=1e-12)
     # Let the GL walk derive its own boundary cuts, including the support sphere.
     _, gl, _ = ray_columns.integrate(p[:1], rays[:1], old, 24, optics=optics)
@@ -303,13 +308,15 @@ def test_reused_aerosol_column_matches_fresh_pack(tmp_path, monkeypatch, method,
     from sosfuse2.atmosphere.tropo_profile import ExponentialProfile, TwoLayerProfile
     from sosfuse2.solve.ray_geometry_cpu import ensure_column
 
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', method)
+    columns = ColumnSettings(main_method=method)
     d = domain()
     starts = np.array([[0., 0., shell.R + 90], [0., 0., shell.R + 79.5]])
     rays = np.array([[1., 0., 0.], [0., 0., 1.]])
     s = NS(kernel=NS(height=3., domain=d), geo=NS(chi=np.array([0., np.pi])))
     old = NS(domain=d, probe=NS(boundaries=partial(shell.boundaries, domain=d), gl=shell.gl))
-    scope = NS(b=NS(sh=NS(old=old)), basis_at=lambda p: np.broadcast_to(np.eye(3), (len(p), 3, 3)))
+    old.columns, old.table_cache = columns, None
+    s.ctx = scope = NS(b=NS(sh=NS(old=old)), threads=1, preparation=Preparation(),
+                       basis_at=lambda p: np.broadcast_to(np.eye(3), (len(p), 3, 3)))
 
     def fresh(profile):
         old.profiles = partial(shell.profiles, profile, domain=d)
@@ -337,6 +344,7 @@ def test_reused_aerosol_column_matches_fresh_pack(tmp_path, monkeypatch, method,
     assert key != old_key
     cache = tmp_path / ('endpoints_' + key)
     cache.mkdir()
+    geometry.scope = scope
     geometry.cache, geometry.s, geometry.bundle, geometry.stats = cache, s, None, {}
     geometry.host_arrays = lambda: (host, [])
     installed = {}
@@ -384,6 +392,7 @@ def test_aerosol_column_repairs_before_prepare_uses_it(tmp_path, damage):
 
     geometry = ray_geometry.TwoLayerGeometry.__new__(ray_geometry.TwoLayerGeometry)
     geometry.cache = tmp_path
+    geometry.scope = NS(preparation=Preparation())
     geometry.s = NS(kernel=NS(height=3.0), aerosol_profile=None, density_optics=None)
     geometry.bundle, geometry.stats = None, {}
     host = {'dirs': np.zeros((2, 3)), 'end_col': np.zeros((2, 5), 'f4')}

@@ -1,6 +1,7 @@
 """Metal source inventory, host column packing and device-cache boundaries."""
 
 import numpy as np
+from sosfuse2.atmosphere.column_settings import ColumnSettings
 import pytest
 
 from sosfuse2.backends import mlx_boundary, mlx_query_kernel, mlx_warm_kernels
@@ -34,10 +35,10 @@ def _vertical(height):
 @pytest.mark.parametrize('mask', [1, 3])
 def test_boundary_profile_support_and_order(monkeypatch, upper_air, air_height, mask):
     """Constant densities give exact vertical columns, including the O4 support."""
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'exact')
+    columns = ColumnSettings(main_method='exact')
     domain = top.resolve(dict(top_km=100, upper_air=upper_air))
     optics = dict(table=np.tile([2., 3., 4.], (domain.n, 1)), air_surface=2., mask=mask)
-    c = dict(domain=domain, density_optics=optics)
+    c = dict(columns=columns, domain=domain, density_optics=optics)
     g = _vertical(90.0)
     data, indices = mlx_boundary._boundary_all([g, g], [np.array([], 'i4'), np.array([1, 0])], c)
     expected = np.array([
@@ -50,9 +51,9 @@ def test_boundary_profile_support_and_order(monkeypatch, upper_air, air_height, 
 
 @pytest.mark.parametrize('reason', ['gl24', 'ascending', 'unaligned'])
 def test_boundary_fallback_keeps_selection_and_stratosphere(monkeypatch, reason):
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'gl24' if reason == 'gl24' else 'exact')
+    columns = ColumnSettings(main_method='gl24' if reason == 'gl24' else 'exact')
     domain = top.resolve(dict(top_km=90, upper_air='vacuum'), step=3 if reason == 'unaligned' else 0.5)
-    c = dict(domain=domain, strato_ext=np.ones(1), strato_profile=dict(center=22, sigma=3, norm=1))
+    c = dict(columns=columns, domain=domain, strato_ext=np.ones(1), strato_profile=dict(center=22, sigma=3, norm=1))
     g = _vertical(40.0)
     if reason == 'ascending':
         g['d'][0, 0] = 1.0

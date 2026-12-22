@@ -46,12 +46,9 @@ def require_mlx():
 
 
 def evaluate(
-    geometry, s, field, first=False, phase=MOMENTS, ground_only=False, boundary=None, *, mlx: Mlx | None = None
+    geometry, s, field, first=False, phase=MOMENTS, ground_only=False, boundary=None, *, mlx: Mlx
 ):
     """(moments, flux) from the MLX implementation, or None to fall back to the NumPy reference."""
-    if mlx is None:
-        # Until callers pass settings.
-        mlx = Mlx.from_environment(os.environ)
     if not mlx.enabled:
         return None
     if hasattr(s, 'solar_beams'):
@@ -111,7 +108,7 @@ def _eval_shadow(geometry, s, field, first, phase, ground_only, boundary, result
     eval_shadow.append(rec)
 
 
-def query(packs, constants, field, first=False, *, mlx: Mlx | None = None):
+def query(packs, constants, field, first=False, *, mlx: Mlx):
     """Phase-2 values (observer monitors and table rays) from the MLX implementation, or None for the NumPy reference.
 
     Same interface as one `numpy_reference.transport(pack, constant, field, first)` call per pack: `packs` are the
@@ -120,9 +117,6 @@ def query(packs, constants, field, first=False, *, mlx: Mlx | None = None):
     on `first`, not on the field values - and the result is a list with one (rays_i, W, 4) array per pack, in pack
     order, within rtol 1e-3 of the NumPy reference. `coverage` counts the calls as query:mlx or query:numpy.
     """
-    if mlx is None:
-        # Until callers pass settings.
-        mlx = Mlx.from_environment(os.environ)
     if not mlx.enabled:
         return None
     if any('solar_beams' in c for c in constants):

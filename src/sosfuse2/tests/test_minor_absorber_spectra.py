@@ -531,9 +531,8 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
     from sosfuse2.jobs import pipeline_execution as pe, pipeline_payload
     from sosfuse2.jobs import run_state as v3
 
-    monkeypatch.setenv('SOSFUSE2_HOST_CACHE', '1')
-    monkeypatch.setenv('SOSFUSE2_SUN_WORKERS', '1')
-    monkeypatch.setenv('SOSFUSE2_GROUND_WORKERS', '1')
+    from sosfuse2.solve.solver_settings import SolverSettings, Preparation
+    choices = SolverSettings(preparation=Preparation(sun_workers=1, ground_workers=1))
     # Same convergent reduced fixture as test_pipeline_persistent; its normal
     # high-AOD counterpart is unsuitable for this coarse convergence grid.
     from sosfuse2.asset_tools.strato_states import build
@@ -546,7 +545,7 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
         st = copy.deepcopy(state)
         st['parameters'].update(no2_du=amount, o4=bool(amount))
         s, scope = v3.create_configured(
-            tmp_path / f'prepare{i}', cfg, [550.0], 'numpy', st, geometry_cache=tmp_path / 'shared'
+            tmp_path / f'prepare{i}', cfg, [550.0], 'numpy', st, geometry_cache=tmp_path / 'shared', settings=choices
         )
         solvers.append(s)
         scopes.append(scope)
@@ -554,7 +553,7 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
 
     assert identity(solvers[0]) == identity(solvers[1]) == identity(solvers[2])
     for col in (0, 2, 3):
-        keys = [column_table.table_key(column_table.molecular(s.density_optics, col)) for s in solvers]
+        keys = [column_table.table_key(column_table.molecular(s.density_optics, col), method='table-v1') for s in solvers]
         assert keys[0] == keys[1] == keys[2]
     assert solvers[0].ext[3].any() and not solvers[1].ext[3].any()
     assert solvers[0].ext[4].any() and not solvers[1].ext[4].any()
@@ -598,7 +597,7 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
                 geom = endpoint_cells.TransientGeometry(s, scope)
                 pipeline_payload.prepare_geometry(s, geom, True)
                 result = pe.persistent_chunk(
-                    s, geom, dict(batches=[], group=32), args, f'ABA{i}', lambda *a, **kw: None, chunk=i
+                    s, geom, dict(batches=[], group=32), args, f'ABA{i}', lambda *a, **kw: None, chunk=i, anderson_history=s.ctx.anderson_history
                 )
                 results.append(result[0])
             np.testing.assert_array_equal(results[0], results[2])

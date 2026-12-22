@@ -3,8 +3,10 @@
 from functools import partial
 from pathlib import Path
 
+from ..foundation import paths
 from ..foundation.available_cpus import omp_threads
-from .configuration import check_layer_backend, check_refraction_backend, configured_grid, execution_domain
+from .solver_settings import SolverSettings
+from .configuration import backend_checks, check_layer_backend, check_refraction_backend, configured_grid, execution_domain
 
 # Solar column table resolution multiplier. 4 = production (measured:
 # scale 1 gives -2.38 % first order at -10 deg AOD .6, scale 4 +0.20 %); 1 = the accepted engine table.
@@ -29,17 +31,20 @@ def _spectral_table(cfg, state, wavelengths):
     return spectral.spec_table(block, bins, state)
 
 
-def _sun_geometry(scale, shared):
+def _sun_geometry(scale, shared, preparation):
     """The host cache includes height and scale in the solar geometry key."""
     from ..precompute import host_cache
 
-    if not host_cache.enabled() and scale == 1:
+    if not preparation.host_cache and scale == 1:
         return None
-    return lambda medium, cache, height: host_cache.sun_geometry(medium, scale, cache, height, shared=shared)
+    return lambda medium, cache, height: host_cache.sun_geometry(
+        medium, scale, cache, height, preparation.sun_workers, shared=shared
+    )
 
 
 def create_configured(
-    output, cfg, wavelengths, backend, state, block_size=128, geometry_cache=None, *, share_sun_geometry=True, sun_scale=SUN_SCALE
+    output, cfg, wavelengths, backend, state, block_size=128, geometry_cache=None, *,
+    share_sun_geometry=True, sun_scale=SUN_SCALE, settings: SolverSettings | None = None,
 ):
     """Build one solver and context for a block of wavelengths in nm.
 
@@ -51,12 +56,29 @@ def create_configured(
     from . import endpoint_cells as gm
     from .source_solver import Kernel, load_engine
 
-    check_refraction_backend(cfg, backend)
-    check_layer_backend(cfg, backend, state)
+    if settings is None:
+        environ = paths.child_env()
+        settings = SolverSettings.from_environment(environ)
+        transport = backend_checks(settings.transport, environ)
+    else:
+        from ..backends.flags import resolve_config
+
+        transport = settings.transport
+        recorded = cfg.get('kernel') or {}
+        flags = resolve_config(transport.flags).flags
+        if (not isinstance(recorded, dict)
+                or not isinstance(recorded.get('flags', ()), (list, tuple))
+                or sorted(recorded.get('flags', ())) != list(flags)
+                or not isinstance(recorded.get('ground_sh', {}), dict)
+                or recorded.get('ground_sh', {}).get('order', 0) != transport.ground_sh):
+            raise ValueError("E_KERNEL_FLAGS: settings.transport disagrees with cfg['kernel']")
+    check_refraction_backend(cfg, backend, transport, settings.mlx, persistent=False)
+    check_layer_backend(cfg, backend, state, transport, settings.mlx, persistent=False)
     domain = execution_domain(cfg, state)
     spec = _spectral_table(cfg, state, wavelengths)
     kernel_factory = partial(
         Kernel, backend=backend, block_size=block_size, L=cfg['L'], domain=domain,
+        transport=settings.transport, device=settings.device, mlx=settings.mlx, diagnostics=settings.diagnostics,
         **density.kernel_kwargs(density.profile_step_km(state)),
     )
     engine = load_engine()
@@ -71,7 +93,8 @@ def create_configured(
         kernel_factory=kernel_factory,
         grid=partial(configured_grid, cfg, domain),
         spec=spec,
-        sun_geometry=_sun_geometry(sun_scale, geometry_cache if share_sun_geometry else None),
+        sun_geometry=_sun_geometry(sun_scale, geometry_cache if share_sun_geometry else None, settings.preparation),
+        settings=settings,
         prepare_ground=False,
         aerosol=tropo_profile.engine_hooks(state),
         domain=domain,

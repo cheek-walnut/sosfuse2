@@ -3,7 +3,6 @@
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -11,6 +10,8 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from sosfuse2.precompute.preparation_settings import Preparation
+from sosfuse2.solve.solver_settings import SolverSettings
 
 from sosfuse2.atmosphere import density
 from sosfuse2.solve import ray_geometry
@@ -29,8 +30,8 @@ class SunParallelTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        with mock.patch.dict(os.environ, {sp.ENV: '1'}):
-            _, scope, _ = ray_geometry.create(Path(cls.tmp.name) / 'prepare', 'selftest', [550.0], 'numpy')
+        settings = SolverSettings(preparation=Preparation(sun_workers=1))
+        _, scope, _ = ray_geometry.create(Path(cls.tmp.name) / 'prepare', settings=settings)
         cls.old = scope.b.sh.old
         cls.h = np.array([0.0, 0.1, 13.0, 40.0, 80.0])
         cls.x = np.linspace(0, 1, 21)
@@ -43,8 +44,8 @@ class SunParallelTests(unittest.TestCase):
 
     def run_rows(self, count, base=None, optics=None):
         log = io.StringIO()
-        with mock.patch.dict(os.environ, {sp.ENV: str(count)}), contextlib.redirect_stdout(log):
-            value = sp.rows(self.old, self.h, self.x, self.old.R, 32, base, optics)
+        with contextlib.redirect_stdout(log):
+            value = sp.rows(self.old, self.h, self.x, self.old.R, 32, base, optics, method='gl', count=count)
         events = [json.loads(line) for line in log.getvalue().splitlines()]
         return value, events
 
@@ -64,14 +65,12 @@ class SunParallelTests(unittest.TestCase):
     def test_full_table_unchanged_reader(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with mock.patch.dict(os.environ, {sp.ENV: '1'}):
-                expected = host_cache.sun_geometry(self.old, 1, root / 'serial', 0.1)
-            with mock.patch.dict(os.environ, {sp.ENV: '2'}):
-                actual = host_cache.sun_geometry(self.old, 1, root / 'parallel', 0.1)
-                self.assertGreater(actual.build_seconds, 0)
-                with mock.patch.object(sp, 'rows', side_effect=AssertionError('cache hit')):
-                    hit = host_cache.sun_geometry(self.old, 1, root / 'parallel', 0.1)
-                    self.assertEqual(hit.build_seconds, 0)
+            expected = host_cache.sun_geometry(self.old, 1, root / 'serial', 0.1, 1)
+            actual = host_cache.sun_geometry(self.old, 1, root / 'parallel', 0.1, 2)
+            self.assertGreater(actual.build_seconds, 0)
+            with mock.patch.object(sp, 'rows', side_effect=AssertionError('cache hit')):
+                hit = host_cache.sun_geometry(self.old, 1, root / 'parallel', 0.1, 2)
+                self.assertEqual(hit.build_seconds, 0)
             for name in ('h', 'x', 'col'):
                 assert_equivalent(getattr(expected, name), getattr(actual, name))
             a = next((root / 'serial').rglob('sun_columns.npz'))
@@ -82,12 +81,11 @@ class SunParallelTests(unittest.TestCase):
                     assert_equivalent(x[key], y[key])
 
     def test_worker_setting(self):
-        with mock.patch.dict(os.environ, {sp.ENV: ''}), mock.patch.object(sp, 'default_workers', return_value=3):
-            self.assertEqual(sp.workers(), 3)
+        with mock.patch.object(sp, 'default_workers', return_value=3):
+            self.assertEqual(sp.workers(Preparation.from_environment({sp.ENV: ''}).sun_workers), 3)
         for value in ('0', '-1', 'wrong'):
-            with mock.patch.dict(os.environ, {sp.ENV: value}):
-                with self.assertRaisesRegex(ValueError, 'E_SUN_WORKERS'):
-                    sp.workers()
+            with self.assertRaisesRegex(ValueError, 'E_SUN_WORKERS'):
+                Preparation.from_environment({sp.ENV: value})
 
     def test_corrected_cache_entry(self):
         base, _ = self.run_rows(1)
@@ -97,10 +95,9 @@ class SunParallelTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(host_cache, 'context', return_value=(Path(tmp), {})),
-            mock.patch.dict(os.environ, {sp.ENV: '2'}),
         ):
-            actual = host_cache.corrected_sun(s, self.optics)
+            actual = host_cache.corrected_sun(s, self.optics, 'gl', 2)
             assert_equivalent(actual, expected)
             assert_equivalent(sun.col, base)
             with mock.patch.object(sp, 'rows', side_effect=AssertionError('cache hit')):
-                assert_equivalent(host_cache.corrected_sun(s, self.optics), expected)
+                assert_equivalent(host_cache.corrected_sun(s, self.optics, 'gl', 2), expected)

@@ -1,7 +1,7 @@
 """r11 host port: NOPREFIX geometry parity."""
 
 import itertools
-import os
+from sosfuse2.atmosphere.column_settings import ColumnSettings
 import unittest
 from unittest.mock import patch
 
@@ -22,9 +22,9 @@ class WallHost(unittest.TestCase):
             d /= np.linalg.norm(d, axis=1)[:, None]
             d[:5] = [[0, 0, 1], [0, 0, -1], [1, 0, 0], [1, 0, 1e-10], [1, 0, -1e-10]]
             p = np.broadcast_to([0.0, 0.0, 6371.0 + height], d.shape)
-            with patch.dict(os.environ, {'SOSFUSE2_STRATO_HOST_NOPREFIX': '0'}):
+            with patch.object(old, 'columns', ColumnSettings(strato_walk='segments')):
                 expected = stratosphere.columns(p, d, old, profile, n)
-            with patch.dict(os.environ, {'SOSFUSE2_STRATO_HOST_NOPREFIX': '1'}):
+            with patch.object(old, 'columns', ColumnSettings(strato_walk='nodes')):
                 with patch.object(
                     old, 'geometry_segments', side_effect=AssertionError('unused optical prefix evaluated')
                 ):

@@ -10,6 +10,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+from sosfuse2.atmosphere.column_settings import ColumnSettings
+from sosfuse2.precompute.preparation_settings import Preparation
+from sosfuse2.solve.solver_settings import SolverSettings
 import pytest
 
 from sosfuse2.precompute import column_cache, column_parallel, endpoint_identity
@@ -30,7 +33,9 @@ def solver():
     sun = SimpleNamespace(h=np.array([0.0, 80.0]), x=np.array([0.0, 1.0]), col=np.zeros((2, 2, 5)))
     geo = SimpleNamespace(h=np.array([0.0, 80.0]), chi=np.array([0.0, 1.0]), cfg={}, sun=sun)
     kernel = SimpleNamespace(height=1.2, host=lambda value: value)
-    return SimpleNamespace(geo=geo, kernel=kernel, fuse_state={})
+    old = SimpleNamespace(columns=ColumnSettings())
+    ctx = SimpleNamespace(b=SimpleNamespace(sh=SimpleNamespace(old=old)), preparation=Preparation())
+    return SimpleNamespace(geo=geo, kernel=kernel, fuse_state={}, ctx=ctx)
 
 
 def source_edit(data, edit):
@@ -69,17 +74,18 @@ def sun_folder(tmp_path, monkeypatch):
     old = SimpleNamespace(R=6371.0, Z=80.0, SunGeometry=sun)
     with monkeypatch.context() as context:
         context.setattr(sun_parallel, 'prebuild', lambda *args: None)
-        host_cache.sun_geometry(old, 1, tmp_path / 'local', 1.2, shared=tmp_path / 'shared')
+        host_cache.sun_geometry(old, 1, tmp_path / 'local', 1.2, 1, shared=tmp_path / 'shared')
     return folders[0]
 
 
-def cache_keys(tmp_path, monkeypatch):
+def cache_keys(tmp_path, monkeypatch, columns=ColumnSettings()):
     s = solver()
+    s.ctx.b.sh.old.columns = columns
     optics = density.build({})
     bundle = SimpleNamespace(arrays={
         'starts': np.zeros((1, 3)), 'dirs': np.array([[0.0, 0.0, 1.0]]), 'cell_off': np.array([0, 1]),
     })
-    config = {'strato_profile': {'center': 21.0, 'sigma': 3.0, 'norm': 1.0}}
+    config = {'columns': columns, 'strato_profile': {'center': 21.0, 'sigma': 3.0, 'norm': 1.0}}
     return {
         'geometry': endpoint_identity.identity(s)[1],
         'legacy_geometry': ray_geometry.identity(s, 2)[1],
@@ -234,7 +240,7 @@ def test_column_cache_sources(kind, name):
         'starts': np.zeros((1, 3)), 'dirs': np.array([[0.0, 0.0, 1.0]]),
         'cell_off': np.array([0, 1]), 'end_col': np.zeros((1, 5)),
     })
-    config = {'strato_profile': {'center': 21.0, 'sigma': 3.0, 'norm': 1.0}, 'density_optics': density.build({})}
+    config = {'columns': ColumnSettings(), 'strato_profile': {'center': 21.0, 'sigma': 3.0, 'norm': 1.0}, 'density_optics': density.build({})}
     baseline = column_cache.cache_key(s.kernel, bundle, config, kind)
     for suffix, different in ((b'\n# note\n', False), (b'\nIDENTITY_PROBE = 1\n', True)):
         with patch_source(paths.PKG / name, lambda data: data + suffix):
@@ -260,11 +266,11 @@ def test_sun_source_and_host_geometry_keys(monkeypatch):
         with patch_source(target, lambda data: data + suffix):
             assert (shell_segments.SunGeometry.identity(1, 1.2, None) != baseline) is different
             assert (host_cache.aerosol_identity(s) != aerosol) is different
-    baseline = stratosphere._geometry_key(s, None, profile)
+    baseline = stratosphere._geometry_key(s, s.ctx, profile)
     for name in ('precompute/ground_parallel.py', 'atmosphere/strato_options.py'):
         for suffix, different in ((b'\n# note\n', False), (b'\nIDENTITY_PROBE = 1\n', True)):
             with patch_source(paths.PKG / name, lambda data: data + suffix):
-                assert (stratosphere._geometry_key(s, None, profile) != baseline) is different
+                assert (stratosphere._geometry_key(s, s.ctx, profile) != baseline) is different
 
 
 def test_shared_sun_asset_uses_content_identity(tmp_path, monkeypatch):
@@ -427,7 +433,7 @@ def test_cache_scope_matrix(tmp_path, monkeypatch):
         'starts': np.zeros((1, 3)), 'dirs': np.array([[0., 0., 1.]]),
         'cell_off': np.array([0, 1]), 'end_col': np.zeros((1, 5)),
     })
-    config = dict(strato_profile=dict(center=21., sigma=3., norm=1.),
+    config = dict(columns=ColumnSettings(), strato_profile=dict(center=21., sigma=3., norm=1.),
                   density_optics=density.build({'density': dict(density.LEGACY)}))
 
     def keys():
@@ -467,14 +473,78 @@ def test_cache_scope_matrix(tmp_path, monkeypatch):
         column_table.source_hash.cache_clear()
 
 
+def test_column_settings_cache_keys():
+    from dataclasses import fields, replace
+    from sosfuse2.backends.mlx_boundary import boundary_key
+    from sosfuse2.precompute import ground_parallel
+    from sosfuse2.solve.bundle_columns import density_key, strato_key
+
+    s = solver()
+    s.density_optics = density.build({})
+    s.geo.ns = len(s.geo.h) * len(s.geo.chi)
+    profile = dict(center=21., sigma=3., norm=1.)
+    bundle = SimpleNamespace(arrays=dict(
+        starts=np.zeros((1, 3)), dirs=np.array([[0., 0., 1.]]), cell_off=np.array([0, 1]), end_col=np.zeros((1, 5)),
+    ))
+
+    def keys(columns):
+        s.ctx.b.sh.old.columns = columns
+        s.ctx.b.R = 6371.0
+        config = dict(columns=columns, strato_profile=profile, density_optics=s.density_optics)
+        result = dict(
+            endpoint=endpoint_identity.identity(s)[1],
+            legacy=ray_geometry.identity(s, 2)[1],
+            table=column_table.table_key(profile, columns.main_method),
+            density=column_cache.cache_key(s.kernel, bundle, config, 'density'),
+            strato=column_cache.cache_key(s.kernel, bundle, config, 'strato'),
+            attach=stratosphere._geometry_key(s, s.ctx, profile),
+            mlx=boundary_key(dict(config, strato_ext=True)),
+            bundle_density=density_key(s.density_optics, columns),
+            bundle_strato=strato_key(profile, columns),
+        )
+
+        with patch.object(ground_parallel, '_REFRACTED_GEOMETRY', {}), patch.object(ground_parallel, 'cells'):
+            ground_parallel.refracted_ground_geometry(s, s.ctx, None)
+            result['refracted'], = ground_parallel._REFRACTED_GEOMETRY
+
+        def record(folder, key, build, **kwargs):
+            result[key['kind']] = host_cache.digest(key)
+            return dict(columns=np.zeros((2, 2, 4)))
+
+        with patch.object(host_cache, 'cached', record), patch.object(host_cache, '_ground_values'):
+            host_cache.corrected_sun(s, s.density_optics, columns.sun_method, 1)
+            host_cache.prepare_ground(s, s.ctx, s.density_optics, columns.sun_method)
+        return result
+
+    strato = {'strato', 'bundle_strato', 'mlx'}
+    changes = {
+        'main_method': ('exact', strato | {'endpoint', 'legacy', 'table', 'density', 'bundle_density'}),
+        'sun_method': ('exact', {'sun02', 'ground', 'attach', 'refracted'}),
+        'strato_walk': ('segments', strato | {'attach'}),
+        'strato_component_radius': (False, strato | {'attach'}),
+    }
+    assert {field.name for field in fields(ColumnSettings)} == changes.keys()
+    for method in ('gl24', 'table-v1'):
+        for walk in ('nodes', 'native'):
+            columns = ColumnSettings(main_method=method, strato_walk=walk)
+            before = keys(columns)
+            for field, (value, affected) in changes.items():
+                after = keys(replace(columns, **{field: value}))
+                expected = affected.copy()
+                if field.startswith('strato_') and method != 'gl24':
+                    expected -= strato
+                if field == 'strato_component_radius' and walk != 'nodes':
+                    expected.clear()
+                assert {k for k in before if before[k] != after[k]} == expected, (method, walk, field)
+
+
 def test_column_method_selects_workers_after_table_path(monkeypatch):
-    monkeypatch.setenv('SOSFUSE2_COLUMN_WORKERS', 'invalid')
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'table-v1')
+    old = SimpleNamespace(columns=ColumnSettings())
     monkeypatch.setattr(column_sidecars, 'fill', lambda *args: 'table')
-    assert column_parallel.parallel_columns(None, 'strato', None, None, None, None, None) == 'table'
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'gl24')
-    with pytest.raises(ValueError, match='^E_COLUMN_WORKERS:'):
-        column_parallel.parallel_columns(None, 'strato', None, None, None, None, None)
+    assert column_parallel.parallel_columns(None, 'strato', None, None, None, old, None, None) == 'table'
+    for method in ('table-v1', 'gl24'):
+        with pytest.raises(ValueError, match='^E_COLUMN_WORKERS:'):
+            SolverSettings.from_environment({'SOSFUSE2_COLUMN_METHOD': method, 'SOSFUSE2_COLUMN_WORKERS': 'invalid'})
 
 
 def profile_state(**overrides):
@@ -526,7 +596,7 @@ def test_geometry_prepare_publishes_process_specific_temp(tmp_path, monkeypatch)
     instance.host_arrays = lambda: (host, [])
     instance.column_path = lambda height: target
     instance.install = lambda *args: None
-    monkeypatch.setattr(host_cache, 'enabled', lambda: False)
+    instance.scope = SimpleNamespace(preparation=Preparation(host_cache=False))
     moves = []
     replace = os.replace
 
@@ -534,7 +604,7 @@ def test_geometry_prepare_publishes_process_specific_temp(tmp_path, monkeypatch)
         moves.append((source, destination))
         replace(source, destination)
 
-    monkeypatch.setattr(ray_geometry.os, 'replace', record)
+    monkeypatch.setattr(os, 'replace', record)
     instance.prepare()
     scratch = target.with_name(f'{target.name}.{os.getpid()}.tmp')
     marker = target.with_suffix('.f4.sha256')
@@ -593,10 +663,8 @@ def test_attach_disk_cache_temporary_name_is_per_process(monkeypatch, tmp_path):
     from sosfuse2.precompute import ground_parallel
 
     geom = [tuple(np.zeros(2) for _ in stratosphere.GEOM_FIELDS)]
-    monkeypatch.setenv('STRATO_ATTACH_CACHE', str(tmp_path))
     monkeypatch.setattr(stratosphere, '_geometry_key', lambda s, scope, profile: 'k')
     monkeypatch.setattr(stratosphere, 'solar_grid', lambda s, old, profile: np.zeros(3))
-    monkeypatch.setattr(stratosphere, '_sun_method', lambda s: None)
     monkeypatch.setattr(ground_parallel, 'cells', lambda *a, **kw: geom)
     monkeypatch.setattr(stratosphere, '_GEOM_MEMO', {})
     moves = []
@@ -607,7 +675,9 @@ def test_attach_disk_cache_temporary_name_is_per_process(monkeypatch, tmp_path):
         replace(source, destination)
 
     monkeypatch.setattr(os, 'replace', record)
-    stratosphere._ground_geometry(SimpleNamespace(), engine.EngineContext.__new__(engine.EngineContext), None, None)
+    scope = engine.EngineContext.__new__(engine.EngineContext)
+    scope.preparation = Preparation(attach_cache=tmp_path)
+    stratosphere._ground_geometry(SimpleNamespace(), scope, SimpleNamespace(columns=ColumnSettings()), None)
     from uuid import UUID
 
     token = moves[0][0].split('.')[2]
@@ -697,16 +767,15 @@ def test_concurrent_cache_writers(monkeypatch, tmp_path, kind):
         monkeypatch.setattr(usstd76, 'text', lambda offline: (ready.wait(), '{}')[1])
         write = density.asset_path
     else:
-        monkeypatch.setenv('STRATO_ATTACH_CACHE', str(tmp_path))
         monkeypatch.setattr(stratosphere, '_GEOM_MEMO', {})
         monkeypatch.setattr(stratosphere, '_geometry_key', lambda *args: 'k')
         monkeypatch.setattr(stratosphere, 'solar_grid', lambda *args: (ready.wait(), np.zeros(3))[1])
         geom = [tuple(np.zeros(2) for _ in stratosphere.GEOM_FIELDS)]
-        scope = SimpleNamespace(strato_ground_cells=lambda *args: geom)
+        scope = SimpleNamespace(preparation=Preparation(attach_cache=tmp_path), strato_ground_cells=lambda *args: geom)
         state = SimpleNamespace(density_sun_method='gl24')
 
         def write():
-            stratosphere._ground_geometry(state, scope, None, None)
+            stratosphere._ground_geometry(state, scope, SimpleNamespace(columns=ColumnSettings()), None)
 
     with ThreadPoolExecutor(2) as pool:
         jobs = [pool.submit(write) for _ in range(2)]
@@ -718,15 +787,14 @@ def test_concurrent_cache_writers(monkeypatch, tmp_path, kind):
 
 
 def test_ground_geometry_lru(monkeypatch):
-    monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)
     monkeypatch.setattr(stratosphere, '_GEOM_MEMO', {})
     monkeypatch.setattr(stratosphere, '_geometry_key', lambda s, scope, profile: profile)
     monkeypatch.setattr(stratosphere, 'solar_grid', lambda *args: np.zeros(3))
-    scope = SimpleNamespace(strato_ground_cells=lambda *args: [])
+    scope = SimpleNamespace(preparation=Preparation(), strato_ground_cells=lambda *args: [])
     state = SimpleNamespace(density_sun_method='gl24')
 
     def get(key):
-        return stratosphere._ground_geometry(state, scope, None, key)[0]
+        return stratosphere._ground_geometry(state, scope, SimpleNamespace(columns=ColumnSettings()), key)[0]
 
     held = [get(k) for k in range(4)]
     assert get(0) is held[0]

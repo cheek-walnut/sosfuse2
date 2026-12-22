@@ -12,7 +12,6 @@ does not enter the cache key. See test_column_parallel.py for the checks.
 """
 
 import hashlib
-import os
 import pickle
 import time
 import types
@@ -32,17 +31,8 @@ MIN_RAYS = 4 * TASK_CHUNKS * CHUNK  # smaller bundles (tables: tens of rays) sta
 ENV = 'SOSFUSE2_COLUMN_WORKERS'
 
 
-def workers():
-    text = os.environ.get(ENV, '').strip()
-    if not text:
-        return default_workers()
-    try:
-        count = int(text)
-    except ValueError:
-        raise ValueError('E_COLUMN_WORKERS: %s must be a positive integer' % ENV) from None
-    if count < 1:
-        raise ValueError('E_COLUMN_WORKERS: %s must be a positive integer' % ENV)
-    return count
+def workers(count):
+    return default_workers() if count is None else count
 
 
 def freeze(namespace, names):
@@ -102,10 +92,10 @@ def column_chunks(kind, starts, cell_off, dirs, base, old, parameter, *, start=0
         yield rows, value
 
 
-def fill_columns(out, kind, coordinates, old, parameter):
+def fill_columns(out, kind, coordinates, old, parameter, count):
     """Try the configured table or process pool, falling back to the serial quadrature."""
     starts, offsets, dirs = (coordinates[key] for key in ('starts', 'cell_off', 'dirs'))
-    if not parallel_columns(out, kind, starts, offsets, dirs, old, parameter):
+    if not parallel_columns(out, kind, starts, offsets, dirs, old, parameter, count):
         for rows, value in column_chunks(kind, starts, offsets, dirs, out, old, parameter):
             out[rows] = value
     return out
@@ -145,7 +135,7 @@ def _strato_table_columns(out, starts, cell_off, dirs, old, profile, count):
     from ..atmosphere import column_sidecars, slant_columns
 
     # Build once before worker threads enter the lookup. The tables are read-only.
-    slant_columns.tables(slant_columns.strato(profile))
+    slant_columns.tables(slant_columns.strato(profile), old.table_cache)
     span = CHUNK * TASK_CHUNKS
     cuts = np.unique(np.r_[0, np.searchsorted(cell_off, np.arange(span, len(dirs), span)), len(starts)])
 
@@ -162,26 +152,23 @@ def _strato_table_columns(out, starts, cell_off, dirs, old, profile, count):
     return True
 
 
-def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count=None):
+def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count):
     """Fill `out` in place like the serial loop and return True, or return False to let the caller run that loop.
 
     kind 'strato': out[a:b] = columns(...) (f8 -> f4 on assignment, as serially); parameter = strato profile.
     kind 'density': out = end_col copy; out[a:b] = correct_columns(..., out[a:b], ...); parameter = density optics.
     False: one worker, a bundle below MIN_RAYS, or a failure of the parallel machinery (reason printed;
     a numerical error then recurs in the serial loop and is raised there)."""
-    from ..atmosphere import column_sidecars, slant_columns
+    from ..atmosphere import column_sidecars
 
-    method = slant_columns.method()
+    method = old.columns.main_method
     if method != 'gl24':
         if method == 'table-v1' and kind == 'strato' and dirs is not None and len(dirs) >= MIN_RAYS:
-            try:
-                count = workers() if count is None else int(count)
-            except ValueError:  # the table path does not depend on the worker setting
-                count = 1
+            count = workers(count)
             if count > 1 and len(starts) > 1:
                 return _strato_table_columns(out, starts, cell_off, dirs, old, parameter, count)
         return column_sidecars.fill(out, kind, starts, cell_off, dirs, old, parameter)
-    count = workers() if count is None else int(count)
+    count = workers(count)
     rays = len(dirs)
     if count <= 1 or rays < MIN_RAYS:
         return False
@@ -192,7 +179,10 @@ def parallel_columns(out, kind, starts, cell_off, dirs, old, parameter, count=No
         import multiprocessing
         from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 
-        frozen = freeze(old, ['geometry_segments', 'probe'] if kind == 'density' else ['geometry_segments'])
+        names = ['geometry_segments', 'probe', 'columns']
+        if kind == 'strato' and hasattr(old, '_strato_quadrature'):
+            names.append('_strato_quadrature')
+        frozen = freeze(old, names)
         if kind == 'density':
             parameter = {k: v for k, v in parameter.items() if k != 'old'}
         starts = np.ascontiguousarray(starts)

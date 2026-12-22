@@ -41,13 +41,15 @@ def test_mixed_width_packs_match_individual_rays(group):
     raw = [rays(0, 8), rays(1, 8, 3), rays(2, 4), rays(3, 16)]
     raw[0]['curved_view'] = True
     groups, sizes = query_groups(raw, group)
-    reference = Bundle(groups, loop=True, refraction=True)
-    bundle = query_bundle(raw, group, np, refraction=True)
+    reference = Bundle(groups, loop=True, refraction=True, geometry_workers=None)
+    bundle = query_bundle(raw, group, np, refraction=True, geometry_workers=None)
     assert bundle.curved_view and bundle.sizes == sizes
     assert_same_bundle(bundle, reference)
     np.testing.assert_array_equal(bundle.arrays['edges'][:4], [0., 0., 1e-12, 1 + 1e-12])
     if group == 1:
-        solver = SimpleNamespace(kernel=SimpleNamespace(xp=np), solar_beams={})
+        from sosfuse2.precompute.preparation_settings import Preparation
+
+        solver = SimpleNamespace(kernel=SimpleNamespace(xp=np), solar_beams={}, ctx=SimpleNamespace(preparation=Preparation()))
         stokes = cell_bundle(solver, raw)
         assert_same_bundle(stokes, reference)
         np.testing.assert_array_equal(stokes.arrays['targets'], np.concatenate([g['target'] for g in raw]))
@@ -58,26 +60,26 @@ def test_each_cell_has_one_origin_but_sightlines_can_differ():
     raw['p'] = raw['p'].copy()
     raw['p'][2, 1] = 2.
     with pytest.raises(ValueError, match='E_START'):
-        Bundle([raw])
-    bundle = query_bundle([raw], 1, np)
+        Bundle([raw], geometry_workers=None)
+    bundle = query_bundle([raw], 1, np, geometry_workers=None)
     np.testing.assert_array_equal(bundle.arrays['starts'], raw['p'])
     for group in (1, 32):
         with pytest.raises(ValueError, match='E_QUADRATURE'):
-            query_bundle([raw, dict(raw, nq=4)], group, np)
+            query_bundle([raw, dict(raw, nq=4)], group, np, geometry_workers=None)
 
 
 def test_lower_flag_does_not_wrap_and_packs_only_positive_intervals():
     raw = rays(5, 17)
     raw['lower'][:] = True
     with pytest.raises(OverflowError, match='E_LOWER_BITS'):
-        Bundle([raw])
+        Bundle([raw], geometry_workers=None)
     raw['edges'][:, -1] = raw['edges'][:, -2]
-    assert Bundle([raw]).arrays['lower'][-1] == 65535
+    assert Bundle([raw], geometry_workers=None).arrays['lower'][-1] == 65535
 
 
 def test_query_requires_all_components_and_rays():
     result = np.zeros((3, 1, 4), 'f4')
-    bundle = query_bundle([rays(6, 4, 3)], 1, np)
+    bundle = query_bundle([rays(6, 4, 3)], 1, np, geometry_workers=None)
 
     def launch(b, s, field, first, phase, *, table_query):
         assert b is bundle and first and phase == 2 and table_query

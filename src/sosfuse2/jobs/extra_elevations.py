@@ -68,6 +68,7 @@ def _create_solver(a, inputs, chunks, index):
         inputs.state,
         a.block_size,
         geometry_cache=a.geometry_cache,
+        settings=inputs.settings,
     )
     return s, time.monotonic() - start
 
@@ -189,7 +190,7 @@ def run_extra(a):
     run_options.set_thread_env(a.threads, os.environ)
     if a.polarization_model != 'depolarizing':
         raise RuntimeError('E_UNSUPPORTED_POL_MODEL')
-    inputs = resolve_inputs(a, reuse_source=True)
+    inputs = resolve_inputs(a, os.environ, reuse_source=True, persistent=bool(os.environ.get('SOS_PERSISTENT_ROOT')))
     source = _source_job(a, inputs)
     with locked_run(a, inputs) as held:
         configure_compile_cache(a)

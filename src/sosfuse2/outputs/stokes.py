@@ -83,7 +83,10 @@ def cell_bundle(s, rays):
     from ..foundation.timers import stage
 
     with stage('table_bundle'):
-        return query_bundle(rays, 1, s.kernel.xp, refraction=hasattr(s, 'solar_beams'))
+        return query_bundle(
+            rays, 1, s.kernel.xp, refraction=hasattr(s, 'solar_beams'),
+            geometry_workers=s.ctx.preparation.geometry_workers,
+        )
 
 
 def _cuda_available():

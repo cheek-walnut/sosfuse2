@@ -123,7 +123,7 @@ def run(grid, root):
     # Interrupted build: stop after 3 cells, then resume.
     shutil.rmtree(cache / ('endpoints_' + new_geometry.identity(s, 2)[1]))
     geo = new_geometry.ResidentGeometry(s, scope, cache, prepare_on_host=True)
-    packed = endpoint_cells.PackedCache(geo.cache / 'packed')
+    packed = endpoint_cells.PackedCache(geo.cache / 'packed', workers=None)
     calls = [0]
 
     def flaky(i):

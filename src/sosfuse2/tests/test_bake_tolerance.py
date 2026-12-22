@@ -29,11 +29,11 @@ def test_effective_tolerance_and_cache_keys(tmp_path, monkeypatch):
             cfg({'anderson_tol': value})
     for value in (1e-6, 1e-2):
         assert cfg({'anderson_tol': value})['anderson_tol'] == value
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'table-v1')
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
     keys = cache_keys(tmp_path, monkeypatch)
     assert keys == cache_keys(tmp_path, monkeypatch)
-    monkeypatch.setenv('SOSFUSE2_COLUMN_METHOD', 'exact')
-    assert keys['geometry'] != cache_keys(tmp_path, monkeypatch)['geometry']
+    exact = ColumnSettings(main_method='exact')
+    assert keys['geometry'] != cache_keys(tmp_path, monkeypatch, exact)['geometry']
 
 
 def test_source_and_derived_cache_require_original_tolerance(tmp_path):
@@ -153,7 +153,7 @@ def test_mirror_publication_kill_boundaries(tmp_path):
             geometry.publish_json(height, {'height':1.2})
             os._exit(1)
         assert os.waitpid(p, 0)[1] == signal.SIGKILL
-        geo = SimpleNamespace(packed=lambda:endpoint_cells.PackedCache(folder/'packed'), column_path=True, cache=folder)
+        geo = SimpleNamespace(packed=lambda:endpoint_cells.PackedCache(folder/'packed', workers=None), column_path=True, cache=folder)
         assert cache_complete(geo) is after
         assert (endpoint.key in cache_units.scan(root)[0]) is after
         # Store publication for every transferable shape. Endpoint dependencies already exist.

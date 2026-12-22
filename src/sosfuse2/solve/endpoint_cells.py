@@ -15,7 +15,7 @@ from ..foundation.timers import stage
 from ..foundation.top import Domain
 from ..precompute.packed_cache import SerialPackedCache
 from ..rays.shell_segments import incoming_rays
-from .geometry_workers import worker_event, worker_setting
+from .geometry_workers import worker_event
 from .ray_bundle import Bundle
 
 
@@ -112,15 +112,18 @@ class TransientGeometry:
             attr = 'ground_bundle' if ground_only else 'bundle'
             bundle = getattr(self, attr)
             if bundle is None:
-                bundle = Bundle([self.cell(i) for i in range(count)], xp, refraction=hasattr(s, 'solar_beams'))
+                bundle = Bundle(
+                    [self.cell(i) for i in range(count)], xp, refraction=hasattr(s, 'solar_beams'),
+                    geometry_workers=s.ctx.preparation.geometry_workers,
+                )
                 setattr(self, attr, bundle)
                 self.stats['compact_bytes'] = max(self.stats['compact_bytes'], bundle.bytes)
             moment, flux, _ = s.kernel.launch(bundle, s, field, first, phase, boundary, timed)
             return moment, flux
         from ..backends import mlx_backend
 
-        if mlx_backend.enabled():
-            result = mlx_backend.evaluate(self, s, field, first, phase, ground_only, boundary)
+        if s.kernel.mlx.enabled:
+            result = mlx_backend.evaluate(self, s, field, first, phase, ground_only, boundary, mlx=s.kernel.mlx)
             if result is not None:
                 return result
         moments = np.zeros((count, 4 + s.kernel.K, s.W), 'f8')
@@ -156,7 +159,7 @@ class EndpointCells(TransientGeometry):
             self.stats['legacy_cells_read'] += 1
             return arrays, meta
         g = self.cell(i)
-        bundle = Bundle([g], np)
+        bundle = Bundle([g], np, geometry_workers=1)
         self._joint_cells[i] = g.get('_joint', {})
         meta = dict(
             keys=list(bundle.arrays),
@@ -173,9 +176,9 @@ class EndpointCells(TransientGeometry):
 class PackedCache(SerialPackedCache):
     """A packed writer with a worker setting bound to this cache instance."""
 
-    def __init__(self, folder, *, workers=None):
+    def __init__(self, folder, *, workers):
         super().__init__(folder)
-        self._workers = worker_setting() if workers is None else workers
+        self._workers = workers
 
     def build(self, ncell, cell_arrays, progress=None):
         """Let a resident geometry distribute its own cells. Any other callback is written serially."""

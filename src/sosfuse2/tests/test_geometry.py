@@ -87,7 +87,7 @@ def checks(output):
     tiny = subset(groups[0], slice(0, 1))
     tiny['edges'] = np.array([[0.0, 1.0, 1.0 + 2e-9, 2.0, 2.0]], 'f8')
     tiny['lower'] = np.ones((1, 4), bool)
-    packed = Bundle([tiny], np)
+    packed = Bundle([tiny], np, geometry_workers=None)
     gap_ok = within_tol(packed.arrays['edges'], np.array([0.0, 1.0, 1.0 + 2e-9, 2.0]))
     gap_ok = bool(gap_ok and packed.arrays['edges'][2] > packed.arrays['edges'][1])
     okay &= gap_ok

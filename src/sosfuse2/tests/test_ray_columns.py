@@ -1,13 +1,14 @@
 """Compare the joint walk with the independent accepted three-pass integrators."""
 
 from sosfuse2.solve import endpoint_cells
-import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest import mock
 
 import numpy as np
+from sosfuse2.atmosphere.column_settings import ColumnSettings
+from sosfuse2.precompute.preparation_settings import Preparation
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.atmosphere import density, stratosphere
 from sosfuse2.solve import ray_geometry
 from sosfuse2.rays import ray_columns
@@ -19,8 +20,8 @@ class JointColumnsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        with mock.patch.dict(os.environ, {'SOSFUSE2_SUN_WORKERS': '1', 'SOSFUSE2_GROUND_WORKERS': '1'}):
-            cls.s, cls.scope, _ = ray_geometry.create(Path(cls.tmp.name), 'selftest', [550.0], 'numpy')
+        settings = SolverSettings(columns=ColumnSettings(main_method='gl24'), preparation=Preparation(sun_workers=1, ground_workers=1))
+        cls.s, cls.scope, _ = ray_geometry.create(Path(cls.tmp.name), settings=settings)
         cls.old = cls.scope.b.sh.old
         cls.optics = density.build(dict(density=dict(density_profile='usstd76', ozone_profile='usstd76', rayleigh_column='keep')))
         cls.profile = stratosphere.profile_config({})
@@ -56,7 +57,6 @@ class JointColumnsTests(unittest.TestCase):
     # pack() takes the main-ray columns from column_table unless the method is gl24 (the default is table-v1), and the
     # table method differs from the 24-point walk by up to 7.5e-4 on rays that start on a shell and run horizontally,
     # where the walk is the less accurate one. This case compares the two walks, so it pins the walk.
-    @mock.patch.dict(os.environ, {'SOSFUSE2_COLUMN_METHOD': 'gl24'})
     def test_pack_reuses_edges_and_keeps_legacy_bytes(self):
         p, d = self.rays()
         packed = endpoint_cells.pack(p, d, 24, self.s, self.scope)

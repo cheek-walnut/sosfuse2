@@ -421,7 +421,7 @@ def test_e_columns_vs_independent_reference(subtests):
                 want = ref_integral(f, p, d, 0.0, end, z)
                 assert want == pytest.approx(ref_integral(f, p, d, 0.0, end, z, 128), rel=1e-13)
                 exact = column_table.exact_columns(spec, p[None], d[None], np.array([end]))[0]
-                table = column_table.column(spec, p[None], d[None], np.array([end]))[0]
+                table = column_table.column(spec, p[None], d[None], np.array([end]), method='table-v1', table_cache=None)[0]
                 # closed form: arcsinh primitives cancel to ~1e-10 km on sub-km pieces at r ~ 6400 km
                 # table-v1: difference of two cubic lookups in the 1024^2 cumulative table (check B accuracy class)
                 assert exact == pytest.approx(want, rel=1e-10, abs=1e-9) and table == pytest.approx(
@@ -726,8 +726,8 @@ def test_h_identity_separates_tables_and_policies():
     assert np.trapezoid(variants['shape']['table'][:, 1], z) == pytest.approx(
         np.trapezoid(a['table'][:, 1], z), rel=1e-14
     )
-    assert column_table.table_key(column_table.molecular(a, 1)) != column_table.table_key(
-        column_table.molecular(variants['shape'], 1)
+    assert column_table.table_key(column_table.molecular(a, 1), method='table-v1') != column_table.table_key(
+        column_table.molecular(variants['shape'], 1), method='table-v1'
     )
     from sosfuse2.atmosphere.stratosphere import _geometry_key
 
@@ -736,7 +736,9 @@ def test_h_identity_separates_tables_and_policies():
         geo=SimpleNamespace(h=np.zeros(2), chi=np.zeros(2), sun=sun, cfg={}), density_optics=o, fuse_state={}
     )
     prof = dict(center=19.0, sigma=3.0, norm=1.0)
-    assert _geometry_key(s(a), None, prof) != _geometry_key(s(variants['shape']), None, prof)
+    from sosfuse2.tests.test_identity_caches import solver
+    scope = solver().ctx
+    assert _geometry_key(s(a), scope, prof) != _geometry_key(s(variants['shape']), scope, prof)
 
 
 def test_h_caches_A_B_A_cold_warm(tmp_path, env, monkeypatch):
@@ -758,7 +760,6 @@ def test_h_caches_A_B_A_cold_warm(tmp_path, env, monkeypatch):
     oa, ob = density.build(sa), density.build(sb)
     for o in (oa, ob):
         o['old'] = old
-    monkeypatch.setenv('SOSFUSE2_HOST_CACHE', '1')
     seq = [
         (k, host_cache.endpoint_columns(s, host, o, tmp_path / 'hc', 'sig'))
         for k, o in (('a', oa), ('b', ob), ('a', oa), ('b', ob))
@@ -766,16 +767,17 @@ def test_h_caches_A_B_A_cold_warm(tmp_path, env, monkeypatch):
     assert (within_tol(seq[0][1], seq[2][1])) and (within_tol(seq[1][1], seq[3][1]))
     assert not np.array_equal(seq[0][1], seq[1][1])  # (diagnostic only; equality would not fail the test)
     assert len(list((tmp_path / 'hc' / 'host_cache').glob('*.hcache'))) == 2
-    monkeypatch.setenv('SOSFUSE2_COLUMN_CACHE', str(tmp_path / 'cc'))
+    from sosfuse2.precompute.preparation_settings import Preparation
+    prep = Preparation(column_cache=str(tmp_path / 'cc'))
     k = s.kernel
     results = []
     for o in (oa, ob, oa):
         bundle = SimpleNamespace(arrays=dict(host), rays=len(dirs))  # fresh Bundle per state; cache files shared
-        results.append(end_columns(k, bundle, dict(density_optics=o), 'density'))
-        assert list(bundle.density_columns) == [density.profile_identity(o)['sha256']]
-    monkeypatch.delenv('SOSFUSE2_COLUMN_CACHE')
+        results.append(end_columns(k, bundle, dict(density_optics=o, columns=old.columns, preparation=prep), 'density'))
+        assert list(bundle.density_columns) == [(old.columns.main_method, density.profile_identity(o)['sha256'])]
+    prep = Preparation()
     for o, r in zip((oa, ob, oa), results):
-        fresh = end_columns(k, SimpleNamespace(arrays=dict(host), rays=len(dirs)), dict(density_optics=o), 'density')  # no disk cache
+        fresh = end_columns(k, SimpleNamespace(arrays=dict(host), rays=len(dirs)), dict(density_optics=o, columns=old.columns, preparation=prep), 'density')  # no disk cache
         assert within_tol(r, fresh)
     assert len(list((tmp_path / 'cc').glob('*.npy'))) == 2
 

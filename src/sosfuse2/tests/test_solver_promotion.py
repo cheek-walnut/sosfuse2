@@ -2,6 +2,7 @@
 
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve import ray_bundle
+from sosfuse2.solve.solver_settings import SolverSettings, Preparation
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,10 +21,9 @@ from sosfuse2.foundation import content_identity
 
 def prepare(tmp_path, monkeypatch, state=None, cfg=None):
     monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
-    for key in ('SUN', 'GROUND', 'GEOMETRY'):
-        monkeypatch.setenv('SOSFUSE2_' + key + '_WORKERS', '1')
+    choices = SolverSettings(preparation=Preparation(sun_workers=1, ground_workers=1, geometry_workers=1))
     cfg = cfg or runner.settings_for(SimpleNamespace(reduced=True, settings_json=None))
-    return runner.create_configured(tmp_path, cfg, cfg['wavelengths_nm'], 'numpy', state or gm.normal_state())
+    return runner.create_configured(tmp_path, cfg, cfg['wavelengths_nm'], 'numpy', state or gm.normal_state(), settings=choices)
 
 
 def test_live_state_survives_other_height_phase_observer_and_spectrum(tmp_path, monkeypatch):
@@ -66,8 +66,8 @@ def test_column_producers_invalidate_caches_but_coefficients_only_sign_products(
             {}, air_surface_number_density_m3=2.5469e25, z_km=density.grid(161), table=np.ones((161, 2)), mask=3
         )
     )
-    bundle = ray_bundle.Bundle([endpoint_cells.TransientGeometry(s, scope).cell(11)], np)
-    c = dict(strato_old=old, strato_profile=dict(center=21.0, sigma=3.0, norm=1.0))
+    bundle = ray_bundle.Bundle([endpoint_cells.TransientGeometry(s, scope).cell(11)], np, geometry_workers=None)
+    c = dict(columns=old.columns, strato_old=old, strato_profile=dict(center=21.0, sigma=3.0, norm=1.0))
     actual_read = Path.read_bytes
 
     def keys():
@@ -82,7 +82,7 @@ def test_column_producers_invalidate_caches_but_coefficients_only_sign_products(
             patch.object(old, 'SunGeometry', side_effect=sun),
             patch.object(sun_parallel, 'prebuild', return_value=None),
         ):
-            host_cache.sun_geometry(old, 1, tmp_path / 'local', 1.2, shared=tmp_path / 'shared')
+            host_cache.sun_geometry(old, 1, tmp_path / 'local', 1.2, 1, shared=tmp_path / 'shared')
         return dict(
             geometry=endpoint_identity.identity(s)[1],
             legacy_geometry=gm.identity(s, 2)[1],
@@ -175,7 +175,7 @@ def test_block_prepares_only_the_corrected_ground(tmp_path, monkeypatch, configu
     from sosfuse2.solve import engine_core
     from sosfuse2.solve.build import create_configured
 
-    monkeypatch.setenv('SOSFUSE2_HOST_CACHE', '0')
+    choices = SolverSettings(preparation=Preparation(host_cache=False))
     state = gm.normal_state()
     state['parameters']['o4'] = False
     wavelengths = np.linspace(400.0, 800.0, 29)[::2]
@@ -187,9 +187,9 @@ def test_block_prepares_only_the_corrected_ground(tmp_path, monkeypatch, configu
     ):
         if configured:
             cfg = runner.settings_for(SimpleNamespace(reduced=True, settings_json=None))
-            s, ctx = create_configured(tmp_path, cfg, wavelengths, 'numpy', state, sun_scale=1)
+            s, ctx = create_configured(tmp_path, cfg, wavelengths, 'numpy', state, sun_scale=1, settings=choices)
         else:
-            s, ctx, _ = gm.create(tmp_path, wavelengths=wavelengths, state=state)
+            s, ctx, _ = gm.create(tmp_path, wavelengths=wavelengths, state=state, settings=choices)
     create.assert_called_once()
     ground.assert_called_once_with(s)
     np.testing.assert_array_equal(s.wl, wavelengths)
@@ -244,8 +244,9 @@ def test_density_attach_restores_columns_on_ground_failure(tmp_path, monkeypatch
     s.fuse_state['parameters']['o4'] = False
     old = ctx.b.sh.old
     original = old.total_columns
-    monkeypatch.setattr(host_cache, 'enabled', lambda: False)
-    monkeypatch.setenv('SOSFUSE2_SUN_METHOD', 'gl')
+
+    ctx.preparation = Preparation(host_cache=False)
+    old.columns = SolverSettings().columns
 
     def fail():
         assert old.total_columns is not original

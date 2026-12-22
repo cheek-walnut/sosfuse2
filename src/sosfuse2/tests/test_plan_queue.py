@@ -31,6 +31,15 @@ COLUMN_KEY_UPDATES = {
     'b2bdf15dce7ed85f2aad75aebf52f353cf65299e3201494bf71620eb4e7d35f8': '62858e595ed75be0f77adf04d04e43940e3e0717f390b71d049e15de213df9e2',
 }
 
+def probe_context():
+    from types import SimpleNamespace
+    from sosfuse2.atmosphere.column_settings import ColumnSettings
+    from sosfuse2.precompute.preparation_settings import Preparation
+
+    old = SimpleNamespace(columns=ColumnSettings())
+    return SimpleNamespace(b=SimpleNamespace(sh=SimpleNamespace(old=old)), preparation=Preparation())
+
+
 # The logged runs used nr20/nphi64; replay that grid with the current geometry identity.
 def geometry_signature():
     from types import SimpleNamespace
@@ -41,7 +50,7 @@ def geometry_signature():
 
     h, chi = grids(1)
     geo = SimpleNamespace(h=h, chi=refined_chi(chi, .5, None), cfg=dict(nmu=12, nphi=64, path_n=12))
-    return 'endpoints_' + identity(SimpleNamespace(geo=geo, kernel=SimpleNamespace(domain=Domain())))[1]
+    return 'endpoints_' + identity(SimpleNamespace(geo=geo, ctx=probe_context(), kernel=SimpleNamespace(domain=Domain())))[1]
 
 LUT2 = paths.FIXTURES / 'states_lutv2_strato_usstd.json'
 _SKY = testkit.sky_sos_root()
@@ -371,7 +380,8 @@ def test_missing_geometry_cache_is_reported(tmp_path, monkeypatch):
             ns=cfg['nr'] * cfg['nchi'],
         )
         s = SimpleNamespace(geo=geo, kernel=SimpleNamespace(height=1.2), fuse_state=state)
-        return SimpleNamespace(s=s, scope={}, records=[], old=None)
+        s.ctx = probe_context()
+        return SimpleNamespace(s=s, scope=s.ctx, records=[], old=None)
 
     monkeypatch.setattr(plan_survey, 'probe', probe)
     args = plan_queue.parser().parse_args(
@@ -582,7 +592,8 @@ def test_ground_aerosol_record_has_unknown_cost_without_packed_geometry(tmp_path
             dict(kind='ground_aerosol01', token=token, folder=str(tmp_path / 'host')),
             dict(kind='ground', token='b' * 64, folder=str(tmp_path / 'host')),
         ]
-        return SimpleNamespace(s=s, scope={}, records=records, old=None)
+        s.ctx = probe_context()
+        return SimpleNamespace(s=s, scope=s.ctx, records=records, old=None)
 
     monkeypatch.setattr(plan_survey, 'probe', probe)
     args = plan_queue.parser().parse_args(
@@ -798,7 +809,7 @@ def test_plan_binds_the_inputs_used_before_a_probe(tmp_path, monkeypatch):
     def probe(state, cfg, cache, folder):
         for path, raw in original.items():
             path.write_bytes(raw + b'\n')
-        return SimpleNamespace(s=SimpleNamespace(kernel=SimpleNamespace(height=1.2)), records=[])
+        return SimpleNamespace(s=SimpleNamespace(kernel=SimpleNamespace(height=1.2)), scope=probe_context(), records=[])
 
     def geometry(*args):
         return dict(complete=False, signature='missing', folder=tmp_path, bundles={})

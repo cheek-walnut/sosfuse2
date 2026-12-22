@@ -20,14 +20,12 @@ PUBLISHED = 'attach_geometry_' + 'a' * 24 + '.npz'
 
 
 def attach_once(root, record, start, out):
-    os.environ['STRATO_ATTACH_CACHE'] = root
     result = dict(records=[])
 
     def report(**fields):
         result['records'].append(fields['result'])
 
-    def create():
-        folder = Path(os.environ['STRATO_ATTACH_CACHE'])
+    def create(folder):
         tmp = folder / 'key.tmp.npz'
         mine = str(os.getpid()).encode()
         tmp.write_bytes(mine)
@@ -38,7 +36,7 @@ def attach_once(root, record, start, out):
         return SimpleNamespace(strato=None), {}
 
     start.wait()
-    attach_cache.cached(STATE, create, report=report if record else None)
+    attach_cache.cached(STATE, create, Path(root), report=report if record else None)
     out.put(result)
 
 
@@ -81,14 +79,13 @@ def test_failed_assembly_restores_environment_without_publishing(tmp_path, monke
     setting = f'  {tmp_path}  '
     monkeypatch.setenv('STRATO_ATTACH_CACHE', setting)
 
-    def fail():
-        overlay = Path(os.environ['STRATO_ATTACH_CACHE'])
+    def fail(overlay):
         assert overlay.parent == tmp_path
         (overlay / PUBLISHED).write_bytes(b'partial')
         raise ValueError('assembly failed')
 
     with pytest.raises(ValueError, match='assembly failed'):
-        attach_cache.cached(STATE, fail)
+        attach_cache.cached(STATE, fail, tmp_path)
     assert os.environ['STRATO_ATTACH_CACHE'] == setting
     assert not list(tmp_path.glob('overlay-*'))
     assert not (tmp_path / PUBLISHED).exists()
@@ -103,8 +100,7 @@ def test_prefetch_publishes_the_same_file_that_a_worker_counts_as_a_hit(tmp_path
     solver = SimpleNamespace(strato={'profile': {}})
     calls = []
 
-    def create():
-        private = Path(os.environ['STRATO_ATTACH_CACHE'])
+    def create(private):
         own = private / PUBLISHED
         calls.append(own.exists())
         if own.exists():
@@ -114,11 +110,11 @@ def test_prefetch_publishes_the_same_file_that_a_worker_counts_as_a_hit(tmp_path
         return solver, None
 
     records = []
-    attach_cache.cached(STATE, create)
+    attach_cache.cached(STATE, create, tmp_path)
     group = attach_cache.attach_lock_name(STATE)
     assert (tmp_path / f'{group}.done').is_file()
     (tmp_path / 'foreign.tmp.npz').write_bytes(b'incomplete')
-    assert attach_cache.cached(STATE, create, report=lambda **kw: records.append(kw)) == (solver, None)
+    assert attach_cache.cached(STATE, create, tmp_path, report=lambda **kw: records.append(kw)) == (solver, None)
     assert calls == [False, True]
     event, = records
     assert (event['result'], event['locked'], event['files'], event['lock']) == ('hit', False, 1, group)

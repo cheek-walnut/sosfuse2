@@ -17,17 +17,8 @@ ENV = 'SOSFUSE2_SUN_WORKERS'
 _STATE = {}
 
 
-def workers():
-    text = os.environ.get(ENV, '').strip()
-    if not text:
-        return default_workers()
-    try:
-        value = int(text)
-        if value > 0:
-            return value
-    except ValueError:
-        pass
-    raise ValueError('E_SUN_WORKERS: expected positive integer')
+def workers(count):
+    return default_workers() if count is None else count
 
 
 def _init(frozen, h, x, radius, n, optics, method, sources):
@@ -37,7 +28,7 @@ def _init(frozen, h, x, radius, n, optics, method, sources):
     _STATE.update(old=thaw(frozen), h=h, x=x, radius=radius, n=n, optics=optics, method=method)
 
 
-def _row(old, h, x, radius, n, base, optics, method='gl'):
+def _row(old, h, x, radius, n, base, optics, method):
     r = radius + h
     mg = -np.sqrt(max(0, 1 - (radius / r) ** 2))
     mu = mg + (1 - mg) * x**2
@@ -129,17 +120,13 @@ def _run(task):
     return i, _row(w['old'], w['h'][i], w['x'], w['radius'], w['n'], base, w['optics'], w['method'])
 
 
-def rows(old, h, x, radius, n, base=None, optics=None, method=None):
-    """On failure discard all partial output and rerun every row serially.
+def rows(old, h, x, radius, n, base=None, optics=None, *, method, count):
+    """On failure discard all partial output and rerun every row serially."""
+    from ..atmosphere.density import SUN_METHODS
 
-    method: density.sun_method() value for the corrected (optics) rows, resolved here once when omitted and shipped
-    to every worker and the serial fallback; ignored for the base rows (optics None)."""
-    from ..atmosphere.density import SUN_METHODS, sun_method
-
-    method = 'gl' if optics is None else sun_method() if method is None else method
     if method not in SUN_METHODS:
         raise ValueError('E_SUN_METHOD: expected gl or exact')
-    count = workers()
+    count = workers(count)
     if _row is _DEFAULT_ROW:
         if any(type(v) is np.ndarray and v.ndim != 1 for v in (h, x)):
             raise ValueError('E_SUN_GRID: heights and solar coordinates must be vectors')
@@ -178,7 +165,7 @@ def rows(old, h, x, radius, n, base=None, optics=None, method=None):
     return out
 
 
-def prebuild(old, scale, folder):
+def prebuild(old, scale, folder, count):
     """Publish the same NPZ arrays before the unchanged SunGeometry reads them."""
     path = folder / 'sun_columns.npz'
     ident = old.SunGeometry.identity(scale)
@@ -198,7 +185,7 @@ def prebuild(old, scale, folder):
     from ..rays.shell_segments import sun_grid
 
     h, x = sun_grid(scale, old.Z)
-    col = rows(old, h, x, old.R, 32 * scale)
+    col = rows(old, h, x, old.R, 32 * scale, method='gl', count=count)
     fd, name = tempfile.mkstemp(prefix='sun_columns.', suffix='.tmp', dir=folder)
     try:
         with os.fdopen(fd, 'wb') as stream:

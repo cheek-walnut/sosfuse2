@@ -207,7 +207,10 @@ class Kernel(KernelContext):
         else:
             from .ray_bundle import Bundle
 
-            bundle = Bundle([geometry], self.xp, refraction=hasattr(s, 'solar_beams'))
+            bundle = Bundle(
+                [geometry], self.xp, refraction=hasattr(s, 'solar_beams'),
+                geometry_workers=s.ctx.preparation.geometry_workers,
+            )
             _, _, value = self.launch(bundle, s, self.xp.asarray(packed), first, QUERY, table_query=False)
             value = self.host(value)
         out = np.zeros((len(value), s.W, 2, 4), 'f8')
