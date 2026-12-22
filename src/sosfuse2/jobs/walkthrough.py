@@ -83,7 +83,7 @@ STEPS = (
         'cells',
         'Register the endpoint cache and build the rays for every cell.',
         (
-            'jobs/run_state.py:register_geometry',
+            'jobs/geometry_lease.py:register_geometry',
             'solve/ray_geometry_cpu.py:prepare_cache',
             'solve/ray_geometry.py:filled_transient',
             'solve/endpoint_cells.py:TransientGeometry.cell',
@@ -240,8 +240,7 @@ def _example_options(root):
             '--keep-geometry',
         ]
     )
-    run_options.prepare(args, parser)
-    return args
+    return run_options.prepare(args, parser)
 
 
 def _check_example_path(s):
@@ -264,7 +263,8 @@ def _run_example(root):
     os.environ.update(env)
 
     from sosfuse2.atmosphere.components import production_only
-    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs.geometry_lease import register_geometry, release_geometry
+    from sosfuse2.jobs.run_inputs import create_configured
     from sosfuse2.solve import configuration, ray_geometry
     from sosfuse2.solve.ray_geometry_cpu import prepare_cache
     from sosfuse2.solve.source_iteration import Solver
@@ -278,7 +278,7 @@ def _run_example(root):
     wl, hs, el, az = restored_axes(cfg)
     seconds = {}
     start = time.monotonic()
-    s, scope = run_state.create_configured(
+    s, scope = create_configured(
         root / 'tmp' / STATE_ID / 'prepare_0',
         cfg,
         wl,
@@ -291,7 +291,7 @@ def _run_example(root):
     _check_example_path(s)
 
     start = time.monotonic()
-    leased = run_state.register_geometry(s, scope, args.geometry_cache, args.geometry_layers)
+    leased = register_geometry(s, scope, args.geometry_cache, args.geometry_layers)
     success = False
     try:
         prepare_cache(leased, args.geometry_cache)
@@ -314,7 +314,7 @@ def _run_example(root):
             raise RuntimeError('E_TABLE_FINITE')
         success = True
     finally:
-        run_state.release_geometry(args.geometry_cache, leased.cache, success, args.keep_geometry)
+        release_geometry(args.geometry_cache, leased.cache, success, args.keep_geometry)
 
     arrays = table_arrays(table, wl, hs, el, az)
     with atomic_output(root / 'table.npz') as stream:

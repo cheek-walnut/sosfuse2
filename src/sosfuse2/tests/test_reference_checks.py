@@ -616,9 +616,9 @@ def test_main_restores_records_and_checks_writable_baselines(home, monkeypatch):
 
 def test_commit_and_portable_reference(monkeypatch, tmp_path):
     """The recorded commit is CHECK_SOURCE_COMMIT or the package's own; a reference path never records a host path."""
-    from sosfuse2.jobs import run_state as v3
+    from sosfuse2.foundation import content_identity
 
-    monkeypatch.setattr(v3, 'package_info', lambda: dict(package_version='9.9.9', package_commit='feedface'))
+    monkeypatch.setattr(content_identity, 'package_info', lambda: dict(package_version='9.9.9', package_commit='feedface'))
     monkeypatch.delenv('GATE_SOURCE_COMMIT', raising=False)
     monkeypatch.delenv('CHECK_SOURCE_COMMIT', raising=False)
     assert reference_checks.commit() == 'feedface'

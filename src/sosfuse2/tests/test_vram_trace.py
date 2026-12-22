@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from sosfuse2.backends import vram_trace as vt
-from sosfuse2.jobs import run_state
+from sosfuse2.jobs import run_session
 from sosfuse2.jobs.pipeline_payload import promote_bundle
 
 MIB = 1024**2
@@ -183,7 +183,7 @@ def test_late_free_is_charged_to_original_state():
 def test_runner_opt_in(monkeypatch, backend, flag, active):
     monkeypatch.setenv('SOSFUSE2_VRAM_TRACE', flag)
 
-    @run_state.trace_state
+    @run_session.trace_state
     def execute(_):
         assert (vt.current.get() is not None) == active
         assert bool(vt.metadata()) == active

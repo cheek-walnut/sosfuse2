@@ -22,7 +22,7 @@ import numpy as np
 from sosfuse2.checks.numerical_checks import assert_equivalent
 from sosfuse2.checks import testkit
 from sosfuse2.asset_tools.strato_states import build
-from sosfuse2.jobs.pipeline import cpu_budget
+from sosfuse2.jobs.queue_capacity import cpu_budget
 
 TAUS = (0.003, 0.004, 0.005, 0.006)
 BACKEND = os.environ.get('PERSISTENT_TEST_BACKEND', 'numpy')

@@ -2,6 +2,7 @@
 (local folder as the store) records every call. Run: python -m pytest -q src/sosfuse2/tests/test_cache_store.py"""
 
 import errno
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,6 +18,7 @@ import numpy as np
 import pytest
 
 from sosfuse2.jobs import cache_store as cs  # noqa: E402
+from sosfuse2.jobs import cache_archive, cache_pull, cache_push, cache_transfer, cache_units
 from sosfuse2.checks import reference_checks, reference_gf, testkit
 from sosfuse2.precompute.endpoint_identity import DTYPES, FIELDS, TRAIL
 from sosfuse2.solve.endpoint_cells import PackedCache
@@ -85,8 +87,8 @@ def store(tmp_path, monkeypatch):
     conf.write_text('')
     remote = tmp_path / 'store'
     monkeypatch.setenv('SKY_CACHE_RCLONE', str(fake))
-    monkeypatch.setattr(cs, 'CONFIG', str(conf))
-    monkeypatch.setattr(cs, 'REMOTE', str(remote))
+    monkeypatch.setattr(cache_transfer, 'CONFIG', str(conf))
+    monkeypatch.setattr(cache_transfer, 'REMOTE', str(remote))
     monkeypatch.setenv('FAKE_RCLONE_LOG', str(tmp_path / 'rclone.log'))
     monkeypatch.setenv('TMPDIR', str(tmp_path / 'tmp'))
     monkeypatch.setenv('SOSFUSE2_WORK_ROOT', str(tmp_path / 'work'))
@@ -107,7 +109,7 @@ def put(root, rel, data=b'x'):
 
 def checked_aerosol(root, rel, data):
     put(root, rel, data)
-    put(root, rel + '.sha256', cs.hashlib.sha256(data).hexdigest())
+    put(root, rel + '.sha256', hashlib.sha256(data).hexdigest())
 
 
 def npz(root, rel, **arrays):
@@ -173,7 +175,7 @@ def tree(root, height=1.2):
     put(root, 'attach/overlay-x1y2/attach_geometry_' + ATT + '.npz', 'link')
     for key, good in ((COL, True), (COL_BAD, False)):
         data = put(root, f'columns/{key}.npy', key[:4]).read_bytes()
-        put(root, f'columns/{key}.sha256', cs.hashlib.sha256(data).hexdigest() if good else '0' * 64)
+        put(root, f'columns/{key}.sha256', hashlib.sha256(data).hexdigest() if good else '0' * 64)
         put(root, f'columns/{key}.lock', '')
     put(root, f'columns/{COL_NOSIDE}.npy', 'no sidecar')
     return e
@@ -216,7 +218,7 @@ def test_push_complete_units_one_object_per_geometry_key(tmp_path, store):
     assert row['orphans'] == [f'geometry/endpoints_{SIG2}/aerosol/H_0x1p+0.f4'] and row['files_sent'] == len(
         store_files(e)
     )
-    m = cs.read_manifest((store.remote / (e + '.tar')).read_bytes()[: cs.HEAD])
+    m = cache_archive.read_manifest((store.remote / (e + '.tar')).read_bytes()[: cache_transfer.HEAD])
     assert [r[0] for r in m['files']][-1] == 'packed/complete.json' and {r[0] for r in m['files']} == set(BASE)
     with tarfile.open(store.remote / (e + '.tar')) as t:
         assert t.getnames() == ['MANIFEST.json'] + [r[0] for r in m['files']]
@@ -228,7 +230,7 @@ def test_push_complete_units_one_object_per_geometry_key(tmp_path, store):
         f'{e}/aerosol/H_0x1.3333333333333p+0.f4.sha256',
     }
     assert all('--ignore-existing' in call['argv'] for call in uploads)
-    assert {p: p.stat().st_mtime_ns for p in src.rglob('*')} == before and not (src / cs.STAGE).exists()
+    assert {p: p.stat().st_mtime_ns for p in src.rglob('*')} == before and not (src / cache_units.STAGE).exists()
     assert cs.push(src)['files_sent'] == 0  # nothing new: nothing sent
 
 
@@ -250,14 +252,14 @@ def test_mixed_copies_are_refused_never_combined(tmp_path, store, monkeypatch):
         f'columns/{COL}.sha256' not in files(store.remote)
         and (store.remote / f'columns/{COL}.npy').read_text() == 'A-bytes'
     )
-    stored = cs.read_manifest((store.remote / (e + '.tar')).read_bytes()[: cs.HEAD])
-    assert stored['content_sha256'] == cs.manifest(b, cs.scan(b)[0][e])['content_sha256']
+    stored = cache_archive.read_manifest((store.remote / (e + '.tar')).read_bytes()[: cache_transfer.HEAD])
+    assert stored['content_sha256'] == cache_archive.manifest(b, cache_units.scan(b)[0][e])['content_sha256']
     again = cs.push(a)  # A now: its geometry differs from the stored B
     assert {c['key']: c['code'] for c in again['conflicts']} == {
         e: 'E_CACHE_CONFLICT',
         f'columns/{COL}': 'E_CACHE_CONFLICT',
     }
-    assert cs.read_manifest((store.remote / (e + '.tar')).read_bytes()[: cs.HEAD]) == stored and again['codes'] == [
+    assert cache_archive.read_manifest((store.remote / (e + '.tar')).read_bytes()[: cache_transfer.HEAD]) == stored and again['codes'] == [
         'E_CACHE_CONFLICT',
         'E_CACHE_ORPHAN',
     ]
@@ -272,8 +274,8 @@ def test_mixed_copies_are_refused_never_combined(tmp_path, store, monkeypatch):
         and (store.remote / f'columns/{COL}.sha256').read_text() == (b / f'columns/{COL}.sha256').read_text()
     )
     monkeypatch.setenv('FAKE_RCLONE_DUP', e + '.tar')
-    assert {c['code'] for c in cs.push(b)['conflicts']} == {'E_CACHE_DUPLICATE'} and e not in cs.group_remote(
-        *cs.remote_listing()
+    assert {c['code'] for c in cs.push(b)['conflicts']} == {'E_CACHE_DUPLICATE'} and e not in cache_units.group_remote(
+        *cache_transfer.remote_listing()
     )
 
 
@@ -329,23 +331,23 @@ def test_pull_publishes_under_the_pipeline_locks_and_two_pulls_race(tmp_path, st
         stdin=subprocess.PIPE,
     ) as holder, monkeypatch.context() as patch:
         wait_for_lock_holder(holder, tmp_path / 'held')
-        flock = cs.fcntl.flock
+        flock = cache_pull.fcntl.flock
 
         def release_on_contention(handle, operation):
             if Path(handle.name) == lock:
-                assert operation == cs.fcntl.LOCK_EX
+                assert operation == cache_pull.fcntl.LOCK_EX
                 with pytest.raises(BlockingIOError):
-                    flock(handle, operation | cs.fcntl.LOCK_NB)
+                    flock(handle, operation | cache_pull.fcntl.LOCK_NB)
                 assert not (mirror / e).exists()
                 holder.stdin.close()
                 assert holder.wait(timeout=5) == 0
             flock(handle, operation)
 
-        patch.setattr(cs.fcntl, 'flock', release_on_contention)
+        patch.setattr(cache_pull.fcntl, 'flock', release_on_contention)
         row = cs.pull(mirror)
         assert holder.returncode == 0
     assert row['codes'] == [] and row['published'] == 7
-    assert content(mirror) == {f: (src / f).read_bytes() for f in unit_files(e)} and not (mirror / cs.STAGE).exists()
+    assert content(mirror) == {f: (src / f).read_bytes() for f in unit_files(e)} and not (mirror / cache_units.STAGE).exists()
     for rel in (
         f'{e}/packed/complete.json',
         f'{e}/aerosol/H_0x1.3333333333333p+0.f4',
@@ -373,11 +375,11 @@ def test_pull_publishes_under_the_pipeline_locks_and_two_pulls_race(tmp_path, st
         and all(r['codes'] == [] for r in rows)
         and content(race) == content(mirror)
     )
-    assert not (race / cs.STAGE).exists()
+    assert not (race / cache_units.STAGE).exists()
     # One geometry key by name (CLI order); a complete column the mirror already has is kept.
     other = tmp_path / 'other'
     put(other, f'columns/{COL}.npy', 'LOCAL')
-    put(other, f'columns/{COL}.sha256', cs.hashlib.sha256(b'LOCAL').hexdigest())
+    put(other, f'columns/{COL}.sha256', hashlib.sha256(b'LOCAL').hexdigest())
     assert cs.main(['pull', '--keys', e, f'columns/{COL}', str(other)]) == 0
     assert set(content(other)) == {f for f in unit_files(e) if f.startswith(e + '/')} | {
         f'columns/{COL}.npy', f'columns/{COL}.sha256',
@@ -471,7 +473,7 @@ def test_bake_run_cache_new_cap_disk_and_enospc(tmp_path, store, monkeypatch, br
     new_e = endpoints(cache, 'f' * 20)
     checked_aerosol(cache, f'{new_e}/aerosol/H_0x1p+1.f4', b'\4' * 16)
     data = put(cache, f'columns/{"d" * 64}.npy', 'new column').read_bytes()
-    put(cache, f'columns/{"d" * 64}.sha256', cs.hashlib.sha256(data).hexdigest())
+    put(cache, f'columns/{"d" * 64}.sha256', hashlib.sha256(data).hexdigest())
     checked_aerosol(cache, f'{e}/aerosol/H_0x1p+2.f4', b'\5' * 16)  # new column of an endpoints folder from the input
     put(cache, f'columns/{"e" * 64}.npy', 'unpublished')  # no sidecar: never taken
     row = br.collect_cache_new(P, before)
@@ -545,7 +547,7 @@ def test_reason_codes_are_kept_and_secrets_removed(tmp_path, store, monkeypatch,
     text = out.out + out.err
     assert '"code": "E_CACHE_RCLONE"' in text and 'rc=7' in text and 'SECRET' not in text and 'googleapis' not in text
     monkeypatch.delenv('FAKE_RCLONE_FAIL')
-    with pytest.raises(cs.CacheStoreError) as exc:
+    with pytest.raises(cache_units.CacheStoreError) as exc:
         cs.pull(tmp_path / 'm', keys=['columns/' + '9' * 64])
     assert exc.value.code == 'E_CACHE_KEY_UNKNOWN'
     cs.push(src)
@@ -567,23 +569,23 @@ def test_reason_codes_are_kept_and_secrets_removed(tmp_path, store, monkeypatch,
         and not (tmp_path / 'm' / e / 'packed').exists()
         and cs.main(['pull', '--all', str(tmp_path / 'm2')]) == 1
     )
-    monkeypatch.setattr(cs, 'CONFIG', str(tmp_path / 'none.conf'))
-    with pytest.raises(cs.CacheStoreError, match='E_CACHE_CONFIG_MISSING'):
+    monkeypatch.setattr(cache_transfer, 'CONFIG', str(tmp_path / 'none.conf'))
+    with pytest.raises(cache_units.CacheStoreError, match='E_CACHE_CONFIG_MISSING'):
         cs.list_store()
     monkeypatch.setenv('SKY_CACHE_RCLONE', str(tmp_path / 'no-rclone'))
-    with pytest.raises(cs.CacheStoreError, match='E_CACHE_RCLONE_MISSING'):
-        cs.rclone_exe()
+    with pytest.raises(cache_units.CacheStoreError, match='E_CACHE_RCLONE_MISSING'):
+        cache_transfer.rclone_exe()
     assert (
-        cs.clean('see https://x.r2.dev/a?X-Amz-Signature=abc and X-Amz-Credential: AKIA123')
+        cache_transfer.clean('see https://x.r2.dev/a?X-Amz-Signature=abc and X-Amz-Credential: AKIA123')
         == 'see <url> and X-Amz-Credential=<redacted>'
     )
 
 
 def test_list_without_a_remote_is_a_coded_error(monkeypatch):
     """No built-in store: with neither remote= nor SKY_CACHE_REMOTE a store operation stops with E_CACHE_REMOTE_MISSING."""
-    monkeypatch.setattr(cs, 'REMOTE', None)
+    monkeypatch.setattr(cache_transfer, 'REMOTE', None)
     monkeypatch.delenv('SKY_CACHE_REMOTE', raising=False)
-    with pytest.raises(cs.CacheStoreError) as exc:
+    with pytest.raises(cache_units.CacheStoreError) as exc:
         cs.list_store()
     assert exc.value.code == 'E_CACHE_REMOTE_MISSING'
 
@@ -595,7 +597,7 @@ def test_pack_for_remote_tar_and_retry_after_failure(tmp_path, store, monkeypatc
     out = tmp_path / 'remote/cache.tar'
     out.parent.mkdir()
     monkeypatch.setenv('FAKE_RCLONE_FAIL', 'ERROR : drive quota')  # pull fails inside pack
-    with pytest.raises(cs.CacheStoreError, match='E_CACHE_RCLONE'):
+    with pytest.raises(cache_units.CacheStoreError, match='E_CACHE_RCLONE'):
         cs.pack_for_remote(None, out)
     assert sorted(p.name for p in out.parent.iterdir()) == []  # no .mirror, no .part, no tar
     monkeypatch.delenv('FAKE_RCLONE_FAIL')
@@ -603,11 +605,11 @@ def test_pack_for_remote_tar_and_retry_after_failure(tmp_path, store, monkeypatc
     with tarfile.open(out) as t:
         names = set(t.getnames())
         t.extractall(tmp_path / 'work', filter='data')
-    assert names == {'cache/' + f for f in unit_files(e)} and row['sha256'] == cs._sha_file(out)
+    assert names == {'cache/' + f for f in unit_files(e)} and row['sha256'] == cache_units.sha_file(out)
     assert (
         sorted(p.name for p in out.parent.iterdir()) == ['cache.tar'] and (tmp_path / 'work/cache/geometry').is_dir()
     )  # bake_run cache_input
-    assert set(cs.scan(tmp_path / 'work/cache')[0]) == set(cs.scan(src)[0]) - {
+    assert set(cache_units.scan(tmp_path / 'work/cache')[0]) == set(cache_units.scan(src)[0]) - {
         f'geometry/endpoints_{SIG2}/aerosol/H_0x1p+0.f4'
     }
     one = out.parent / 'one.tar'
@@ -669,7 +671,7 @@ def test_push_keeps_an_aerosol_column_back_when_its_endpoints_tar_fails(tmp_path
     e = tree(src)
     column = f'{e}/aerosol/H_0x1.3333333333333p+0.f4'
     with monkeypatch.context() as patch:
-        patch.setattr(cs, 'DISK_MARGIN', 1 << 62)
+        patch.setattr(cache_push, 'DISK_MARGIN', 1 << 62)
         row = cs.push(src)
     assert 'E_CACHE_DISK_LOW' in row['codes'] and column in row['orphans']
     assert files(store.remote) == store_files(e) - {e + '.tar', column, column + '.sha256'}
@@ -681,26 +683,26 @@ def test_push_keeps_an_aerosol_column_back_when_its_endpoints_tar_fails(tmp_path
                                   [['packed/layout.json', 3, 'A' * 64]], [['packed/layout.json', True, 'a' * 64]],
                                   [], {}, ''])
 def test_manifest_rows_have_a_name_a_size_and_a_sha256(rows):
-    data = json.dumps(dict(format=cs.FORMAT, key='geometry/endpoints_' + SIG, files=rows,
-                           content_sha256=cs.hashlib.sha256(json.dumps(rows).encode()).hexdigest()))
-    with pytest.raises(cs.CacheStoreError) as caught:
-        cs._manifest_json(data)
+    data = json.dumps(dict(format=cache_archive.FORMAT, key='geometry/endpoints_' + SIG, files=rows,
+                           content_sha256=hashlib.sha256(json.dumps(rows).encode()).hexdigest()))
+    with pytest.raises(cache_units.CacheStoreError) as caught:
+        cache_archive._manifest_json(data)
     assert caught.value.code == 'E_CACHE_MANIFEST'
 
 
 def manifest_json(names, **changes):
     rows = [[name, 3, 'a' * 64] for name in names]
-    document = dict(format=cs.FORMAT, key='geometry/endpoints_' + SIG, files=rows,
-                    content_sha256=cs.hashlib.sha256(json.dumps(rows).encode()).hexdigest())
+    document = dict(format=cache_archive.FORMAT, key='geometry/endpoints_' + SIG, files=rows,
+                    content_sha256=hashlib.sha256(json.dumps(rows).encode()).hexdigest())
     return json.dumps(dict(document, **changes))
 
 
 @pytest.mark.parametrize('names', [['packed/layout.json', 'packed/layout.json'], ['packed/..'], ['packed/a..b']])
 def test_manifest_names_are_unique_and_stay_inside_the_folder(names):
-    with pytest.raises(cs.CacheStoreError) as caught:
-        cs._manifest_json(manifest_json(names))
+    with pytest.raises(cache_units.CacheStoreError) as caught:
+        cache_archive._manifest_json(manifest_json(names))
     assert caught.value.code == 'E_CACHE_MANIFEST'
-    assert cs._manifest_json(manifest_json(['packed/layout.json', 'packed/starts.bin']))['format'] == cs.FORMAT
+    assert cache_archive._manifest_json(manifest_json(['packed/layout.json', 'packed/starts.bin']))['format'] == cache_archive.FORMAT
 
 
 @pytest.mark.parametrize('fault,changes,names', [
@@ -711,22 +713,22 @@ def test_manifest_names_are_unique_and_stay_inside_the_folder(names):
     ('nested name', {}, ['packed/sub/layout.json']),
 ])
 def test_manifest_format_digest_and_member_names_are_checked(fault, changes, names):
-    with pytest.raises(cs.CacheStoreError) as caught:
-        cs._manifest_json(manifest_json(names, **changes))
+    with pytest.raises(cache_units.CacheStoreError) as caught:
+        cache_archive._manifest_json(manifest_json(names, **changes))
     assert caught.value.code == 'E_CACHE_MANIFEST', fault
 
 
 def test_extracted_archive_is_bound_to_the_requested_key(tmp_path):
     root = tmp_path / 'cache'
     actual = endpoints(root, SIG)
-    unit = cs.scan(root)[0][actual]
+    unit = cache_units.scan(root)[0][actual]
     tar = tmp_path / 'one.tar'
-    cs.write_tar(root, unit, cs.manifest(root, unit), tar)
+    cache_archive.write_tar(root, unit, cache_archive.manifest(root, unit), tar)
     with tar.open('rb') as stream:
-        cs.extract_tar(stream, actual, tmp_path / 'same')
+        cache_archive.extract_tar(stream, actual, tmp_path / 'same')
     assert (tmp_path / 'same' / actual / 'packed/layout.json').is_file()
-    with tar.open('rb') as stream, pytest.raises(cs.CacheStoreError) as caught:
-        cs.extract_tar(stream, f'geometry/endpoints_{SIG2}', tmp_path / 'other')
+    with tar.open('rb') as stream, pytest.raises(cache_units.CacheStoreError) as caught:
+        cache_archive.extract_tar(stream, f'geometry/endpoints_{SIG2}', tmp_path / 'other')
     assert caught.value.code == 'E_CACHE_MANIFEST'
     assert not (tmp_path / 'other').exists()
 
@@ -735,7 +737,7 @@ def test_pack_for_remote_refuses_a_column_without_its_endpoints(tmp_path, store)
     src = tmp_path / 'cache'
     e = tree(src)
     out = tmp_path / 'remote/cache.tar'
-    with pytest.raises(cs.CacheStoreError) as caught:
+    with pytest.raises(cache_units.CacheStoreError) as caught:
         cs.pack_for_remote([f'{e}/aerosol/H_0x1.3333333333333p+0.f4'], out, local=src)
     assert caught.value.code == 'E_CACHE_ORPHAN'
     assert not out.exists()
@@ -784,12 +786,12 @@ def test_remote_manifest_is_bound_to_the_requested_key(tmp_path, store):
     root = tmp_path / 'cache'
     actual = endpoints(root, SIG)
     requested = f'geometry/endpoints_{SIG2}'
-    unit = cs.scan(root)[0][actual]
+    unit = cache_units.scan(root)[0][actual]
     target = store.remote / (requested + '.tar')
     target.parent.mkdir(parents=True)
-    cs.write_tar(root, unit, cs.manifest(root, unit), target)
-    with pytest.raises(cs.CacheStoreError, match='E_CACHE_MANIFEST'):
-        cs.remote_manifest(store.remote, requested)
+    cache_archive.write_tar(root, unit, cache_archive.manifest(root, unit), target)
+    with pytest.raises(cache_units.CacheStoreError, match='E_CACHE_MANIFEST'):
+        cache_transfer.remote_manifest(store.remote, requested)
 
 
 @pytest.mark.parametrize('prior', ['payload', 'marker', 'bad-pair'])
@@ -798,7 +800,7 @@ def test_pull_rejects_partial_local_column_pairs(tmp_path, store, prior):
     key = f'columns/{COL}'
     data, side = key + '.npy', key + '.sha256'
     payload = b'complete remote column'
-    digest = cs.hashlib.sha256(payload).hexdigest()
+    digest = hashlib.sha256(payload).hexdigest()
     put(store.remote, data, payload)
     put(store.remote, side, digest)
     if prior != 'marker':
@@ -818,8 +820,8 @@ def test_push_reports_racing_column_objects(tmp_path, store, monkeypatch, race):
     data, side = key + '.npy', key + '.sha256'
     payload, other = b'local column', b'other column'
     put(root, data, payload)
-    put(root, side, cs.hashlib.sha256(payload).hexdigest())
-    copy = cs.copy_files
+    put(root, side, hashlib.sha256(payload).hexdigest())
+    copy = cache_transfer.copy_files
 
     def competing_copy(src, dst, rels, work):
         rels = tuple(rels)
@@ -827,10 +829,10 @@ def test_push_reports_racing_column_objects(tmp_path, store, monkeypatch, race):
             if race == 'payload' and data in rels:
                 put(store.remote, data, other)
             if race == 'marker' and side in rels:
-                put(store.remote, side, cs.hashlib.sha256(other).hexdigest())
+                put(store.remote, side, hashlib.sha256(other).hexdigest())
         return copy(src, dst, rels, work)
 
-    monkeypatch.setattr(cs, 'copy_files', competing_copy)
+    monkeypatch.setattr(cache_transfer, 'copy_files', competing_copy)
     row = cs.push(root)
     assert row['codes'] == ['E_CACHE_CONFLICT']
     assert row['units_sent'] == 0
@@ -844,7 +846,7 @@ def test_mirror_rejects_aerosol_payload_with_wrong_ray_count(tmp_path, store):
     data = f'{e}/aerosol/profile.f4'
     payload = np.ones(3, 'f4').tobytes()  # four rays in the endpoint layout
     put(store.remote, data, payload)
-    put(store.remote, data + '.sha256', cs.hashlib.sha256(payload).hexdigest())
+    put(store.remote, data + '.sha256', hashlib.sha256(payload).hexdigest())
     row = cs.pull(root, [data])
     assert row['failed'] == {data: 'E_CACHE_STAGED_INCOMPLETE'}
     assert not (root / data).exists()
@@ -857,9 +859,9 @@ def test_scan_excludes_incomplete_aerosol_columns(tmp_path, damage):
     payload = np.ones(3 if damage == 'bad-length' else 4, 'f4').tobytes()
     put(tmp_path, data, payload)
     if damage != 'no-checksum':
-        digest = cs.hashlib.sha256(payload if damage == 'bad-length' else b'other').hexdigest()
+        digest = hashlib.sha256(payload if damage == 'bad-length' else b'other').hexdigest()
         put(tmp_path, data + '.sha256', digest)
-    assert data not in cs.scan(tmp_path)[0]
+    assert data not in cache_units.scan(tmp_path)[0]
 
 
 def test_aerosol_column_push_with_endpoints_only_in_store(tmp_path, store):
@@ -871,7 +873,7 @@ def test_aerosol_column_push_with_endpoints_only_in_store(tmp_path, store):
     assert (store.remote / (e + '.tar')).is_file()
     part = tmp_path / 'part'
     rays = json.loads((full / e / 'packed/layout.json').read_text())['rays']
-    assert (full / e / 'packed/dirs.bin').stat().st_size == cs.DIRS_PER_AEROSOL_BYTE * 4 * rays
+    assert (full / e / 'packed/dirs.bin').stat().st_size == cache_units.DIRS_PER_AEROSOL_BYTE * 4 * rays
     name = f'{e}/aerosol/H_0x1p+2.f4'
     checked_aerosol(part, name, b'\5' * (4 * rays))
     row = cs.push(part)
@@ -885,7 +887,7 @@ def test_aerosol_column_push_with_endpoints_only_in_store(tmp_path, store):
 def recorded_downloads(monkeypatch, store):
     """Every file push() reads back from the store, in order (wraps copy_files)."""
     seen = []
-    copy = cs.copy_files
+    copy = cache_transfer.copy_files
 
     def recording(src, dst, rels, work):
         rels = list(rels)
@@ -893,7 +895,7 @@ def recorded_downloads(monkeypatch, store):
             seen.extend(rels)
         return copy(src, dst, rels, work)
 
-    monkeypatch.setattr(cs, 'copy_files', recording)
+    monkeypatch.setattr(cache_transfer, 'copy_files', recording)
     return seen
 
 
@@ -925,7 +927,7 @@ def test_push_hashes_a_stored_payload_without_marker_once_then_adds_the_marker(t
     data, side = key + '.npy', key + '.sha256'
     payload = b'local column'
     put(root, data, payload)
-    put(root, side, cs.hashlib.sha256(payload).hexdigest())
+    put(root, side, hashlib.sha256(payload).hexdigest())
     put(store.remote, data, payload)
     seen = recorded_downloads(monkeypatch, store)
     row = cs.push(root)
@@ -934,7 +936,7 @@ def test_push_hashes_a_stored_payload_without_marker_once_then_adds_the_marker(t
     assert (store.remote / side).read_bytes() == (root / side).read_bytes()
     other = tmp_path / 'other'
     put(other, data, b'other bytes!')
-    put(other, side, cs.hashlib.sha256(b'other bytes!').hexdigest())
+    put(other, side, hashlib.sha256(b'other bytes!').hexdigest())
     (store.remote / side).unlink()
     assert cs.push(other)['codes'] == ['E_CACHE_CONFLICT']
     assert not (store.remote / side).exists()
@@ -945,9 +947,9 @@ def test_push_refuses_a_stored_column_payload_of_another_size(tmp_path, store):
     key = f'columns/{COL}'
     payload = b'local column'
     put(root, key + '.npy', payload)
-    put(root, key + '.sha256', cs.hashlib.sha256(payload).hexdigest())
+    put(root, key + '.sha256', hashlib.sha256(payload).hexdigest())
     put(store.remote, key + '.npy', payload + b'+')
-    put(store.remote, key + '.sha256', cs.hashlib.sha256(payload).hexdigest())
+    put(store.remote, key + '.sha256', hashlib.sha256(payload).hexdigest())
     row = cs.push(root)
     assert row['codes'] == ['E_CACHE_CONFLICT'], row
     assert 'size' in row['conflicts'][0]['detail']
@@ -966,11 +968,11 @@ def test_packed_members_and_old_tar(tmp_path, store):
     cs.pack_for_remote(None, out, local=src)
     with tarfile.open(out) as tar:
         assert set(tar.getnames()) == {f'cache/{e}/{name}' for name in BASE}
-    unit = cs.scan(src)[0][e]
+    unit = cache_units.scan(src)[0][e]
     unit.files += (e + '/packed/note.txt',)
     old = tmp_path / 'old' / (e + '.tar')
     old.parent.mkdir(parents=True)
-    cs.write_tar(src, unit, cs.manifest(src, unit), old)
+    cache_archive.write_tar(src, unit, cache_archive.manifest(src, unit), old)
     assert not cs.push(src, remote=str(tmp_path / 'old'))['codes']
     put(src, f'{e}/identity.json', '{}')
     assert cs.push(src, remote=str(tmp_path / 'old'))['codes'] == ['E_CACHE_CONFLICT']
@@ -985,7 +987,7 @@ def test_endpoint_directory_links(tmp_path, store):
         link = root / part
         link.parent.mkdir(parents=True)
         link.symlink_to(src / part)
-        assert e not in cs.scan(root)[0]
+        assert e not in cache_units.scan(root)[0]
         assert cs.pull(root)['failed'] == {e: 'E_CACHE_LOCAL_PARTIAL'}
         assert link.is_symlink() and not (root / e / 'identity.json').is_symlink()
 
@@ -1027,9 +1029,9 @@ def test_duplicate_pull_and_pack(tmp_path, store, monkeypatch):
     monkeypatch.setenv('FAKE_RCLONE_DUP', e + '.tar')
     out = tmp_path / 'pack.tar'
     for keys in (None, [e], ['geometry']):
-        with pytest.raises(cs.CacheStoreError, match='E_CACHE_DUPLICATE'):
+        with pytest.raises(cache_units.CacheStoreError, match='E_CACHE_DUPLICATE'):
             cs.pull(tmp_path / 'mirror', keys)
-        with pytest.raises(cs.CacheStoreError, match='E_CACHE_DUPLICATE'):
+        with pytest.raises(cache_units.CacheStoreError, match='E_CACHE_DUPLICATE'):
             cs.pack_for_remote(keys, out)
         assert not out.exists()
     assert not cs.pull(tmp_path / 'mirror', [SUN])['codes']
@@ -1040,7 +1042,7 @@ def test_interrupted_column_publication(tmp_path, store, monkeypatch):
     root = tmp_path / 'mirror'
     key = 'columns/' + COL
     put(store.remote, key + '.npy', 'data')
-    put(store.remote, key + '.sha256', cs.hashlib.sha256(b'data').hexdigest())
+    put(store.remote, key + '.sha256', hashlib.sha256(b'data').hexdigest())
     replace = os.replace
 
     def interrupt(src, dst):

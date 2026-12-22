@@ -11,7 +11,7 @@ sys.dont_write_bytecode = True
 import numpy as np
 from sosfuse2.asset_tools.strato_states import build
 from sosfuse2.atmosphere.stratosphere import DEFAULT
-from sosfuse2.jobs.run_state import SH_L
+from sosfuse2.solve.configuration import SH_L
 from sosfuse2.backends.sh_layout import count
 
 from sosfuse2.checks.numerical_checks import within_tol

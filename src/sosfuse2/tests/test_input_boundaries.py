@@ -3,7 +3,7 @@
 import sys
 import numpy as np
 import pytest
-from sosfuse2.jobs import pipeline
+from sosfuse2.jobs import pipeline_options
 from sosfuse2.outputs import radiance_table
 from sosfuse2.outputs.pack_state import render_functions
 
@@ -21,12 +21,12 @@ def test_preview_dark_centre():
 
 
 def test_pipeline_zero_threads(tmp_path):
-    args = pipeline.parser().parse_args([
+    args = pipeline_options.parser().parse_args([
         '--states', str(tmp_path / 'missing.json'), '--ids', 'A',
         '--work-root', str(tmp_path), '--threads', '0', '--backend', 'numpy',
     ])
     with pytest.raises(ValueError, match='E_PIPELINE_CPU_BUDGET'):
-        pipeline.validate(args)
+        pipeline_options.validate(args)
 
 
 def test_table_nonpositive_batch(monkeypatch, tmp_path, capsys):

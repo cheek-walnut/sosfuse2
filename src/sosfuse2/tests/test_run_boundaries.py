@@ -8,7 +8,7 @@ import pytest
 
 from sosfuse2.atmosphere.components import physics
 from sosfuse2.foundation import paths
-from sosfuse2.jobs import run_state
+from sosfuse2.jobs import geometry_lease, geometry_prefetch, run_options, run_session, run_state
 
 
 def test_extra_anchor_repeat_tolerance(tmp_path):
@@ -45,8 +45,8 @@ def test_state_settings_without_output(monkeypatch):
 
     def unexpected(*args, **kwargs):
         pytest.fail('selecting a state started a thread or acquired a lock')
-    monkeypatch.setattr(run_state.threading.Thread, 'start', unexpected)
-    monkeypatch.setattr(run_state.fcntl, 'flock', unexpected)
+    monkeypatch.setattr(run_session.threading.Thread, 'start', unexpected)
+    monkeypatch.setattr(geometry_lease.fcntl, 'flock', unexpected)
     a = SimpleNamespace(states=paths.ASSETS / 'states_v2.json', id='clear_34', reduced=True, settings_json=None)
     state, cfg = configuration.state_settings(a)
     assert state['id'] == 'clear_34'
@@ -110,7 +110,7 @@ def test_modes_use_configuration_before_output(entry, monkeypatch):
 
     monkeypatch.setattr(configuration, 'state_settings', selected)
     monkeypatch.setattr(run_state.shutil, 'which', lambda name: name)
-    for key in run_state._THREAD_ENV:
+    for key in run_options.THREAD_ENV:
         monkeypatch.setenv(key, '1')
     with pytest.raises(Selected):
         getattr(run_state, entry)(a)
@@ -119,14 +119,16 @@ def test_modes_use_configuration_before_output(entry, monkeypatch):
 def test_prefetch_lock_is_released_while_exception_is_retained(tmp_path, monkeypatch):
     import fcntl
 
+    from sosfuse2.solve import configuration
+
     args = run_state.build_parser().parse_args(['--geometry-only', '--work-root', str(tmp_path)])
-    monkeypatch.setattr(run_state, '_set_run_threads', lambda _: None)
-    monkeypatch.setattr(run_state.configuration, 'state_settings', lambda *a, **kw: ({}, {}))
+    monkeypatch.setattr(run_options, 'set_thread_env', lambda *_: None)
+    monkeypatch.setattr(configuration, 'state_settings', lambda *a, **kw: ({}, {}))
 
     def interrupted(*args):
         raise RuntimeError('interrupted')
 
-    monkeypatch.setattr(run_state, '_prefetch_geometry', interrupted)
+    monkeypatch.setattr(geometry_prefetch, '_prefetch_geometry', interrupted)
     with pytest.raises(RuntimeError, match='interrupted') as retained:
         run_state.geometry_only(args)
     path = tmp_path / 'prefetch' / args.id / '.geometry-only.lock'
@@ -204,7 +206,7 @@ def test_state_and_settings_error_priority(entry, expected, tmp_path, monkeypatc
     a.settings_json = invalid
     a.density_profile = 'exp8'
     monkeypatch.setattr(run_state.shutil, 'which', lambda name: name)
-    for key in run_state._THREAD_ENV:
+    for key in run_options.THREAD_ENV:
         monkeypatch.setenv(key, '1')
     with pytest.raises(ValueError, match=expected):
         getattr(run_state, entry)(a)

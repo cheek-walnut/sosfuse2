@@ -5,7 +5,7 @@ import json
 import numpy as np
 from PIL import Image
 
-from sosfuse2.jobs import run_state
+from sosfuse2.jobs import run_storage
 from sosfuse2.outputs import pack_state, preview_functions
 
 
@@ -100,7 +100,7 @@ def test_table_preview_compression(tmp_path, monkeypatch):
     np.testing.assert_array_equal(render('level1'), expected)
     # Install the production runner's override for this three-band table.
     monkeypatch.setattr(pack_state, 'previews', pack_state.previews)
-    run_state.enable_spectral_previews(pack_state)
+    run_storage.enable_spectral_previews(pack_state)
     monkeypatch.setattr(pack_state, 'PREVIEW_PNG_LEVEL', 9)
     np.testing.assert_array_equal(render('runner'), expected)
     assert levels == [product_level, product_level, 1, 1, 9, 9]

@@ -8,7 +8,7 @@ import textwrap
 import pytest
 
 from sosfuse2.foundation import paths
-from sosfuse2.jobs import pipeline, run_state
+from sosfuse2.jobs import pipeline_children, run_options, run_state
 
 # Written out here so that a name dropped from the implementation fails the tests.
 THREAD_ENV = (
@@ -22,7 +22,7 @@ THREAD_ENV = (
 
 
 def test_thread_variables_match_pipeline():
-    assert run_state._THREAD_ENV == THREAD_ENV == pipeline.THREAD_ENV
+    assert run_options.THREAD_ENV == THREAD_ENV == pipeline_children.THREAD_ENV
 
 
 @pytest.mark.parametrize(
@@ -42,14 +42,14 @@ def test_thread_variables_match_pipeline():
 )
 def test_value_written_to_every_thread_variable(argv, expected):
     environ = {'OMP_NUM_THREADS': '12'}
-    assert run_state._thread_env_before_numpy(argv, environ) == expected
+    assert run_options.thread_env_before_numpy(argv, environ) == expected
     assert environ == {k: str(expected) for k in THREAD_ENV}
 
 
 @pytest.mark.parametrize('argv', [['--threads', '0'], ['--threads', 'x'], ['--threads=-1'], ['--threads', '2.5']])
 def test_invalid_value_writes_nothing(argv):
     environ = {'OMP_NUM_THREADS': '12'}
-    assert run_state._thread_env_before_numpy(argv, environ) is None
+    assert run_options.thread_env_before_numpy(argv, environ) is None
     assert environ == {'OMP_NUM_THREADS': '12'}
 
 
@@ -80,7 +80,7 @@ BASE = ['--id', 'x', '--work-root', 'w']
 def test_early_value_matches_the_parser(extra):
     argv = BASE + extra
     parsed = run_state.build_parser().parse_args(argv).threads
-    assert run_state._thread_env_before_numpy(argv, {}) == (2 if parsed is None else parsed)
+    assert run_options.thread_env_before_numpy(argv, {}) == (2 if parsed is None else parsed)
 
 
 def test_queue_and_runner_can_parse_options_before_numpy_loads():

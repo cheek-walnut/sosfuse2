@@ -100,7 +100,7 @@ Inside the boundaries, in the order the code reaches them. The last column names
 | 6 | sun path | Prepare the table of slant columns towards the sun. | `rays/shell_segments.py: SunGeometry`<br>`precompute/host_cache.py: sun_geometry` |  |
 | 7 | optical coefficients | Turn wavelength and amounts into extinction and scattering coefficients. | `atmosphere/extinction.py: coefficients` |  |
 | 8 | assembly done | Attach density, aerosol and layer data to the solver. | `solve/build.py: create_configured` | 1 |
-| 9 | cells | Register the endpoint cache and build the rays for every cell. | `jobs/run_state.py: register_geometry`<br>`solve/ray_geometry_cpu.py: prepare_cache`<br>`solve/ray_geometry.py: filled_transient`<br>`solve/endpoint_cells.py: TransientGeometry.cell` | 1 |
+| 9 | cells | Register the endpoint cache and build the rays for every cell. | `jobs/geometry_lease.py: register_geometry`<br>`solve/ray_geometry_cpu.py: prepare_cache`<br>`solve/ray_geometry.py: filled_transient`<br>`solve/endpoint_cells.py: TransientGeometry.cell` | 1 |
 | 10 | segments | Cut each ray at the spherical shell boundaries. | `rays/shell_segments.py: boundaries` |  |
 | 11 | columns | Integrate the component columns along each ray and pack the rays. | `rays/ray_columns.py: integrate`<br>`solve/endpoint_cells.py: pack` |  |
 | 12 | solve start | Start the fixed-point iteration from a zero source field. | `solve/source_iteration.py: Solver.solve` | 2 |

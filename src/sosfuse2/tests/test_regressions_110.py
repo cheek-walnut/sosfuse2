@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sosfuse2.jobs import cache_store
+from sosfuse2.jobs import cache_pull, cache_store, cache_transfer, cache_units
 from sosfuse2.precompute import column_parallel
 from sosfuse2.rays import column_table
 from sosfuse2.atmosphere import density, tropo_profile
@@ -61,8 +61,8 @@ def test_endpoint_metadata_conflict_does_not_publish_packed(tmp_path, name):
     stage, root = tmp_path / 'stage', tmp_path / 'mirror'
     key = test_cache_store.endpoints(stage, 'a' * 20)
     old = test_cache_store.put(root, key + '/' + name, 'different')
-    unit = cache_store.Unit(key, 'endpoints', [])
-    assert cache_store.publish(unit, stage, root) == 'E_CACHE_CONFLICT'
+    unit = cache_units.Unit(key, 'endpoints', [])
+    assert cache_pull.publish(unit, stage, root) == 'E_CACHE_CONFLICT'
     assert old.read_text() == 'different'
     assert not (root / key / 'packed').exists()
 
@@ -72,7 +72,7 @@ def test_endpoint_identical_existing_metadata_is_safe(tmp_path):
     key = test_cache_store.endpoints(stage, 'a' * 20)
     for name in ('identity.json', 'source_height.json'):
         test_cache_store.put(root, key + '/' + name, (stage / key / name).read_bytes())
-    assert cache_store.publish(cache_store.Unit(key, 'endpoints', []), stage, root) == 'published'
+    assert cache_pull.publish(cache_units.Unit(key, 'endpoints', []), stage, root) == 'published'
     assert (root / key / 'packed/complete.json').is_file()
 
 
@@ -84,9 +84,9 @@ def test_link_error_never_overwrites_racing_writer(tmp_path, monkeypatch):
         Path(dst).write_text('other writer')
         raise OSError(errno.EPERM, 'hard links unsupported')
 
-    monkeypatch.setattr(cache_store.os, 'link', race)
+    monkeypatch.setattr(cache_pull.os, 'link', race)
     with pytest.raises(OSError) as error:
-        cache_store._link(source, dest)
+        cache_pull._link(source, dest)
     assert error.value.errno == errno.EPERM
     assert dest.read_text() == 'other writer'
     assert source.read_text() == 'download'
@@ -118,6 +118,7 @@ def test_reference_checks_refuses_empty_selection():
 @pytest.mark.parametrize('absolute', [False, True])
 def test_extra_source_file_is_work_root_relative(tmp_path, monkeypatch, absolute):
     from sosfuse2.jobs import run_metadata
+    from sosfuse2.jobs.extra_elevations import CheckedSource, DerivedTable
 
     work = tmp_path if absolute else Path('work')
     args = SimpleNamespace(
@@ -125,15 +126,19 @@ def test_extra_source_file_is_work_root_relative(tmp_path, monkeypatch, absolute
         threads=1, attempt=1, group=1, batch=1,
     )
     kernel = SimpleNamespace(deterministic=True, flags=(), block_size=128, profile_n=161)
-    job = SimpleNamespace(
-        name='extra', state=dict(parameters={}), cfg=dict(anderson_tol=0.001), hashes={},
-        src=work / 'tmp' / 'job' / 'source.npz', source_sha='file-hash', source_meta=dict(signature='source-id'),
-        derived={}, optical_meta={}, numerical_environment={}, signature='derived-id', table_density={},
-        started=0, create_seconds=0, query_seconds=0, table=np.zeros((1, 1, 1, 1)),
-        s=SimpleNamespace(kernel=kernel, geo=SimpleNamespace(h=np.array([0.]))),
+    inputs = SimpleNamespace(
+        name='extra', state=dict(parameters={}), cfg=dict(anderson_tol=0.001), optics={}, hashes={},
+        derived={}, numerical_environment={}, signature='derived-id',
+    )
+    source = CheckedSource(
+        work / 'tmp' / 'job' / 'source.npz', meta=dict(signature='source-id'), sha256='file-hash', optical_meta={}
+    )
+    rows = DerivedTable(
+        np.zeros((1, 1, 1, 1)), None, SimpleNamespace(kernel=kernel, geo=SimpleNamespace(h=np.array([0.]))), source,
+        table_density={}, create_seconds=0, query_seconds=0,
     )
     monkeypatch.setattr(run_metadata, 'grid_metadata', lambda *args: {})
-    record = run_metadata.derived(job, args, {}, {}, {})
+    record = run_metadata.derived(inputs, args, rows, {}, {}, 0)
     assert record['source_file'] == 'tmp/job/source.npz'
     assert record['source_sha256'] == 'file-hash'
     assert record['source_signature'] == 'source-id'
@@ -590,7 +595,7 @@ def test_restored_source_rejects_field_shape_before_slicing(tmp_path, monkeypatc
     'count,block_size,strato', [(45, 128, False), (31, 128, False), (15, 128, False), (45, 256, False), (45, 128, True)]
 )
 def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, count, block_size, strato):
-    from sosfuse2.jobs import run_state as run, tables_from_sources as batch
+    from sosfuse2.jobs import run_storage, tables_from_sources as batch
     from sosfuse2.solve import build
     from sosfuse2.outputs import pack_state as pm
 
@@ -662,7 +667,7 @@ def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, c
     for first, repacked in zip(common_previews, rendered[2:]):
         np.testing.assert_array_equal(first, repacked)
     monkeypatch.setattr(pm, 'previews', pm.previews)
-    run.enable_spectral_previews(pm)
+    run_storage.enable_spectral_previews(pm)
     pm.previews(tmp_path / 'out/state')
     for common, production in zip(common_previews, rendered[4:]):
         np.testing.assert_array_equal(common, production)
@@ -781,8 +786,8 @@ def test_cache_remote_redacted_in_rows_and_errors(tmp_path, monkeypatch, capsys,
         seen.append(value)
         return {}, set()
 
-    monkeypatch.setattr(cache_store, 'remote_listing', listing)
-    monkeypatch.setattr(cache_store, 'REMOTE', remote)
+    monkeypatch.setattr(cache_transfer, 'remote_listing', listing)
+    monkeypatch.setattr(cache_transfer, 'REMOTE', remote)
     (tmp_path / 'source').mkdir()
     report = tmp_path / 'report.json'
     assert cache_store.main(['push', str(tmp_path / 'source'), '--report', str(report)]) == 0
@@ -793,9 +798,9 @@ def test_cache_remote_redacted_in_rows_and_errors(tmp_path, monkeypatch, capsys,
     assert ':bucket/p' in text and ('":s3,' in text or '"store,' in text)
     assert seen == [remote, remote]
     monkeypatch.setattr(
-        cache_store,
+        cache_transfer,
         'remote_listing',
-        lambda value: (_ for _ in ()).throw(cache_store.CacheStoreError('E_CACHE_RCLONE', f'lsjson rc=7 for {remote}')),
+        lambda value: (_ for _ in ()).throw(cache_units.CacheStoreError('E_CACHE_RCLONE', f'lsjson rc=7 for {remote}')),
     )
     assert cache_store.main(['list', '--json']) == 2
     captured = capsys.readouterr()
@@ -806,35 +811,35 @@ def test_cache_remote_redacted_in_rows_and_errors(tmp_path, monkeypatch, capsys,
 
 @pytest.mark.parametrize('label', ['access_key_id', 'client_key', 'my_key_id', 'client_secret', 'secret_access_key'])
 def test_cache_clean_secret_names_and_quoted_values(label):
-    result = cache_store.clean(f'problem {label}="SECRET, WITH SPACE" rc=7')
+    result = cache_transfer.clean(f'problem {label}="SECRET, WITH SPACE" rc=7')
     assert result == f'problem {label}=<redacted> rc=7'
-    assert cache_store.clean(f'problem {label}="SECRET, WITH SPACE') == f'problem {label}=<redacted>'
+    assert cache_transfer.clean(f'problem {label}="SECRET, WITH SPACE') == f'problem {label}=<redacted>'
 
 
 def test_cache_redaction_preserves_paths_with_commas_and_spaces():
     path = 'bucket/a,mode=keep path/folder,foo=bar'
     remote = ':s3,secret_access_key=SECRET:' + path
-    assert cache_store.redact_connections(remote, remote=True) == ':s3,<redacted>:' + path
-    assert cache_store.redact_connections('local/dir,mode=keep', remote=True) == 'local/dir,mode=keep'
-    assert cache_store.clean('failure :s3,secret=SECRET:bucket/a,mode=keep reason=bad') == (
+    assert cache_transfer.redact_connections(remote, remote=True) == ':s3,<redacted>:' + path
+    assert cache_transfer.redact_connections('local/dir,mode=keep', remote=True) == 'local/dir,mode=keep'
+    assert cache_transfer.clean('failure :s3,secret=SECRET:bucket/a,mode=keep reason=bad') == (
         'failure :s3,<redacted>:bucket/a,mode=keep reason=bad'
     )
-    assert cache_store.clean(f'failure "{remote}" reason=bad') == f'failure ":s3,<redacted>:{path}" reason=bad'
+    assert cache_transfer.clean(f'failure "{remote}" reason=bad') == f'failure ":s3,<redacted>:{path}" reason=bad'
 
 
 @pytest.mark.parametrize('binary', [False, True])
 def test_rclone_failure_redacts_connection(monkeypatch, binary):
     remote = ":s3,secret_access_key='SECRET,ONE:TWO',access_key_id=AKIAEXAMPLE:bucket/p"
     message = f'failed to create filesystem for {remote}: cause rc=7'
-    monkeypatch.setattr(cache_store, 'CONFIG', None)
-    monkeypatch.setattr(cache_store, 'rclone_exe', lambda: 'fake-rclone')
+    monkeypatch.setattr(cache_transfer, 'CONFIG', None)
+    monkeypatch.setattr(cache_transfer, 'rclone_exe', lambda: 'fake-rclone')
     monkeypatch.setattr(
-        cache_store.subprocess,
+        cache_transfer.subprocess,
         'run',
         lambda *a, **kw: SimpleNamespace(returncode=7, stderr=message.encode() if binary else message, stdout=''),
     )
-    with pytest.raises(cache_store.CacheStoreError) as exc:
-        cache_store.rclone(['cat', remote], binary=binary)
+    with pytest.raises(cache_units.CacheStoreError) as exc:
+        cache_transfer.rclone(['cat', remote], binary=binary)
     assert exc.value.code == 'E_CACHE_RCLONE' and ':bucket/p' in exc.value.detail and 'cause rc=7' in exc.value.detail
     assert 'SECRET' not in exc.value.detail and 'AKIAEXAMPLE' not in exc.value.detail
 
@@ -998,6 +1003,7 @@ def test_batch_rechecks_completed_outputs_after_lock(tmp_path, monkeypatch, caps
     from sosfuse2.tests.test_verify_pack import fake_zstd
     from sosfuse2.outputs.pack_state import pack_state
     from sosfuse2.jobs import run_state
+    from sosfuse2.solve import configuration
 
     import hashlib
 
@@ -1027,7 +1033,7 @@ def test_batch_rechecks_completed_outputs_after_lock(tmp_path, monkeypatch, caps
                 radiance_table.save_table(out / 'table.npz', data, wl, hs, el, az)
                 meta = dict(complete=True, settings=cfg, anderson_tol=.001, signature=signature,
                             table_method=dict(runner='tables_from_sources'), source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(), id='late',
-                            record_format=run_state.RECORD_FORMAT, mode='reduced-validation', backend='numpy',
+                            record_format=configuration.RECORD_FORMAT, mode='reduced-validation', backend='numpy',
                             parameters=state['parameters'], physics=physics(), optics_state=optics_state(state))
                 (out / 'meta.json').write_text(json.dumps(meta))
                 for name in ('preview_m03.png', 'preview_m06.png'):
@@ -1049,8 +1055,7 @@ def test_legacy_batch_records_computed_stratosphere(tmp_path, monkeypatch, compu
     from sosfuse2.atmosphere import components
     from sosfuse2.foundation import paths
     from sosfuse2.outputs import radiance_table as tf
-    from sosfuse2.jobs import tables_from_sources as batch
-    from sosfuse2.jobs import run_storage
+    from sosfuse2.jobs import run_storage, tables_from_sources as batch
 
     state = json.loads((paths.ASSETS / 'states_v2.json').read_text())['states'][0]
     assert state['stratosphere']['status'] == 'enabled'
@@ -1080,14 +1085,14 @@ def test_rclone_exe_without_home_is_rclone_missing(monkeypatch):
     """No rclone on PATH and no home directory (container user without a passwd entry): E_CACHE_RCLONE_MISSING,
     not the bare RuntimeError of Path.expanduser."""
     monkeypatch.delenv('SKY_CACHE_RCLONE', raising=False)
-    monkeypatch.setattr(cache_store.shutil, 'which', lambda name: None)
+    monkeypatch.setattr(cache_transfer.shutil, 'which', lambda name: None)
 
     def no_home(self):
         raise RuntimeError('Could not determine home directory.')
 
     monkeypatch.setattr(Path, 'expanduser', no_home)
-    with pytest.raises(cache_store.CacheStoreError) as caught:
-        cache_store.rclone_exe()
+    with pytest.raises(cache_units.CacheStoreError) as caught:
+        cache_transfer.rclone_exe()
     assert caught.value.code == 'E_CACHE_RCLONE_MISSING'
 
 

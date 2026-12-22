@@ -243,53 +243,52 @@ def test_paired_results_require_device_transport():
 def test_one_chunk_ahead_joins_worker_and_consumes_previous_decision(tmp_path, monkeypatch, fail):
     from threading import Event
     from types import SimpleNamespace
-    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs import run_chunks
     from sosfuse2.atmosphere import density
 
     monkeypatch.setenv('SOS_PERSISTENT_ROOT', str(tmp_path))
-    monkeypatch.setattr(run_state, 'phase', lambda *args, **kw: None)
+    monkeypatch.setattr(run_chunks, 'phase', lambda *args, **kw: None)
     monkeypatch.setattr(density, 'chunk_metadata', lambda *args: {})
     monkeypatch.setattr(density, 'evidence', lambda *args: {})
     started, release, finished = Event(), Event(), Event()
     seen = []
-    job = SimpleNamespace(
-        wl=np.arange(31), persistent=True, pipeline_lock=True, name='state', trace=None, ksplit_decision=None
-    )
-    args = SimpleNamespace(backend='cupy', reduced=False)
+    grid = SimpleNamespace(wl=np.arange(31))
+    inputs = SimpleNamespace(name='state')
+    args = SimpleNamespace(backend='cupy', reduced=False, gpu_lock=tmp_path / 'gpu.lock')
 
-    def build(job, a, index, chunk, *, prepare_table=False):
-        np.testing.assert_array_equal(chunk, job.wl[15 * index : 15 * (index + 1)])
+    def build(job, index, *, prepare_table=False):
+        chunk = job.waves[index]
+        np.testing.assert_array_equal(chunk, grid.wl[15 * index : 15 * (index + 1)])
         assert prepare_table == (index > 0)
         solver = SimpleNamespace(kernel=SimpleNamespace(xp=np, profile_n=161, split=SimpleNamespace()))
         if index == 1:
             started.set()
             assert release.wait(5)
             finished.set()
-        return solver, object(), [] if prepare_table else None
+        return run_chunks.Chunk(index, chunk, solver, object(), {} if prepare_table else None)
 
-    def execute(job, a, count, on_sent):
-        assert count == (15, 15, 1)[job.index]
-        index = job.index
-        assert getattr(job.s, 'ksplit_decision', None) == (index or None)
-        seen.append(job.s)
+    def execute(job, chunk, geometry, buffers, on_sent):
+        index = chunk.index
+        assert chunk.count == (15, 15, 1)[index]
+        assert getattr(chunk.s, 'ksplit_decision', None) == (index or None)
+        seen.append(chunk.s)
         on_sent()
         if not index:
             try:
                 assert started.wait(5)
-                assert job.s is seen[0]
+                assert chunk.s is seen[0]
                 if fail:
                     raise RuntimeError('service failed')
             finally:
                 release.set()
-        job.ksplit_decision = index + 1
-        return True
+        return SimpleNamespace(timings=dict(ksplit=index + 1)), None, 0.0
 
-    monkeypatch.setattr(run_state, '_build_chunk_inputs', build)
-    monkeypatch.setattr(run_state, '_prepare_chunk_geometry', lambda *args: None)
-    monkeypatch.setattr(run_state, '_prepare_pipeline_chunk', execute)
+    monkeypatch.setattr(run_chunks, '_build_chunk', build)
+    monkeypatch.setattr(run_chunks, '_chunk_geometry', lambda *args: None)
+    monkeypatch.setattr(run_chunks, '_solve_queued', execute)
 
     def run():
-        run_state._solve_wavelength_chunks(job, args)
+        run_chunks.solve_wavelength_chunks(args, inputs, grid, None)
 
     if fail:
         with pytest.raises(RuntimeError, match='service failed'):

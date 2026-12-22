@@ -487,7 +487,7 @@ class PipelineRunnerSeam(unittest.TestCase):
             doc = json.loads((tmp / 'calls' / f'R{i}.json').read_text())
             argv = doc['argv']
             # pipeline.py: --threads 1, the column pool keeps cpu_budget() // states prepared at once (pipeline.prep_workers).
-            from sosfuse2.jobs.pipeline import cpu_budget
+            from sosfuse2.jobs.queue_capacity import cpu_budget
 
             columns_expected = str(max(1, cpu_budget() // summary['workers']))
             for flag, value in (('--work-root', work), ('--geometry-cache', geometry), ('--column-cache', columns)):

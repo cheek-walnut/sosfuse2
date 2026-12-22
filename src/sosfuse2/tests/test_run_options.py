@@ -108,13 +108,13 @@ def test_kernel_settings_from_options_equal_those_from_variables(monkeypatch):
 
 def test_profile_overrides_reach_the_runner_queue_and_planner():
     from sosfuse2.atmosphere import density_options
-    from sosfuse2.jobs import pipeline, plan_queue, run_state
-    from sosfuse2.jobs.run_options import QUEUE_OPTIONS
+    from sosfuse2.jobs import pipeline_options, plan_queue, run_state
+    from sosfuse2.jobs.queue_inputs import QUEUE_OPTIONS
 
     states = ['--states', 'states.json']
     for parser, required in (
         (run_state.build_parser(), []),
-        (pipeline.parser(), states),
+        (pipeline_options.parser(), states),
         (plan_queue.parser(), [*states, '--geometry-cache', 'geometry', '--out', 'plan.json']),
     ):
         defaults = parser.parse_args(required)
@@ -127,12 +127,12 @@ def test_profile_overrides_reach_the_runner_queue_and_planner():
 
 
 def test_both_parsers_accept_the_options(tmp_path):
-    from sosfuse2.jobs import pipeline, run_state
+    from sosfuse2.jobs import pipeline_options, run_state
 
     options = ['--config', 'C3', '--ground-sh', '16', '--device-profile', 'cuda', '--compile-cache', str(tmp_path),
                '--attach-cache', 'off']
     a = run_state.build_parser().parse_args(['--id', 'clear_34', '--work-root', str(tmp_path), *options])
-    b = pipeline.parser().parse_args(['--states', str(tmp_path / 'states.json'), *options])
+    b = pipeline_options.parser().parse_args(['--states', str(tmp_path / 'states.json'), *options])
     for args in (a, b):
         assert (args.config, args.ground_sh, args.device_profile, args.attach_cache) == ('C3', 16, 'cuda', 'off')
         assert args.compile_cache == str(tmp_path)
@@ -308,7 +308,7 @@ def test_plan_queue_commands_name_the_backend(tmp_path, monkeypatch):
     import shlex
     from types import SimpleNamespace
 
-    from sosfuse2.jobs import plan_queue
+    from sosfuse2.jobs import plan_commands
 
     a = SimpleNamespace(
         work_root=None,
@@ -322,7 +322,7 @@ def test_plan_queue_commands_name_the_backend(tmp_path, monkeypatch):
         rayleigh_column=None,
     )
     lists = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
-    plan_queue.commands(a, lists, None, None, tmp_path / 'plan.json', dict(workers=1, column_workers=1))
+    plan_commands.commands(a, lists, None, None, tmp_path / 'plan.json', dict(workers=1, column_workers=1))
     for row in lists:
         words = shlex.split(row['command'])
         assert words.count('--backend') == 1 and words[words.index('--backend') + 1] == 'cupy'
@@ -384,15 +384,15 @@ def test_run_state_typed_values_are_kept(monkeypatch, tmp_path):
 
 def test_pipeline_defaults(monkeypatch, capsys):
     from sosfuse2.foundation import paths
-    from sosfuse2.jobs import pipeline
+    from sosfuse2.jobs import pipeline, pipeline_options
 
     monkeypatch.setattr(flags_env, 'cuda_device_present', no_cuda)
-    a = pipeline.parser().parse_args([])
+    a = pipeline_options.parser().parse_args([])
     assert a.states == paths.ASSETS / 'states_v2.json' and a.states.is_file()
     assert (str(a.work_root), a.backend, a.reduced, a.ids) == ('work', 'auto', False, None)
-    a = pipeline.fill_backend(a)
+    a = pipeline_options.fill_backend(a)
     assert (a.backend, a.reduced) == ('numpy', True)
-    assert pipeline.fill_backend(a) is a and (a.backend, a.reduced) == ('numpy', True)
+    assert pipeline_options.fill_backend(a) is a and (a.backend, a.reduced) == ('numpy', True)
     # the queue itself is not defaulted: without --ids or --plan nothing starts
     with pytest.raises(SystemExit):
         pipeline.main([])
@@ -400,11 +400,11 @@ def test_pipeline_defaults(monkeypatch, capsys):
 
 
 def test_pipeline_validate_with_only_ids(monkeypatch, tmp_path):
-    from sosfuse2.jobs import pipeline
+    from sosfuse2.jobs import pipeline_options
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(flags_env, 'cuda_device_present', no_cuda)
-    a = pipeline.validate(pipeline.parser().parse_args(['--ids', 'clear_34', '--workers', '1']))
+    a = pipeline_options.validate(pipeline_options.parser().parse_args(['--ids', 'clear_34', '--workers', '1']))
     assert (a.ids, a.backend, a.reduced) == (['clear_34'], 'numpy', True)
     assert a.work_root == (tmp_path / 'work').resolve()
 
@@ -413,14 +413,14 @@ def test_pipeline_default_gpu_lock_is_per_user_and_host_local(tmp_path, monkeypa
     import os
     import tempfile
     from pathlib import Path
-    from sosfuse2.jobs import pipeline
+    from sosfuse2.jobs import pipeline_options
 
-    parser = pipeline.parser()
+    parser = pipeline_options.parser()
     options = ['--ids', 'clear_34', '--workers', '1', '--backend', 'numpy']
 
     def locks():
         return [
-            pipeline.validate(parser.parse_args([*options, '--work-root', str(tmp_path / run)])).gpu_lock
+            pipeline_options.validate(parser.parse_args([*options, '--work-root', str(tmp_path / run)])).gpu_lock
             for run in ('first', 'second')
         ]
 
@@ -437,7 +437,7 @@ def test_pipeline_default_gpu_lock_is_per_user_and_host_local(tmp_path, monkeypa
     assert lock.parent == Path(tempfile.gettempdir()).resolve()
     if hasattr(os, 'getuid'):
         assert lock.name == f'sosfuse2_gpu-{os.getuid()}.lock'
-        assert pipeline.default_gpu_lock(1).name == f'sosfuse2_gpu-{os.getuid()}-gpu1.lock'
+        assert pipeline_options.default_gpu_lock(1).name == f'sosfuse2_gpu-{os.getuid()}-gpu1.lock'
 
 
 @pytest.mark.parametrize('separator', ['/', '\\'])
@@ -454,18 +454,18 @@ def test_config_name_cannot_contain_path_separators(tmp_path, monkeypatch, separ
 
 def test_pipeline_reduced_origin(monkeypatch, tmp_path):
     from pathlib import Path
-    from sosfuse2.jobs import pipeline
+    from sosfuse2.jobs import pipeline_children, pipeline_options
 
     for explicit in (False, True):
         argv = ['--ids', 'clear_34', '--backend', 'numpy', '--workers', '1']
         if explicit:
             argv.append('--reduced')
-        a = pipeline.validate(pipeline.fill_backend(pipeline.parser().parse_args(argv)))
-        cmd = pipeline.child_command(a, 'clear_34')
+        a = pipeline_options.validate(pipeline_options.fill_backend(pipeline_options.parser().parse_args(argv)))
+        cmd = pipeline_children.child_command(a, 'clear_34')
         result = resolved_run_state(monkeypatch, tmp_path, *cmd[cmd.index('--id'):])
         assert result['reduced'] and result['reduced_by_backend'] is (not explicit)
         a.runner = Path(__file__)
-        assert '--reduced' in pipeline.child_command(a, 'clear_34')
+        assert '--reduced' in pipeline_children.child_command(a, 'clear_34')
 
 
 def test_precompile_help_describes_refraction():

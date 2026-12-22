@@ -16,7 +16,7 @@ def expected_config(F, fx):
     from ..backends.flags import resolve_config
 
     flags = list(resolve_config(set(c['kernel_flags']) | ({'STRATO'} if spec['stratosphere'] else set())).flags)
-    from ..jobs.run_state import execution_domain
+    from ..solve.configuration import execution_domain
 
     domain = execution_domain(fixture_settings(F, fx), fixture_state(F, fx))
 

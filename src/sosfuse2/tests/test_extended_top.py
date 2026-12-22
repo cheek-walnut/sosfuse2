@@ -18,6 +18,7 @@ from sosfuse2.foundation import top, paths
 from sosfuse2.atmosphere import density
 from sosfuse2.backends import numpy_reference as nr
 from sosfuse2.jobs import run_state as rs
+from sosfuse2.solve import configuration
 from sosfuse2.rays import shell_segments as shell, column_table as ct
 from sosfuse2.solve import engine, source_solver, ray_geometry
 
@@ -56,7 +57,7 @@ def test_settings_and_chi(tmp_path):
     for bad in ({}, dict(density=density.LEGACY), dict(density=dict(density.DEFAULTS, external_profile={}))):
         with pytest.raises(ValueError, match='E_SETTINGS_TOP'):
             rs.resolve_settings(extended, bad)
-    assert rs.execution_domain(extended, state()) == domain()
+    assert configuration.execution_domain(extended, state()) == domain()
 
 
 def test_domains_and_cache_identity(tmp_path):

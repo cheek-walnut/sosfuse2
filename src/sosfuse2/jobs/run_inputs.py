@@ -1,0 +1,83 @@
+"""The resolved inputs of one run: state, settings, signature and folders, and the solver built from them."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..atmosphere.components import external_optics_manifest, optics_state
+from ..solve import build, configuration
+from ..solve.build import SUN_SCALE
+from .run_metadata import signed_record
+
+
+def create_configured(
+    output, cfg, wavelengths, backend, state, block_size=128, geometry_cache=None, *, share_sun_geometry=True
+):
+    """Build a state solver using the runner's current solar column resolution."""
+    return build.create_configured(
+        output,
+        cfg,
+        wavelengths,
+        backend,
+        state,
+        block_size,
+        geometry_cache,
+        share_sun_geometry=share_sun_geometry,
+        sun_scale=SUN_SCALE,
+    )
+
+
+@dataclass(frozen=True)
+class RunInputs:
+    """Everything a run knows before it takes the output lock. Later stages read it and never add to it."""
+
+    name: str
+    state: dict
+    cfg: dict
+    optics: dict
+    derived: dict | None  # the record of a table at extra elevations, None for a solve
+    numerical_environment: dict
+    signature: str
+    hashes: dict
+    external_optics: dict
+    out: Path
+    prepare: Path
+
+    @property
+    def meta_path(self):
+        return self.out / 'meta.json'
+
+
+def _preflight_device(state):
+    # Refuse a first light the device profile cannot split, before any geometry or CPU preparation (split profile, C2 8.6 s).
+    from ..backends.device_profile import select, smi_device_name, first_light_split_error
+    from ..backends.flags import default_flags
+    from ..atmosphere.stratosphere import tau_of
+
+    pname, profile, _ = select(smi_device_name())
+    err = first_light_split_error(default_flags(), tau_of(state) > 0, pname, profile)
+    if err:
+        raise RuntimeError(err)
+
+
+def resolve_inputs(a, *, reuse_source=False):
+    """Resolve and sign a job once, before taking the output lock or starting any work."""
+    state, cfg = configuration.state_settings(a)
+    derived = configuration.extra_record(cfg, a.extra_elevations, a.source_out_name) if reuse_source else None
+    numerical_environment = configuration.numerical_environment('query' if reuse_source else 'solve-and-query')
+    if not reuse_source and a.backend == 'cupy':
+        _preflight_device(state)
+    signature, hashes = signed_record(state, cfg, a.backend, a.reduced, a.polarization_model, derived)
+    name = a.out_name or a.id
+    return RunInputs(
+        name=name,
+        state=state,
+        cfg=cfg,
+        optics=optics_state(state),
+        derived=derived,
+        numerical_environment=numerical_environment,
+        signature=signature,
+        hashes=hashes,
+        external_optics=external_optics_manifest(hashes),
+        out=a.work_root / 'out' / name,
+        prepare=a.work_root / 'tmp' / name,
+    )

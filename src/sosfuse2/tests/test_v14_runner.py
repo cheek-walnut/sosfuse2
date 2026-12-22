@@ -13,7 +13,8 @@ import pytest
 
 from sosfuse2.solve import source_solver, ray_geometry
 from sosfuse2.precompute import host_cache
-from sosfuse2.jobs import run_metadata, run_state as v3
+from sosfuse2.jobs import run_inputs, run_metadata, run_state as v3
+from sosfuse2.solve import configuration
 from sosfuse2.checks import testkit
 
 if testkit.sky_sos_root() is None:
@@ -104,7 +105,7 @@ def test_actual_grids_match_original_harness_and_nr20(tmp_path):
     )
     cfg = settings(tmp_path)
     actual = grids(tmp_path, cfg)
-    peer = grids(tmp_path, dict(cfg, **harness.GRIDS['V14']), harness.creator('V14', v3.SUN_SCALE))
+    peer = grids(tmp_path, dict(cfg, **harness.GRIDS['V14']), harness.creator('V14', run_inputs.SUN_SCALE))
     assert len(actual.h) == 44
     for other in (expected, peer.h):
         assert_equivalent(actual.h, other, rtol=1e-3)
@@ -121,7 +122,7 @@ def test_harness_variants_still_construct_their_grids(tmp_path):
     assert harness.GRIDS['B_nphi16']['nr'] == 20
     for name, overrides in harness.GRIDS.items():
         cfg = dict(settings(tmp_path), **overrides)
-        for scale in (v3.SUN_SCALE, 1):
+        for scale in (run_inputs.SUN_SCALE, 1):
             actual = grids(tmp_path, cfg, harness.creator(name, scale))
             assert (len(actual.h), len(actual.chi)) == (cfg['nr'], cfg['nchi']), name
 
@@ -130,23 +131,23 @@ def test_height_hash_in_metadata_and_signature(tmp_path):
     for nr in (4, 20, 39, 44):
         cfg = settings(tmp_path, {'nr': nr}, reduced=nr == 4)
         actual = grids(tmp_path, cfg)
-        meta = v3.grid_metadata(cfg, actual.h)
-        assert meta == v3.grid_metadata(cfg)
+        meta = configuration.grid_metadata(cfg, actual.h)
+        assert meta == configuration.grid_metadata(cfg)
         assert meta['h_sha256'] == hashlib.sha256(actual.h.tobytes()).hexdigest()
         state = ray_geometry.normal_state()
         dumps = json.dumps
         records = []
 
         def record(value, **kwargs):
-            if isinstance(value, dict) and value.get('record_format') == v3.RECORD_FORMAT:
+            if isinstance(value, dict) and value.get('record_format') == configuration.RECORD_FORMAT:
                 records.append(value)
             return dumps(value, **kwargs)
 
         with patch.object(run_metadata.json, 'dumps', side_effect=record):
-            first, _ = v3.signed_record(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
+            first, _ = run_metadata.signed_record(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
         assert records[0]['grid'] == meta
         with patch.object(run_metadata, 'grid_metadata', return_value=dict(meta, h_sha256='changed')):
-            second, _ = v3.signed_record(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
+            second, _ = run_metadata.signed_record(state, v3.resolve_settings(cfg, state), 'numpy', nr == 4, 'depolarizing')
         assert first != second
 
 

@@ -13,7 +13,6 @@ from subprocess import CompletedProcess
 import pytest
 
 from sosfuse2.foundation import content_identity, paths
-from sosfuse2.jobs import run_state as v3
 
 COMMIT = 'a' * 40
 
@@ -40,15 +39,15 @@ def vcs(commit=COMMIT):
 def test_env_wins_over_direct_url(monkeypatch):
     install(monkeypatch, FakeDist(paths.PKG.parent, vcs()))
     monkeypatch.setenv('SOSFUSE2_PACKAGE_COMMIT', 'b' * 40)
-    assert v3.package_info() == dict(package_version='9.8.7', package_commit='b' * 40)
+    assert content_identity.package_info() == dict(package_version='9.8.7', package_commit='b' * 40)
 
 
 def test_direct_url_commit_is_used_only_for_this_copy_of_the_package(monkeypatch, tmp_path):
     monkeypatch.delenv('SOSFUSE2_PACKAGE_COMMIT', raising=False)
     install(monkeypatch, FakeDist(paths.PKG.parent, vcs()))  # metadata describes this very package
-    assert v3.package_info()['package_commit'] == COMMIT
+    assert content_identity.package_info()['package_commit'] == COMMIT
     install(monkeypatch, FakeDist(tmp_path, vcs()))  # an installed copy elsewhere: not this package
-    commit = v3.package_info()['package_commit']
+    commit = content_identity.package_info()['package_commit']
     assert commit != COMMIT and (commit is None or re.fullmatch('[0-9a-f]{40}', commit))
 
 
@@ -76,7 +75,7 @@ def test_unreadable_distribution_record_warns_and_leaves_the_version_unset(monke
 
     monkeypatch.setattr(importlib.metadata, 'distribution', broken)
     with pytest.warns(RuntimeWarning, match=r'^W_PACKAGE_METADATA: OSError$'):
-        assert v3.package_info() == dict(package_version=None, package_commit=COMMIT)
+        assert content_identity.package_info() == dict(package_version=None, package_commit=COMMIT)
 
 
 def test_without_env_or_distribution_the_commit_is_a_git_hash_or_none(monkeypatch):
@@ -86,6 +85,6 @@ def test_without_env_or_distribution_the_commit_is_a_git_hash_or_none(monkeypatc
         raise importlib.metadata.PackageNotFoundError(name)
 
     monkeypatch.setattr(importlib.metadata, 'distribution', missing)
-    info = v3.package_info()
+    info = content_identity.package_info()
     assert info['package_version'] is None
     assert info['package_commit'] is None or re.fullmatch('[0-9a-f]{40}', info['package_commit'])

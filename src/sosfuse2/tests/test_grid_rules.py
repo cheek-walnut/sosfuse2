@@ -12,6 +12,7 @@ import pytest
 from sosfuse2.solve import source_solver, ray_geometry
 from sosfuse2.precompute import host_cache
 from sosfuse2.jobs import run_state as v3
+from sosfuse2.solve import configuration
 from sosfuse2.rays.shell_segments import grids as base_grids
 
 H, CHI = base_grids(1)
@@ -238,7 +239,7 @@ def test_solver_grid_matches_settings_and_signature(tmp_path):
         geo = solver_grid(tmp_path, cfg)
         assert (len(geo.h), len(geo.chi)) == (cfg['nr'], cfg['nchi'])
         # grid_metadata (the signed height bytes) and the solver build the heights through the same rule
-        assert v3.grid_metadata(cfg) == v3.grid_metadata(cfg, geo.h)
+        assert configuration.grid_metadata(cfg) == configuration.grid_metadata(cfg, geo.h)
         assert np.array_equal(geo.chi, v3.refined_chi(CHI, cfg['chi_step_deg'], cfg.get('chi_refine_deg')))
 
 

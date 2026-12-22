@@ -23,7 +23,7 @@ import numpy as np
 from sosfuse2.foundation import paths
 from sosfuse2.checks import testkit
 from sosfuse2.atmosphere import spectral as SP
-from sosfuse2.jobs import run_state as V3
+from sosfuse2.jobs import run_metadata, run_state as V3
 
 CUR = paths.SRC  # 'current tree' marker for run(): the installed package
 from sosfuse2.checks.numerical_checks import within_tol
@@ -130,7 +130,7 @@ def units():
         )
         state = json.loads((paths.ASSETS / 'states_v2.json').read_text())['states'][0]
         sig = {
-            k: V3.signed_record(state, c, 'numpy', False, 'depolarizing')
+            k: run_metadata.signed_record(state, c, 'numpy', False, 'depolarizing')
             for k, c in (
                 ('legacy', base),
                 ('band', settings({'spectral_mode': 'band'}, tmp)),

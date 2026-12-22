@@ -51,7 +51,7 @@ def test_numerical_environment_in_solve_and_stored_source_tables(tmp_path, monke
     import sys
     from unittest.mock import patch
 
-    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs import run_inputs, run_options, run_state
     from sosfuse2.jobs.walkthrough import example_state
     from sosfuse2.outputs import radiance_table
 
@@ -63,9 +63,9 @@ def test_numerical_environment_in_solve_and_stored_source_tables(tmp_path, monke
     states.write_text(json.dumps(dict(states=[state])))
     settings = tmp_path / 'settings.json'
     settings.write_text(json.dumps(dict(nphi=1, path_n=1, view_shape=[2, 2], wavelengths_nm=[800.], anderson_tol=0.01)))
-    for key in run_state.POOL_WORKER_ENV:
+    for key in run_options.POOL_WORKER_ENV:
         monkeypatch.setenv(key, '1')
-    monkeypatch.setattr(run_state, 'SUN_SCALE', 1)
+    monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
     # The replay builds through solve.build, whose default solar column resolution does not follow run_state.
     monkeypatch.setattr(build, 'create_configured', partial(build.create_configured, sun_scale=1))
     monkeypatch.setenv('SOSFUSE2_MLX', '0')
@@ -253,7 +253,7 @@ def test_external_optics_reuse_through_both_table_commands(tmp_path, monkeypatch
 
     from sosfuse2.atmosphere import density, stratosphere, tropo_mie
     from sosfuse2.foundation import paths
-    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs import run_inputs, run_options, run_state
     from sosfuse2.outputs import pack_state, preview_functions, radiance_table
     from sosfuse2.solve.source_iteration import Solver
 
@@ -275,9 +275,9 @@ def test_external_optics_reuse_through_both_table_commands(tmp_path, monkeypatch
     settings = tmp_path / 'settings.json'
     settings.write_text(json.dumps(dict(L=32, nphi=1, path_n=1)))
     monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '')
-    for name in run_state.POOL_WORKER_ENV:
+    for name in run_options.POOL_WORKER_ENV:
         monkeypatch.setenv(name, '1')
-    monkeypatch.setattr(run_state, 'SUN_SCALE', 1)
+    monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
     # The replay builds through solve.build, whose default solar column resolution does not follow run_state.
     monkeypatch.setattr(build, 'create_configured', partial(build.create_configured, sun_scale=1))
     monkeypatch.setattr(stratosphere, '_GEOM_MEMO', {})
@@ -515,7 +515,7 @@ def test_batch_restores_source_density_for_bundled_state(tmp_path, monkeypatch):
     from unittest.mock import patch
 
     from sosfuse2.atmosphere import density
-    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs import run_inputs, run_options, run_state
     from sosfuse2.jobs.walkthrough import example_state
 
     state = example_state()
@@ -527,9 +527,9 @@ def test_batch_restores_source_density_for_bundled_state(tmp_path, monkeypatch):
     states.write_text(json.dumps(dict(states=[state])))
     settings = tmp_path / 'settings.json'
     settings.write_text(json.dumps(dict(nphi=1, path_n=1, view_shape=[2, 2], wavelengths_nm=[800.], anderson_tol=0.01)))
-    for key in run_state.POOL_WORKER_ENV:
+    for key in run_options.POOL_WORKER_ENV:
         monkeypatch.setenv(key, '1')
-    monkeypatch.setattr(run_state, 'SUN_SCALE', 1)
+    monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
     monkeypatch.setattr(build, 'create_configured', partial(build.create_configured, sun_scale=1))
     monkeypatch.setenv('SOSFUSE2_MLX', '0')
 

@@ -55,7 +55,7 @@ def numeric(v):
 def code_identity():
     """Calculation identity of fixture inputs; staged runs must match before blessing."""
     from sosfuse2.atmosphere import density
-    from sosfuse2.jobs.run_state import package_hashes
+    from sosfuse2.foundation.content_identity import package_hashes
 
     # Production source identities exclude comments and docstrings. Fixture/config JSON excludes notes;
     # numerical assets retain byte hashes. The check implementation itself is excluded.

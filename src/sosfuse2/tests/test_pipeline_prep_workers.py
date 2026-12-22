@@ -10,26 +10,27 @@ from unittest import mock
 import pytest
 
 from sosfuse2.jobs import pipeline as pl  # noqa: E402
+from sosfuse2.jobs import pipeline_children, pipeline_logs, pipeline_options, queue_capacity
 from sosfuse2.foundation.host_limits import default_workers  # noqa: E402
 
-NAMES = pl.PREP_WORKER_ENV
+NAMES = queue_capacity.PREP_WORKER_ENV
 
 
 class PrepWorkers(unittest.TestCase):
     def test_cores_shared_by_states(self):
-        per, explicit, updates = pl.prep_workers(4, 1, 12, {})
+        per, explicit, updates = queue_capacity.prep_workers(4, 1, 12, {})
         self.assertEqual((per, explicit), (3, []))
         self.assertEqual(updates, {k: '3' for k in NAMES})
 
     def test_explicit_env_kept(self):
         env = {'SOSFUSE2_SUN_WORKERS': '7', 'SOSFUSE2_GROUND_WORKERS': '  '}  # blank = unset, as the modules read it
-        per, explicit, updates = pl.prep_workers(4, 1, 12, env)
+        per, explicit, updates = queue_capacity.prep_workers(4, 1, 12, env)
         self.assertEqual(explicit, ['SOSFUSE2_SUN_WORKERS'])
         self.assertNotIn('SOSFUSE2_SUN_WORKERS', updates)
         self.assertEqual(updates['SOSFUSE2_GROUND_WORKERS'], '3')
 
     def test_minimum_one(self):
-        per, _, updates = pl.prep_workers(4, 1, 2, {})
+        per, _, updates = queue_capacity.prep_workers(4, 1, 2, {})
         self.assertEqual(per, 1)
         self.assertEqual(set(updates.values()), {'1'})
 
@@ -37,9 +38,9 @@ class PrepWorkers(unittest.TestCase):
         # --workers 1: every pool gets all usable CPUs, the value each child computes itself when unset
         # (sun/ground/geometry_parallel.workers() -> default_workers()); the column builds stay >= --threads.
         cores = default_workers()
-        _, _, updates = pl.prep_workers(1, 1, cores, {})
+        _, _, updates = queue_capacity.prep_workers(1, 1, cores, {})
         self.assertEqual(updates, {k: str(cores) for k in NAMES})
-        _, _, updates = pl.prep_workers(1, 3, 2, {})
+        _, _, updates = queue_capacity.prep_workers(1, 3, 2, {})
         self.assertEqual((updates['SOSFUSE2_COLUMN_WORKERS'], updates['SOSFUSE2_SUN_WORKERS']), ('3', '2'))
 
     def test_run_queue_child_env(self):
@@ -65,7 +66,7 @@ class PrepWorkers(unittest.TestCase):
             def wait(self, timeout=None):
                 return 0
 
-        a = pl.parser().parse_args(
+        a = pipeline_options.parser().parse_args(
             [
                 '--states',
                 str(tmp / 'states.json'),
@@ -87,12 +88,12 @@ class PrepWorkers(unittest.TestCase):
         clean = {k: v for k, v in os.environ.items() if k not in NAMES}
         with (
             mock.patch.dict(os.environ, dict(clean, SOSFUSE2_GEOMETRY_WORKERS='5'), clear=True),
-            mock.patch.object(pl, 'default_workers', return_value=12),
-            mock.patch.object(pl, 'cpu_budget', return_value=12),
-            mock.patch.object(pl.subprocess, 'Popen', FakeChild),
-            mock.patch.object(pl, 'linux_sample', return_value=None),
+            mock.patch.object(pipeline_children, 'default_workers', return_value=12),
+            mock.patch.object(queue_capacity, 'cpu_budget', return_value=12),
+            mock.patch.object(pipeline_children.subprocess, 'Popen', FakeChild),
+            mock.patch.object(pipeline_children, 'linux_sample', return_value=None),
         ):
-            code = pl.run_queue(pl.validate(a))
+            code = pl.run_queue(pipeline_options.validate(a))
         self.assertEqual(code, 0)
         expected = dict(
             SOSFUSE2_COLUMN_WORKERS='6',
@@ -111,9 +112,9 @@ class PrepWorkers(unittest.TestCase):
 def test_column_keeps_the_cpu_budget_cap():
     # macOS cpu_budget() = 4: the column pool stays at the old max(--threads, budget // workers) while the other pools
     # take host_cores // workers (pool children are outside the RSS guard).
-    _, _, updates = pl.prep_workers(1, 1, 10, {}, column_budget=4)
+    _, _, updates = queue_capacity.prep_workers(1, 1, 10, {}, column_budget=4)
     assert updates['SOSFUSE2_COLUMN_WORKERS'] == '4' and updates['SOSFUSE2_SUN_WORKERS'] == '10'
-    _, _, updates = pl.prep_workers(2, 3, 10, {}, column_budget=4)
+    _, _, updates = queue_capacity.prep_workers(2, 3, 10, {}, column_budget=4)
     assert updates['SOSFUSE2_COLUMN_WORKERS'] == '3' and updates['SOSFUSE2_GROUND_WORKERS'] == '5'
 
 
@@ -133,8 +134,8 @@ def test_pipeline_reports_ksplit_decision_per_state(tmp_path, capsys):
         'phase(state, "ksplit", decision=decision)\n'
     )
     args = ['--states', str(states), '--ids', 'off,fallback', '--work-root', str(tmp_path)]
-    a = pl.parser().parse_args(args + ['--workers', '1', '--backend', 'numpy', '--reduced', '--runner', str(runner)])
-    assert pl.run_queue(pl.validate(a)) == 0
+    a = pipeline_options.parser().parse_args(args + ['--workers', '1', '--backend', 'numpy', '--reduced', '--runner', str(runner)])
+    assert pl.run_queue(pipeline_options.validate(a)) == 0
     off, fallback = json.loads((tmp_path / 'pipeline_summary.json').read_text())['states']
     assert off['ksplit'] == dict(requested=0, effective=0, reason='sh_order_gt_16')
     assert 'ksplit_fallback' not in off
@@ -161,12 +162,12 @@ def test_record_events_counts_caches_and_keeps_profiles(tmp_path):
     # The service log is read only for a persistent queue.
     (tmp_path / 'GPU_SERVICE.log').write_text(json.dumps(dict(event='PHASE', id='S0', phase='column_cache', result='hit')))
     rows = [dict(id='S0', log=str(log)), dict(id='S1', log=str(tmp_path / 'absent.log'))]
-    attach, column = pl.record_events(SimpleNamespace(persistent=False), rows, tmp_path)
+    attach, column = pipeline_logs.record_events(SimpleNamespace(persistent=False), rows, tmp_path)
     assert column == dict(hit=1, miss=1, invalid=0, disabled=0)
     assert attach == dict(hit=0, miss=0, unused=1, disabled=0)
     assert rows[0]['profile'] == [dict(compiled=2)] and rows[0]['ksplit'] is None
     assert rows[1]['column_cache'] == dict(hit=0, miss=0, invalid=0, disabled=0) and rows[1]['profile'] == []
-    _, column = pl.record_events(SimpleNamespace(persistent=True), rows, tmp_path)
+    _, column = pipeline_logs.record_events(SimpleNamespace(persistent=True), rows, tmp_path)
     assert column['hit'] == 2
 
 
@@ -179,7 +180,7 @@ def test_record_events_reads_a_log_with_bytes_that_are_not_utf8(tmp_path):
     event = json.dumps(dict(event='PHASE', id='S0', phase='column_cache', result='hit')).encode() + b'\n'
     log.write_bytes(event + b'\xff\xfe broken \xc3\n' + event + b'{"phase": "column_cache", "id": "S0\xff"}\n')
     rows = [dict(id='S0', log=str(log))]
-    attach, column = pl.record_events(SimpleNamespace(persistent=False), rows, tmp_path)
+    attach, column = pipeline_logs.record_events(SimpleNamespace(persistent=False), rows, tmp_path)
     assert column == dict(hit=2, miss=0, invalid=0, disabled=0) == rows[0]['column_cache']
     assert attach == dict(hit=0, miss=0, unused=0, disabled=0)
 
@@ -200,7 +201,7 @@ def test_only_usable_events_reach_the_summary(tmp_path):
     ]
     log.write_text('\n'.join(events))
     rows = [dict(id='S0', log=str(log))]
-    _, column = pl.record_events(SimpleNamespace(persistent=False), rows, tmp_path)
+    _, column = pipeline_logs.record_events(SimpleNamespace(persistent=False), rows, tmp_path)
     assert column == dict(hit=0, miss=1, invalid=0, disabled=0)
     assert rows[0]['profile'] == [dict(duration=2)] and rows[0]['ksplit'] is None
     json.dumps(rows, allow_nan=False)
@@ -212,9 +213,9 @@ def test_controller_failure_keeps_the_summary_and_restores_signal_handlers(tmp_p
     states = tmp_path / 'states.json'
     states.write_text(json.dumps(dict(states=[dict(id='S0', runnable=True)])))
     args = ['--states', str(states), '--ids', 'S0', '--work-root', str(tmp_path), '--backend', 'numpy', '--workers', '1']
-    queue = pl.validate(pl.parser().parse_args(args))
+    queue = pipeline_options.validate(pipeline_options.parser().parse_args(args))
     original = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
-    with mock.patch.object(pl.Children, 'launch', side_effect=OSError('failed launching child')):
+    with mock.patch.object(pipeline_children.Children, 'launch', side_effect=OSError('failed launching child')):
         assert pl.run_queue(queue) == 1
     assert all(signal.getsignal(sig) == handler for sig, handler in original.items())
     summary = json.loads((tmp_path / 'pipeline_summary.json').read_text())
@@ -224,7 +225,7 @@ def test_controller_failure_keeps_the_summary_and_restores_signal_handlers(tmp_p
 
 
 def test_failed_service_cleanup_still_releases_the_session(tmp_path):
-    service = pl.ServiceProcess()
+    service = pipeline_children.ServiceProcess()
     service.session = tempfile.TemporaryDirectory(dir=tmp_path)
     service.log = mock.Mock()
     service.log.close.side_effect = OSError('service close failed')
@@ -269,10 +270,10 @@ def test_service_that_exits_before_ready_is_a_start_error_and_is_released(tmp_pa
         def wait(self, timeout=None):
             return 1
 
-    service = pl.ServiceProcess()
+    service = pipeline_children.ServiceProcess()
     env = {}
     a = SimpleNamespace(backend='numpy', gpu_lock=tmp_path / 'gpu.lock', gpu_active=1, rss_gb=1.0)
-    with mock.patch.object(pl.subprocess, 'Popen', Exited), mock.patch.object(pl, 'kill_group') as kill:
+    with mock.patch.object(pipeline_children.subprocess, 'Popen', Exited), mock.patch.object(pipeline_children, 'kill_group') as kill:
         try:
             service.start(a, env, tmp_path)
         except RuntimeError as exc:
@@ -283,8 +284,8 @@ def test_service_that_exits_before_ready_is_a_start_error_and_is_released(tmp_pa
         service.stop()
     assert kill.call_count == 1 and service.log.closed and not Path(env['SOS_PERSISTENT_ROOT']).exists()
     # A service whose process could not be created at all still closes its log and removes its session folder.
-    failed = pl.ServiceProcess()
-    with mock.patch.object(pl.subprocess, 'Popen', side_effect=OSError('no such interpreter')):
+    failed = pipeline_children.ServiceProcess()
+    with mock.patch.object(pipeline_children.subprocess, 'Popen', side_effect=OSError('no such interpreter')):
         try:
             failed.start(a, {}, tmp_path)
         except OSError:
@@ -335,14 +336,14 @@ def persistent_queue(tmp_path, monkeypatch, mode):
             cmd = [sys.executable, '-c', FAKE_SERVICE, cmd[cmd.index('sosfuse2.jobs.pipeline_execution') + 1], mode]
         return popen(cmd, **kwargs)
 
-    monkeypatch.setattr(pl.subprocess, 'Popen', start)
+    monkeypatch.setattr(pipeline_children.subprocess, 'Popen', start)
     if mode == 'hang':
-        monkeypatch.setattr(pl, 'SERVICE_START_SECONDS', 1.0, raising=False)
+        monkeypatch.setattr(pipeline_children, 'SERVICE_START_SECONDS', 1.0, raising=False)
     if mode == 'stopped':
         monkeypatch.setenv('TEST_STATE_SUCCEEDS', '1')
     args = ['--states', str(states), '--ids', 'S0', '--work-root', str(tmp_path / 'work'), '--workers', '1',
             '--backend', 'numpy', '--reduced', '--runner', str(runner), '--persistent']
-    code = pl.run_queue(pl.validate(pl.parser().parse_args(args)))
+    code = pl.run_queue(pipeline_options.validate(pipeline_options.parser().parse_args(args)))
     summary = json.loads((tmp_path / 'work' / 'pipeline_summary.json').read_text())
     # the summary is written beside its place and moved over it; nothing of that stays behind
     assert [p.name for p in (tmp_path / 'work').iterdir() if 'pipeline_summary' in p.name] == ['pipeline_summary.json']
@@ -390,7 +391,7 @@ def test_service_exit_while_the_last_state_is_collected_is_kept(tmp_path, monkey
         'while not (d / "finish").exists(): time.sleep(0.01)\n'
         'print("E_TEST_SERVICE_OOM", flush=True)\nsys.exit(3)\n'
     )
-    popen, poll = subprocess.Popen, pl.Children.poll
+    popen, poll = subprocess.Popen, pipeline_children.Children.poll
     service = []
 
     def start(cmd, **kwargs):
@@ -409,11 +410,11 @@ def test_service_exit_while_the_last_state_is_collected_is_kept(tmp_path, monkey
             assert process.wait(timeout=10) == 3
         return poll(children, samples, sampled)
 
-    monkeypatch.setattr(pl.subprocess, 'Popen', start)
-    monkeypatch.setattr(pl.Children, 'poll', collect)
+    monkeypatch.setattr(pipeline_children.subprocess, 'Popen', start)
+    monkeypatch.setattr(pipeline_children.Children, 'poll', collect)
     args = ['--states', str(states), '--ids', 'S0', '--work-root', str(tmp_path / 'work'), '--workers', '1',
             '--backend', 'numpy', '--reduced', '--runner', str(runner), '--persistent']
-    assert pl.run_queue(pl.validate(pl.parser().parse_args(args))) == 1
+    assert pl.run_queue(pipeline_options.validate(pipeline_options.parser().parse_args(args))) == 1
     summary = json.loads((tmp_path / 'work' / 'pipeline_summary.json').read_text())
     assert summary['states'][0]['reason'] == 'E_PERSISTENT_SERVICE_LOST'
     assert summary['service_failure'] == dict(stage='run', cause='exit', exit_code=3, reason='E_TEST_SERVICE_OOM')
@@ -428,21 +429,21 @@ def test_service_exit_just_before_the_stop_signal_is_kept(tmp_path, monkeypatch,
     import sys
 
     finish = tmp_path / 'finish'
-    service = pl.ServiceProcess()
+    service = pipeline_children.ServiceProcess()
     service.log = (tmp_path / 'GPU_SERVICE.log').open('w')
     service.process = subprocess.Popen(
         [sys.executable, '-c', 'import pathlib, sys, time\n'
          'while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.01)\n'
          'print("E_TEST_SERVICE_OOM", flush=True)\nsys.exit(3)\n', str(finish)],
         stdout=service.log, stderr=subprocess.STDOUT, start_new_session=True)
-    kill = pl.kill_group
+    kill = pipeline_children.kill_group
 
     def exit_first(pid, signum):
         finish.touch()
         assert service.process.wait(timeout=10) == 3
         return True if signal_reaches else kill(pid, signum)
 
-    monkeypatch.setattr(pl, 'kill_group', exit_first)
+    monkeypatch.setattr(pipeline_children, 'kill_group', exit_first)
     service.stop()
     assert service.failure == dict(stage='run', cause='exit', exit_code=3, reason='E_TEST_SERVICE_OOM')
 
@@ -472,7 +473,7 @@ def test_service_killed_by_another_after_the_grace_is_kept(tmp_path, monkeypatch
     import time
 
     ready = tmp_path / 'ready'
-    service = pl.ServiceProcess()
+    service = pipeline_children.ServiceProcess()
     service.log = (tmp_path / 'GPU_SERVICE.log').open('w')
     service.process = subprocess.Popen(
         [sys.executable, '-c', 'import pathlib, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
@@ -482,7 +483,7 @@ def test_service_killed_by_another_after_the_grace_is_kept(tmp_path, monkeypatch
     while not ready.exists():
         assert service.process.poll() is None and time.monotonic() < deadline
         time.sleep(0.01)
-    kill, sent = pl.kill_group, []
+    kill, sent = pipeline_children.kill_group, []
 
     def killed_first(pid, signum):
         sent.append(signum)
@@ -492,8 +493,8 @@ def test_service_killed_by_another_after_the_grace_is_kept(tmp_path, monkeypatch
             return False  # what kill_group gives when no live process is left (macOS: EPERM for a zombie group)
         return kill(pid, signum)
 
-    monkeypatch.setattr(pl, 'TERMINATE_GRACE', 0.2)
-    monkeypatch.setattr(pl, 'kill_group', killed_first)
+    monkeypatch.setattr(pipeline_children, 'TERMINATE_GRACE', 0.2)
+    monkeypatch.setattr(pipeline_children, 'kill_group', killed_first)
     service.stop()
     assert sent == [signal.SIGTERM, signal.SIGKILL] and service.process.returncode == -signal.SIGKILL
     assert service.failure == (None if kill_reaches else
@@ -507,9 +508,9 @@ if __name__ == '__main__':
 def test_service_log_name_reserved():
     for name in ('GPU_SERVICE', 'gpu_service', 'Gpu_Service'):
         for mode in ([], ['--persistent']):
-            a = pl.parser().parse_args(['--ids', name, '--backend', 'numpy', *mode])
+            a = pipeline_options.parser().parse_args(['--ids', name, '--backend', 'numpy', *mode])
             with pytest.raises(ValueError, match='E_PIPELINE_IDS'):
-                pl.validate(a)
+                pipeline_options.validate(a)
 
 
 def test_summary_permissions(tmp_path):

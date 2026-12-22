@@ -14,7 +14,7 @@ from sosfuse2.solve.configuration import numerical_environment
 def test_mlx_switches_are_read_when_the_run_starts(monkeypatch, tmp_path, name, value, code):
     import os
     from unittest import mock
-    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs import run_inputs, run_state
 
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=code):
@@ -22,7 +22,7 @@ def test_mlx_switches_are_read_when_the_run_starts(monkeypatch, tmp_path, name, 
     # A state run stops on the switch before it signs the run, creates its output folder or prepares its grid.
     arguments = ['--work-root', str(tmp_path), '--backend', 'numpy', '--reduced', '--threads', '1']
     a = run_state.build_parser().parse_args(arguments)
-    monkeypatch.setattr(run_state, 'signed_record', lambda *args: pytest.fail('signed before the switches were read'))
+    monkeypatch.setattr(run_inputs, 'signed_record', lambda *args: pytest.fail('signed before the switches were read'))
     monkeypatch.setattr(run_state, '_prepare_run_grid', lambda *args: pytest.fail('grid prepared before the switches'))
     with mock.patch.dict(os.environ), pytest.raises(ValueError, match=code):
         run_state.run(a)

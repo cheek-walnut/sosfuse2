@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from sosfuse2.foundation import available_cpus, paths
-from sosfuse2.jobs import run_state
+from sosfuse2.jobs import run_metadata, run_state
 from sosfuse2.outputs import radiance_table
 from sosfuse2.tests.test_identity_caches import cache_keys
 
@@ -22,7 +22,7 @@ def test_effective_tolerance_and_cache_keys(tmp_path, monkeypatch):
     def cfg(raw):
         return run_state.settings_for(SimpleNamespace(reduced=True, settings_json=SimpleNamespace(read_text=lambda: json.dumps(raw))))
     state = run_state.read_states(paths.ASSETS/'states_v1.json')[0]
-    sign = lambda settings: run_state.signed_record(state, settings, 'numpy', True, 'depolarizing')[0]
+    sign = lambda settings: run_metadata.signed_record(state, settings, 'numpy', True, 'depolarizing')[0]
     assert sign(cfg({})) == sign(cfg({'anderson_tol': .001})) != sign(cfg({'anderson_tol': .0002}))
     for value in (True, None, '0.001', float('inf'), float('nan'), 1e-7, .011):
         with pytest.raises(ValueError, match='E_SETTINGS_TOL'):
@@ -128,7 +128,7 @@ def test_solve_arguments_cross_process(tmp_path, persistent):
 
 def test_mirror_publication_kill_boundaries(tmp_path):
     import shutil
-    from sosfuse2.jobs import cache_store as cs
+    from sosfuse2.jobs import cache_pull, cache_units
     from sosfuse2.tests.test_cache_store import tree
     from sosfuse2.solve import ray_geometry as geometry
     from sosfuse2.solve.ray_geometry_cpu import cache_complete
@@ -137,7 +137,7 @@ def test_mirror_publication_kill_boundaries(tmp_path):
     for after in (False, True):
         root = tmp_path/str(after)
         tree(root)
-        units, _ = cs.scan(root)
+        units, _ = cache_units.scan(root)
         endpoint = next(u for u in units.values() if u.kind == 'endpoints')
         folder = root/endpoint.key
         height = folder/'source_height.json'
@@ -155,9 +155,9 @@ def test_mirror_publication_kill_boundaries(tmp_path):
         assert os.waitpid(p, 0)[1] == signal.SIGKILL
         geo = SimpleNamespace(packed=lambda:endpoint_cells.PackedCache(folder/'packed'), column_path=True, cache=folder)
         assert cache_complete(geo) is after
-        assert (endpoint.key in cs.scan(root)[0]) is after
+        assert (endpoint.key in cache_units.scan(root)[0]) is after
         # Store publication for every transferable shape. Endpoint dependencies already exist.
-        for unit in cs.ordered(units):
+        for unit in cache_units.ordered(units):
             if unit.requires and unit.requires != endpoint.key:
                 continue
             dst = root/('destination-'+unit.kind)
@@ -183,7 +183,7 @@ def test_mirror_publication_kill_boundaries(tmp_path):
                             os.kill(os.getpid(), signal.SIGKILL)
                         return result
                     setattr(os, method, stop)
-                cs.publish(unit,stage,dst)
+                cache_pull.publish(unit,stage,dst)
                 os._exit(2)
             assert os.waitpid(p,0)[1] == signal.SIGKILL, unit.kind
-            assert (unit.key in cs.scan(dst)[0]) is after, unit.kind
+            assert (unit.key in cache_units.scan(dst)[0]) is after, unit.kind

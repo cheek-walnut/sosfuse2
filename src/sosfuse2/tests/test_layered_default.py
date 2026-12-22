@@ -127,7 +127,7 @@ def test_layered_flag_rejected_in_kernel_config(tmp_path, monkeypatch):
 
 
 def test_queue_modes_rejected_before_preparation(tmp_path, monkeypatch):
-    from sosfuse2.jobs import pipeline, plan_queue
+    from sosfuse2.jobs import pipeline_options, plan_queue
 
     state_file = tmp_path / 'states.json'
     settings_file = tmp_path / 'queue-settings.json'
@@ -135,10 +135,10 @@ def test_queue_modes_rejected_before_preparation(tmp_path, monkeypatch):
     settings_file.write_text(json.dumps(dict(spectral_mode='legacy', wavelengths=1, wavelengths_nm=[550.])))
     pipe_args = ['--states', str(state_file), '--ids', 'shells', '--backend', 'numpy', '--reduced', '--workers', '1']
     with pytest.raises(ValueError, match='E_LAYERS_BACKEND.*--legacy'):
-        pipeline.validate(pipeline.parser().parse_args(pipe_args))
+        pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args))
     with pytest.raises(ValueError, match='E_LAYERS_BACKEND'):
-        pipeline.validate(pipeline.parser().parse_args(pipe_args + ['--persistent']))
-    assert pipeline.validate(pipeline.parser().parse_args(pipe_args + ['--legacy'])).legacy
+        pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--persistent']))
+    assert pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--legacy'])).legacy
     plan_args = ['--states', str(state_file), '--settings-json', str(settings_file), '--geometry-cache', str(tmp_path),
                  '--out', str(tmp_path / 'plan.json')]
     monkeypatch.setattr(plan_queue, 'collect', lambda *a: pytest.fail('preparation started'))
@@ -147,8 +147,8 @@ def test_queue_modes_rejected_before_preparation(tmp_path, monkeypatch):
     state_file.write_text(json.dumps(dict(states=[base_state()])))
     settings_file.write_text(json.dumps(dict(spectral_mode='legacy', solar_refraction=True)))
     with pytest.raises(ValueError, match='E_REFRACTION_BACKEND.*--persistent'):
-        pipeline.validate(pipeline.parser().parse_args(pipe_args + ['--persistent', '--settings-json', str(settings_file)]))
-    assert not pipeline.validate(pipeline.parser().parse_args(pipe_args + ['--settings-json', str(settings_file)])).persistent
+        pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--persistent', '--settings-json', str(settings_file)]))
+    assert not pipeline_options.validate(pipeline_options.parser().parse_args(pipe_args + ['--settings-json', str(settings_file)])).persistent
     with pytest.raises(ValueError, match='E_REFRACTION_BACKEND'):
         plan_queue.plan_queue(plan_queue.parser().parse_args(plan_args))
 

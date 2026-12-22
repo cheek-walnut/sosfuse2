@@ -100,29 +100,29 @@ def _record_troposphere(meta, s):
         meta['troposphere_profile_computed'] = s.aerosol_profile['meta']
 
 
-def _provenance(job, a, optics):
+def _provenance(inputs, a):
     return dict(
-        numerical_environment=job.numerical_environment,
+        numerical_environment=inputs.numerical_environment,
         complete=True,
         record_format=RECORD_FORMAT,
         physics=physics(),
-        optics_state=optics,
+        optics_state=inputs.optics,
         **package_info(),
-        signature=job.signature,
+        signature=inputs.signature,
         id=a.id,
-        out_name=job.name,
+        out_name=inputs.name,
     )
 
 
-def _state(job, a, optical_meta):
+def _state(inputs, a, optical_meta, s, table):
     return dict(
-        parameters=job.state['parameters'],
+        parameters=inputs.state['parameters'],
         **optical_meta,
-        settings=job.cfg,
-        grid=grid_metadata(job.cfg, job.s.geo.h),
-        shape=list(job.table.shape),
+        settings=inputs.cfg,
+        grid=grid_metadata(inputs.cfg, s.geo.h),
+        shape=list(table.shape),
         dtype='float32',
-        code_hashes=job.hashes,
+        code_hashes=inputs.hashes,
         backend=a.backend,
         polarization_model=a.polarization_model,
     )
@@ -151,38 +151,39 @@ def _profile(job):
     return dict(
         host=profile_evidence(getattr(job.s, 'density_optics', None), job.s.kernel.profile_n),
         consumed=getattr(job.s.kernel, 'profile_consumed', None),
-        persistent_service=bool(job.persistent and job.pipeline_lock),
+        persistent_service=job.persistent,
         sun_method=getattr(job.s, 'density_sun_method', None),
     )
 
 
-def solved(job, a, first_meta, optics):
-    """Snapshot the live solver and geometry before releasing their leases."""
-    optical_meta = computed_metadata(job.state, getattr(job.s, 'strato', None))
+def solved(inputs, a, job, tables, first_meta, started):
+    """Snapshot the live solver and geometry (`job`, a run_chunks.SolvedRun) before releasing their leases."""
+    optical_meta = computed_metadata(inputs.state, getattr(job.s, 'strato', None))
+    stats = [source.stats for source in job.sources]
     meta = dict(
         **table_mode(a),
-        **refraction_metadata(job.cfg),
+        **refraction_metadata(inputs.cfg),
         **first_meta,
-        **vram_trace.metadata(job.service_traces),
+        **vram_trace.metadata([source.trace for source in job.sources if source.trace is not None]),
         density=job.table_density,
         profile=_profile(job),
-        **_provenance(job, a, optics),
-        **_state(job, a, optical_meta),
-        anderson_tol=job.stats_all[0]['tolerance'],
+        **_provenance(inputs, a),
+        **_state(inputs, a, optical_meta, job.s, tables.table),
+        anderson_tol=stats[0]['tolerance'],
         solve_grid=dict(h_km=job.s.geo.h.tolist(), chi_rad=job.s.geo.chi.tolist(), L=job.s.kernel.L),
-        source_solve=job.stats_all[0] if len(job.stats_all) == 1 else job.stats_all,
-        source_seconds=job.source_seconds,
-        query_seconds=job.query_seconds,
-        elapsed_seconds=time.monotonic() - job.started,
+        source_solve=stats[0] if len(stats) == 1 else stats,
+        source_seconds=sum(source.seconds for source in job.sources),
+        query_seconds=tables.query_seconds,
+        elapsed_seconds=time.monotonic() - started,
         geometry=job.geometry.stats,
-        timings=job.timings,
+        timings=[source.timings for source in job.sources],
         **_execution(a, 'run_gpu_state_v3'),
-        spectral_chunks=[len(c) for c in job.chunks],
+        spectral_chunks=[source.count for source in job.sources],
         ksplit_effective=(job.ksplit_decision or {}).get('effective', 0),
         ksplit=job.ksplit_decision,
         geometry_cache_removed=False,
         reason='pack_not_verified',
-        kernel=dict(_kernel(job.s, job.cfg), domain=job.s.kernel.domain.identity()),
+        kernel=dict(_kernel(job.s, inputs.cfg), domain=job.s.kernel.domain.identity()),
     )
     monitors = job.s.kernel.domain.monitors()
     if monitors['record']:
@@ -191,29 +192,31 @@ def solved(job, a, first_meta, optics):
     return meta
 
 
-def derived(job, a, first_meta, optics, anchors):
-    """Record the optical state already checked against the source at load time."""
+def derived(inputs, a, rows, first_meta, anchors, started):
+    """Record the optical state already checked against the source at load time (`rows`, an
+    extra_elevations.DerivedTable)."""
+    source = rows.source
     meta = dict(
         **table_mode(a),
         **first_meta,
-        **refraction_metadata(job.cfg),
+        **refraction_metadata(inputs.cfg),
         **vram_trace.metadata(),
-        density=job.table_density,
-        **_provenance(job, a, optics),
-        derived=job.derived,
-        **_state(job, a, job.optical_meta),
-        source_file=str(job.src.relative_to(a.work_root)),
-        source_sha256=job.source_sha,
-        anderson_tol=job.cfg['anderson_tol'],
-        source_signature=job.source_meta.get('signature'),
+        density=rows.table_density,
+        **_provenance(inputs, a),
+        derived=inputs.derived,
+        **_state(inputs, a, source.optical_meta, rows.s, rows.table),
+        source_file=str(source.path.relative_to(a.work_root)),
+        source_sha256=source.sha256,
+        anderson_tol=inputs.cfg['anderson_tol'],
+        source_signature=source.meta.get('signature'),
         anchor_check=anchors,
-        solver_create_seconds=job.create_seconds,
-        query_seconds=job.query_seconds,
-        elapsed_seconds=time.monotonic() - job.started,
+        solver_create_seconds=rows.create_seconds,
+        query_seconds=rows.query_seconds,
+        elapsed_seconds=time.monotonic() - started,
         **_execution(a, 'run_gpu_state_v3 --extra-elevations'),
         geometry_cache_removed=False,
         reason='no_geometry',
-        kernel=_kernel(job.s, job.cfg),
+        kernel=_kernel(rows.s, inputs.cfg),
     )
-    _record_troposphere(meta, job.s)
+    _record_troposphere(meta, rows.s)
     return meta

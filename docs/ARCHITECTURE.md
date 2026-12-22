@@ -55,11 +55,14 @@ next candidate is allocated.
 In `jobs/run_options.py`, `thread_env_before_numpy` sets the BLAS thread limits before the first
 NumPy import. `prepare` resolves work paths, cache locations and flags shared with the walkthrough.
 `validate` selects the device and checks budgets and mode combinations for the state command.
+Both return new options and leave the parsed ones as they were.
 Every runner mode resolves state and settings from input assets via `solve/configuration.py::state_settings`.
-The runner calls `jobs/run_metadata.py::signed_record` before acquiring the output lock. The same module
-records the solve statistics or the verified source used for extra elevations. In `jobs/run_state.py`,
-`_locked_run` checks the previous output, starts the memory monitor and releases any outstanding device
-token and geometry lease on exit. `jobs/run_storage.py` manages the lock, marks a rerun incomplete,
+`jobs/run_inputs.py::resolve_inputs` signs them through `jobs/run_metadata.py::signed_record` before the output
+lock is taken, and returns the frozen `RunInputs` that every later stage reads. `run_metadata.py` also
+records the solve statistics or the verified source used for extra elevations. In `jobs/run_session.py`,
+`locked_run` checks the previous output, starts the memory monitor and releases any outstanding device
+token and geometry lease on exit; `RunResources` holds them. `jobs/geometry_lease.py` registers a process as a
+user of an endpoint folder and removes the folder after its last user. `jobs/run_storage.py` manages the lock, marks a rerun incomplete,
 publishes the arrays and calls `outputs/product_archive.py::verify_pack` before releasing the lock.
 The verifier and `outputs/pack_state.py` share the list of required archive members. New packs must
 contain the exact table bytes. A replay can have different NPZ bytes if its axes and dtypes match
@@ -175,12 +178,14 @@ A two-layer cache then checks the column for one aerosol
 scale height (`solve/aerosol_column_store.py`), taking its writer lock only on a miss. The initial check determines the cache
 hit reported in the phase event, even if another writer supplies the column during the wait.
 
-**From wavelengths to a stored table.** `jobs/run_state.py::_solve_wavelength_chunks` uses
+**From wavelengths to a stored table.** `jobs/run_chunks.py::solve_wavelength_chunks` uses
 `solve/configuration.py::wavelength_chunks` to partition the requested wavelengths. A monochromatic run
 uses width 1. For all other runs, `kernel_wavelengths` repeats the final wavelength up to width 15,
 including a final chunk of just one wavelength. Only physical lanes enter the output. For a saved
 source, `outputs/radiance_table.py::source_field` restores the same padding and `interleaved_source`
 places the source in the even lanes used by the solver.
+It returns a `SolvedRun` with the host source of every chunk, and `finish_tables` joins the tables,
+replaying the deferred ones of a queued run. `jobs/run_state.py::run` writes and packs the result.
 
 Both the standalone process and the resident service call `jobs/solve_worker.py::solve_chunk`.
 They use the same convergence check and record which solver produced the field.
@@ -200,7 +205,9 @@ stores a separate first-order table when requested.
 
 **Execution and reuse.** `jobs/pipeline.py::run_queue` runs multiple states in child processes.
 `_QueueRun` stops the children and service, closes the CPU sample file and restores signal handlers
-before writing the summary.
+before writing the summary. `jobs/pipeline_options.py::validate` returns the queue's options with the budgets of
+`jobs/queue_capacity.py` and absolute paths filled in. `jobs/pipeline_children.py` starts and stops the processes,
+and `jobs/pipeline_logs.py` counts the events in their logs.
 A queue worker prepares geometry and optics on the CPU. `jobs/pipeline_payload.py`
 can promote those arrays in the same process or package them for a resident service.
 Both paths use the same profile grid and upload code. Each worker selects constants
@@ -237,7 +244,7 @@ A single-table query can read an inactive state by ID. A batch uses only runnabl
 `E_STATE_ID` for each ambiguous match and continues with the other IDs. In both commands a child
 entry shadows its parent.
 
-`jobs/run_state.py::run_extra` reads a verified source for additional elevations.
+`jobs/extra_elevations.py::run_extra` reads a verified source for additional elevations.
 `outputs/stokes.py::export_stokes` queries a source for chosen directions.
 `outputs/stokes_archive.py` writes and reads the archive.
 The optional Stokes codec lives in `outputs/quantized_stokes.py` and shares delta coding and byte
@@ -269,13 +276,13 @@ spectrum, sun geometry, deferred ground preparation and two-layer aerosol profil
 |---|---|
 | Ray geometry | segments and grids in `rays/shell_segments.py`, columns in `rays/ray_columns.py`, rays and endpoints of one cell in `solve/endpoint_cells.py`, resident geometry and cache identity in `solve/ray_geometry.py`, aerosol column files in `solve/aerosol_column_store.py`, bundle packing and upload in `solve/ray_bundle.py`, CPU build in `solve/ray_geometry_cpu.py`, process pool in `solve/ray_geometry_parallel.py`, worker count in `solve/geometry_workers.py`, shared build rules in `precompute/endpoint_identity.py` |
 | Stratosphere | optical layer in `atmosphere/stratosphere.py`, single-precision sidecar in `solve/strato_sh_aux.py`, checks in `checks/stratosphere_checks.py`, assets in `asset_tools/generate_strato_optics.py` and `asset_tools/strato_states.py` |
-| Caches | prepared arrays in `precompute/host_cache.py`, private stratosphere builds in `precompute/attach_cache.py`, observer packs in `precompute/query_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, shared bake store in `jobs/cache_store.py` |
+| Caches | prepared arrays in `precompute/host_cache.py`, private stratosphere builds in `precompute/attach_cache.py`, observer packs in `precompute/query_cache.py`, column arrays in `precompute/column_cache.py`, profile tables in `atmosphere/slant_columns.py`, compiled kernels in `backends/compile_cache.py`, shared bake store in `jobs/cache_store.py` (complete units in `cache_units.py`, stored tars in `cache_archive.py`, rclone in `cache_transfer.py`, `cache_push.py`, `cache_pull.py`) |
 | Code and data identity | registered inputs in `foundation/dependencies.py::FILES`, source normalization in `foundation/source_text.py`, output hashes in `foundation/content_identity.py::package_hashes`, baseline identity in `checks/reference_runs.py::code_identity` |
 | CUDA launch | `Kernel` in `solve/source_solver.py`, device state in `solve/kernel_context.py`, launch records in `solve/launch_state.py`, compile inputs in `solve/transport_program.py`, constant preparation in `solve/transport_constants.py`, launch steps in `solve/transport_launch.py` and `solve/ray_launch.py`, argument order and cell ranges in `solve/transport_arguments.py`, launch sizing in `solve/launch_budget.py::LaunchBudget`, direction tables and fast launch in `solve/fast_transport.py::FastExecutor`, SH sidecars in `solve/sh_sidecar.py` |
 | CUDA kernel source | sections, entry points, compile symbols and CPU-only checks in `docs/KERNEL.md` |
 | Split transport (KSPLIT) | kernels in `solve/ksplit.py`, verification in `solve/ksplit_diagnostics.py`, chunk execution in `solve/ksplit_execution.py`, visitor plan in `solve/ksplit_plan.py` and `backends/visitor_plan.cu`, budget in `solve/ksplit_budget.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel/` |
 | Device memory | named estimates in `backends/vram_budget.py`, CuPy allocation diagnostics in `backends/vram_trace.py`, persistent admission in `jobs/pipeline_execution.py::ResidentService.admit` |
-| Machine limits and parallel sizes | `foundation/host_limits.py`, `foundation/available_cpus.py`, `backends/device_profile.py`, `jobs/pipeline.py::cpu_budget` |
+| Machine limits and parallel sizes | `foundation/host_limits.py`, `foundation/available_cpus.py`, `backends/device_profile.py`, `jobs/queue_capacity.py::cpu_budget` |
 | Additional diagnostics | `checks/solver_diagnostics.py::probe_state`, `_exercise` and `_benchmark_prefixes`, `checks/kernel_diagnostics.py`, `checks/numerical_checks.py` |
 
 Section 8 covers cache-key file registration. `backends/compile_cache.py::cache_key` hashes the assembled
@@ -360,9 +367,10 @@ normalizes a profile. The queue's `--column-cache-plan` uses those checks withou
 `solve/configuration.py::kernel_settings` copies kernel variables into signed settings so queue, prefetch
 and runner agree.
 
-For a queue, `jobs/plan_queue.py::collect` records one probe per optical class and the cache items
+For a queue, `jobs/plan_survey.py::collect` records one probe per optical class and the cache items
 required by each state. `jobs/queue_schedule.py::order` chooses one state to build each missing
-item and balances the GPU lists. Equal scores retain input order. A missing item with a measured
+item and balances the GPU lists. `jobs/plan_commands.py` sizes the queues and writes each GPU's command, and
+`jobs/plan_report.py` prints the plan. Equal scores retain input order. A missing item with a measured
 cost of zero still needs a builder. An unmeasured item gets a scheduling weight of one and is
 listed separately from measured seconds.
 
@@ -395,6 +403,8 @@ Within `atmosphere/`, `density_profiles.py`, `component_options.py` and `column_
 scopes of `density.py`, `components.py` and `slant_columns.py`, respectively. The shared band helpers in
 `fine_spectrum.py` use the same empty row as `spectral.py`. In `backends/`, `numpy_layers.py` and `mlx_source.py`
 inherit the empty rows of `numpy_reference.py` and `mlx_warm.py`, respectively.
+In `jobs/`, `geometry_lease.py`, `geometry_prefetch.py`, `run_inputs.py` and `run_chunks.py` share the
+`endpoint_upstream` scope of `run_state.py`: they build the solver and the endpoint cache.
 
 The reference check is the command line `checks/reference_checks.py` over `reference_store.py` (fixed data and records),
 `reference_compare.py` (verdicts), `reference_runs.py` (child runs), `reference_gf.py` (the fixed full-grid table) and
@@ -403,8 +413,8 @@ of the recorded baselines.
 
 When moving a file, rename its path in the fixed lists of
 `tests/test_identity_caches.py::test_registered_source_order` while preserving position and column slots. Update imports
-and child-process module names passed to `foundation/paths.py::module_command` in `jobs/pipeline.py`,
-`jobs/plan_queue.py`, `checks/reference_runs.py` and `checks/reference_gf.py`. Resolve package resources via `foundation/paths.py`, and list
+and child-process module names passed to `foundation/paths.py::module_command` in `jobs/pipeline_children.py`,
+`jobs/plan_commands.py`, `checks/reference_runs.py` and `checks/reference_gf.py`. Resolve package resources via `foundation/paths.py`, and list
 the assembled CUDA program in compilation order in `foundation/dependencies.py::CUDA_PARTS`.
 Register separate CUDA sources in `AUXILIARY_CUDA_SOURCES` and Metal headers and bodies in
 `METAL_SOURCES`. These tuples populate `DEVICE_SOURCES` and their rows in `FILES`.

@@ -344,7 +344,7 @@ def test_d_injected_values_used_as_given():
 
 def test_d_0125_state_round_trip(tmp_path, env):
     """with_profile -> effective_state -> build / signed_record keeps the external table and step."""
-    from sosfuse2.jobs import run_state as v3
+    from sosfuse2.jobs import run_metadata, run_state as v3
 
     st = external(641, mask=2)
     inactive = dict(st, stratosphere=dict(status='disabled'))
@@ -367,7 +367,7 @@ def test_d_0125_state_round_trip(tmp_path, env):
         'profile_step_km' not in plain['density'] and 'external_profile' not in plain['density']
     )  # omitted stays omitted
     cfg = v3.settings_for(SimpleNamespace(reduced=True, settings_json=None))
-    sig = lambda s: v3.signed_record(s, cfg, 'numpy', True, 'depolarizing')[0]
+    sig = lambda s: run_metadata.signed_record(s, cfg, 'numpy', True, 'depolarizing')[0]
     other = v3.effective_state(external(641, q=kink(density.grid(641), 30.0)), SimpleNamespace())
     assert sig(eff) == sig(copy.deepcopy(eff)) and len({sig(eff), sig(other), sig(plain)}) == 3
     s, _, _ = create(tmp_path, eff)

@@ -11,7 +11,7 @@ import pytest
 
 from sosfuse2.foundation import available_cpus
 from sosfuse2.foundation import host_limits as hl
-from sosfuse2.jobs import pipeline
+from sosfuse2.jobs import queue_capacity
 
 RIG_RAM_GB = 64.0
 
@@ -67,7 +67,7 @@ def test_cpu_report_and_pools_see_the_same_parent_quota(cgroup, monkeypatch, npr
         return f'{nproc}\n'
 
     monkeypatch.setattr(available_cpus.subprocess, 'check_output', probe)
-    assert hl.default_workers() == pipeline.cpu_budget() == 3
+    assert hl.default_workers() == queue_capacity.cpu_budget() == 3
     assert available_cpus.cores() == (
         expected,
         dict(affinity=8, cgroup=3, nproc_without_omp=nproc, note_OMP_NUM_THREADS_set_to='1,2'),
@@ -219,10 +219,10 @@ def test_cgroup_v1_uses_memory_controller_and_ignores_unlimited(cgroup, monkeypa
 def test_auto_workers_respects_cgroup_ram(cgroup, monkeypatch, ram, expected):
     mount = cgroup()
     (mount / 'memory.max').write_text(str(ram * 10**9))
-    monkeypatch.setattr(pipeline, 'cpu_budget', lambda: 64)
-    assert pipeline.auto_workers(64, 1) == expected
+    monkeypatch.setattr(queue_capacity, 'cpu_budget', lambda: 64)
+    assert queue_capacity.auto_workers(64, 1) == expected
     monkeypatch.setenv(hl.RSS_ENV, '24')
-    assert pipeline.auto_workers(64, 1) == expected
+    assert queue_capacity.auto_workers(64, 1) == expected
     if ram == 6:
-        monkeypatch.setattr(pipeline, 'slot_workers', lambda states, persistent: 2)
-        assert pipeline.auto_workers(64, 1, backend='cupy') == 1
+        monkeypatch.setattr(queue_capacity, 'slot_workers', lambda states, persistent: 2)
+        assert queue_capacity.auto_workers(64, 1, backend='cupy') == 1

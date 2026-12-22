@@ -39,7 +39,8 @@ from sosfuse2.atmosphere import density_profiles
 from sosfuse2.atmosphere import spectral as SP, ozone_temperature as OT, density
 from sosfuse2.foundation import paths
 from sosfuse2.checks import testkit
-from sosfuse2.jobs import run_state as V3
+from sosfuse2.jobs import run_metadata, run_state as V3
+from sosfuse2.foundation import content_identity
 
 WL = np.asarray(SP.PRODUCT['wavelengths_nm'])
 SHAPES = ('triangle', 'usstd76')
@@ -355,23 +356,23 @@ def test_03c_v4_fixed_provenance_lists(monkeypatch, tmp_path):
     registered = tuple(name for name in dependencies.FILES if name.endswith('.py'))
     assert tree == set(registered), tree ^ set(registered)
     assert tuple(f'{name}.py' for name in paths.PRODUCTION_MODULES) == registered
-    assert set(V3.ACCEPTED_SOURCES) | set(V3.HOST_MODULES) <= {f'{n}.py' for n in paths.PRODUCTION_MODULES}
-    h = V3.package_hashes()
+    assert set(content_identity.ACCEPTED_SOURCES) | set(content_identity.HOST_MODULES) <= {f'{n}.py' for n in paths.PRODUCTION_MODULES}
+    h = content_identity.package_hashes()
     assert set(h) >= {f'sosfuse2/{n}.py' for n in paths.PRODUCTION_MODULES} | {
-        f'sosfuse2/assets/{n}' for n in V3.DATA_ASSETS
+        f'sosfuse2/assets/{n}' for n in content_identity.DATA_ASSETS
     } | {f'sosfuse2/{part}' for part in dependencies.COMPILED_SOURCES}
     assert 'sosfuse2/checks/testkit.py' not in h and not any('/test_' in k for k in h)
     # The metadata fields are outside the signed dictionary. The version literal contributes through code_hashes.
     st = json.loads((paths.ASSETS / 'states_v2.json').read_text())['states'][0]
     cfg = V3.resolve_settings(settings(FIXED), st)
-    sig_a, _ = V3.signed_record(st, cfg, 'numpy', False, 'depolarizing')
-    monkeypatch.setattr(V3, 'package_info', lambda: dict(package_version='9.9.9', package_commit='deadbeef'))
-    sig_b, _ = V3.signed_record(st, cfg, 'numpy', False, 'depolarizing')
+    sig_a, _ = run_metadata.signed_record(st, cfg, 'numpy', False, 'depolarizing')
+    monkeypatch.setattr(run_metadata, 'package_info', lambda: dict(package_version='9.9.9', package_commit='deadbeef'))
+    sig_b, _ = run_metadata.signed_record(st, cfg, 'numpy', False, 'depolarizing')
     assert sig_a == sig_b
     # a listed file that is missing raises E_PACKAGE_FILE_MISSING instead of shrinking the hash set.
     monkeypatch.setattr(paths, 'PRODUCTION_MODULES', paths.PRODUCTION_MODULES + ('no_such_module',))
     with pytest.raises(RuntimeError, match='^E_PACKAGE_FILE_MISSING'):
-        V3.package_hashes()
+        content_identity.package_hashes()
     from sosfuse2.checks import reference_checks
 
     with pytest.raises(reference_checks.CheckError, match='^E_PACKAGE_FILE_MISSING'):
@@ -390,7 +391,7 @@ def test_03b_record_hashes(monkeypatch):
             copy.deepcopy(st), density=dict(density_profile='exp8', ozone_profile=shape, rayleigh_column='keep')
         )
         cfg = V3.resolve_settings(settings(raw), current)
-        rows[name] = V3.signed_record(current, cfg, 'numpy', False, 'depolarizing')
+        rows[name] = run_metadata.signed_record(current, cfg, 'numpy', False, 'depolarizing')
     # v4 provenance keys are package-relative (paths.rel): 'sosfuse2/assets/...'. Under v4 package_hashes() lists every
     # data asset for every format version (v3 hashed the A′ inputs only when the block used them), so the A′ keys are present in
     # all three rows; the A′-specific part is spectral.asset_hashes (test_01: {} for fixed blocks) and the signatures differ.
@@ -411,18 +412,18 @@ def test_03b_record_hashes(monkeypatch):
         (settings(dict(ozone_temperature='profile_mean')), 'E_SPECTRAL_UNRESOLVED'),
         (dict(settings(FIXED), spectral=block('triangle')), 'E_SPECTRAL_OZONE_PROFILE_MISMATCH'),
     ):
-        raises(code, lambda: V3.signed_record(current, cfg, 'numpy', False, 'depolarizing'))
+        raises(code, lambda: run_metadata.signed_record(current, cfg, 'numpy', False, 'depolarizing'))
     # Staged runs include the A′ assets and ozone_temperature.py through package_hashes.
     # The check excludes both command modules and adds fixtures, configs and the ozone asset by logical key.
     from sosfuse2.checks import reference_checks
 
     before = reference_checks.code_identity()
-    h = V3.package_hashes()
+    h = content_identity.package_hashes()
     assert {paths.rel(OT.FINE), paths.rel(OT.TEMP), 'sosfuse2/atmosphere/ozone_temperature.py'} <= set(
         h
     ) and 'sosfuse2/checks/reference_checks.py' in h
     monkeypatch.setattr(
-        V3, 'package_hashes', lambda: {k: v for k, v in h.items() if k != 'sosfuse2/atmosphere/ozone_temperature.py'}
+        content_identity, 'package_hashes', lambda: {k: v for k, v in h.items() if k != 'sosfuse2/atmosphere/ozone_temperature.py'}
     )
     assert reference_checks.code_identity() != before  # the identity depends on package_hashes
 
@@ -537,7 +538,7 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
         captured.append((cfg, s))
         raise Stop
 
-    from sosfuse2.jobs import plan_queue
+    from sosfuse2.jobs import plan_survey
     from sosfuse2.checks import reference_checks
     from sosfuse2.solve import build
 
@@ -545,7 +546,7 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
     monkeypatch.setattr(V3, 'create_configured', capture)  # reference worker
     snapshot = copy.deepcopy(loose)
     with pytest.raises(Stop):
-        plan_queue.probe(st, loose, tmp_path / 'geo', tmp_path / 'probe')
+        plan_survey.probe(st, loose, tmp_path / 'geo', tmp_path / 'probe')
     cfg, _ = captured.pop()
     assert loose == snapshot and cfg['spectral'] == SP.resolve(loose['spectral'], st)
     # reference worker: the A′ fixture FX-AP (P2) is resolved for the fixture state; the other fixtures keep the fixed 233 K
@@ -610,7 +611,7 @@ def test_04c_scheduler_presign(tmp_path):
     path.write_text(json.dumps(dict(ozone_temperature='profile_mean')))
     raws = V3.settings_for(SimpleNamespace(reduced=False, settings_json=path))
     raises(
-        'E_SPECTRAL_UNRESOLVED', lambda: V3.signed_record(st, raws, 'cupy', False, 'depolarizing')
+        'E_SPECTRAL_UNRESOLVED', lambda: run_metadata.signed_record(st, raws, 'cupy', False, 'depolarizing')
     )  # the old pre-sign
     cfg = sched.job_settings(V3, str(path), st, False)
     assert cfg == V3.resolve_settings(raws, V3.effective_state(st, SimpleNamespace()))
@@ -620,8 +621,8 @@ def test_04c_scheduler_presign(tmp_path):
     )
     # The runner signs (effective_state, resolve_settings(settings_for)) — verify_pack needs the same signature here.
     eff = V3.effective_state(st, SimpleNamespace(stratosphere=None))
-    runner = V3.signed_record(eff, V3.resolve_settings(raws, eff), 'cupy', False, 'depolarizing')[0]
-    assert V3.signed_record(st, cfg, 'cupy', False, 'depolarizing')[0] == runner
+    runner = run_metadata.signed_record(eff, V3.resolve_settings(raws, eff), 'cupy', False, 'depolarizing')[0]
+    assert run_metadata.signed_record(st, cfg, 'cupy', False, 'depolarizing')[0] == runner
     # The default job ({} = A′ since P2) is resolved for the state like the A′ file; a fixed-column job keeps the plain
     # settings_for cfg; a runner without a resolver (sosfuse) is untouched.
     plain_default = V3.settings_for(SimpleNamespace(reduced=False, settings_json=None))

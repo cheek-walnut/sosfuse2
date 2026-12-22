@@ -14,11 +14,12 @@ from sosfuse2.precompute import column_cache, endpoint_identity, host_cache, sun
 from sosfuse2.atmosphere import density, spectral
 from sosfuse2.foundation import paths
 from sosfuse2.solve import ray_geometry as gm
-from sosfuse2.jobs import run_state as runner
+from sosfuse2.jobs import run_inputs, run_state as runner
+from sosfuse2.foundation import content_identity
 
 
 def prepare(tmp_path, monkeypatch, state=None, cfg=None):
-    monkeypatch.setattr(runner, 'SUN_SCALE', 1)
+    monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
     for key in ('SUN', 'GROUND', 'GEOMETRY'):
         monkeypatch.setenv('SOSFUSE2_' + key + '_WORKERS', '1')
     cfg = cfg or runner.settings_for(SimpleNamespace(reduced=True, settings_json=None))
@@ -88,7 +89,7 @@ def test_column_producers_invalidate_caches_but_coefficients_only_sign_products(
             host=host_cache.digest(host_cache.context(s, optics)[1]),
             sun=folders[0],
             column=column_cache.cache_key(s.kernel, bundle, c, 'strato'),
-            product=runner.package_hashes(),
+            product=content_identity.package_hashes(),
         )
 
     original = keys()

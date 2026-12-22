@@ -36,7 +36,7 @@ def test_boundary_propagates_to_engine_grids_and_observer(tmp_path):
         from sosfuse2.checks import testkit
         from sosfuse2.jobs import run_state
         from sosfuse2.rays import shell_segments, column_table, incoming_quadrature
-        from sosfuse2.solve import engine, ray_geometry
+        from sosfuse2.solve import configuration, engine, ray_geometry
 
         assert (shell_segments.Z, column_table.Z, incoming_quadrature.Z, engine.Z) == (80,) * 4
         assert not hasattr(engine.EngineContext, 'Z')
@@ -53,7 +53,7 @@ def test_boundary_propagates_to_engine_grids_and_observer(tmp_path):
         args = SimpleNamespace(reduced=False, settings_json=settings)
         cfg = run_state.settings_for(args)
         expected = hashlib.sha256(np.ascontiguousarray(np.r_[run_state.refined_heights(shell_segments.grids(1)[0], cfg['h_refine']), 96]).tobytes()).hexdigest()
-        assert run_state.grid_metadata(cfg)['h_sha256'] == expected
+        assert configuration.grid_metadata(cfg)['h_sha256'] == expected
         settings.write_text(json.dumps(dict(raw, observer_km=96.1)))
         with pytest.raises(ValueError, match='E_SETTINGS_OBSERVER'):
             run_state.settings_for(args)

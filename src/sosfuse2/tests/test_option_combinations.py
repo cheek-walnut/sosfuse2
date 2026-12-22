@@ -19,7 +19,8 @@ import pytest
 
 from sosfuse2.atmosphere import density
 from sosfuse2.foundation import available_cpus
-from sosfuse2.jobs import run_state as rs
+from sosfuse2.jobs import run_options, run_state as rs, solve_worker
+from sosfuse2.solve import configuration
 from sosfuse2.outputs.radiance_table import make_table
 from sosfuse2.solve.endpoint_cells import TransientGeometry
 from sosfuse2.solve.ray_geometry import normal_state
@@ -78,12 +79,12 @@ def test_explicit_options(tmp_path, monkeypatch, top_km, L, tol, history, ground
         monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', str(ground))
     state = dict(density=density.DEFAULTS)
     cfg = rs.resolve_settings(config(tmp_path, raw), state)
-    domain = rs.execution_domain(cfg, state)
+    domain = configuration.execution_domain(cfg, state)
     assert (domain.top_km, cfg['nr'], cfg['nchi']) == ((200, 71, 109) if top_km else (80, 44, 75))
     if top_km:
         assert domain.upper_air == 'us76_neff'
     assert cfg['L'] == L
-    assert rs.effective_tol(cfg) == (1e-3 if tol is None else tol)
+    assert configuration.effective_tol(cfg) == (1e-3 if tol is None else tol)
     assert cfg.get('kernel', {}).get('ground_sh', {}).get('order', 0) == (ground or 0)
     solver = history_probe()
     with pytest.raises(BeforeTransport):
@@ -162,7 +163,7 @@ def option_table(path, backend):
     s, scope = small_solver(path, T=200, upper_air='us76_neff', backend=backend, wavelengths=np.array([550.]), L=24,
                             directions=(2, 4))
     solver = Solver(s, TransientGeometry(s, scope), prepared=True)
-    field, stats = rs.solve_chunk(solver, 64, 2e-4)
+    field, stats = solve_worker.solve_chunk(solver, 64, 2e-4)
     table = make_table(s, s.kernel.host(field), [-3., -6.], [67.5, 22.5], [45., 135.], log=lambda _: None)[0]
     assert s.strato is not None and s.fuse_state['parameters']['albedo'] > 0
     assert solver.timings['solve_worker']['L'] == 24 and solver.timings['solve_worker']['top_km'] == 200
@@ -202,7 +203,7 @@ def settings_example_table(work):
     command = [sys.executable, '-B', '-m', 'sosfuse2.jobs.run_state']
     # The serial fixture sets the preparation pools to 1 for in-process solves. Without them, --threads sizes the pools
     # of this run to the usable CPUs, the pool default; one worker spends most of the run on the full grid's endpoints.
-    env = {key: value for key, value in os.environ.items() if key not in rs.POOL_WORKER_ENV}
+    env = {key: value for key, value in os.environ.items() if key not in run_options.POOL_WORKER_ENV}
     log_path = work / 'run.log'
     with log_path.open('w') as log:
         result = subprocess.run([*command, *args], stdout=log, stderr=subprocess.STDOUT, env=env)

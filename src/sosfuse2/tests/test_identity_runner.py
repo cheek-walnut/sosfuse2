@@ -17,8 +17,10 @@ from sosfuse2.backends import device_profile
 from sosfuse2.foundation import host_limits, content_identity, paths
 from sosfuse2.checks import solver_diagnostics
 from sosfuse2.outputs import radiance_table
-from sosfuse2.jobs import run_metadata, tables_from_sources
-from sosfuse2.jobs import run_state as runner
+from sosfuse2.jobs import (
+    extra_elevations, run_chunks, run_inputs, run_metadata, run_options, run_session, run_state as runner, solve_worker, tables_from_sources,
+)
+from sosfuse2.solve import configuration
 from sosfuse2.atmosphere.components import canonical_state, optics_state, physics
 
 
@@ -60,8 +62,8 @@ def test_shared_identity_and_comment_mutation(state, monkeypatch):
     assert runner.signed_record is run_metadata.signed_record
     assert runner.RECORD_FORMAT == 'v6'
     cfg = settings(state)
-    baseline_hashes = runner.package_hashes()
-    baseline = runner.signed_record(state, cfg, 'numpy', True, 'depolarizing')
+    baseline_hashes = content_identity.package_hashes()
+    baseline = run_metadata.signed_record(state, cfg, 'numpy', True, 'depolarizing')
     original = Path.read_bytes
     suffix = b'\n# Additional explanation.\n'
 
@@ -70,21 +72,21 @@ def test_shared_identity_and_comment_mutation(state, monkeypatch):
         return raw + suffix if path == paths.PKG / 'foundation/host_limits.py' else raw
 
     monkeypatch.setattr(Path, 'read_bytes', read)
-    assert runner.package_hashes() == baseline_hashes
-    assert runner.signed_record(state, cfg, 'numpy', True, 'depolarizing') == baseline
+    assert content_identity.package_hashes() == baseline_hashes
+    assert run_metadata.signed_record(state, cfg, 'numpy', True, 'depolarizing') == baseline
     suffix = b'\nIDENTITY_PROBE = 1\n'
-    assert runner.package_hashes() != baseline_hashes
-    assert runner.signed_record(state, cfg, 'numpy', True, 'depolarizing')[0] != baseline[0]
+    assert content_identity.package_hashes() != baseline_hashes
+    assert run_metadata.signed_record(state, cfg, 'numpy', True, 'depolarizing')[0] != baseline[0]
 
 
 def test_state_labels_and_parameters(state):
     cfg = settings(state)
-    before = runner.signed_record(state, cfg, 'numpy', True, 'depolarizing')[0]
+    before = run_metadata.signed_record(state, cfg, 'numpy', True, 'depolarizing')[0]
     changed = copy.deepcopy(state)
     changed.update(description='Updated description', group='diagnostic')
-    assert runner.signed_record(changed, cfg, 'numpy', True, 'depolarizing')[0] == before
+    assert run_metadata.signed_record(changed, cfg, 'numpy', True, 'depolarizing')[0] == before
     changed['parameters']['aod550'] += 0.01
-    assert runner.signed_record(changed, cfg, 'numpy', True, 'depolarizing')[0] != before
+    assert run_metadata.signed_record(changed, cfg, 'numpy', True, 'depolarizing')[0] != before
 
 
 @pytest.mark.parametrize('layer', ['stratosphere', 'troposphere'])
@@ -320,7 +322,7 @@ def _small_numpy_run(root, states, config, name, block_size):
     argv = ['run_state', '--states', str(states), '--settings-json', str(config), '--id', name,
             '--work-root', str(root), '--threads', '1', '--block-size', str(block_size),
             '--reduced', '--backend', 'numpy', '--fixed-boxes']
-    with patch.dict(os.environ), patch.object(sys, 'argv', argv), patch.object(runner, 'SUN_SCALE', 1):
+    with patch.dict(os.environ), patch.object(sys, 'argv', argv), patch.object(run_inputs, 'SUN_SCALE', 1):
         runner.main()
     out = root / 'out' / name
     solve = json.loads((out / 'meta.json').read_text())['source_solve']
@@ -346,7 +348,7 @@ def test_interleaved_runner_kernels(tmp_path, monkeypatch):
     states.write_text(json.dumps(dict(states=[a, b])))
     config = tmp_path / 'settings.json'
     config.write_text(json.dumps(dict(nphi=1, path_n=1, view_shape=[2, 2], wavelengths_nm=[800.], anderson_tol=0.01)))
-    for key in runner.POOL_WORKER_ENV:
+    for key in run_options.POOL_WORKER_ENV:
         monkeypatch.setenv(key, '1')
     monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
     monkeypatch.setenv('SOSFUSE2_MLX', '0')
@@ -360,7 +362,7 @@ def test_interleaved_runner_kernels(tmp_path, monkeypatch):
                              asnumpy={device_value: device_host}.__getitem__)
     monkeypatch.setitem(sys.modules, 'cupy', device)
     monkeypatch.setattr(TIMERS, 'xp', None)
-    monkeypatch.setattr(runner, 'SUN_SCALE', 1)
+    monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
     cfg = runner.settings_for(SimpleNamespace(reduced=True, settings_json=config))
     gpu, _ = runner.create_configured(mixed / 'device', cfg, [800.], 'cupy', a, geometry_cache=mixed / 'geometry_cache')
     second, evaluations = _small_numpy_run(mixed, states, config, 'second', 256)
@@ -434,28 +436,26 @@ def test_run_ends_monitor_and_attempts_every_release(monkeypatch, fail_at, tmp_p
         if fail_at == step:
             raise RuntimeError(step)
 
-    job = SimpleNamespace(
-        s=object(), token=SimpleNamespace(release=lambda: release('token')),
-        leased=SimpleNamespace(cache=tmp_path), released=False,
-        geometry=None, stop=SimpleNamespace(set=lambda: release('stop')),
-    )
-    args = SimpleNamespace(geometry_cache=tmp_path, keep_geometry=False)
+    job = run_session.RunResources(SimpleNamespace(geometry_cache=tmp_path, keep_geometry=False))
+    job.stop = SimpleNamespace(set=lambda: release('stop'))
+    job.lease(SimpleNamespace(cache=tmp_path))
+    job.take_gpu(SimpleNamespace(acquire=lambda: None, release=lambda: release('token')), object(), None)
     monkeypatch.setattr(pipeline_execution, 'release_device', lambda *args: release('sync'))
 
     def end_lease(root, cache, success, keep):
         assert not success
         release('lease')
 
-    monkeypatch.setattr(runner, 'release_geometry', end_lease)
+    monkeypatch.setattr(run_session, 'release_geometry', end_lease)
     with pytest.raises(RuntimeError, match=fail_at):
-        runner._release_run_resources(job, args)
+        job.release()
     assert seen == ['sync', 'token', 'lease', 'stop']
     assert job.token is None
 
 
 def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypatch):
     from sosfuse2.backends import compile_cache
-    from sosfuse2.solve import ray_geometry_cpu, source_iteration
+    from sosfuse2.solve import configuration, ray_geometry_cpu, source_iteration
 
     run_args.backend = 'cupy'
     run_args.reduced = False
@@ -465,7 +465,7 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
     run_args.max_eval = 1
     run_args.group = run_args.batch = 1
     cfg = dict(wavelengths_nm=list(range(500, 516)), solar_elevation_deg=[0.0], view_shape=[1, 1],
-               anderson_tol=runner.ANDERSON_TOLERANCE)
+               anderson_tol=configuration.ANDERSON_TOLERANCE)
     geometry = SimpleNamespace(stats={'signature': 'mock'}, cache=run_args.work_root, prepare=lambda: None)
     geometry.bundle = SimpleNamespace(ksplit=object(), arrays={'edges': object()})
     geometry.ground_bundle = SimpleNamespace(ksplit=object())
@@ -505,21 +505,21 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
         if event == 'table_done':
             events.append('table_done')
 
-    monkeypatch.setattr(runner, 'phase', phase)
-    monkeypatch.setattr(runner, 'resolve_settings', lambda *_: cfg)
-    monkeypatch.setattr(runner, 'signed_record', lambda *_: ('mock', {}))
-    monkeypatch.setattr(runner, 'create_configured', create)
-    monkeypatch.setattr(runner, 'register_geometry', lambda *_: geometry)
-    monkeypatch.setattr(runner, 'release_geometry', lambda *_: None)
-    monkeypatch.setattr(runner.threading, 'Thread', lambda **_: SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(run_chunks, 'phase', phase)
+    monkeypatch.setattr(configuration, 'resolve_settings', lambda *_: cfg)
+    monkeypatch.setattr(run_inputs, 'signed_record', lambda *_: ('mock', {}))
+    monkeypatch.setattr(run_chunks, 'create_configured', create)
+    monkeypatch.setattr(run_chunks, 'register_geometry', lambda *_: geometry)
+    monkeypatch.setattr(run_session, 'release_geometry', lambda *_: None)
+    monkeypatch.setattr(run_session.threading, 'Thread', lambda **_: SimpleNamespace(start=lambda: None))
     monkeypatch.setattr(ray_geometry_cpu, 'build_cells', lambda _: None)
     monkeypatch.setattr(ray_geometry_cpu, 'cache_complete', lambda _: False)
     monkeypatch.setattr(ray_geometry_cpu, 'ensure_column', lambda _: 'mock')
     monkeypatch.setattr(device_profile, 'smi_device_name', lambda: None)
     monkeypatch.setattr(compile_cache, 'configure', lambda *_: None)
     monkeypatch.setattr(source_iteration, 'Solver', lambda *a, **kw: SimpleNamespace(timings={'solve_worker': {}}))
-    monkeypatch.setattr(runner, 'solve_chunk', lambda *_: (np.zeros((1, 1, 15)), {'evaluations': 1}))
-    monkeypatch.setattr(runner, 'chunk_summary', lambda *_: {})
+    monkeypatch.setattr(run_chunks, 'solve_chunk', lambda *_: (np.zeros((1, 1, 15)), {'evaluations': 1}))
+    monkeypatch.setattr(run_chunks, 'chunk_summary', lambda *_: {})
     monkeypatch.setattr(radiance_table, 'make_table', lambda *_: (np.zeros((1, 1, 1, 15)), None))
     monkeypatch.setenv('SOSFUSE2_DEVICE_PROFILE', 'split')
     monkeypatch.setenv('SOSFUSE2_POOL_LIMIT_GIB', '')
@@ -538,11 +538,11 @@ def test_old_output_rejected_before_work(run_args, state, version, entry, monkey
     out.mkdir(parents=True)
     effective = runner.effective_state(dict(state, runnable=True), run_args)
     cfg = settings(effective)
-    derived = runner.extra_record(cfg, run_args.extra_elevations, run_args.source_out_name) if entry is runner.run_extra else None
-    current = runner.signed_record(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
+    derived = configuration.extra_record(cfg, run_args.extra_elevations, run_args.source_out_name) if entry is runner.run_extra else None
+    current = run_metadata.signed_record(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
     with monkeypatch.context() as patch:
         patch.setattr(run_metadata, 'RECORD_FORMAT', version)
-        old = runner.signed_record(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
+        old = run_metadata.signed_record(effective, cfg, 'numpy', True, 'depolarizing', derived)[0]
     assert old != current  # Only the format version differs in these signed inputs.
     (out / 'meta.json').write_text(json.dumps(dict(contract=version, signature=old, optics_state=optics_state(state))))
     with pytest.raises(RuntimeError, match='E_OUTPUT_IDENTITY') as caught:
@@ -558,7 +558,7 @@ def test_old_extra_source_rejected_with_reason(run_args, state, monkeypatch, ver
     from sosfuse2.atmosphere import density
 
     monkeypatch.setattr(compile_cache, 'configure', lambda *args: None)
-    monkeypatch.setattr(runner.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(run_session.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))
     out = run_args.work_root / 'out' / 'source'
     out.mkdir(parents=True)
     source_dir = run_args.work_root / 'tmp' / 'source'
@@ -577,7 +577,7 @@ def stale_source(run_args, state, monkeypatch):
     from sosfuse2.backends import compile_cache
 
     monkeypatch.setattr(compile_cache, 'configure', lambda *args: None)
-    monkeypatch.setattr(runner.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(run_session.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))
     for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS',
                  'NUMEXPR_NUM_THREADS', 'BLIS_NUM_THREADS', 'CUDA_CACHE_PATH'):
         # run_extra sets them. setenv records the earlier state, also of a name that was not set, so the fixture
@@ -588,7 +588,7 @@ def stale_source(run_args, state, monkeypatch):
     source_dir = run_args.work_root / 'tmp' / 'source'
     source_dir.mkdir(parents=True)
     (source_dir / 'source.npz').touch()
-    meta = dict(complete=True, record_format=runner.RECORD_FORMAT, physics=physics(), optics_state=optics_state(state),
+    meta = dict(complete=True, record_format=configuration.RECORD_FORMAT, physics=physics(), optics_state=optics_state(state),
                 id=state['id'], settings=settings(state), backend='numpy', polarization_model='depolarizing',
                 mode='reduced-validation', code_hashes={'module': 'current'})
     (out / 'meta.json').write_text(json.dumps(meta))
@@ -653,7 +653,7 @@ def test_extra_elevations_hold_the_source_against_a_rerun(run_args, state, monke
             except BlockingIOError:
                 seen['rerun'] = 'refused'
 
-    monkeypatch.setattr(runner, 'phase', phase)
+    monkeypatch.setattr(extra_elevations, 'phase', phase)
     with lock.open('a') as reader:  # another derived job already holds the source
         fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
         with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: density profile missing'):  # the first stop after the read
@@ -685,7 +685,7 @@ def test_batch_tolerance(state, monkeypatch):
 
     monkeypatch.setattr(tables_from_sources.json, 'dumps', dumps)
     tables_from_sources.signature_of(state, 'numpy', True, np.array([550.0]), np.array([-3.0]), 4, 6)
-    assert captured[-1]['tolerance'] == runner.ANDERSON_TOLERANCE
+    assert captured[-1]['tolerance'] == configuration.ANDERSON_TOLERANCE
 
 
 def test_persistent_disconnect_preserves_reason(tmp_path, monkeypatch):
@@ -742,8 +742,8 @@ def test_extra_source_without_density_is_rejected(run_args, state, monkeypatch):
     from sosfuse2.atmosphere import density
 
     monkeypatch.setattr(compile_cache, 'configure', lambda *args: None)
-    monkeypatch.setattr(runner.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))
-    monkeypatch.setattr(runner, 'create_configured', lambda *args, **kw: (
+    monkeypatch.setattr(run_session.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(extra_elevations, 'create_configured', lambda *args, **kw: (
         SimpleNamespace(fuse_state=state, density_optics=density.build(state)), {}))
     run_args.geometry_cache = run_args.work_root / 'geometry'
     out = run_args.work_root / 'out/source'
@@ -751,7 +751,7 @@ def test_extra_source_without_density_is_rejected(run_args, state, monkeypatch):
     source_dir = run_args.work_root / 'tmp/source'
     source_dir.mkdir(parents=True)
     (source_dir / 'source.npz').touch()
-    meta = dict(complete=True, record_format=runner.RECORD_FORMAT, physics=physics(), optics_state=optics_state(state),
+    meta = dict(complete=True, record_format=configuration.RECORD_FORMAT, physics=physics(), optics_state=optics_state(state),
                 id=state['id'], settings=settings(state), backend='numpy', polarization_model='depolarizing',
                 mode='reduced-validation', code_hashes={'module': 'current'})
     (out / 'meta.json').write_text(json.dumps(meta))
@@ -790,7 +790,7 @@ def test_worker_provenance_names_the_running_install():
         solve=lambda max_eval, tol: (None, {'tolerance': tol}), timings={},
         kernel=SimpleNamespace(L=16, domain=SimpleNamespace(top_km=80)),
     )
-    runner.solve_chunk(solver, 2, 1e-3)
+    solve_worker.solve_chunk(solver, 2, 1e-3)
     worker = solver.timings['solve_worker']
     assert Path(worker['file']).resolve() == paths.PKG / '__init__.py'
 
@@ -807,7 +807,7 @@ def test_block_size_alone_is_signed(state, monkeypatch):
     assert explicit['kernel']['block_size'] == 256
     monkeypatch.setenv('SOSFUSE2_BLOCK_SIZE', '256')
     assert explicit == runner.resolve_settings(runner.settings_for(default_args), state)
-    assert runner.signed_record(state, default, 'numpy', True, 'depolarizing')[0] != runner.signed_record(
+    assert run_metadata.signed_record(state, default, 'numpy', True, 'depolarizing')[0] != run_metadata.signed_record(
         state, explicit, 'numpy', True, 'depolarizing'
     )[0]
 

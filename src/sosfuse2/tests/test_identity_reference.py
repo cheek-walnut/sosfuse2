@@ -11,7 +11,6 @@ import pytest
 from sosfuse2.atmosphere import density
 from sosfuse2.checks import reference_bless, reference_checks, reference_store
 from sosfuse2.foundation import content_identity, paths
-from sosfuse2.jobs import run_state as v3
 
 
 @pytest.fixture
@@ -22,7 +21,7 @@ def inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(reference_store, 'REFERENCE_DATA', pkg / 'checks/reference_data')
     monkeypatch.setattr(paths, 'CONFIGS', pkg / 'backends/configs')
     monkeypatch.setattr(reference_store, 'RECORDS', None)
-    monkeypatch.setattr(v3, 'package_hashes', lambda: {'sosfuse2/solve/source_solver.py': 'source'})
+    monkeypatch.setattr(content_identity, 'package_hashes', lambda: {'sosfuse2/solve/source_solver.py': 'source'})
     asset = pkg / 'ozone.bin'
     asset.write_bytes(b'profile')
     monkeypatch.setattr(density, 'asset_path', lambda: asset)

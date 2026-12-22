@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 
 from sosfuse2.precompute import column_parallel
-from sosfuse2.jobs import plan_queue
+from sosfuse2.jobs import plan_queue, plan_survey
 from sosfuse2.tests import test_plan_queue as tp
 
 from sosfuse2.checks.numerical_checks import assert_equivalent
@@ -59,7 +59,7 @@ class ColumnParallelTests(unittest.TestCase):
             # These ray bundles are the recorded nr20/nphi64 geometry, not the new V14 default.
             options.settings_json = Path(tmp) / 'settings.json'
             options.settings_json.write_text(json.dumps(dict(nr=20, h_refine='none', nphi=64)))
-            cls.p = plan_queue.probe(
+            cls.p = plan_survey.probe(
                 state, rv.settings_for(options), tp.DATA['geometry_cache'], Path(tmp)
             )
         host, _ = endpoint_cells.PackedCache(tp.DATA['geometry_cache'] / tp.geometry_signature() / 'packed').open()

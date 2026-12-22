@@ -5,19 +5,32 @@ the grid settings. Replay checks those inputs and the complete assignment of
 states before picking one GPU's list. Neither step imports a GPU backend.
 """
 
+import argparse
 import hashlib
 import json
 import re
 from types import SimpleNamespace
 
+from ..atmosphere import density_options
 from ..foundation.content_identity import raw_sha
 from ..solve import configuration
-from .run_options import QUEUE_OPTIONS
 
 PLAN_VERSION = 1
+# State overrides recorded in plans and forwarded to every process in a queue.
+QUEUE_OPTIONS = ('stratosphere', *density_options.DEFAULTS)
 # State IDs become work directories and log names. The service has a separate log.
 _SAFE_ID = re.compile(r'(?!(?i:GPU_SERVICE)\Z)[A-Za-z0-9_-]+\Z')
 _BAD_LISTS = 'E_PIPELINE_PLAN: GPU lists must hold every planned runnable state exactly once, one list per GPU'
+
+
+def add_queue_profiles(parser):
+    """The scheduling command and its planner override the same state properties."""
+    parser.add_argument(
+        '--stratosphere',
+        choices=('on',),
+        help='explicitly enable the stratospheric layer of the states. Default honors state.stratosphere.status',
+    )
+    density_options.add_arguments(parser, help_text='overrides the density block of every state, as in run_state')
 
 
 def _valid_ids(ids):
@@ -152,7 +165,7 @@ def _check_options(args, inputs):
 
 
 def resolve_plan(args):
-    """Set --ids to the selected GPU list, in order, after checking the entire plan."""
+    """Return the options with --ids set to the selected GPU list, in order, after checking the entire plan."""
     if args.plan is None:
         if not args.ids:
             raise ValueError('E_PIPELINE_ARGUMENTS: --ids or --plan required')
@@ -170,5 +183,4 @@ def resolve_plan(args):
         raise ValueError(_BAD_LISTS)
     if not inputs.get('ids_explicit') and set(planned) != set(runnable):
         raise ValueError(_BAD_LISTS)
-    args.ids = ','.join(ids)
-    return args
+    return argparse.Namespace(**{**vars(args), 'ids': ','.join(ids)})

@@ -18,8 +18,11 @@ from ..foundation.host_limits import PREP_WORKER_ENV as POOL_WORKER_ENV, THREAD_
 DEFAULT_THREADS = 2
 DEFAULT_ID = 'clear_34'  # the state of the README quick start
 DEFAULT_WORK_ROOT = 'work'
-# State overrides recorded in plans and forwarded to every process in a queue.
-QUEUE_OPTIONS = ('stratosphere', *density_options.DEFAULTS)
+
+
+def set_thread_env(threads, environ):
+    for k in THREAD_ENV:
+        environ[k] = str(threads)
 
 
 def thread_env_before_numpy(argv, environ):
@@ -49,8 +52,7 @@ def thread_env_before_numpy(argv, environ):
         return None
     if n < 1:
         return None
-    for k in THREAD_ENV:
-        environ[k] = str(n)
+    set_thread_env(n, environ)
     return n
 
 
@@ -150,16 +152,6 @@ def build_parser(*, description):
     return p
 
 
-def add_queue_profiles(parser):
-    """The scheduling command and its planner override the same state properties."""
-    parser.add_argument(
-        '--stratosphere',
-        choices=('on',),
-        help='explicitly enable the stratospheric layer of the states. Default honors state.stratosphere.status',
-    )
-    density_options.add_arguments(parser, help_text='overrides the density block of every state, as in run_state')
-
-
 def _cache_environment(a, environ):
     """Use one column-cache job per work root, with the attach cache beside geometry."""
     if a.column_cache is not None:
@@ -177,17 +169,23 @@ def _cache_environment(a, environ):
 
 
 def prepare(a, parser):
-    """Resolve a parsed state command, including flags that affect settings and caches."""
+    """Resolve a parsed state command, including flags that affect settings and caches.
+
+    Returns new options: threads and block_size are numbers, work_root and geometry_cache are absolute, and
+    `threads_explicit` tells a typed --threads from the default.
+    """
     from ..backends.flags_env import apply_run_options
     from ..solve.configuration import kernel_settings
 
-    a.threads_explicit = a.threads is not None
-    if a.threads is None:
-        a.threads = DEFAULT_THREADS
-    if a.threads < 1:
+    threads = DEFAULT_THREADS if a.threads is None else a.threads
+    if threads < 1:
         parser.error('--threads must be a positive integer')
-    a.work_root = a.work_root.resolve()
-    a.geometry_cache = (a.geometry_cache or a.work_root / 'geometry_cache').resolve()
+    work_root = a.work_root.resolve()
+    geometry_cache = (a.geometry_cache or work_root / 'geometry_cache').resolve()
+    resolved = dict(
+        threads=threads, threads_explicit=a.threads is not None, work_root=work_root, geometry_cache=geometry_cache
+    )
+    a = argparse.Namespace(**{**vars(a), **resolved})
 
     try:
         apply_run_options(a, os.environ)  # before the kernel settings, the profile and the caches are read below
@@ -200,39 +198,43 @@ def prepare(a, parser):
         kernel = kernel_settings(a.block_size)
     except ValueError as e:
         parser.error(str(e))
-    if a.block_size is None:
-        a.block_size = (kernel or {}).get('block_size', 128)
+    if a.block_size is not None:
+        return a
+    return argparse.Namespace(**{**vars(a), 'block_size': (kernel or {}).get('block_size', 128)})
 
 
 def _resolve_backend(a, parser):
+    """The backend and grid that will run, and whether the backend rather than the command chose the reduced grid."""
     from ..backends.flags_env import resolve_backend
 
     if a.gpu_lock and (a.geometry_only or a.extra_elevations):
         parser.error('E_PIPELINE_MODE: gpu-lock requires ordinary state mode')
-    if a.geometry_only:
-        a.backend = 'numpy'
-    requested_reduced = a.reduced
     try:
-        a.backend, a.reduced, notes = resolve_backend(a.backend, a.reduced, full_numpy=a.geometry_only)
+        backend, reduced, notes = resolve_backend(
+            'numpy' if a.geometry_only else a.backend, a.reduced, full_numpy=a.geometry_only
+        )
     except ValueError as e:
         parser.error(str(e))
-    a.reduced_by_backend = a.reduced and not requested_reduced
     for note in notes:
         print('run_state: ' + note, file=sys.stderr, flush=True)
-    if a.backend == 'numpy' and not a.reduced and not a.geometry_only:
+    if backend == 'numpy' and not reduced and not a.geometry_only:
         parser.error('numpy requires --reduced unless geometry-only')
-    if sys.platform == 'darwin' and (a.backend != 'numpy' or not a.reduced):
+    if sys.platform == 'darwin' and (backend != 'numpy' or not reduced):
         parser.error('Mac requires numpy + reduced')
+    return dict(backend=backend, reduced=reduced, reduced_by_backend=reduced and not a.reduced)
 
 
 def validate(a, parser):
-    """Resolve the device, then check host limits and mutually dependent modes."""
-    _resolve_backend(a, parser)
+    """Resolve the device, then check host limits and mutually dependent modes.
+
+    Returns new options with the backend, reduced grid and memory limit that the run will use, and
+    `reduced_by_backend` for its record.
+    """
+    a = argparse.Namespace(**{**vars(a), **_resolve_backend(a, parser)})
     from sosfuse2.foundation.host_limits import default_rss_gb, rss_cap_gb
 
-    if a.rss_gb is None:
-        a.rss_gb = default_rss_gb(1)  # one state process
-    if not 0 < a.rss_gb <= rss_cap_gb():
+    rss_gb = default_rss_gb(1) if a.rss_gb is None else a.rss_gb  # one state process
+    if not 0 < rss_gb <= rss_cap_gb():
         parser.error('E_RSS_BUDGET: 0 < rss-gb <= %g required on this host' % rss_cap_gb())
     if not 1 <= a.threads <= (os.cpu_count() or 1) or a.max_eval < 2 or a.group < 1 or a.batch < 1:
         parser.error('invalid budgets')
@@ -242,3 +244,4 @@ def validate(a, parser):
         parser.error('--extra-elevations and --source-out-name go together')
     if a.extra_elevations and a.geometry_only:
         parser.error('--extra-elevations has no geometry phase')
+    return argparse.Namespace(**{**vars(a), 'rss_gb': rss_gb})

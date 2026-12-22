@@ -638,25 +638,27 @@ def test_zero_source_reduction_is_split_and_stops_early():
 
 @pytest.mark.parametrize(('physical', 'groups', 'width'), [(1, 1, 1), (1, 2, 15), (7, 1, 15), (14, 3, 15), (15, 1, 15)])
 def test_partial_spectral_chunk_keeps_last_lane_and_uses_same_layout(physical, groups, width, monkeypatch, tmp_path):
-    from sosfuse2.jobs import run_state
+    from sosfuse2.jobs import run_chunks
     from sosfuse2.atmosphere import density
 
     waves = np.linspace(400, 700, physical, dtype='f4')
-    job = SimpleNamespace(trace=None, chunk=waves, chunks=[None] * groups, name='chunk', state={}, external_optics={}, index=groups-1,
-                          pipeline_lock=False, prepare=tmp_path, cfg={}, table_density=None, ksplit_decision=None)
+    inputs = SimpleNamespace(name='chunk', state={}, external_optics={}, prepare=tmp_path, cfg={})
     args = SimpleNamespace(backend='numpy', block_size=128, geometry_cache=None)
+    job = run_chunks.ChunkJob(args, inputs, grid=None, waves=[None] * (groups - 1) + [waves], held=None,
+                              persistent=False, trace=None)
     created = []
     def create(path, cfg, wavelengths, *args, **kw):
         created.append(wavelengths)
         return SimpleNamespace(kernel=SimpleNamespace(xp=np, profile_n=161, split=SimpleNamespace())), None
 
-    monkeypatch.setattr(run_state, 'create_configured', create)
+    monkeypatch.setattr(run_chunks, 'create_configured', create)
     monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)
     events = []
-    monkeypatch.setattr(run_state, 'phase', lambda *args, **kw: events.append((args, kw)))
+    monkeypatch.setattr(run_chunks, 'phase', lambda *args, **kw: events.append((args, kw)))
     monkeypatch.setattr(density, 'evidence', lambda *args: {})
     monkeypatch.setattr(density, 'chunk_metadata', lambda *args: None)
-    assert run_state._prepare_wavelength_chunk(job, args) == physical
+    chunk, _ = run_chunks._ready_chunk(job, groups - 1, None, None, None)
+    assert chunk.count == physical
     record, = [kw for args, kw in events if args == ('chunk', 'attach_cache')]
     assert (record['chunk'], record['result']) == (groups - 1, 'disabled')
     rows, = created

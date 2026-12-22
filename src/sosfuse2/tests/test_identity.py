@@ -654,7 +654,7 @@ def test_state_labels_are_not_read():
     allowed = {
         ('jobs/pipeline_tables.py', 'group', 'prepared'): 'the prepared launch bundle',
         ('jobs/pipeline_payload.py', 'group', 'tables'): 'the table transport bundle',
-        ('jobs/plan_queue.py', 'role', 'row'): 'a plan row written by the planner',
+        ('jobs/plan_report.py', 'role', 'row'): 'a plan row written by the planner',
         ('jobs/queue_schedule.py', 'role', 'row'): 'a scheduling role assigned to a plan row',
         ('jobs/queue_schedule.py', 'role', 'by_id[i]'): 'a plan row in the first wave of a GPU queue',
     }

@@ -190,10 +190,10 @@ def log_line(text):
 
 
 def commit():
-    """Source commit recorded with a run: CHECK_SOURCE_COMMIT, else the package's own commit (run_state.package_info:
+    """Source commit recorded with a run: CHECK_SOURCE_COMMIT, else the package's own commit (content_identity.package_info:
     SOSFUSE2_PACKAGE_COMMIT, direct_url.json, or the git checkout that IS this package; never a consumer checkout that merely
     holds an installed copy). None is a valid answer."""
-    from sosfuse2.jobs.run_state import package_info
+    from sosfuse2.foundation.content_identity import package_info
 
     return os.environ.get('CHECK_SOURCE_COMMIT', os.environ.get('GATE_SOURCE_COMMIT')) or package_info()['package_commit']
 
