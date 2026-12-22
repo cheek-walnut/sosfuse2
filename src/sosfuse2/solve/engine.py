@@ -555,7 +555,7 @@ def create(
     if settings is None:
         from .solver_settings import SolverSettings
 
-        settings = SolverSettings.from_environment(paths.child_env())
+        settings = SolverSettings.from_environment(os.environ)
     medium = _medium(state, domain, obs, spec, aerosol, settings.columns, settings.preparation.table_cache)
     ctx = _context(
         medium, aerosol, prepare_ground, settings.preparation, threads,

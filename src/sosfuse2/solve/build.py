@@ -1,9 +1,9 @@
 """Assemble a solver, its per-state engine context and geometry callbacks."""
 
 from functools import partial
+import os
 from pathlib import Path
 
-from ..foundation import paths
 from ..foundation.available_cpus import omp_threads
 from .solver_settings import SolverSettings
 from .configuration import backend_checks, check_layer_backend, check_refraction_backend, configured_grid, execution_domain
@@ -57,7 +57,7 @@ def create_configured(
     from .source_solver import Kernel, load_engine
 
     if settings is None:
-        environ = paths.child_env()
+        environ = dict(os.environ)
         settings = SolverSettings.from_environment(environ)
         transport = backend_checks(settings.transport, environ)
     else:

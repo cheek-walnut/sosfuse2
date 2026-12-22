@@ -5,6 +5,7 @@ of production geometry residency. All mutable paths are under the caller's cache
 """
 
 import hashlib
+import os
 import json
 import shutil
 import time
@@ -49,7 +50,7 @@ def _create(output, grid, wavelengths, backend, block_size, state, settings):
     if settings is None:
         from .solver_settings import SolverSettings
 
-        settings = SolverSettings.from_environment(paths.child_env())
+        settings = SolverSettings.from_environment(os.environ)
     kw = kernel_kwargs(profile_step_km(state))  # Kernel compiles the state's PROFILE node count (none at 0.5).
     s, scope, grid_settings = engine.create(
         state,

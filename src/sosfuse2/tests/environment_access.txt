@@ -70,12 +70,17 @@ jobs/tables_from_sources.py main
 jobs/walkthrough.py _run_example
 jobs/walkthrough.py example_environment
 jobs/walkthrough.py run_example
+outputs/source_records.py restored_settings
 outputs/stokes.py _read_snapshot
 outputs/stokes.py main
 outputs/stokes_archive.py _zstd_threads
+solve/build.py create_configured
 solve/configuration.py kernel_settings
 solve/configuration.py numerical_environment
+solve/configuration.py state_settings
+solve/engine.py create
 solve/ground_sh.py configured_order
 solve/kernel_context.py KernelContext.__init__
+solve/ray_geometry.py _create
 solve/strato_sh_aux.py async_enabled
 solve/transport_launch.py _record_transport_clocks

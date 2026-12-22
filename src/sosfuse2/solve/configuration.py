@@ -649,11 +649,10 @@ def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, se
     if len(found) != 1:
         raise ValueError(f'E_STATE_ID: exactly one runnable state {a.id!r} required in {a.states}')
     if settings is None:
-        from ..foundation import paths
         from .solver_settings import SolverSettings
 
         if environ is None:
-            environ = paths.child_env()
+            environ = dict(os.environ)
         settings = SolverSettings.from_environment(environ)
     if geometry_only:
         cfg = settings_for(a, transport=settings.transport)

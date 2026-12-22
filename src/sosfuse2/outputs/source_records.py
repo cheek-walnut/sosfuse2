@@ -6,6 +6,7 @@ compare the spatial grid and loaded optical assets with the same record.
 
 from dataclasses import dataclass
 import json
+import os
 import zipfile
 import zlib
 
@@ -290,9 +291,8 @@ def restored_settings(path, state, reduced, backend, external_optics=None):
     check_source_refraction(record, cfg)
     if cfg.get('solar_refraction') or cfg.get('observer_refraction'):
         from ..backends.transport_settings import Mlx, Transport
-        from ..foundation import paths
 
-        environ = paths.child_env()
+        environ = dict(os.environ)
         transport = backend_checks(Transport.from_environment(environ), environ)
         check_refraction_backend(cfg, backend, transport, Mlx.from_environment(environ), persistent=False)
     check_source_identity(record, state, backend)
