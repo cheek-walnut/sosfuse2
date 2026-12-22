@@ -258,7 +258,7 @@ def main():
         available = False
     if not available:
         raise SystemExit('This needs an NVIDIA GPU and CuPy (pip install -e ".[gpu]"). Without a GPU, see '
-                         '"Try a producer change" in src/sosfuse2/backends/kernel/README.md for a check on the CPU.')
+                         '"Check on a CPU" in src/sosfuse2/backends/kernel/README.md.')
 
     root = paths.work_root() / 'try_kernel'
     root.mkdir(exist_ok=True)

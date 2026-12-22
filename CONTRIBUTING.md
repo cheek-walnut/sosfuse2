@@ -16,8 +16,8 @@ when every stage stays within a relative error of 1e-3, so sums may be reordered
 Use `--only sos_vprod` to show one kernel and still check all stages.
 Maintainers run the remaining GPU checks.
 
-Without an NVIDIA GPU, pick a kernel from the [measured table](docs/PERFORMANCE.md#where-the-kernels-stand)
-and use the [CPU check](src/sosfuse2/backends/kernel/README.md#try-a-producer-change).
+Without an NVIDIA GPU, see [what limits each kernel](docs/PERFORMANCE.md#where-the-kernels-stand) and
+[check `sos_vprod` or first light on a CPU](src/sosfuse2/backends/kernel/README.md#check-on-a-cpu).
 
 # Your first change
 

@@ -596,8 +596,10 @@ struct FastFirst : FastFirstInputs {
         bind_shared((float *)shared_vectors);
         if constexpr (K_PHASE == 2) {
             for (int64_t ray = cell_off[block_cell] + warp; ray < cell_off[block_cell + 1];
-                 ray += nwarps)
+                 ray += nwarps) {
                 trace_ray(block_cell, ray, 0);
+                __syncwarp();  // Lane 0 overwrites fB and frame for the next ray.
+            }
             return;
         }
         // Phase 0: rays are claimed from the shared queue and projected later by fl_project.

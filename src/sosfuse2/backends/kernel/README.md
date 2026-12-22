@@ -31,7 +31,7 @@ A timing row can combine several passes. For [fused_transport.cu](fused_transpor
 [KSPLIT_VARIANTS](../flags.py) to [TransportPolicy](common/policy.cuh).
 They all set `SINV` (`column_records`). The host also sets `LAUNCH_RAY_LIMIT` for `slimray`.
 A default run uses `record`, then `slimray` for multiple scattering and `slim` for ground light.
-`prod` runs only with `SOSFUSE2_KSPLIT=1` or when a split is checked.
+`prod` runs only with `SOSFUSE2_KSPLIT=1` or `SOSFUSE2_KSPLIT_VERIFY=1`.
 
 | Variant | Additional defines | Branch |
 |---|---|---|
@@ -48,14 +48,20 @@ Outside KSPLIT, `FAST_WARM` selects `compact_warm` in `sos_fused`. The separate
 Change how [vp_publish_records](common/visitors.cuh) batches loads before writing corner
 values. Use `--only sos_vprod` to filter the report. All stages still get checked.
 
-With Clang and the test dependencies, compare the loop against a double-precision sum on the CPU.
-The three cases give 35 rays nine records each and include idle cells and wavelength padding.
+## Check on a CPU
+
+With Clang and the test dependencies, these compile the real loops for the CPU:
 
 ```sh
+# sos_vprod and sos_vprod_direct, against a double-precision sum
 python -m pytest -q src/sosfuse2/tests/test_fused_host.py -k 'split or staged or global'
+# First light, against the exact solution for constant air (it does not cover the ground phase)
+python -m pytest -q src/sosfuse2/tests/test_fast_transport.py -k first_ray
 ```
 
-Keep both barriers in `vp_visit`. The CPU check does not notice when the second one is missing.
-You may [reorder a sum](../../../../docs/KERNEL.md#checks) if the result stays within tolerance.
+The first command gives 35 rays nine records each, with an idle cell and wavelength padding, and allows
+an error of 1e-5. You may [reorder a sum](../../../../docs/KERNEL.md#checks): the comparison on a GPU allows 1e-3.
+Keep both barriers in `vp_visit`, because the CPU check does not notice when the second one is missing.
+To compile for a GPU without having one, use [check_cuda.py](../../../../docs/KERNEL.md#optional-offline-cuda-compilation) on Linux.
 
 [What limits each kernel](../../../../docs/PERFORMANCE.md#where-the-kernels-stand) · [Shared headers](../../../../docs/KERNEL.md#shared-headers) · [All entries and callers](../../../../docs/KERNEL.md#entry-points) · [More checks](../../../../docs/KERNEL.md#checks)

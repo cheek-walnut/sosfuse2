@@ -24,7 +24,7 @@ python tools/try_kernel.py
 The slowest kernel comes first, with its file and line. The [kernel map](src/sosfuse2/backends/kernel/README.md)
 points to the loops behind each row. See [Make a kernel faster](CONTRIBUTING.md#make-a-kernel-faster)
 for setup. No GPU at hand? The [measured table](docs/PERFORMANCE.md#where-the-kernels-stand) shows what
-limits each kernel, and some loops [run on a CPU](src/sosfuse2/backends/kernel/README.md#try-a-producer-change).
+limits each kernel, and `sos_vprod` and first light [run on a CPU](src/sosfuse2/backends/kernel/README.md#check-on-a-cpu).
 Ideas are welcome as issues too.
 
 ## Start here
