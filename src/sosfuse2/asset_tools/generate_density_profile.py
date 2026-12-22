@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 
 from ..atmosphere import density
-from ..atmosphere.usstd76 import CONTEXT as CONTEXT, PRECISION as PRECISION, build as build, iprt as iprt, text
+from ..atmosphere.usstd76 import text
 from ..foundation import paths
 
 

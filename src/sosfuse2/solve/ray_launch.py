@@ -187,7 +187,7 @@ def launch_ray_ranges(queue, *, cell_span=None):
 
 def project_ray_ranges(queue, project_kernel, *, cell_span=None):
     """Project each cell after all its rays have published their radiance."""
-    launch, bundle, budget = queue.launch, queue.bundle, queue.budget
+    launch, budget = queue.launch, queue.budget
     proj = project_kernel(launch.W, launch.has_boundary, ground_sh_l=launch.ground_sh_l, first=launch.first)
     kind = launch.kind.removesuffix('_rays') + '_project'
     offsets = queue.offsets
