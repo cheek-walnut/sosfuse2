@@ -104,7 +104,7 @@ def test_conditional_names_in_each_kernel_file():
     for flags in KSPLIT_VARIANTS.values():
         external.update(flags)
     target = CompileTarget(16, ('STRATO',))
-    first = TransportProgram.select(target, 15, first=True, ray_limit=True, stage1=('FASTMATH',))
+    first = TransportProgram.select(target, 15, first=True, ray_limit=True, stage1=('FASTMATH',), hg_table=True)
     ground = TransportProgram.select(target, 15, first=True, ground_sh_l=16)
     warm = TransportProgram.select(target, 15)
     programs = [first.inputs(), ground.inputs()]
@@ -138,9 +138,11 @@ def test_host_entries_in_role_bundles():
         target = CompileTarget(16, flags)
         hg = 'hg_strato' if flags else 'hg'
         for phase in (MOMENTS, QUERY):
-            first = TransportProgram.select(target, 15, True, phase, ray_limit=phase == MOMENTS)
-            check(first.inputs(), 'sos_fused', f'{hg}_direction_table', f'{hg}_bspline_prefilter',
-                  'query_owners' if phase == QUERY else 'fl_project')
+            companion = 'query_owners' if phase == QUERY else 'fl_project'
+            first = TransportProgram.select(target, 15, True, phase, ray_limit=phase == MOMENTS, hg_table=True)
+            check(first.inputs(), 'sos_fused', f'{hg}_direction_table', f'{hg}_bspline_prefilter', companion)
+            direct = TransportProgram.select(target, 15, True, phase, ray_limit=phase == MOMENTS)
+            check(direct.inputs(), 'sos_fused', *(() if phase == QUERY else (companion,)))
             warm = TransportProgram.select(target, 15, phase=phase)
             check(warm.inputs(), 'sos_fused')
             for angular in (False, True):

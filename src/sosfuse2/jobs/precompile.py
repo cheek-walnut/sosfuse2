@@ -15,7 +15,9 @@ STRATO is added for stratospheric states; density tables are a runtime pointer/m
 (--profile-step-km selects the grid definitions). --W 1 warms the monochromatic
 specializations without the FW15-only KSPLIT kernels. Use --no-strato
 for C3_nostrato. Ray-range first light (LAUNCH_RAY_LIMIT + fl_project) is added when the device profile splits
-launches (split profile), or with SOSFUSE2_LAUNCH_CELLS or SOSFUSE2_FL_PROJECT=1. SOSFUSE2_GROUND_SH_L adds the first-light
+launches (split profile), or with SOSFUSE2_LAUNCH_CELLS or SOSFUSE2_FL_PROJECT=1. Fast first light has two programs, with
+the angular table of ground light and without it; both are compiled, because the table needs memory at run time.
+SOSFUSE2_GROUND_SH_L adds the first-light
 kernels of that ground order.
 """
 
@@ -31,6 +33,7 @@ from typing import NamedTuple
 
 from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.backends.flags import GROUND_FLUX, MOMENTS, QUERY, ksplit_request, resolve_config
+from sosfuse2.backends.sh_layout import FastTransport
 from sosfuse2.foundation import top
 from sosfuse2.solve.solver_settings import SolverSettings
 
@@ -79,6 +82,10 @@ def _compile(k, W, name):
         case 'fl_project':
             k.raw_kernel(W, 1, MOMENTS, 0, ray_limit=True)
             k.fl_project_kernel(W, 0)
+        case ('hg_table', phase):
+            k.raw_kernel(W, 1, phase, 0, ray_limit=phase == MOMENTS, hg_table=True)
+            if phase == MOMENTS:
+                k.fl_project_kernel(W, 0, hg_table=True)
         case ('warm_rays', boundary):
             k.raw_kernel(W, 0, MOMENTS, boundary, ray_limit=True)
             k.fl_project_kernel(W, boundary, first=False)
@@ -194,9 +201,17 @@ def compile_specs(config, L: int, ray_limit, transport: Transport) -> list[str |
         names.append('strato_lut_build')
     if ray_limit and config.split_first:
         names.append('fl_project')
+    ground_sh = bool(transport.ground_sh and config.ground_sh_supported)
+    if not transport.deterministic and not ground_sh:
+        # The passes whose ground light can come from the angular table: ray-range first light and table queries.
+        names.extend(
+            ('hg_table', phase)
+            for phase, rays in ((MOMENTS, bool(ray_limit)), (QUERY, False))
+            if FastTransport.select(L, config, True, phase, ray_limit=rays).hg
+        )
     if ray_limit and config.split_warm:
         names.extend(('warm_rays', boundary) for boundary in (0, 1))
-    if transport.ground_sh and config.ground_sh_supported:
+    if ground_sh:
         names.append(('ground_sh', ray_limit))
 
     # VPROD has an order limit even before setup. FW1 always runs unsplit.

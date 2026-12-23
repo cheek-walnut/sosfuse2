@@ -190,10 +190,9 @@ class FastExecutor:
         indices = np.arange(nh * nc)
         return ((self.host(marks)[indices // 32] >> (indices % 32)) & 1).astype(bool)
 
-    def table_kernel(self, raw_cache, options_by_key, key, name):
+    def table_kernel(self, raw_cache, key, inputs, name):
         if key + (name,) not in raw_cache:
-            code, options = options_by_key[key]
-            raw_cache[key + (name,)] = self.xp.RawKernel(code, name, options=options, backend='nvrtc')
+            raw_cache[key + (name,)] = compile_entry(self.xp, name, inputs)
         return raw_cache[key + (name,)]
 
     def prepare_hg_table(self, launch, layout, entry, bundle=None, *, edges):
@@ -268,7 +267,6 @@ class FastExecutor:
                 )
                 if layout.strato or launch.phase == QUERY:
                     launch.metrics.charge_table(seconds)
-        # A null offset pointer selects the table in the first-light kernel.
         return pages, self.xp.asarray(pointers)
 
     def fast_vprod_kernels(self, layout, spec, raw_cache, attributes):

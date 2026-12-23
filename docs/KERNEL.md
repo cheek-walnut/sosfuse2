@@ -66,7 +66,10 @@ tell the kernel which case applies.
   `vp_contract` sums degrees once per visitor. The two `vp_record` overloads sum
   azimuth orders sequentially for pairs and in a butterfly for quads.
 - For fast first light, follow `FastFirst::trace_ray` in `first_light.cu` into
-  `FirstBatch::consume`. The direct and table paths share `FirstWave::shade`.
+  `FirstBatch::consume`. Two programs compile this file: with `HG_ANGLE_BINS` the ray reads an angular table of
+  ground light, without it every node sums the ground directions. Both share `FirstWave::shade`.
+  `transport_launch.py::_select_transport_kernels` builds the table first and compiles the direct program
+  only for a launch without one.
 - For general transport and KSPLIT, follow `Transport::trace_ray` in `fused_transport.cu` through
   `integrate_segments` and `integrate_piece`. In `integrate_batch`, `consume_sample` shades the
   four corners with `shade_first_corners` or `shade_warm_corners` before applying attenuation.

@@ -131,8 +131,8 @@ def _check_visitors(tmp_path, mode):
 def _host_launches(folder, kernel, case, cells):
     launches = []
 
-    def raw_kernel(width, first, phase, boundary, **options):
-        spec = kernel.transport_spec(width, first, phase, boundary, **options)
+    def raw_kernel(width, first, phase, boundary, hg_table=False, **options):
+        spec = kernel.transport_spec(width, first, phase, boundary, hg_table=hg_table, **options)
         shared = kernel.shared_bytes(width, phase, first, boundary=boundary, **options)
         execute = _compile(folder, spec, shared)
         kernel.fl_project_kernel = lambda *a, **kw: _entry(execute, 'fl_project', launches)

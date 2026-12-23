@@ -28,7 +28,7 @@ def test_compiled_layout(order, width):
     k = Kernel(L=order, block_size=256, transport=Transport(), device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     cfg = k.config(width)
     warm = FastTransport.select(order, cfg, False, 0)
-    first = FastTransport.select(order, cfg, True, 0, False, True)
+    first = replace(FastTransport.select(order, cfg, True, 0, False, True), hg_table=True)
     field = np.arange(3 * (10 + k.K) * width, dtype='f4').reshape(3, 10 + k.K, width)
     packed = sh_sidecar.sh_aux_waves(field, warm)
     np.testing.assert_array_equal(packed[:, :, :width], field[:, 10:])
@@ -62,7 +62,9 @@ def test_compiled_layout(order, width):
                                 input=common + '\n' + check, text=True, capture_output=True)
         assert result.returncode == 0, result.stderr
     assert warm.defines() in k.kernel_key((), width, width, False, 0, False)
-    assert first.defines() in k.kernel_key((), width, width, True, 0, False, ray_limit=True)
+    assert first.defines() in k.transport_spec(width, True, ray_limit=True, hg_table=True).key()
+    with pytest.raises(ValueError, match='E_HG_TABLE'):
+        k.transport_spec(width, False, hg_table=True)
 
 
 def test_strato_compiled_layout():
@@ -74,7 +76,7 @@ def test_strato_compiled_layout():
         )
         cfg = k.config(15)
         warm = FastTransport.select(order, cfg, False, 0)
-        first = FastTransport.select(order, cfg, True, 0, False, True)
+        first = replace(FastTransport.select(order, cfg, True, 0, False, True), hg_table=True)
         assert warm.role == 'warm' and warm.strato
         assert first.role == 'first' and first.strato and first.hg
         for spec in (first, warm, replace(warm, role='angular'), replace(warm, role='direct'),
@@ -110,7 +112,7 @@ def test_query_kernel_variants(strato):
     )
     cfg = k.config(15)
     first = FastTransport.select(k.L, cfg, True, 2)
-    for spec in (first, replace(first, role='angular'), replace(first, role='direct'),
+    for spec in (first, replace(first, hg_table=True), replace(first, role='angular'), replace(first, role='direct'),
                  replace(first, role='direct', stage_plane=False)):
         is_first = spec.role == 'first'
         options = k.transport_options(spec, cfg.defines, (), is_first, 2, False)
@@ -119,15 +121,16 @@ def test_query_kernel_variants(strato):
                         *(o for o in options if o.startswith('-D')), '-'], input=source, text=True, check=True)
 
 
+@pytest.mark.parametrize('hg_table', [False, True])
 @pytest.mark.parametrize('width,strato', [(1, False), (15, True)])
-def test_first_ray_matches_constant_air_solution(tmp_path, width, strato):
-    """Direct and tabulated ground light, odd tails, two segments and more nodes than lanes."""
+def test_first_ray_matches_constant_air_solution(tmp_path, width, strato, hg_table):
+    """Direct or tabulated ground light, odd tails, two segments and more nodes than lanes."""
     kernel = Kernel(
         L=16, transport=Transport(flags=('STRATO',) if strato else ()),
         device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
     )
     cfg = kernel.config(width)
-    layout = FastTransport.select(kernel.L, cfg, True, 0, ray_limit=True)
+    layout = replace(FastTransport.select(kernel.L, cfg, True, 0, ray_limit=True), hg_table=hg_table)
     options = kernel.transport_options(layout, cfg.defines, (), True, 0, False)
     run_host_kernel(tmp_path, 'first_ray', kernel, options, '-DLAUNCH_RAY_LIMIT', shared_block=True)
 
@@ -566,7 +569,8 @@ def test_compiled_resource_fallbacks_and_cached_capacity(monkeypatch):
         compile_pass()
 
 
-def test_shared_program_can_compile_missing_sibling():
+@pytest.mark.parametrize('hg_table', [False, True])
+def test_shared_program_can_compile_missing_sibling(hg_table):
     from sosfuse2.tests.test_review_fixes import FakeRaw
 
     cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0,
@@ -577,9 +581,10 @@ def test_shared_program_can_compile_missing_sibling():
     ) for _ in range(2))
     a.xp = b.xp = SimpleNamespace(RawKernel=FakeRaw, cuda=cuda)
     b.raw, b.attributes = a.raw, a.attributes
-    raw = a.raw_kernel(15, first=True, ray_limit=True)
-    assert b.raw_kernel(15, first=True, ray_limit=True) is raw
-    assert b.fl_project_kernel(15).options == raw.options
+    raw = a.raw_kernel(15, first=True, ray_limit=True, hg_table=hg_table)
+    assert ('-DHG_ANGLE_BINS=64' in raw.options) == hg_table
+    assert b.raw_kernel(15, first=True, ray_limit=True, hg_table=hg_table) is raw
+    assert b.fl_project_kernel(15, hg_table=hg_table).options == raw.options
 
 
 def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
@@ -622,16 +627,27 @@ def test_failure_after_a_chunk_restarts_from_first_cell(monkeypatch):
     (.7, True, None, False), (.7, False, np.zeros(1), False),
 ])
 def test_hg_dispatch_on_each_call(g, deterministic, boundary, expect):
+    """A finished table selects the kernel that reads it. Otherwise the kernel sums the ground directions."""
     k = Kernel(transport=Transport(), L=16, device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
     k.deterministic = deterministic
-    k.raw_kernel = lambda *args, **kw: None
-    calls = []
-    k.fast.prepare_hg_table = lambda launch, layout, entry, bundle, edges: calls.append(layout.W)
+    compiled = []
+    k.raw_kernel = lambda *args, **kw: compiled.append(kw['hg_table'])
+    calls, table = [], None
+
+    def prepare(launch, layout, entry, bundle, edges):
+        calls.append(layout.W)
+        return table
+
+    k.fast.prepare_hg_table = prepare
     launch = _test_launch(executor=k.fast, first=True, has_boundary=boundary is not None,
                           ks=False, mode='fixed', xp=np, ncell=3, nr=3, W=1, args={},
                              fast=None, ground_sh_l=0, c={'g': g})
     transport_launch._select_transport_kernels(k, launch, None)
     assert bool(calls) == expect
+    table = [np.empty(1)], np.zeros(1, 'u8')
+    selected = transport_launch._select_transport_kernels(k, launch, None)
+    assert compiled == [False, expect]
+    assert (selected.hg_pages is not None) == expect
 
 
 def test_fixed_table_ranges_and_indivisible_work():

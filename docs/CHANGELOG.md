@@ -13,6 +13,10 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
 - **Faster on GPUs other than the RTX 3080.** Launches now aim for 2.5 s on every CUDA device, which lets first light use
   its tabulated ray kernel. On an L4, `clear_34` from empty caches went from 237 s to 180 s, and first light from 19 s to
   1 s. Tables differ by at most 4e-7 relative from the undivided launches. `SOSFUSE2_LAUNCH_TARGET_SECONDS=0` restores them.
+- **First light has two programs.** The kernel that reads the angular table of ground light no longer contains the
+  direct sum over ground directions, which has its own program. A run compiles the direct one only if it needs it, and
+  `precompile` builds both. On an RTX 3080 the table kernel took 477 ms instead of 522 ms for one wavelength chunk of
+  `clear_34`, with identical output.
 - **CUDA sources.** Each kernel family now has its own file in `backends/kernel/` and shares headers
   in `common/`. The [kernel map](../src/sosfuse2/backends/kernel/README.md) links timing rows to the
   loops that do the work.

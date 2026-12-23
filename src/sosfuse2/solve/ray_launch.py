@@ -187,7 +187,9 @@ def launch_ray_ranges(queue, *, cell_span=None):
 def project_ray_ranges(queue, project_kernel, *, cell_span=None):
     """Project each cell after all its rays have published their radiance."""
     launch, budget = queue.launch, queue.budget
-    proj = project_kernel(launch.W, launch.has_boundary, ground_sh_l=launch.ground_sh_l, first=launch.first)
+    # Take fl_project from the program that traced the rays, so the other one need not be compiled.
+    proj = project_kernel(launch.W, launch.has_boundary, ground_sh_l=launch.ground_sh_l, first=launch.first,
+                          hg_table=bool(getattr(launch, 'hg_pages', None)))
     kind = launch.kind.removesuffix('_rays') + '_project'
     offsets = queue.offsets
     work = queue.projection_work

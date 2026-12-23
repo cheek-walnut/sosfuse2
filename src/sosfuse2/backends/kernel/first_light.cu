@@ -430,10 +430,10 @@ struct FirstBatch {
 
     __device__ __forceinline__ float angle_scale() const {
 #ifdef HG_TABLE_ON
-        if (!in.goff)
-            return HG_ANGLE_BINS / (float)PI;
-#endif
+        return HG_ANGLE_BINS / (float)PI;
+#else
         return 0.f;
+#endif
     }
 
 #ifdef HG_TABLE_ON
@@ -466,9 +466,8 @@ struct FirstBatch {
     __device__ __forceinline__ void consume(int count, float segment_tau, PairedPrefix &prefix,
                                             float *lane_rad, float *lane_rc) const {
 #ifdef HG_TABLE_ON
-        if (!in.goff)
-            return consume_pairs(count, segment_tau, prefix, lane_rad, lane_rc);
-#endif
+        consume_pairs(count, segment_tau, prefix, lane_rad, lane_rc);
+#else
         // The direct ground sum needs every lane on the same node.
         for (int i = 0; i < count; ++i) {
             const FirstPoint &point = fpts[i];
@@ -487,6 +486,7 @@ struct FirstBatch {
                     kah(lane_rad[k], lane_rc[k], value[k] * attenuation);
             }
         }
+#endif
     }
 };
 

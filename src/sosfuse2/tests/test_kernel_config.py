@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from sosfuse2.checks import testkit
 from sosfuse2.solve.source_solver import Kernel
-from sosfuse2.backends.flags import resolve_config, stage1_flags
+from sosfuse2.backends.flags import MOMENTS, QUERY, resolve_config, stage1_flags
 from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 
@@ -422,3 +422,22 @@ def test_precompile_covers_warm_ray_ranges(tmp_path, monkeypatch, scheduled_jobs
     monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path), '--ray-limit', 'on'])
     precompile.main()
     assert {('warm_rays', 0), ('warm_rays', 1)} <= {job.name for job in scheduled_jobs}
+
+
+@pytest.mark.parametrize('flags,W,rays,expected', [
+    (('STRATO',), 15, True, [MOMENTS, QUERY]),
+    (('STRATO',), 15, False, [QUERY]),
+    ((), 1, True, [MOMENTS]),
+    (('STRATO', 'TROPO_MIE'), 15, True, []),
+])
+def test_precompile_lists_table_programs(flags, W, rays, expected):
+    from sosfuse2.jobs.precompile import compile_specs
+
+    def phases(transport):
+        names = compile_specs(resolve_config(flags, W=W), 16, rays, transport)
+        return [name[1] for name in names if name[0] == 'hg_table']
+
+    assert phases(Transport(flags=flags)) == expected
+    assert phases(Transport(flags=flags, deterministic=True)) == []
+    if 'STRATO' in flags:
+        assert phases(Transport(flags=flags, ground_sh=16)) == []

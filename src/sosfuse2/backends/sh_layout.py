@@ -66,6 +66,7 @@ class FastTransport:
     stage_plane: bool = True
     strato: bool = False
     sh_taps: int = 4
+    hg_table: bool = False  # first light reads the angular table instead of summing ground directions
 
     BATCH = 12
     PAGE_CELLS = 128
@@ -133,7 +134,7 @@ class FastTransport:
         options = [f'-DFAST_WAVE_STRIDE={self.stride}', f'-DFAST_BATCH={self.BATCH}']
         if self.role == 'first':
             options.append('-DFAST_FIRST')
-            if self.hg:
+            if self.hg_table:
                 options += [f'-DHG_ANGLE_BINS={self.HG_BINS}', f'-DFAST_THREADS={self.THREADS}']
         else:
             options.append('-DFAST_WARM')

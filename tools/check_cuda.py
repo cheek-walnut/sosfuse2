@@ -25,6 +25,7 @@ class Case:
     role: str | None = None
     fast_math: bool = False
     ground_sh: int = 0
+    hg_table: bool = False
 
     def program(self):
         target = CompileTarget(self.order, self.flags)
@@ -43,6 +44,7 @@ class Case:
             ray_limit=self.ray_limit,
             variant=self.variant,
             ground_sh_l=self.ground_sh,
+            hg_table=self.hg_table,
             stage1=('FMAD', 'FASTMATH') if self.fast_math else (),
         )
         layout = spec.layout
@@ -65,7 +67,8 @@ CASES = {
     'metrics': Standalone(dependencies.METRICS_CUDA_SOURCE, ()),
     'layered': Standalone(dependencies.LAYERED_CUDA_SOURCE, layered_rayleigh.LAYERED_OPTIONS),
     'lut': Case(order=32, role='lut'),
-    'first': Case(first=True, ray_limit=True, fast_math=True),
+    'first': Case(first=True, ray_limit=True, fast_math=True, hg_table=True),
+    'first-direct': Case(first=True, ray_limit=True, fast_math=True),
     'mie': Case(first=True, flags=('STRATO', 'AEROSOL_2L', 'TROPO_MIE'), ray_limit=True),
     'ground': Case(order=32, first=True, phase=2, ground_sh=16),
     'clocks': Case(order=32, first=True, flags=('STRATO', 'EXP_SECTION_CLOCKS')),

@@ -15,6 +15,7 @@ from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Trans
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve.bundle_columns import end_columns
 from sosfuse2.foundation import paths
+import itertools
 import contextlib
 import copy
 import hashlib
@@ -388,11 +389,12 @@ class Stage1Wiring(unittest.TestCase):
         self.assertEqual(len(FakeRawKernel.made), count)
         self.assertIs(cuda.attributes['15'], attrs)
         # fl_project: the ray-range first-light key and exactly its options, for S2 and for the override.
-        for kernel, stage1 in ((cuda, ('FMAD', 'FASTMATH')), (off, ())):
-            first = kernel.raw_kernel(15, 1, 0, 0, ray_limit=True)
-            project = kernel.fl_project_kernel(15, 0)
-            # the stratospheric first light takes the FAST_FIRST layout (angular table), whose defines are part of the key
-            fast_first = ('-DFAST_WAVE_STRIDE=16', '-DFAST_BATCH=12', '-DFAST_FIRST', '-DHG_ANGLE_BINS=64', '-DFAST_THREADS=128')
+        # The layout defines are part of the key, so the programs with and without the angular table stay apart.
+        for (kernel, stage1), table in itertools.product(((cuda, ('FMAD', 'FASTMATH')), (off, ())), (False, True)):
+            first = kernel.raw_kernel(15, 1, 0, 0, ray_limit=True, hg_table=table)
+            project = kernel.fl_project_kernel(15, 0, hg_table=table)
+            fast_first = ('-DFAST_WAVE_STRIDE=16', '-DFAST_BATCH=12', '-DFAST_FIRST')
+            fast_first += ('-DHG_ANGLE_BINS=64', '-DFAST_THREADS=128') if table else ()
             key = (tuple(cuda.flags), 15, 15, 1, 0, 0, ('L', cuda.L), *grid(cuda), fast_first, 'LAUNCH_RAY_LIMIT')
             key = (key, stage1) if stage1 else key
             self.assertIs(cuda.raw[key], first)

@@ -399,12 +399,13 @@ def _compile_fast_pass(context, launch: WorkRanges, bundle) -> FastPlan:
     return replace(plan, chunks=chunks, work=work, kernels=kernels)
 
 
-def _cell_kernels(context, launch):
+def _cell_kernels(context, launch, hg_table):
     """A split pass runs a producer and consumer. Recording uses a single kernel."""
     args = launch.W, launch.first, launch.phase, launch.has_boundary
     if launch.ks and not launch.record:
         return [(f'_{variant}', context.raw_kernel(*args, variant=variant)) for variant in ('prod', 'slim')]
-    raw = context.raw_kernel(*args, ray_limit=launch.ray_mode, variant=launch.record, ground_sh_l=launch.ground_sh_l)
+    raw = context.raw_kernel(*args, ray_limit=launch.ray_mode, variant=launch.record, ground_sh_l=launch.ground_sh_l,
+                             hg_table=hg_table)
     return [('', raw)]
 
 
@@ -426,13 +427,14 @@ def _prepare_warm_work(context, launch, bundle, layered):
 
 
 def _prepare_phase_table(context, launch, bundle, layout):
+    """Build the angular table before choosing between the first-light kernels with and without it."""
     if not (layout.hg and not context.deterministic and abs(launch.c['g']) <= 0.8):
         return
     if launch.phase == QUERY and not (launch.table_query and bundle.nq >= layout.BATCH):
         return
     try:
-        spec = context.transport_spec(layout.W, True, launch.phase, ray_limit=launch.ray_mode)
-        entry = partial(launch.executor.table_kernel, context.raw, getattr(context, 'raw_options', None), spec.key())
+        spec = context.transport_spec(layout.W, True, launch.phase, ray_limit=launch.ray_mode, hg_table=True)
+        entry = partial(launch.executor.table_kernel, context.raw, spec.key(), context.program_inputs(spec))
         table_bundle = bundle if launch.phase == QUERY else None
         return launch.executor.prepare_hg_table(launch, layout, entry, table_bundle, edges=context.work_edges)
     except Exception as exc:
@@ -461,7 +463,6 @@ def _select_transport_kernels(context, launch: LaunchPlan, bundle) -> SelectedKe
             hg_pages=None,
         )
 
-    raws = _cell_kernels(context, launch)
     cfg = context.config(launch.W)
     layout = FastTransport.select(
         context.L,
@@ -480,7 +481,8 @@ def _select_transport_kernels(context, launch: LaunchPlan, bundle) -> SelectedKe
     table = _prepare_phase_table(context, launch, bundle, layout)
     if table is not None:
         pages, pointers = table
-        launch.args.update(gval=pointers, goff=np.uint64(0))
+        launch.args.update(gval=pointers)
+    raws = _cell_kernels(context, launch, hg_table=table is not None)
     return SelectedKernels(
         **vars(launch),
         variant=variant,

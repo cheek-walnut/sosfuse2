@@ -316,7 +316,8 @@ class KernelContext:
         return CompileTarget(self.L, self.flags, self.domain, self.deterministic, self._transport_sources)
 
     def transport_spec(
-        self, W, first=False, phase=MOMENTS, boundary=False, *, variant=None, ray_limit=False, ground_sh_l=0
+        self, W, first=False, phase=MOMENTS, boundary=False, *, variant=None, ray_limit=False, ground_sh_l=0,
+        hg_table=False,
     ):
         return TransportProgram.select(
             self.compile_target(),
@@ -329,7 +330,19 @@ class KernelContext:
             variant=variant,
             ray_limit=ray_limit,
             ground_sh_l=ground_sh_l,
+            hg_table=hg_table,
         )
+
+    def program_inputs(self, spec):
+        """Keep the source and options of a pass, so every entry point compiles from the same pair.
+
+        A new solver may share a compiled kernel with a previous solver and still
+        need its inputs for a companion entry point that has not been requested yet."""
+        programs = self.__dict__.setdefault('raw_options', {})
+        key = spec.key()
+        if key not in programs:
+            programs[key] = spec.inputs()
+        return programs[key]
 
     def transport_options(self, layout, flags, stage1, first, phase, boundary):
         return self.compile_target().transport_options(layout, flags, stage1, first, phase, boundary)
@@ -339,22 +352,20 @@ class KernelContext:
             layout, flags, stage1, first, phase, boundary, ray_limit=ray_limit, ground_sh_l=ground_sh_l
         )
 
-    def raw_kernel(self, W, first=0, phase=MOMENTS, boundary=0, ray_limit=False, variant=None, ground_sh_l=0):
+    def raw_kernel(
+        self, W, first=0, phase=MOMENTS, boundary=0, ray_limit=False, variant=None, ground_sh_l=0, hg_table=False
+    ):
         spec = self.transport_spec(
-            W, first, phase, boundary, variant=variant, ray_limit=ray_limit, ground_sh_l=ground_sh_l
+            W, first, phase, boundary, variant=variant, ray_limit=ray_limit, ground_sh_l=ground_sh_l, hg_table=hg_table
         )
         key = spec.key()
         akey = spec.attribute_name()
-        # A new solver may share a compiled kernel with a previous solver and still
-        # need its inputs for a companion entry point that has not been requested yet.
-        programs = self.__dict__.setdefault('raw_options', {})
-        if key not in programs:
-            programs[key] = spec.inputs()
+        inputs = self.program_inputs(spec)
         required = self.shared_bytes(
             W, phase, first=first, variant=variant, boundary=boundary, ray_limit=ray_limit, ground_sh_l=ground_sh_l
         )
         if key not in self.raw:
-            raw = compile_entry(self.xp, 'sos_fused', programs[key])
+            raw = compile_entry(self.xp, 'sos_fused', inputs)
             runtime = self.xp.cuda.runtime
             props = runtime.getDeviceProperties(runtime.getDevice())
             maximum = int(props.get('sharedMemPerBlockOptin') or props['sharedMemPerBlock'])
@@ -363,7 +374,7 @@ class KernelContext:
                     f'E_SHARED_MEMORY: need {required} bytes, device supports {maximum}; reduce --block-size'
                 )
             raw.preferred_shared_memory_carveout = 100
-            attributes = spec.attributes(raw, programs[key][1])
+            attributes = spec.attributes(raw, inputs[1])
             if ground_sh_l:
                 attributes['ground_sh'] = dict(order=ground_sh_l, grid_intervals=GRID_INTERVALS)
             self.attributes[akey] = attributes
@@ -374,10 +385,12 @@ class KernelContext:
             self.attributes[str(W)] = self.attributes[akey]
         return self.raw[key]
 
-    def fl_project_kernel(self, W, boundary=0, ground_sh_l=0, first=True, *, options=None):
+    def fl_project_kernel(self, W, boundary=0, ground_sh_l=0, first=True, *, hg_table=False, options=None):
         """Project the ray ranges with the exact options of their first-light, warm or refracted pass."""
         if options is None:
-            spec = self.transport_spec(W, first, MOMENTS, boundary, ray_limit=True, ground_sh_l=ground_sh_l)
+            spec = self.transport_spec(
+                W, first, MOMENTS, boundary, ray_limit=True, ground_sh_l=ground_sh_l, hg_table=hg_table
+            )
             key = spec.key()
         else:
             key = ('refraction_projection', self.L, options)

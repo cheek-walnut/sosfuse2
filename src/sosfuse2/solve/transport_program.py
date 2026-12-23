@@ -1,6 +1,6 @@
 """One transport specialization, shared by the launcher, companion kernels and offline compiler."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..backends.cuda_source import kernel_source, note_compile_error
 from ..backends.flags import MOMENTS, KSPLIT_VARIANTS, resolve_config
@@ -161,6 +161,7 @@ class TransportProgram:
         ground_sh_l=0,
         stage1=(),
         width=None,
+        hg_table=False,
     ):
         if W not in (1, 15):
             raise ValueError('E_WAVELENGTHS: kernel specializes to 1 or 15 wavelengths')
@@ -171,6 +172,10 @@ class TransportProgram:
         layout = FastTransport.select(
             target.L, cfg, first, phase, boundary, ray_limit, bool(variant), ground_sh_l=ground_sh_l
         )
+        if hg_table:
+            if not layout.hg:
+                raise ValueError('E_HG_TABLE: only fast first light with Henyey-Greenstein aerosols reads the table')
+            layout = replace(layout, hg_table=True)
         return cls(
             target, layout, W if width is None else width, flags, stage1, first, phase, boundary, ray_limit, ground_sh_l
         )
@@ -209,6 +214,8 @@ class TransportProgram:
         label = f'{name}:{W}_first{int(self.first)}_phase{self.phase}_boundary{int(self.boundary)}_tile{self.width}'
         if self.ray_limit:
             label += '_raylimit'
+        if self.layout.hg_table:
+            label += '_hgtable'
         if self.ground_sh_l:
             label += f'_groundsh{self.ground_sh_l}'
         # A cache hit after changing stage-1 flags must restore the matching diagnostics.

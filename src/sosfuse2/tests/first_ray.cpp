@@ -1,4 +1,4 @@
-// Trace one ray with both first-light ground paths. Constant air and phase
+// Trace one ray through the ground path of this build: the angular table or direct sums. Constant air and phase
 // functions give a scalar solution at every node, including the shadow cut.
 // The host warp exchanges floats and executes the kernel's actual barriers.
 #include "cuda_block.h"
@@ -35,6 +35,8 @@ static double expected(int w, int nq) {
     return sum;
 }
 
+#ifdef HG_TABLE_ON
+constexpr bool lookup = true;
 // Check the wide broadcast including a tail of three directions. The second
 // phase is a linear function, so linear interpolation reproduces it exactly.
 static int check_tables() {
@@ -130,6 +132,10 @@ static int check_tables() {
             }
     return 0;
 }
+#else
+constexpr bool lookup = false;
+static int check_tables() { return 0; }
+#endif
 
 int main() {
     if (int error = check_tables()) {
@@ -154,69 +160,74 @@ int main() {
         asca[w] = .05f;
     }
     std::vector<float> ground(4 * FW, 1.f);
+#ifdef STRATO
+    std::vector<float> phase((33 + 16385) * FW, strato_phase), scattering(FW, .03f);
+    const float st_ext[FW] = {};
+#endif
+#ifdef HG_TABLE_ON
     constexpr int size = HG_NODES * HG_NODES * FAST_WAVE_STRIDE;
 #ifdef STRATO
     std::vector<float2> table(size, float2{float(isotropic), float(strato_phase)});
-    std::vector<float> phase((33 + 16385) * FW, strato_phase), scattering(FW, .03f);
-    const float st_ext[FW] = {};
 #else
     std::vector<float> table(size, isotropic);
 #endif
     const decltype(table)::value_type *pages[] = {table.data(), table.data(), table.data(), table.data()};
+    const float *values = reinterpret_cast<const float *>(pages);
+#else
+    const float *values = ground.data();
+#endif
     for (int nq : {3, FAST_BATCH + 1, 34}) {
         std::vector<float> u(nq), weights(nq, 1.f / nq);
         for (int i = 0; i < nq; ++i)
             u[i] = (i + .5f) / nq;
-        for (bool lookup : {false, true}) {
-            alignas(16) float output[4 * FW];
-            for (float &x : output)
-                x = -1.f;
-            blocks(32, 1, 1, [&] {
-                FastFirst k{};
-                k.lane = k.tid = host_lane;
-                k.warp = 0;
-                k.nwarps = 1;
-                k.nh = k.nc = k.nsh = k.nsx = 2;
-                k.nq = nq;
-                k.starts = origin;
-                k.dirs = d;
-                k.targets = basis;
-                k.ray_geometry = &ray;
-                k.edge_off = offsets;
-                k.edges = edges;
-                k.lower = &lower;
-                k.gu = u.data();
-                k.gw = weights.data();
-                k.h = k.sun_h = heights;
-                k.chi = angles;
-                k.sun_col = solar;
-                k.profile = {3.f, nullptr, profile, 3, 1.f, 4.f, 1.f, 1.f};
-                k.ext = ext;
-                k.asca = asca;
-                k.gm = gm;
-                k.goff = lookup ? nullptr : ground_off;
-                k.gdir = directions;
-                k.gval = lookup ? reinterpret_cast<const float *>(pages) : ground.data();
+        alignas(16) float output[4 * FW];
+        for (float &x : output)
+            x = -1.f;
+        blocks(32, 1, 1, [&] {
+            FastFirst k{};
+            k.lane = k.tid = host_lane;
+            k.warp = 0;
+            k.nwarps = 1;
+            k.nh = k.nc = k.nsh = k.nsx = 2;
+            k.nq = nq;
+            k.starts = origin;
+            k.dirs = d;
+            k.targets = basis;
+            k.ray_geometry = &ray;
+            k.edge_off = offsets;
+            k.edges = edges;
+            k.lower = &lower;
+            k.gu = u.data();
+            k.gw = weights.data();
+            k.h = k.sun_h = heights;
+            k.chi = angles;
+            k.sun_col = solar;
+            k.profile = {3.f, nullptr, profile, 3, 1.f, 4.f, 1.f, 1.f};
+            k.ext = ext;
+            k.asca = asca;
+            k.gm = gm;
+            k.goff = ground_off;
+            k.gdir = directions;
+            k.gval = values;
 #ifdef STRATO
-                k.st_sun_col = solar;
-                k.st_ext = st_ext;
-                k.st_sca = scattering.data();
-                k.st_chi = phase.data();
+            k.st_sun_col = solar;
+            k.st_ext = st_ext;
+            k.st_sca = scattering.data();
+            k.st_chi = phase.data();
 #endif
-                k.ray_rads = output;
-                k.bind_shared(reinterpret_cast<float *>(shared_vectors));
-                k.trace_ray(0, 0, 0);
-            });
-            for (int w = 0; w < FW; ++w) {
-                const double transverse = expected(w, nq);
-                for (int k = 0; k < 4; ++k) {
-                    const double want = k < 2 ? transverse : 0.;
-                    const double got = output[4 * w + k];
-                    if (!std::isfinite(got) || std::fabs(got - want) > 1.e-5 * std::fabs(want)) {
-                        std::fprintf(stderr, "nq=%d table=%d wave=%d component=%d got=%g want=%g\n",
-                                     nq, lookup, w, k, got, want);
-                        return 1;
-                    }
+            k.ray_rads = output;
+            k.bind_shared(reinterpret_cast<float *>(shared_vectors));
+            k.trace_ray(0, 0, 0);
+        });
+        for (int w = 0; w < FW; ++w) {
+            const double transverse = expected(w, nq);
+            for (int k = 0; k < 4; ++k) {
+                const double want = k < 2 ? transverse : 0.;
+                const double got = output[4 * w + k];
+                if (!std::isfinite(got) || std::fabs(got - want) > 1.e-5 * std::fabs(want)) {
+                    std::fprintf(stderr, "nq=%d table=%d wave=%d component=%d got=%g want=%g\n",
+                                 nq, lookup, w, k, got, want);
+                    return 1;
                 }
             }
         }
