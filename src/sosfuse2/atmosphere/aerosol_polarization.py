@@ -9,6 +9,7 @@ asset_tools/generate_aerosol_polarization.py and checks that it belongs to the s
 import hashlib
 import json
 import math
+from typing import Any
 
 import numpy as np
 
@@ -99,7 +100,7 @@ def attach(s, settings):
     if not enabled(settings):
         return None
     names = layers(s.fuse_state)
-    planes = [
+    planes: list[dict[str, Any]] = [
         layer_optics('troposphere', s.tropo['meta']['optics_sha256'], s.wl)
         if 'troposphere' in names else _depolarizing_layer(s.W)
     ]

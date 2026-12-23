@@ -322,7 +322,7 @@ def test_fused_cells(tmp_path, case):
     # Keep a bad pointer or a divergent barrier in the bounded child process.
     result = subprocess.run(
         paths.module_command('tests.test_fused_host', tmp_path, case), env=paths.child_env(),
-        capture_output=True, text=True, check=False, timeout=2 * cuda_host.WARP_COMPILE_TIMEOUT + 60,
+        capture_output=True, text=True, check=False, timeout=(2 * cuda_host.WARP_COMPILE_TIMEOUT + 60) * (CASES[case].repeats if case in CASES else 1),
     )
     assert result.returncode == 0, f'{case} host exit {result.returncode}\n{result.stdout}{result.stderr}'
 
