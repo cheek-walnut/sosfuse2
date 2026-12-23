@@ -356,7 +356,7 @@ template <class Record = Sample> struct Transport : FusedCells {
             }
             constexpr int capacity = TransportPolicy::batch_size;
             for (int step0 = 0; step0 < nq; step0 += capacity)
-                integrate_warm_batch(r, path, step0, min(capacity, nq - step0), end_beta);
+                integrate_warm_batch(r, pts, path, step0, min(capacity, nq - step0), end_beta);
         } else {
             const bool integrate_depth = lane < FW && !TransportPolicy::producer && sinv_mode != 2;
             if (integrate_depth)
@@ -846,13 +846,16 @@ template <class Record = Sample> struct Transport : FusedCells {
 
     // ---- FAST_WARM. Lanes stage nodes and Simpson midpoints, then switch to wavelengths. ----
 
-    __device__ __forceinline__ void integrate_warm_batch(RayState &r, const PathSegment &path, int step0,
-                                                         int nb, float end_beta) {
+    // Point is WarmPoint. A template keeps builds with another batch type from checking this body.
+    template <class Point>
+    __device__ __forceinline__ void integrate_warm_batch(RayState &r, Point *points,
+                                                         const PathSegment &path, int step0, int nb,
+                                                         float end_beta) {
         __syncwarp();
         const NodeWeights node = quadrature_node(step0 + lane, nq, lane < nb, gu, gw, r.gu_l, r.gw_l);
         float tk = 0.f;
         if (lane < nb)
-            tk = point_warm(pts[lane], r.p, r.d, r.B, frame->dl, r.global_st, path, node.u, node.w, h, nh,
+            tk = point_warm(points[lane], r.p, r.d, r.B, frame->dl, r.global_st, path, node.u, node.w, h, nh,
                             chi, nc, profile);
         const bool is_last = step0 + nb == nq;
         const auto panel = panel_bounds(path, lane, nb, is_last, tk, r.sp_t);
@@ -864,7 +867,7 @@ template <class Record = Sample> struct Transport : FusedCells {
         __syncwarp();
 
         for (int i = 0; i < nb; ++i) {
-            const WarmSampleView view(pts[i]);
+            const WarmSampleView view(points[i]);
             if (lane < FW)
                 r.source = {};
             reuse_neighbors(r, view);
