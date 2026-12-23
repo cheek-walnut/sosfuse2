@@ -19,6 +19,7 @@ GROUPS = (
         ('jobs.run_state', 'solve one state and write its table and meta.json'),
         ('outputs.radiance_table', 'table from a stored source field'),
         ('outputs.stokes', 'linear Stokes spectra for selected sightlines from a stored source'),
+        ('outputs.xyz_table', 'CIE XYZ and scotopic luminance channels from a spectral table'),
         ('jobs.tables_from_sources', 'tables for the stored source fields of a work root'),
     )),
     ('Queues and preparation', (

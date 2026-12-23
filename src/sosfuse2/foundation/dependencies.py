@@ -332,6 +332,7 @@ FILES = {
     'outputs/stokes_archive.py': {},
     'outputs/quantized_stokes.py': {},
     'outputs/quantized_table.py': {},
+    'outputs/xyz_table.py': {},
     'nightsky/floor.py': {},
     'nightsky/geometry.py': {},
     'jobs/tables_from_sources.py': {},

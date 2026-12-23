@@ -26,6 +26,8 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
   aerosols scatter linearly polarised light, to degree 4 beyond single scattering. Aerosols still depolarise by default. `docs/MODEL.md`
   lists the supported states and grids. The option uses the general CUDA kernel; in one
   measured state at `L = 16` the source solve took 2.5 to 2.9 times as long.
+- **CIE XYZ tables.** `python -m sosfuse2 xyz_table table.npz xyz.npz` reduces a spectral table to `X`, `Y`, `Z` and scotopic
+  luminance in cd m⁻², on the same angle axes.
 - **Try a kernel edit.** `python tools/try_kernel.py` saves a baseline, and after an edit of a `.cu`
   file shows the time of each kernel before and after, and whether the output still agrees. On a
   10 GB card the first run took about a minute and later runs 15 to 25 seconds.
