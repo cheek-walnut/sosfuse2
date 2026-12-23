@@ -67,9 +67,12 @@ tell the kernel which case applies.
   azimuth orders sequentially for pairs and in a butterfly for quads.
 - For fast first light, follow `FastFirst::trace_ray` in `first_light.cu` into
   `FirstBatch::consume`. The direct and table paths share `FirstWave::shade`.
-- For general transport and KSPLIT, start at `Transport::run` in `fused_transport.cu`.
-  Follow `trace_ray` through `integrate_segments` and `integrate_piece` to
-  `consume_sample` for the source, corner shading and attenuation.
+- For general transport and KSPLIT, follow `Transport::trace_ray` in `fused_transport.cu` through
+  `integrate_segments` and `integrate_piece`. In `integrate_batch`, `consume_sample` shades the
+  four corners with `shade_first_corners` or `shade_warm_corners` before applying attenuation.
+  `FAST_WARM` takes a separate loop in `integrate_warm_batch`.
+  For scheduling, `Transport::run` selects `trace_queued_rays` or `trace_cell_rays` in
+  `common/fused_cells.cuh`. Both call the same `trace_ray`.
 - For projection, `projection_radiance` in `projection.cu` stages four tensor rows,
   trace and ground flux for `fl_project`, `sh_project` and `sos_slim_proj`.
 - For dynamic shared memory, keep `SharedStorage` (`common/panels.cuh`), `FastFirst::bind_shared`
@@ -197,6 +200,7 @@ Paths are relative to `backends/kernel/`.
 | `common/visitors.cuh` | `vp_visit`, `vp_fill`, `vp_contract`, `vp_publish_records`, `vp_record`, asynchronous copies |
 | `common/ground.cuh` | `tropo_pair`, `tropo_ground_sum`, `sum_ground_group`, `gf_sums`, `ground_sh_sums` |
 | `common/policy.cuh` | `TransportPolicy`, `LPT_ACTIVE`, `SPLIT_ACTIVE`, `FL_SPLIT_ON`, `ACC_IN_GLOBAL`, `SECTION_*` |
+| `common/fused_cells.cuh` | `FusedCells` schedules queued rays and whole or split cells, projects rays in `project_completed_cell` or `accumulate_round`, and merges partial sums in `finish_split_cell`. |
 
 ## Entry points
 

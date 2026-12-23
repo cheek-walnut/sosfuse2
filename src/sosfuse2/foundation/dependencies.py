@@ -26,6 +26,7 @@ CUDA_HEADERS = (
     'backends/kernel/common/visitors.cuh',
     'backends/kernel/common/ground.cuh',
     'backends/kernel/common/policy.cuh',
+    'backends/kernel/common/fused_cells.cuh',
 )
 CUDA_KERNELS = (
     'backends/kernel/strato_lut.cu',

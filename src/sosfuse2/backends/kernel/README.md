@@ -8,7 +8,7 @@ run the command again. [Setup and comparison](../../../../CONTRIBUTING.md#make-a
 |---|---|---|
 | `sos_vprod` | [vp_visit](common/visitors.cuh) | A block shares one cell's coefficients. Each thread sums four wavelengths for one ray. |
 | `sos_fused` in `first_light.cu` | [FirstBatch::consume or FirstWave::shade](first_light.cu) | A warp visits one node for direct ground sums or two for table reads. |
-| `sos_fused` in `fused_transport.cu` | [Transport::integrate_piece or consume_sample](fused_transport.cu) | A warp follows one ray. See `run` for queued rays and whole cells. |
+| `sos_fused` in `fused_transport.cu` | [Transport::consume_sample or integrate_warm_batch](fused_transport.cu) | A warp follows one ray. [FusedCells](common/fused_cells.cuh) schedules rays and projects cells. |
 | `hg_strato_direction_table`, other `hg_*` | [build_hg_table and hg_prefilter](first_light.cu) | Build and filter angular tables for ground light. |
 | `sos_slim_proj` | [sos_slim_proj](projection.cu) | A block reads stored spherical harmonics (SH) for one tile of moments. |
 | `fl_project` | [projection_radiance](projection.cu) | A block projects one cell in batches of eight rays. |
@@ -43,7 +43,7 @@ A default run uses `record`, then `slimray` for multiple scattering and `slim` f
 A state with polarized aerosols compiles the same file with `AEROSOL_POL` and without KSPLIT. Its loops are
 `shade_polarization` there and `PolProjection` in [polarization.cuh](common/polarization.cuh).
 
-Outside KSPLIT, `FAST_WARM` selects `compact_warm` in `sos_fused`. The separate
+Outside KSPLIT, `FAST_WARM` selects `integrate_warm_batch` and `shade_compact_corners` in `sos_fused`. The separate
 [fast_warm.cu](fast_warm.cu) entry is `sos_fast_slim`.
 
 ## Try a producer change
