@@ -373,7 +373,7 @@ def test_identity_q16_sources_and_loss(asset, tmp_path):
         source_record=np.array(json.dumps(dict(state=C.canonical_state(state)))),
     )
     with pytest.raises(ValueError, match='E_OPTICS_STATE_MIXED'):
-        radiance_table.load_source(source, s, [550.0], solver_settings=SolverSettings())
+        radiance_table.load_source(source, s, [550.0], cfg=None, backend='numpy', solver_settings=SolverSettings())
     with component_options.s1_reference():
         assert C.physics() == C.S1_REFERENCE
         with pytest.raises(ValueError, match='E_PHYSICS_REFERENCE'):

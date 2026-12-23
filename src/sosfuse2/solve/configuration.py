@@ -31,13 +31,11 @@ def effective_tol(settings):
 AUTO_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR', 'AEROSOL_POL')
 
 
-def numerical_environment(scope, environ=None):
+def numerical_environment(scope, environ):
     """Settings of the invocation that generated a table. A query can reuse an older source."""
     from sosfuse2.atmosphere.column_settings import ColumnSettings
     from sosfuse2.backends.transport_settings import Mlx
 
-    if environ is None:
-        environ = os.environ
     # Validate MLX options here even though the record keeps the raw strings.
     Mlx.from_environment(environ)
     return numerical_record(scope, environ, ColumnSettings.from_environment(environ))
@@ -312,6 +310,7 @@ def _read_json(path):
 
 
 def settings_for(a, *, read_json=_read_json, settings=None):
+    """Grid settings of parsed run options. Without solver settings, kernel_settings reads the environment."""
     raw = read_json(a.settings_json) if a.settings_json else {}
     if isinstance(raw, dict) and 'polarization_model' in raw:
         raise ValueError('E_SETTINGS_KEYS: select polarization_model with --polarization-model')
@@ -332,7 +331,7 @@ def default_table_settings(reduced):
     )
 
 
-def validate_settings(raw, *, reduced, block_size=None, settings=None):
+def validate_settings(raw, *, reduced, block_size=None, settings):
     """Apply grid defaults and execution options to a single decoded settings document."""
     from sosfuse2.atmosphere import spectral
 
@@ -678,7 +677,7 @@ def check_refraction_backend(cfg, backend, transport, mlx, *, persistent):
             raise ValueError('E_REFRACTION_BACKEND: select standalone NumPy or default CUDA transport')
 
 
-def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, settings=None):
+def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, settings):
     """Return the effective state and its cfg using only the input options and assets.
 
     Geometry prefetch validates grid settings before state overrides, preserving its CLI
@@ -687,10 +686,6 @@ def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, se
     found = [s for s in read_states(a.states, True) if s['id'] == a.id and s.get('runnable')]
     if len(found) != 1:
         raise ValueError(f'E_STATE_ID: exactly one runnable state {a.id!r} required in {a.states}')
-    if settings is None:
-        from .solver_settings import SolverSettings
-
-        settings = SolverSettings.from_environment(os.environ)
     if geometry_only:
         cfg = settings_for(a, settings=settings)
         state = effective_state(found[0], a)

@@ -750,7 +750,7 @@ def test_table_query_takes_density_from_source(tmp_path):
     plain = {'id': 'clear_89'}
     assert radiance_table.with_source_density(damaged, plain) is plain
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.load_source(damaged, None, [550.0], solver_settings=SolverSettings())
+        radiance_table.load_source(damaged, None, [550.0], cfg=None, backend='numpy', solver_settings=SolverSettings())
 
 
 def test_export_stokes_strips_external_optics_paths(tmp_path, monkeypatch):

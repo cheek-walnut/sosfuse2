@@ -55,7 +55,7 @@ def test_source_and_derived_cache_require_original_tolerance(tmp_path):
         with pytest.raises(ValueError, match='E_SOURCE_TOL'):
             radiance_table.load_source(path, solver, [550.], cfg=record['settings'], backend='numpy', solver_settings=SolverSettings())
         with pytest.raises(ValueError, match='E_SOURCE_TOL'):
-            radiance_table.restored_settings(path, solver.fuse_state, True, 'numpy')
+            radiance_table.restored_settings(path, solver.fuse_state, True, 'numpy', settings=SolverSettings())
         assert not output_complete(tmp_path, pack, path, solver.fuse_state, SimpleNamespace(reduced=True, backend='numpy'), settings=SolverSettings())
 
 

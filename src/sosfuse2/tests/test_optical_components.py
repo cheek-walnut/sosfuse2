@@ -394,7 +394,7 @@ def test_physics_legacy_read_alone_mixed_rejected(tmp_path):
         ),
     )
     with pytest.raises(ValueError, match='E_PHYSICS_MIXED'):
-        radiance_table.load_source(tmp_path / 'source_old.npz', s, [550.0], solver_settings=SolverSettings())
+        radiance_table.load_source(tmp_path / 'source_old.npz', s, [550.0], cfg=None, backend='numpy', solver_settings=SolverSettings())
     assert radiance_table.load_source(
         tmp_path / 'source_new.npz', s, [550.0], cfg=cfg, backend='numpy', full_settings=True, solver_settings=SolverSettings()
     ).shape == (1, 1, 1)

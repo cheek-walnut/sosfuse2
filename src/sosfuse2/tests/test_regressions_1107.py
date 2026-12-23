@@ -18,7 +18,7 @@ def test_mlx_switches_are_read_when_the_run_starts(monkeypatch, tmp_path, name, 
 
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=code):
-        numerical_environment('query')
+        numerical_environment('query', os.environ)
     # A state run stops on the switch before it signs the run, creates its output folder or prepares its grid.
     arguments = ['--work-root', str(tmp_path), '--backend', 'numpy', '--reduced', '--threads', '1']
     a = run_state.build_parser().parse_args(arguments)
@@ -76,6 +76,6 @@ def test_numerical_environment_records_each_explicit_switch(monkeypatch, name):
 
     for key in [k for k in os.environ if k.startswith('SOSFUSE2_') or k in SWITCHES]:
         monkeypatch.delenv(key)
-    assert name not in numerical_environment('query')['overrides']
+    assert name not in numerical_environment('query', os.environ)['overrides']
     monkeypatch.setenv(name, SWITCHES[name])
-    assert numerical_environment('query')['overrides'] == {name: SWITCHES[name]}
+    assert numerical_environment('query', os.environ)['overrides'] == {name: SWITCHES[name]}

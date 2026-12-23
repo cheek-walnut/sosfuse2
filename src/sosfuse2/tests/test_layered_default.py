@@ -73,7 +73,7 @@ def test_full_layered_source_restores(tmp_path):
     assert cfg['nr'] > 44
     path = tmp_path / 'source.npz'
     saved_source(path, state, cfg)
-    assert restored_settings(path, state, False, 'numpy') == cfg
+    assert restored_settings(path, state, False, 'numpy', settings=SolverSettings()) == cfg
 
 
 def test_layered_signature_grid_matches_output(tmp_path, monkeypatch):
@@ -115,7 +115,7 @@ def test_reduced_layered_source_preserves_query_nodes(tmp_path):
     for state, query_n in ((base_state(), None), (shells(), None), (base_state(), 11), (shells(), 11)):
         cfg = configuration.resolve_settings(settings(tmp_path, dict(raw, **({'query_n': query_n} if query_n else {}))), state)
         saved_source(path, state, cfg)
-        restored = restored_settings(path, state, True, 'numpy')
+        restored = restored_settings(path, state, True, 'numpy', settings=SolverSettings())
         assert restored == (None if density.layers(state) is None and query_n is None else cfg)
 
 

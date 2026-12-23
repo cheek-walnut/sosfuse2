@@ -561,18 +561,18 @@ def test_replay_refuses_optics_replaced_between_wavelength_chunks(tmp_path, monk
 
 def test_restored_source_rejects_changed_settings_and_shape(tmp_path, monkeypatch):
     state, cfg, arrays, record, path = _multispectral_source(tmp_path, monkeypatch, 45)
-    assert radiance_table.restored_settings(path, state, False, 'cupy') == cfg
+    assert radiance_table.restored_settings(path, state, False, 'cupy', settings=SolverSettings()) == cfg
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.restored_settings(path, state, False, 'numpy')
+        radiance_table.restored_settings(path, state, False, 'numpy', settings=SolverSettings())
     bad_record = json.loads(json.dumps(record))
     bad_record['settings']['spectral']['asset_sha256'] = 'changed'
     np.savez(path, **arrays, source_record=np.array(json.dumps(bad_record)))
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.restored_settings(path, state, False, 'cupy')
+        radiance_table.restored_settings(path, state, False, 'cupy', settings=SolverSettings())
     arrays['wavelength_nm'] = arrays['wavelength_nm'][:-1]
     np.savez(path, **arrays, source_record=np.array(json.dumps(record)))
     with pytest.raises(ValueError, match='E_SOURCE_WAVELENGTH'):
-        radiance_table.restored_settings(path, state, False, 'cupy')
+        radiance_table.restored_settings(path, state, False, 'cupy', settings=SolverSettings())
 
 
 def test_restored_source_rejects_field_shape_before_slicing(tmp_path, monkeypatch):
@@ -1180,7 +1180,7 @@ def test_source_rejects_extra_wavelength_and_corrupt_archive(tmp_path):
         radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings())
     path.write_bytes(b'not an archive')
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.restored_settings(path, solver.fuse_state, True, 'numpy')
+        radiance_table.restored_settings(path, solver.fuse_state, True, 'numpy', settings=SolverSettings())
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
         radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings())
 
@@ -1190,9 +1190,9 @@ def test_source_npy_is_not_an_archive(tmp_path):
     np.save(path, np.ones(1))
     solver = SimpleNamespace(fuse_state={})
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.load_source(path, solver, [550.], solver_settings=SolverSettings())
+        radiance_table.load_source(path, solver, [550.], cfg=None, backend='numpy', solver_settings=SolverSettings())
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.restored_settings(path, {}, True, 'numpy')
+        radiance_table.restored_settings(path, {}, True, 'numpy', settings=SolverSettings())
 
 
 def test_native_kernel_cpu_identity(tmp_path, monkeypatch):

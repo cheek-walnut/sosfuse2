@@ -1035,9 +1035,9 @@ def test_source_density_precedes_optics(tmp_path, saved):
     path = tmp_path / 'source.npz'
     np.savez(path, physics=json.dumps(physics()), source_record=json.dumps(dict(state=st, settings={})), wavelength_nm=[550.])
     with pytest.raises(ValueError, match='E_SOURCE_DENSITY'):
-        tf.load_source(path, SimpleNamespace(fuse_state={}), [550.], solver_settings=SolverSettings())
+        tf.load_source(path, SimpleNamespace(fuse_state={}), [550.], cfg=None, backend='numpy', solver_settings=SolverSettings())
     with pytest.raises(ValueError, match='E_SOURCE_DENSITY'):
-        tf.restored_settings(path, {}, True, 'numpy')
+        tf.restored_settings(path, {}, True, 'numpy', settings=SolverSettings())
 
 
 def test_missing_density_optics_fall_back_to_exp8():

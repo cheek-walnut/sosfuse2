@@ -16,6 +16,8 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
 - **CUDA sources.** Each kernel family now has its own file in `backends/kernel/` and shares headers
   in `common/`. The [kernel map](../src/sosfuse2/backends/kernel/README.md) links timing rows to the
   loops that do the work.
+  In `fused_transport.cu` one node is shaded from top to bottom in `consume_sample`; queues, whole cells and projection
+  are in `common/fused_cells.cuh`.
 - **Linear polarisation by aerosols (optional).** `--polarization-model preserving` lets the packaged Mie
   aerosols scatter linearly polarised light, to degree 4 beyond single scattering. Aerosols still depolarise by default. `docs/MODEL.md`
   lists the supported states and grids. The option uses the general CUDA kernel; in one
@@ -26,6 +28,8 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
 - **Settings travel with the solve.** Transport, device, MLX and iteration settings are small
   dataclasses with a `from_environment` constructor, and `Kernel` receives them as arguments; its `flags`
   argument is gone. Variable names and defaults did not change. `create_configured` accepts them as `settings=`.
+  `state_settings`, `validate_settings`, `restored_settings` and `load_source` need theirs and no longer fall back
+  to the environment or skip a missing `cfg`; `numerical_environment` needs the environment it records.
 - **Environment variables are read once.** Commands work on a copy of the environment and no longer write their options
   into it. `create_configured` without `settings` reads the environment when it is called, so a variable changed after
   that no longer affects the solver. A value that cannot be read is an error at the start of a run, also for a setting the run does not use.

@@ -166,7 +166,7 @@ for `fl_project`.
   `_compile` to populate the cache via `KernelContext.raw_kernel`, `KernelContext.strato_lut_kernel`,
   `KernelContext.fl_project_kernel`, `SplitExecutor.vprod_kernels` and `SplitExecutor.slim_proj_kernel`.
   Fast producers and refracted rays compile on first use.
-- In `solve/transport_launch.py`, `_allocate_transport_outputs` allocates the full moment array for phase 0 and a
+- In `solve/transport_launch.py`, `allocate_transport_outputs` allocates the full moment array for phase 0 and a
   single-element array for other phases; `_dispatch_transport` labels stages `launch_first` (first scattering),
   `launch_ground` (phase 1), `launch_query` (phase 2) and `launch_warm` (all other warm launches).
 

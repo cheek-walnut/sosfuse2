@@ -6,7 +6,6 @@ compare the spatial grid and loaded optical assets with the same record.
 
 from dataclasses import dataclass
 import json
-import os
 import zipfile
 import zlib
 
@@ -201,7 +200,7 @@ def _check_solver(record, state, cfg, backend, full_settings, solver_settings):
     check_source_refraction(record, cfg)
 
 
-def load_source(path, s, wl, *, cfg=None, backend=None, full_settings=False, solver_settings):
+def load_source(path, s, wl, *, cfg, backend, full_settings=False, solver_settings):
     """Check stored coefficients against the assembled solver before any slicing or upload."""
     data = _read_archive(path)
     # A source without the physical model is a legacy input to check_current.
@@ -279,7 +278,7 @@ def _settings_input(cfg, state, reduced):
     return raw
 
 
-def restored_settings(path, state, reduced, backend, external_optics=None, *, settings=None):
+def restored_settings(path, state, reduced, backend, external_optics=None, *, settings):
     """Validate a path, file or previously read header before choosing a solver grid."""
     header = path if isinstance(path, SourceHeader) else read_source_header(path)
     record, cfg, wl = header.record, header.settings, header.wavelengths
@@ -289,10 +288,6 @@ def restored_settings(path, state, reduced, backend, external_optics=None, *, se
     check_external_optics(record.get('external_optics_sha256', {}), external_optics)
     check_source_tol(record, cfg)
     check_source_refraction(record, cfg)
-    if settings is None:
-        from ..solve.solver_settings import SolverSettings
-
-        settings = SolverSettings.from_environment(os.environ)
     if cfg.get('solar_refraction') or cfg.get('observer_refraction'):
         check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=False)
     check_source_identity(record, state, backend)

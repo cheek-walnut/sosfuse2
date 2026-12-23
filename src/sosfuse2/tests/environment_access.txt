@@ -39,13 +39,10 @@ jobs/tables_from_sources.py main
 jobs/walkthrough.py _run_example
 jobs/walkthrough.py example_environment
 outputs/radiance_table.py main
-outputs/source_records.py restored_settings
 outputs/stokes.py _cuda_available
 outputs/stokes.py export_stokes
 outputs/stokes.py main
 outputs/stokes_archive.py _zstd_threads
 solve/build.py create_configured
 solve/configuration.py kernel_settings
-solve/configuration.py numerical_environment
-solve/configuration.py state_settings
 solve/transport_launch.py _record_transport_clocks

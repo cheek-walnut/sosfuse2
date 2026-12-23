@@ -209,7 +209,7 @@ def test_stored_labels_and_legacy_order(tmp_path, state, version, order):
     cfg['L'] = order
     path = tmp_path / 'source.npz'
     solver = source(path, state, cfg, version)
-    restored = radiance_table.restored_settings(path, state, True, 'numpy')
+    restored = radiance_table.restored_settings(path, state, True, 'numpy', settings=SolverSettings())
     assert restored == (None if order == 32 else cfg)
     assert radiance_table.load_source(path, solver, [550.0], cfg=cfg, backend='numpy',
                                   full_settings=order == 16, solver_settings=SolverSettings()).shape == (1, 571, 1)
@@ -220,7 +220,7 @@ def test_stored_labels_and_legacy_order(tmp_path, state, version, order):
         radiance_table.load_source(path, solver, [550.0], cfg=cfg, backend='numpy', full_settings=True, solver_settings=SolverSettings())
     if order == 16:
         with pytest.raises(ValueError, match='E_SOURCE_RECORD: state differs'):
-            radiance_table.restored_settings(path, changed, True, 'numpy')
+            radiance_table.restored_settings(path, changed, True, 'numpy', settings=SolverSettings())
 
 
 @pytest.mark.parametrize('platform,scale', [('darwin', 1), ('linux', 1024)])
@@ -789,10 +789,10 @@ def test_reduced_legacy_view_shape(tmp_path, state):
     cfg['L'] = 32
     path = tmp_path / 'source.npz'
     source(path, state, cfg, 'v5')
-    assert radiance_table.restored_settings(path, state, True, 'numpy') is None
+    assert radiance_table.restored_settings(path, state, True, 'numpy', settings=SolverSettings()) is None
     cfg['view_shape'] = [1, 2]
     source(path, state, cfg, 'v5')
-    restored = radiance_table.restored_settings(path, state, True, 'numpy')
+    restored = radiance_table.restored_settings(path, state, True, 'numpy', settings=SolverSettings())
     _, _, el, az = radiance_table.restored_axes(restored)
     assert [len(el), len(az)] == cfg['view_shape']
 
@@ -806,7 +806,7 @@ def test_legacy_needs_the_legacy_grid(tmp_path, state, override):
     assert cfg['L'] == 32 and all(cfg[k] == v for k, v in override.items())
     path = tmp_path / 'source.npz'
     source(path, state, cfg, 'v5')
-    assert radiance_table.restored_settings(path, state, True, 'numpy') == cfg
+    assert radiance_table.restored_settings(path, state, True, 'numpy', settings=SolverSettings()) == cfg
 
 
 def test_worker_provenance_names_the_running_install():
@@ -886,4 +886,4 @@ def test_block_256_from_the_environment_is_not_rebuilt_at_128(tmp_path, state, m
     assert cfg['kernel']['block_size'] == 256
     path = tmp_path / 'source.npz'
     source(path, state, cfg, 'v5')
-    assert radiance_table.restored_settings(path, state, True, 'numpy') == cfg
+    assert radiance_table.restored_settings(path, state, True, 'numpy', settings=SolverSettings()) == cfg

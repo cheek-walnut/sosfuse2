@@ -114,7 +114,7 @@ def test_numerical_environment_defaults_and_invalid_methods(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv('SOSFUSE2_STRATO_HOST_NOPREFIX', '')
     monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '0')
-    record = numerical_environment('query')
+    record = numerical_environment('query', os.environ)
     assert (record['sun_method'], record['column_method']) == ('gl', 'table-v1')
     assert record['overrides']['SOSFUSE2_STRATO_HOST_NOPREFIX'] == ''
     assert 'CUDA_VISIBLE_DEVICES' not in record['overrides']
@@ -122,7 +122,7 @@ def test_numerical_environment_defaults_and_invalid_methods(monkeypatch):
         with monkeypatch.context() as changed:
             changed.setenv('SOSFUSE2_' + key, 'unknown')
             with pytest.raises(ValueError, match='E_' + key):
-                numerical_environment('query')
+                numerical_environment('query', os.environ)
 
 
 def test_default_source_round_trip_and_density_records(tmp_path, monkeypatch):

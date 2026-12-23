@@ -201,6 +201,8 @@ def compile_specs(config, L: int, ray_limit, transport: Transport) -> list[str |
 
     # VPROD has an order limit even before setup. FW1 always runs unsplit.
     mode, _ = ksplit_request('cupy', config, L, transport)
+    if mode != '0' and config.general_only:
+        raise ValueError(f'E_POL_BACKEND: polarized aerosols use the general transport only; unset SOSFUSE2_KSPLIT (got {mode})')
     if (mode in ('2', '3') and L > 16) or (mode != '0' and config.W == 15 and not config.ksplit_supported):
         raise ValueError(
             f'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT={mode} needs STRATO, no WARM_RAYSPLIT and, for 2 and 3, L<=16'

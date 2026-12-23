@@ -226,7 +226,7 @@ def test_saved_source_settings_round_trip(tmp_path):
         record = dict(state=canonical_state(state), settings=cfg, anderson_tol=cfg['anderson_tol'], backend='cupy', polarization_model='depolarizing')
         path = tmp_path / 'source.npz'
         np.savez(path, wavelength_nm=cfg['wavelengths_nm'], source_record=np.array(json.dumps(record)))
-        assert radiance_table.restored_settings(path, state, False, 'cupy') == cfg, raw
+        assert radiance_table.restored_settings(path, state, False, 'cupy', settings=SolverSettings()) == cfg, raw
 
 
 def test_solver_grid_matches_settings_and_signature(tmp_path):

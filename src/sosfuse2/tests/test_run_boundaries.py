@@ -9,6 +9,7 @@ import pytest
 from sosfuse2.atmosphere.components import physics
 from sosfuse2.foundation import paths
 from sosfuse2.jobs import geometry_lease, geometry_prefetch, run_options, run_session, run_state
+from sosfuse2.solve.solver_settings import SolverSettings
 
 
 def test_extra_anchor_repeat_tolerance(tmp_path):
@@ -48,7 +49,7 @@ def test_state_settings_without_output(monkeypatch):
     monkeypatch.setattr(run_session.threading.Thread, 'start', unexpected)
     monkeypatch.setattr(geometry_lease.fcntl, 'flock', unexpected)
     a = SimpleNamespace(states=paths.ASSETS / 'states_v2.json', id='clear_34', reduced=True, settings_json=None)
-    state, cfg = configuration.state_settings(a)
+    state, cfg = configuration.state_settings(a, settings=SolverSettings())
     assert state['id'] == 'clear_34'
     assert cfg == run_state.resolve_settings(run_state.settings_for(a), state)
 
@@ -64,7 +65,7 @@ def test_state_settings_needs_exactly_one_runnable_state(tmp_path, case):
     path.write_text(json.dumps(dict(document, states=states, parent=None)))
     a = SimpleNamespace(states=path, id='clear_34', reduced=True, settings_json=None)
     with pytest.raises(ValueError, match="E_STATE_ID: exactly one runnable state 'clear_34' required in"):
-        configuration.state_settings(a)
+        configuration.state_settings(a, settings=SolverSettings())
 
 
 def test_table_command_stops_on_an_unknown_state_id(tmp_path, monkeypatch, capsys):

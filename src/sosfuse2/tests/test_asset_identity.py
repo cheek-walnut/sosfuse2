@@ -242,7 +242,7 @@ def test_saved_source_restores_registered_assets(tmp_path, version):
                    source=np.ones((1, 1, 45), 'f4'), physics=json.dumps(old['spectral']['physics']),
                    optics_state=json.dumps(components.optics_state(state)))
     np.savez(path, **payload, source_record=json.dumps(record))
-    assert radiance_table.restored_settings(path, state, True, 'numpy') == old
+    assert radiance_table.restored_settings(path, state, True, 'numpy', settings=SolverSettings()) == old
     np.testing.assert_array_equal(radiance_table.load_source(path, solver, cfg['wavelengths_nm'], cfg=cfg,
                                                        backend='numpy', full_settings=True, solver_settings=SolverSettings()), payload['source'])
     assert SP.same_settings(old, cfg)
@@ -254,4 +254,4 @@ def test_saved_source_restores_registered_assets(tmp_path, version):
     record['settings'] = changed
     np.savez(path, **payload, source_record=json.dumps(record))
     with pytest.raises(ValueError, match='E_SOURCE_RECORD'):
-        radiance_table.restored_settings(path, state, True, 'numpy')
+        radiance_table.restored_settings(path, state, True, 'numpy', settings=SolverSettings())

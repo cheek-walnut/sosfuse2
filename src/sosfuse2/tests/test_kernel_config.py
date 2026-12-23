@@ -82,7 +82,7 @@ def test_precompile_resolves_one_settings_snapshot():
 
     raw = {'spectral_mode': 'legacy', 'solar_refraction': False, 'L': 24}
     snapshot = raw.copy()
-    cfg = validate_settings(raw, reduced=False)
+    cfg = validate_settings(raw, reduced=False, settings=SolverSettings())
     assert raw == snapshot and 'solar_refraction' not in cfg and 'spectral' not in cfg
 
     settings = Mock()
@@ -117,8 +117,10 @@ def test_polarized_precompile_schedules_the_general_transport(tmp_path, monkeypa
     precompile.main()
     assert [job.name for job in scheduled_jobs] == [*precompile.SPECS, 'strato_lut_build', 'fl_project']
     monkeypatch.setenv('SOSFUSE2_KSPLIT', '3')
-    with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
-        precompile.main()
+    for width in ('1', '15'):
+        monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path), '--W', width])
+        with pytest.raises(ValueError, match='E_POL_BACKEND'):
+            precompile.main()
 
     settings = tmp_path / 'settings.json'
     settings.write_text('{"polarization_model": "preserving"}')
