@@ -102,7 +102,7 @@ def hashes():
 
 def representative(block, wavelengths, *, o4=True):
     """Band means or the interpolant of 0.1 nm cell means; all arithmetic FP64."""
-    from .fine_spectrum import band_mean
+    from .fine_spectrum import band_mean, check_block_asset
 
     result = {}
     for kind in ('no2', 'o4'):
@@ -110,8 +110,9 @@ def representative(block, wavelengths, *, o4=True):
             result[kind] = np.zeros_like(wavelengths, dtype='f8')
             continue
         asset = load(kind)
-        if block is not None and canonical_hashes(block.get('minor_absorber_sha256', {})).get(kind) != asset['sha256']:
-            raise ValueError('E_SPECTRAL_MISMATCH: minor absorber asset changed since block creation')
+        if block is not None:
+            saved = canonical_hashes(block.get('minor_absorber_sha256', {})).get(kind)
+            check_block_asset(NO2.name if kind == 'no2' else O4_NAME, saved, asset['sha256'])
         if block is not None and block['mode'] == 'band':
             edges = block['bin_edges_nm']
             result[kind] = np.array([band_mean(asset['values'], a, b, asset['wavelength_nm'])

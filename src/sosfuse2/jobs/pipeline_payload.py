@@ -193,9 +193,10 @@ def device_payload(s, geometry, *, reference=False):
 def install_constants(kernel, s, constants):
     """Prepared constants installed without setup() (payload restore, persistent service): each PROFILE table is checked
     against the kernel's PROFILE_N first; setup() checks again on every later read."""
+    from ..solve.configuration import check_refraction_service
+
     for c in constants.values():
-        if 'solar_beams' in c:
-            raise ValueError('E_REFRACTION_BACKEND: resident transport cannot restore refracted beams')
+        check_refraction_service(dict(solar_refraction='solar_beams' in c))
         if c.get('domain', kernel.domain) != kernel.domain:
             raise RuntimeError('E_PROFILE_N_MISMATCH: installed execution domain differs from kernel')
         if 'density_optics' in c:

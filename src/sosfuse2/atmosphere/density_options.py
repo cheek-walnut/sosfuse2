@@ -31,6 +31,13 @@ def options(state):
     return opt
 
 
+def check_extended_air(state):
+    """An extended top continues the US76 profile above 80 km, so the state must name that air and no external table."""
+    raw = state.get('density', {})
+    if not isinstance(raw, dict) or raw.get('density_profile') != 'usstd76' or 'external_profile' in raw:
+        raise ValueError('E_SETTINGS_TOP: extended top requires an explicit usstd76 air profile without external PROFILE')
+
+
 def add_arguments(parser, *, help_text=None):
     if help_text is None:
         help_text = (

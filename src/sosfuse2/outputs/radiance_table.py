@@ -21,7 +21,7 @@ from sosfuse2.foundation import paths, content_identity, run_file
 from sosfuse2.foundation.atomic_io import write_json
 from sosfuse2.foundation.harmonics import source_shape
 from sosfuse2.backends import vram_trace
-from ..solve.bundle_queries import capture, evaluate_query, replay, state_bundle
+from ..solve.bundle_queries import capture, check_count, evaluate_query, pair_packs, replay, state_bundle
 from ..atmosphere.components import check_external_optics, optics_table_hashes
 from ..solve.configuration import default_table_settings
 from .source_records import (
@@ -72,8 +72,8 @@ def capture_rays(s, h, ee, aa, dummy):
     return capture(s.query, float(h), ee, aa, dummy, first=True)
 
 
-def _replay(s, h, ee, aa, dummy, raws, values, first, *, paired=False):
-    return replay(s.query, float(h), ee, aa, dummy, raws=raws, values=values, first=first, paired=paired)
+def _replay(s, h, ee, aa, dummy, packs, first, *, paired=False):
+    return replay(s.query, float(h), ee, aa, dummy, packs=packs, first=first, paired=paired)
 
 
 class TableReplay:
@@ -100,29 +100,29 @@ class TableReplay:
         """A batch contains either a pair of pack lists or one flat array of intensity pairs."""
         from sosfuse2.foundation.timers import stage
 
-        if len(part) != len(captured):
-            raise RuntimeError('E_REPLAY_COUNT: missing or extra solar elevations')
+        check_count('solar elevations', len(part), len(captured))
+        flat = [raw for raws in captured for raw in raws]
         paired = isinstance(results, np.ndarray)
         if paired:
             if results.shape[1:] != (self.s.W, 2):
                 raise RuntimeError(f'E_REPLAY_SHAPE: expected (rays, {self.s.W}, 2), received {results.shape}')
-        elif len(results) != 2:
-            raise RuntimeError('E_REPLAY_COUNT: expected first and multiple scattering results')
-        offset = 0
+            orders = [pair_packs(flat, results, flat=True)]
+        else:
+            check_count('scattering orders', 2, len(results))
+            orders = [pair_packs(flat, order) for order in results]
+        end = 0
         for j, raws in zip(part, captured):
             if j not in self._remaining:
                 raise RuntimeError(f'E_REPLAY_COUNT: invalid or repeated solar elevation index {j!r}')
+            start, end = end, end + len(raws)
             with stage('table_replay'):
-                args = (self.s, self.hs[j], self.ee, self.aa, self.dummy, raws)
+                args = (self.s, self.hs[j], self.ee, self.aa, self.dummy)
                 if paired:
-                    end = offset + self.ee.size
-                    pair = _replay(*args, results[offset:end], True, paired=True)
+                    pair = _replay(*args, orders[0][start:end], True, paired=True)
                     one, multiple = pair[..., 0], pair[..., 1]
                 else:
-                    end = offset + len(raws)
-                    one = _replay(*args, results[0][offset:end], True)[..., 0]
-                    multiple = _replay(*args, results[1][offset:end], False)[..., 0]
-                offset = end
+                    one = _replay(*args, orders[0][start:end], True)[..., 0]
+                    multiple = _replay(*args, orders[1][start:end], False)[..., 0]
                 # Each scattering order receives its solar weight in FP64 before addition.
                 spec = (one + multiple).astype('f4')
                 if not np.isfinite(spec).all() or (spec < 0).any():
@@ -131,9 +131,6 @@ class TableReplay:
                 if self.first is not None:
                     self.first[j] = one
                 self._remaining.remove(j)
-        lengths = [len(results)] if paired else [len(order) for order in results]
-        if any(count != offset for count in lengths):
-            raise RuntimeError('E_REPLAY_COUNT: unused batch results')
 
 
 def table_batches(hs, group, batch):

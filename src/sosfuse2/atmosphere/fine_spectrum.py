@@ -27,6 +27,12 @@ def asset():
     return _CACHE
 
 
+def check_block_asset(name, saved, current):
+    """A spectral block names the assets it was made with. Values of another asset are not the ones it describes."""
+    if source_identity.asset_digest(name, saved) != current:
+        raise ValueError(f'E_SPECTRAL_MISMATCH: assets/{name} changed since the block was made')
+
+
 def fine_grid(lo, hi, g=None):
     """Fine nodes inside [lo, hi] plus the two ends (trapezoid of the linear interpolant, exact for non-grid edges)."""
     if g is None:

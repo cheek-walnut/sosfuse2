@@ -7,6 +7,7 @@ TOP_KM = 80.0
 NORMALIZATION_TOP_KM = 80.0
 SUN_HEIGHT_INTERVALS = 80
 COLUMN_TOP_MARGIN_KM = 1.0
+UPPER_AIR = ('vacuum', 'us76_neff')
 UPPER_AIR_ASSET_SHA256 = '0998e1812dd22f8eee39e5a1057e320c2d098864a15ac6ad22e9fdf4e2f02787'
 
 
@@ -89,9 +90,14 @@ def resolve(settings, step=0.5, *, reduced=False):
             or any(b <= a for a, b in zip([TOP_KM, *nodes[:-1]], nodes)) or nodes[-1] != value):
         raise ValueError('E_SETTINGS_TOP: upper heights must increase strictly above 80 and end at top_km')
     air = settings.get('upper_air', 'us76_neff')
-    if air not in ('vacuum', 'us76_neff'):
-        raise ValueError('E_SETTINGS_TOP: upper_air must be vacuum or us76_neff')
+    check_upper_air(air)
     return Domain(float(value), float(step), tuple(float(x) for x in nodes), air)
+
+
+def check_upper_air(air):
+    """The air above 80 km, from the settings or from a Domain built directly."""
+    if air not in UPPER_AIR:
+        raise ValueError('E_SETTINGS_TOP: upper_air must be ' + ' or '.join(UPPER_AIR))
 
 
 def profile_n(step, top=None):

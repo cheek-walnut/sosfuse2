@@ -16,6 +16,7 @@ from .density_options import (
     EXTRA as EXTRA,
     LEGACY,
     add_arguments as add_arguments,
+    check_extended_air as check_extended_air,
     options as options,
 )
 from .profile_inputs import (

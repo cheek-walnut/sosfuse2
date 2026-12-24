@@ -381,9 +381,7 @@ def execution_domain(cfg, state):
         return density.layer_domain(state, base)
     domain = top.resolve(cfg, 0.125, reduced=cfg.get('nr') == 4)
     if domain.top_km > TOP_KM:
-        raw = state.get('density', {})
-        if not isinstance(raw, dict) or raw.get('density_profile') != 'usstd76' or 'external_profile' in raw:
-            raise ValueError('E_SETTINGS_TOP: extended top requires an explicit usstd76 air profile without external PROFILE')
+        density.check_extended_air(state)
         density.options(state)
     return top.resolve(cfg, density.profile_step_km(state), reduced=cfg.get('nr') == 4)
 
@@ -536,14 +534,13 @@ def grid_metadata(cfg, h=None, *, state=None):
 def check_queue_transport(cfg, states, *, persistent, gpu_lock):
     """Reject queue modes that cannot transport the requested state before preparation."""
     from sosfuse2.atmosphere import density
-    from sosfuse2.backends.transport_settings import Mlx, Transport
 
     if (persistent or gpu_lock) and any(density.layers(state) is not None for state in states):
         raise ValueError('E_LAYERS_BACKEND: layered states require --legacy --workers 1 without --persistent or --gpu-lock')
     if persistent and cfg.get('polarization_model'):
         raise ValueError('E_POL_BACKEND: polarized aerosols require a queue without --persistent')
     if persistent:
-        check_refraction_backend(cfg, 'cupy', Transport(), Mlx(), persistent=True)
+        check_refraction_service(cfg)
 
 
 def effective_state(state, a):
@@ -641,7 +638,15 @@ def refraction_metadata(cfg):
     ))
 
 
+def check_refraction_service(cfg):
+    """check_refraction_backend for a persistent service, whatever transport options it runs with."""
+    from sosfuse2.backends.transport_settings import Mlx, Transport
+
+    check_refraction_backend(cfg, 'cupy', Transport(), Mlx(), persistent=True)
+
+
 def check_refraction_backend(cfg, backend, transport, mlx, *, persistent):
+    """Decide which transports carry refracted beams. Every entry that takes settings or a prepared state asks here."""
     if cfg.get('observer_refraction') and not cfg.get('solar_refraction'):
         raise ValueError('E_REFRACTION_VIEW: observer_refraction requires solar_refraction')
     if cfg.get('solar_refraction'):

@@ -194,8 +194,10 @@ They use the same convergence check and record which solver produced the field.
 service supplies the ID from the current request and serializes output across its threads.
 
 **Observer queries.** `solve/bundle_queries.py::capture` records the ray packs requested by
-`solve/engine_core.py::Solver.query` or `Solver.boxes`. After transport, `replay` checks the directions
-and pack lengths while applying the same solar weights and quadrature. These hooks belong to one call.
+`solve/engine_core.py::Solver.query` or `Solver.boxes`. After transport, `pair_packs` gives every captured
+pack its result, and `replay` checks the directions and pack lengths while applying the same solar weights and
+quadrature. These hooks belong to one call. `check_count` in the same file compares the numbers of captured and received
+batches, packs and rays (`E_REPLAY_COUNT`).
 For straight rays, `precompute/query_cache.py::get_or_capture` stores the captured packs by elevation.
 It hashes the elevation and azimuth arrays separately because each angle is converted to radians at
 its own precision. Curved observer rays bypass this cache.
@@ -283,6 +285,7 @@ spectrum, sun geometry, deferred ground preparation and two-layer aerosol profil
 | Split transport (KSPLIT) | kernels in `solve/ksplit.py`, verification in `solve/ksplit_diagnostics.py`, chunk execution in `solve/ksplit_execution.py`, visitor plan in `solve/ksplit_plan.py` and `backends/visitor_plan.cu`, budget in `solve/ksplit_budget.py`, tolerance in `solve/ksplit_tolerance.py`, record layout in `atmosphere/components.py` and `backends/kernel/` |
 | Device memory | named estimates in `backends/vram_budget.py`, CuPy allocation diagnostics in `backends/vram_trace.py`, persistent admission in `jobs/pipeline_execution.py::ResidentService.admit` |
 | Machine limits and parallel sizes | `foundation/host_limits.py`, `foundation/available_cpus.py`, `backends/device_profile.py`, `jobs/queue_capacity.py::cpu_budget` |
+| Refusals needed at more than one entry | one function decides, and each entry calls it: air above 80 km (`E_SETTINGS_TOP`) in `atmosphere/density_options.py::check_extended_air` and `foundation/top.py::check_upper_air`, transports of refracted beams (`E_REFRACTION_BACKEND`) in `solve/configuration.py::check_refraction_backend`, captured and received counts (`E_REPLAY_COUNT`) in `solve/bundle_queries.py::check_count`, assets of a spectral block (`E_SPECTRAL_MISMATCH`) in `atmosphere/fine_spectrum.py::check_block_asset` |
 | Additional diagnostics | `checks/solver_diagnostics.py::probe_state`, `_exercise` and `_benchmark_prefixes`, `checks/kernel_diagnostics.py`, `checks/numerical_checks.py` |
 
 Section 8 covers cache-key file registration. `backends/compile_cache.py::cache_key` hashes the assembled

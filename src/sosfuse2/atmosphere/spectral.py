@@ -32,7 +32,7 @@ import numpy as np
 
 from ..foundation import paths, content_identity as source_identity
 
-from .fine_spectrum import ASSET as ASSET, OZONE_COLUMNS, fine_grid, asset, band_mean
+from .fine_spectrum import ASSET as ASSET, OZONE_COLUMNS, fine_grid, asset, band_mean, check_block_asset
 
 CMF_1NM = paths.ASSETS / 'cmf_1nm.json'  # Mitsuba 3.9.1 CIE 1931 XYZ 1 nm
 LEF = paths.ASSETS / 'lef_cie.json'  # colour-science 0.4.7 V_scotopic
@@ -213,8 +213,7 @@ def check_asset(b):
 
     if b is not None:
         check_physics(b.get('physics'))
-    if b is not None and source_identity.asset_digest('spectra_fine.json', b['asset_sha256']) != asset()['sha']:
-        raise ValueError('E_SPECTRAL_MISMATCH: assets/spectra_fine.json changed since the block was made')
+        check_block_asset('spectra_fine.json', b['asset_sha256'], asset()['sha'])
     if _profile_mean(b):
         from . import ozone_temperature as OT
 
@@ -337,7 +336,6 @@ def channel_weights(b, wavelengths):
     (point: E(l_i), band: bin mean), bins from the block; exact product integral of the piecewise-linear CMF and E.
     Generalizes the legacy 'esun' weight set (legacy_channel_weights, fixed 15 bins) to n bins; V' is restricted
     to 380-780 nm."""
-    check_asset(b)
     A = asset()
     mi = json.loads(CMF_1NM.read_text())
     w1 = np.array(mi['wavelength_nm'], float)
@@ -419,16 +417,11 @@ def table_weights(block, wavelengths):
     """(W[n, 4] X, Y, Z, S', info) for tables made with `block` (None = legacy). Legacy is the 15-bin E_sun set
     (legacy_channel_weights); another legacy count has no defined weights."""
     wl = np.asarray(wavelengths, float)
+    bins = len(LEGACY_EDGES if block is None else block['bin_edges_nm']) - 1
+    if wl.shape != (bins,):
+        raise ValueError(f'E_SPECTRAL_MISMATCH: {wl.size} wavelengths for {bins} spectral bins')
     if block is None:
-        if len(wl) != 15:
-            raise ValueError(
-                f'E_SPECTRAL_MISMATCH: legacy weights are the 15-bin E_sun set, table has {len(wl)} wavelengths'
-            )
         return legacy_channel_weights(wl)
-    if wl.shape != (len(block['bin_edges_nm']) - 1,):
-        raise ValueError(
-            f"E_SPECTRAL_MISMATCH: {wl.size} wavelengths for {len(block['bin_edges_nm']) - 1} spectral bins"
-        )
     W = channel_weights(block, wl)
     info = dict(
         edges_nm=list(block['bin_edges_nm']),

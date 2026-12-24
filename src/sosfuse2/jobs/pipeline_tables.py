@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from ..backends import vram_trace
 from ..solve.bundle_columns import prepare_bundle
-from ..solve.bundle_queries import query_bundle
+from ..solve.bundle_queries import check_count, query_bundle
 from .pipeline_payload import promote_bundle
 
 if TYPE_CHECKING:
@@ -106,8 +106,7 @@ def replay_tables(s, prepared, results):
 
     output = TableReplay(s, prepared['hs'], prepared['ee'], prepared['aa'])
     batches = prepared['batches']
-    if len(batches) != len(results):
-        raise RuntimeError('E_REPLAY_COUNT: missing or extra batches')
+    check_count('batches', len(batches), len(results))
     for batch, values in zip(batches, results):
         output.add(batch['part'], batch['captured'], values)
     return output.table

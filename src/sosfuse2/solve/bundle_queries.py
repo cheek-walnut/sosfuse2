@@ -18,38 +18,48 @@ def capture(query, *args, first):
     return raws
 
 
-def replay(query, *args, raws, values, first, paired=False):
-    """Replay exactly the recorded packs through the solver's reshape, weights and solar factor.
+def check_count(what, captured, received):
+    """The one rule of a replay: nothing that was captured lacks a result, and no result is left over."""
+    if captured != received:
+        raise RuntimeError(f'E_REPLAY_COUNT: {what}: {captured} captured, {received} received')
+
+
+def pair_packs(raws, values, *, flat=False):
+    """(captured pack, its result) in capture order. A flat array holds one row per ray and is cut into packs."""
+    import numpy as np
+
+    if not flat:
+        check_count('ray packs', len(raws), len(values))
+        return list(zip(raws, values))
+    stops = np.cumsum([len(raw['d']) for raw in raws], dtype='i8')
+    check_count('rays', int(stops[-1]) if len(stops) else 0, len(values))
+    return list(zip(raws, np.split(values, stops[:-1])))
+
+
+def replay(query, *args, packs, first, paired=False):
+    """Replay the pairs of pair_packs through the solver's reshape, weights and solar factor.
 
     Full results contain four components per ray in each pack. A paired result
-    contains the FP64 intensity sums for both orders in one flat ray array.
+    contains the FP64 intensity sums for both orders.
     """
     import numpy as np
 
     index = 0
-    offset = 0
-    if not paired and len(values) != len(raws):
-        raise RuntimeError('E_REPLAY_COUNT: result and capture have different pack counts')
 
     def token(position, directions, nodes):
         nonlocal index
-        if not np.array_equal(directions, raws[index]['d']):
+        if not np.array_equal(directions, packs[index][0]['d']):
             raise RuntimeError('E_REPLAY_DRIFT: ray order changed')
         index += 1
         return index - 1
 
     def fetch(i, solver, field, first_flag):
-        nonlocal offset
         if bool(first_flag) != bool(first):
             raise RuntimeError('E_REPLAY_FLAG')
-        n = len(raws[i]['d'])
+        raw, pack = packs[i]
         if paired:
-            start = offset
-            offset += n
-            if offset > len(values):
-                raise RuntimeError('E_REPLAY_COUNT: missing paired rays')
-            return values[start:offset, :, :, None]
-        pack = values[i]
+            return pack[:, :, :, None]
+        n = len(raw['d'])
         if pack.shape != (n, solver.W, 4):
             raise RuntimeError(f'E_REPLAY_SHAPE: expected {(n, solver.W, 4)}, received {pack.shape}')
         out = np.zeros((n, solver.W, 2, 4), 'f8')
@@ -57,8 +67,7 @@ def replay(query, *args, raws, values, first, paired=False):
         return out
 
     result = query(*args, first=first, pack=token, transport=fetch)
-    if index != len(raws) or (paired and offset != len(values)):
-        raise RuntimeError('E_REPLAY_COUNT: unused packs or rays')
+    check_count('ray packs used by the query', len(packs), index)
     return result
 
 

@@ -35,7 +35,7 @@ import numpy as np
 
 from ..foundation import paths, top
 
-from .density_options import LEGACY, options
+from .density_options import LEGACY, check_extended_air, options
 from .profile_inputs import (
     DEFAULT_STEP, PROFILE_STEPS, STEP_OF_N, check_number_density, domain_for_layers,
     external, grid, layers, normalization_integral, profile_step_km,
@@ -202,11 +202,8 @@ def _resolve_domain(state, domain, step, lay):
             raise ValueError('E_LAYERS_TOP: the execution domain does not carry the shell boundaries of this state')
         return domain
     if domain.top_km > top.NORMALIZATION_TOP_KM:
-        raw = state.get('density', {})
-        if raw.get('density_profile') != 'usstd76' or 'external_profile' in raw:
-            raise ValueError('E_SETTINGS_TOP: extended top requires explicit usstd76 air without external PROFILE')
-        if domain.upper_air not in ('vacuum', 'us76_neff'):
-            raise ValueError('E_SETTINGS_TOP: upper_air must be vacuum or us76_neff')
+        check_extended_air(state)
+        top.check_upper_air(domain.upper_air)
     return domain
 
 

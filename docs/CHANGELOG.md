@@ -3,6 +3,14 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## Unreleased
+
+Grids, defaults, output signatures and tables do not change. Cache keys of package code change, so geometry, column and observer caches are rebuilt once.
+
+- **Repeated refusals** are decided in one function per rule: the air above 80 km (`E_SETTINGS_TOP`), refracted beams in a persistent service
+  (`E_REFRACTION_BACKEND`), captured and received ray counts (`E_REPLAY_COUNT`), and the assets and bin count of a spectral block
+  (`E_SPECTRAL_MISMATCH`). The same inputs stop with the same codes; some messages now name the counts or the file.
+
 ## 1.20.0
 
 Grids, defaults, output signatures and tables do not change. Cache keys of package code change, so the endpoint cache is rebuilt once.

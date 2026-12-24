@@ -288,8 +288,7 @@ def restored_settings(path, state, reduced, backend, external_optics=None, *, se
     check_external_optics(record.get('external_optics_sha256', {}), external_optics)
     check_source_tol(record, cfg)
     check_source_refraction(record, cfg)
-    if cfg.get('solar_refraction') or cfg.get('observer_refraction'):
-        check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=False)
+    check_refraction_backend(cfg, backend, settings.transport, settings.mlx, persistent=False)
     check_source_identity(record, state, backend)
     try:
         # The legacy grid is rebuilt with the kernel of the environment, so it serves only a source recorded with that

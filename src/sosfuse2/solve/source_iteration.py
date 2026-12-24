@@ -248,7 +248,7 @@ class Solver:
         s.boxes, packed into one fixed Bundle, and every call launches phase 2 on
         the device field (no host round trip of the source), then replays the
         accepted reshape/quadrature/solar factor with the returned ray values."""
-        from .bundle_queries import state_bundle, evaluate_query, capture, replay
+        from .bundle_queries import state_bundle, evaluate_query, capture, pair_packs, replay
 
         s = self.s
         dummy = np.empty(0, 'f4')
@@ -260,7 +260,7 @@ class Solver:
             raws, bundle = self._box_rays
             evaluate = self.box_evaluate or evaluate_query
             values = evaluate(s, raws, field, False, self.box_group, bundle)
-            result = replay(s.boxes, dummy, raws=raws, values=values, first=False)
+            result = replay(s.boxes, dummy, packs=pair_packs(raws, values), first=False)
             return result[..., 0].reshape(-1, 7, s.W)
 
     def ground_sh_order(self):
