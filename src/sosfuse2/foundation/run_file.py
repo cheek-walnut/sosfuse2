@@ -165,7 +165,7 @@ def sections(document):
                 found['execution'][name] = check(name, value, label)
             else:
                 raise ValueError(f'E_RUN_FILE: unknown key {label}')
-    return RunFile(settings=document.get('settings', {}), **found)
+    return RunFile(document.get('settings', {}), found['state'], found['execution'], found['options'])
 
 
 def load(path):
@@ -197,7 +197,7 @@ class _Untyped:
     pass
 
 
-def parse_args(parser, argv):
+def parse_args(parser: argparse.ArgumentParser, argv):
     """Parse a command line over the option values of its --settings-json file.
 
     The file's values go in front of the typed ones, and argparse keeps the last value of an option. The returned
@@ -354,8 +354,8 @@ def record(environ, execution, settings, a=None):
     def entry(name, value):
         return dict(value=value, source=known['sources'].get(name, 'default'))
 
-    result = dict(version=1, file_sha256=known['file_sha256'],
-                  execution={name: entry(name, settings.execution_value(name)) for name in EXECUTION})
+    result: dict[str, Any] = dict(version=1, file_sha256=known['file_sha256'],
+                                  execution={name: entry(name, settings.execution_value(name)) for name in EXECUTION})
     if a is not None:
         result['settings_from_file'] = sorted(file.settings) if isinstance(file.settings, dict) else []
         result['state'] = {name: entry(name, getattr(a, name, None)) for name in OPTIONS['state']}
