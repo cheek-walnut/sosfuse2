@@ -79,10 +79,12 @@ def run(out, inputs, pilot, wheel):
             settings = dict(env, SOSFUSE2_WORK_ROOT=str(work), CUPY_CACHE_DIR=str(work / 'cupy'),
                             XDG_CACHE_HOME=str(work / 'cache'), CUDA_CACHE_PATH=str(work / 'driver'),
                             TMPDIR=str(work))
-            if arm in ('00', '01', '10', '11'):
-                settings.update(SOSFUSE2_FMAD=arm[0], SOSFUSE2_FASTMATH=arm[1])
             cmd = [sys.executable, '-B', '-m', 'sosfuse2.jobs.run_state', '--id', STATE, '--work-root', str(work),
                    '--threads', '1', '--backend', 'numpy' if pilot else 'cupy']
+            if arm in ('00', '01', '10', '11'):
+                execution = dict(fmad=arm[0] == '1', fastmath=arm[1] == '1')
+                (work / 'run.json').write_text(json.dumps(dict(run_file=1, execution=execution)))
+                cmd += ['--settings-json', str(work / 'run.json')]
             if pilot:
                 from sosfuse2.jobs.walkthrough import example_state
 

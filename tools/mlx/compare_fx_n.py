@@ -86,7 +86,6 @@ def main():
     fixture = "FX-N"
     spec = reference_checks.load_fixtures()
     environment = reference_checks.fixture_env(spec, fixture, os.environ)
-    environment["SOSFUSE2_MLX"] = "0"
     baseline = reference_checks.manifest()["golden"][fixture]
     if baseline["sha256"] != FX_N_SHA256:
         raise ValueError("FX-N manifest differs from the fixed comparison reference")
@@ -130,7 +129,8 @@ def main():
             scratch = stack.enter_context(TemporaryDirectory())
             pool = stack.enter_context(ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")))
             stack.enter_context(patch.object(TransientGeometry, "evaluate", parallel_evaluation(pool, args.workers, scratch)))
-        reference_checks.worker("fixed", fixture, args.output, "numpy", os.environ)
+        execution = reference_checks.fixture_execution(spec, fixture, dict(ksplit_fallback=False, mlx=False))
+        reference_checks.worker("fixed", fixture, args.output, "numpy", os.environ, execution)
         seconds = perf_counter() - start
     if len(cycle_seconds) != 9:
         raise RuntimeError(f"Expected nine warm FX-N cycles, measured {len(cycle_seconds)}")

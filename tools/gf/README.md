@@ -23,8 +23,9 @@ inputs as described in the README's Quick start.
   python tools/gf/reference.py verify "$BUNDLE"
   BUNDLE=$(cd "$BUNDLE" && pwd)
   ref="$BUNDLE/gf_L19s3_tau0p01_aod0p4_g0p65_e2620f6f90c39dcb.npz"
-  SOSFUSE2_SKY_SOS_ROOT="$BUNDLE" SOSFUSE2_DETERMINISTIC=0 python -B -m sosfuse2.checks.reference_checks --gf --reference "$ref" --out gf-default
-  SOSFUSE2_SKY_SOS_ROOT="$BUNDLE" SOSFUSE2_DETERMINISTIC=1 python -B -m sosfuse2.checks.reference_checks --gf --reference "$ref" --out gf-deterministic
+  SOSFUSE2_SKY_SOS_ROOT="$BUNDLE" python -B -m sosfuse2.checks.reference_checks --gf --reference "$ref" --out gf-default
+  echo '{"run_file": 1, "execution": {"deterministic": true}}' > deterministic.json
+  SOSFUSE2_SKY_SOS_ROOT="$BUNDLE" python -B -m sosfuse2.checks.reference_checks --gf --reference "$ref" --out gf-deterministic --settings-json deterministic.json
 )
 ```
 
