@@ -171,8 +171,6 @@ def _prepared_constants(s, geometry, reference):
 
 def device_payload(s, geometry, *, reference=False):
     """Keep closures on the worker. Only fields used by the prepared solve cross the socket."""
-    if hasattr(s, 'solar_beams'):
-        raise ValueError('E_REFRACTION_BACKEND: resident transport cannot restore refracted beams')
     if getattr(s, 'aerosol_polarization', None) is not None:
         raise ValueError('E_POL_BACKEND: resident transport does not carry polarized aerosols')
     fields = {k: getattr(s, k) for k in ('W', 'ext', 'rf', 'af', 'asca')}

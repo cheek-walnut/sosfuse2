@@ -42,8 +42,6 @@ def evaluate(
     """(moments, flux) from the MLX implementation, or None to fall back to the NumPy reference."""
     if not mlx.enabled:
         return None
-    if hasattr(s, 'solar_beams'):
-        raise ValueError('E_REFRACTION_BACKEND: MLX does not transport refracted rays')
     require_mlx()
     from . import mlx_ops
 
@@ -112,8 +110,6 @@ def query(packs, constants, field, first=False, *, mlx: Mlx):
     """
     if not mlx.enabled:
         return None
-    if any('solar_beams' in c for c in constants):
-        raise ValueError('E_REFRACTION_BACKEND: MLX does not query refracted rays')
     require_mlx()
     from . import mlx_ops
 

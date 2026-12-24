@@ -440,15 +440,11 @@ def configured_grid(cfg, domain, mode, heights, chi, *_counts):
     return heights, chi, cfg['nmu'], cfg['nphi'], cfg['path_n']
 
 
-def check_layer_backend(cfg, backend, state, transport, mlx, *, persistent):
-    """Refuse the transports that do not read homogeneous shells, before any preparation."""
-    from sosfuse2.atmosphere import density
-
-    if density.layers(state) is None:
-        return
+def _special_transport(code, cfg, backend, transport, mlx, persistent):
+    """What the run asks for beyond the standalone NumPy and default CUDA transports."""
     recorded = cfg.get('kernel') or {}
     if not isinstance(recorded, dict):
-        raise ValueError('E_LAYERS_BACKEND: unreadable kernel settings')
+        raise ValueError(f'{code}: unreadable kernel settings')
     reasons = [] if backend in ('numpy', 'cupy') else [f'backend {backend}']
     reasons += ['MLX transport'] if mlx.enabled else []
     reasons += ['persistent service'] if persistent else []
@@ -458,6 +454,16 @@ def check_layer_backend(cfg, backend, state, transport, mlx, *, persistent):
         reasons.append('ksplit')
     if transport.verify:
         reasons.append('SOSFUSE2_KSPLIT_VERIFY')
+    return reasons
+
+
+def check_layer_backend(cfg, backend, state, transport, mlx, *, persistent):
+    """Refuse the transports that do not read homogeneous shells, before any preparation."""
+    from sosfuse2.atmosphere import density
+
+    if density.layers(state) is None:
+        return
+    reasons = _special_transport('E_LAYERS_BACKEND', cfg, backend, transport, mlx, persistent)
     if transport.fl_project:
         reasons.append('SOSFUSE2_FL_PROJECT')
     if reasons:
@@ -478,18 +484,7 @@ def check_polarization(cfg, backend, state, transport, mlx, *, persistent):
     if cfg.get('solar_refraction'):
         raise ValueError('E_POL_REFRACTION: polarized aerosols need straight solar and viewing paths')
     aerosol_polarization.layers(state)
-    recorded = cfg.get('kernel') or {}
-    if not isinstance(recorded, dict):
-        raise ValueError('E_POL_BACKEND: unreadable kernel settings')
-    reasons = [] if backend in ('numpy', 'cupy') else [f'backend {backend}']
-    reasons += ['MLX transport'] if mlx.enabled else []
-    reasons += ['persistent service'] if persistent else []
-    if recorded.get('flags') or recorded.get('ground_sh') or transport.flags or transport.ground_sh:
-        reasons.append('kernel flags or ground SH')
-    if transport.ksplit:
-        reasons.append('ksplit')
-    if transport.verify:
-        reasons.append('SOSFUSE2_KSPLIT_VERIFY')
+    reasons = _special_transport('E_POL_BACKEND', cfg, backend, transport, mlx, persistent)
     if reasons:
         raise ValueError('E_POL_BACKEND: polarized aerosols need the NumPy or the general CUDA transport; found '
                          + ', '.join(reasons))
@@ -541,13 +536,14 @@ def grid_metadata(cfg, h=None, *, state=None):
 def check_queue_transport(cfg, states, *, persistent, gpu_lock):
     """Reject queue modes that cannot transport the requested state before preparation."""
     from sosfuse2.atmosphere import density
+    from sosfuse2.backends.transport_settings import Mlx, Transport
 
     if (persistent or gpu_lock) and any(density.layers(state) is not None for state in states):
         raise ValueError('E_LAYERS_BACKEND: layered states require --legacy --workers 1 without --persistent or --gpu-lock')
     if persistent and cfg.get('polarization_model'):
         raise ValueError('E_POL_BACKEND: polarized aerosols require a queue without --persistent')
-    if persistent and cfg.get('solar_refraction'):
-        raise ValueError('E_REFRACTION_BACKEND: refraction requires a queue without --persistent; use --legacy --workers 1')
+    if persistent:
+        check_refraction_backend(cfg, 'cupy', Transport(), Mlx(), persistent=True)
 
 
 def effective_state(state, a):
@@ -649,14 +645,13 @@ def check_refraction_backend(cfg, backend, transport, mlx, *, persistent):
     if cfg.get('observer_refraction') and not cfg.get('solar_refraction'):
         raise ValueError('E_REFRACTION_VIEW: observer_refraction requires solar_refraction')
     if cfg.get('solar_refraction'):
-        recorded = cfg.get('kernel') or {}
-        if not isinstance(recorded, dict):
-            raise ValueError('E_REFRACTION_BACKEND: unreadable kernel settings')
-        if (backend not in ('numpy', 'cupy') or mlx.enabled or persistent
-                or recorded.get('flags') or recorded.get('ground_sh') or transport.flags or transport.ground_sh
-                or transport.ksplit or transport.verify or transport.deterministic or transport.fastmath
-                or transport.fmad or transport.fl_project):
-            raise ValueError('E_REFRACTION_BACKEND: select standalone NumPy or default CUDA transport')
+        reasons = _special_transport('E_REFRACTION_BACKEND', cfg, backend, transport, mlx, persistent)
+        reasons += [name for name in ('deterministic', 'fastmath', 'fmad') if getattr(transport, name)]
+        if transport.fl_project:
+            reasons.append('SOSFUSE2_FL_PROJECT')
+        if reasons:
+            raise ValueError('E_REFRACTION_BACKEND: refraction needs standalone NumPy or default CUDA transport '
+                             '(a queue without --persistent); found ' + ', '.join(reasons))
 
 
 def state_settings(a, *, geometry_only=False, resolve=None, persistent=False, settings):
