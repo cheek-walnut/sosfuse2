@@ -2,6 +2,24 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `reference_checks --all`, `--stage`, and `--gf`, named `gate` before 1.17.0. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.19.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Installed-package pytest | Full suite in one random order, macOS arm64, Python 3.14, fresh caches | 2,521 passed, 215 skipped, 0 failed. | Candidate wheel. |
+| MLX tests | `test_mlx_*`, Apple silicon, MLX 0.33.0 | 72 passed, 0 failed. | Candidate wheel. |
+| MLX comparison | `tools/mlx/compare_fx_n.py` vs the archived NumPy run (`rtol = 1e-3`) | Maximum relative radiance difference `6.2e-6` with MLX and 0 with NumPy. | Candidate wheel and tools. |
+| Installed-package pytest, CUDA | Full suite on CUDA, Linux x86_64, Python 3.12, `PERSISTENT_TEST_BACKEND=cupy`, `SOSFUSE2_OPTION_SMOKE_SLOW=1` | 2,391 passed, 336 skipped, 9 expected failures (the grazing cases of [Known failures](KNOWN_FAILURES.md)), 0 failed. Skips need MLX, research inputs, source-checkout tools or `clang++`. | Candidate wheel. |
+| CUDA regression | `reference_checks --all` | Passed, including G-T, G-H, and G-PS. | Candidate wheel. |
+| Full-grid CUDA comparison | `reference_checks --gf` vs fixed radiance table (`rtol = 1e-3`) | Maximum relative difference `7.944e-6`, as for 1.18.1; 8, 7, and 7 source evaluations across the three chunks. | Identical cold and warm radiance and source arrays. |
+| Comparison with 1.18.1 | `clear_34`, full grid, both on one GPU, cold and warm | Identical radiance. | Candidate wheel. |
+| Persistent queue | `pipeline --persistent --ids clear_33,clear_34 --workers 2`, both | Identical tables for both states; the queue's `clear_34` equals the `run_state` table. The queues took 142 s (1.18.1) and 143 s. | Candidate wheel. |
+| Refraction | `clear_34` with `solar_refraction` and `observer_refraction`, `L = 24`, 200 km, both | Identical radiance; 270 s from empty caches (1.18.1: 279 s). | Candidate wheel. |
+| README full-grid command | `python -m sosfuse2 run_state --id clear_34 --backend cupy` on a 10 GB GPU, cold then warm twice | Cold 119 s, including compilation (1.18.1: 114 s). Warm 72 s and 80 s; 1.18.1 took 77 s and 77 s in alternating order. | Candidate wheel. |
+| Polarized aerosols | Seven NumPy and CUDA comparisons on a 24 GB GPU (`rtol = 1e-3`) | Passed; maximum relative difference `5.4e-5`. | Source at `46e1c94`; the numerical code is unchanged since. |
+| Offline CUDA compilation | `tools/check_cuda.py --arch sm_86 --resources` | 29 of 29 programs compiled; one entry point spills 4 bytes. | Candidate source. |
+| IPRT cases E1 and E2 | Not rerun | The last run is the one listed under release 1.16.0. | 1.16.0 release wheel and tools. |
+
 ## Release 1.18.1
 
 | Check | Case or reference | Result | Coverage |
