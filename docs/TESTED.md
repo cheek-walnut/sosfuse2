@@ -2,6 +2,23 @@
 
 This record lists release verification runs by platform, Python version, and backend. See [Checks](CHECKS.md) for commands and tolerances of `reference_checks --all`, `--stage`, and `--gf`, named `gate` before 1.17.0. `H` and `PS` denote `G-H` and `G-PS`, `rtol` denotes relative tolerance, and persistent-queue tests and continuous integration (CI) default to `PERSISTENT_TEST_DEADLINE=2400` (2400 s).
 
+## Release 1.20.0
+
+| Check | Case or reference | Result | Coverage |
+|---|---|---|---|
+| Source-tree pytest | Full suite, macOS arm64, Python 3.12, fresh caches | 2,606 passed, 180 skipped, 0 failed. Two of the skips need a prepared O₄ asset; both tests passed in a separate run with it. | Candidate source. |
+| MLX tests | `test_mlx_*`, Apple silicon, MLX 0.33.0 | 72 passed, 0 failed. | Release source. |
+| MLX comparison | `tools/mlx/compare_fx_n.py` vs the archived NumPy run (`rtol = 1e-3`) | Maximum relative radiance difference `6.2e-6` with MLX and 0 with NumPy. | Candidate source and tools. |
+| Installed-package pytest, CUDA | Full suite on CUDA, Linux x86_64, Python 3.12, `PERSISTENT_TEST_BACKEND=cupy`, `SOSFUSE2_OPTION_SMOKE_SLOW=1`; files that mention CUDA, CuPy or the persistent queue in one process, the others beside it on five workers | 2,441 passed, 336 skipped, 9 expected failures (the grazing cases of [Known failures](KNOWN_FAILURES.md)), 0 failed. Skips need MLX, research inputs, source-checkout tools or `clang++`. | Candidate wheel. |
+| CUDA regression | `reference_checks --all` | Passed, including G-T, G-H, and G-PS. | Wheel before the version change. |
+| Full-grid CUDA comparison | `reference_checks --gf` vs fixed radiance table (`rtol = 1e-3`), worker counts from a run file | Maximum relative difference `7.944e-6`, as for 1.19.0; 8, 7, and 7 source evaluations across the three chunks. | Candidate wheel. Identical cold and warm radiance. |
+| Persistent queue | `clear_33` and `clear_34` through `plan_queue` and a run file, vs the queue tables of 1.19.0 | Identical radiance for both states; 144 s from empty caches. | Wheel before the version change. |
+| Refraction | `clear_34` with `solar_refraction` and `observer_refraction`, `L = 24`, 200 km, all from one run file, vs the 1.19.0 table | Identical radiance; 274 s from empty caches. | Wheel before the version change. |
+| Offline CUDA compilation | Not rerun | The CUDA sources are those of 1.19.0. | |
+| IPRT cases E1 and E2 | Not rerun | The last run is the one listed under release 1.16.0. | 1.16.0 release wheel and tools. |
+
+The candidate is the commit `06c59a4`. After it, only type annotations and the form of one constructor call changed, in `foundation/run_file.py`.
+
 ## Release 1.19.0
 
 | Check | Case or reference | Result | Coverage |
