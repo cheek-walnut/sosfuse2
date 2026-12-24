@@ -175,8 +175,7 @@ def prebuild(old, scale, folder, count):
             f"SUN_TABLE_STALE: {path}: {'no identity' if stored is None else 'identity differs'}; rebuilding",
             RuntimeWarning,
         )
-    # Also with one worker (rows() then runs serially): the accepted SunGeometry writes its NPZ in place, so an
-    # interrupted serial build would leave a partial table at the final path.
+    # Also with one worker (rows() then runs serially), so every worker count writes the table the same way.
     started = time.perf_counter()
     from ..rays.shell_segments import sun_grid
 

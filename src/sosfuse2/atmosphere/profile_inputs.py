@@ -3,7 +3,7 @@
 The caller supplies either a sampled profile (version 1) or a list of shells
 (version 2). Both forms serialize to a state's density.external_profile. These
 functions can validate them without loading assets or constructing a solver.
-Atmosphere tables and device buffers are assembled in density.py.
+Atmosphere tables and device buffers are assembled in density_profiles.py.
 """
 
 import copy

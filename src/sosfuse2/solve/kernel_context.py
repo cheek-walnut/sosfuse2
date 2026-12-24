@@ -106,7 +106,7 @@ class KernelContext:
         self.ksplit = self.ksplit_mode > 0
         if self.ksplit_mode >= 2 and self.L > 16:
             raise ValueError(
-                'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT=2 or 3 (VPROD) is compiled for SH order L<=16 only (kernel.cu sos_vprod)'
+                'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT=2 or 3 (VPROD) is compiled for SH order L<=16 only (sos_vprod in ksplit_producer.cu)'
             )
         self.ksplit_verify = transport.verify
         if self.ksplit_verify and self.ksplit_mode not in (2, 3) and transport.ksplit is not None:

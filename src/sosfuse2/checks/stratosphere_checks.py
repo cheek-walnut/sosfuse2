@@ -228,9 +228,9 @@ def check_zero(current, baseline, full_source, regenerate=False, *, settings, de
 
     The checks that need no lock come first: a baseline that is the measurement fails V1 and every file row with
     E_BASELINE_SAME_PATH, and a missing baseline file fails its row with E_BASELINE_MISSING without a computation.
-    Then a measurement path that is not a folder or a symlink to one (E_ZERO_IO, before the lock file is made), a lock
-    that cannot be taken (E_ZERO_LOCK) or measurements that cannot be computed or stored (E_FULL_SOURCE_INPUT,
-    E_ZERO_IO, ...) fail V1 and every file row with that reason. The other checks still run."""
+    Then a lock that cannot be taken (E_ZERO_LOCK) or measurements that cannot be computed (E_FULL_SOURCE_INPUT, ...)
+    fail V1 and every file row with that reason, and the other checks still run. A measurement path that is not a
+    folder, or that cannot be written, stops the command with the OSError."""
     try:
         reason = _aliased(current, baseline)
         if reason is not None:

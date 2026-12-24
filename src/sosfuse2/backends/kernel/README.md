@@ -39,6 +39,7 @@ A default run uses `record`, then `slimray` for multiple scattering and `slim` f
 | `prod` | `PROD` | `producer` writes aerosol radiance at cell corners. |
 | `slim` | `SLIM` | `consumer` reads the corners and projects whole or split cells. |
 | `slimray` | `SLIM`, `WARM_RAYSPLIT`, `SLIM_RAYS` | `consumer` processes two samples at a time on each queued ray. `sos_slim_proj` projects them later. |
+| `slimdump` | `SLIM`, `SLIM_RAYDUMP` | `consumer` also stores per-ray values; only for `SOSFUSE2_KSPLIT_VERIFY`. |
 
 A state with polarized aerosols compiles the same file with `AEROSOL_POL` and without KSPLIT. Its loops are
 `shade_polarization` there and `PolProjection` in [polarization.cuh](common/polarization.cuh).

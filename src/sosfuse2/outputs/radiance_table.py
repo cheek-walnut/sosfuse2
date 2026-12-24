@@ -465,7 +465,7 @@ def evaluate_source(
 
 
 def parser():
-    p = argparse.ArgumentParser(prog='python -m sosfuse2 radiance_table', description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(prog='python -m sosfuse2 radiance_table', description=__doc__ and __doc__.splitlines()[0])
     p.add_argument('--id', required=True, help='state id in --states')
     p.add_argument(
         '--states', type=Path, default=paths.ASSETS / 'states_v2.json', help='default: the packaged states_v2.json'

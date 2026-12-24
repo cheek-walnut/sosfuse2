@@ -55,7 +55,7 @@ def resources(a, n_states, environ, device):
     # is G x W x T. The command sets the column pool size explicitly.
     if a.gpus * workers * threads > budget:
         raise ValueError(
-            'E_PLAN_CPU_BUDGET: %d GPUs x %d workers x %d column workers = %d exceeds this host (pipeline.cpu_budget %d)'
+            'E_PLAN_CPU_BUDGET: %d GPUs x %d workers x %d column workers = %d exceeds this host (queue_capacity.cpu_budget %d)'
             % (a.gpus, workers, threads, a.gpus * workers * threads, budget)
         )
     return dict(

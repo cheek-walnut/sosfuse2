@@ -234,6 +234,8 @@ def test_precompile_settings_conflict(tmp_path):
         resolve_inputs(args, SolverSettings())
     args.profile_step_km = .125
     assert resolve_inputs(args, SolverSettings())[3].top_km == 80.125
+    polarized = SolverSettings(transport=Transport(flags=('AEROSOL_POL',)))
+    assert resolve_inputs(args, polarized)[3].top_km == 80.125
 
 
 def test_worker_bindings_roundtrip(monkeypatch):

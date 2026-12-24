@@ -132,8 +132,9 @@ def check_identity(meta, source, args):
     method = meta.get('table_method')
     producer = method.get('runner') if isinstance(method, dict) else None
     if producer == 'run_gpu_state_v3':
-        signature, hashes = signed_record(state, cfg, args.backend, args.reduced, 'depolarizing', meta.get('derived'))
-        if meta.get('polarization_model') != 'depolarizing':
+        model = cfg.get('polarization_model', 'depolarizing')
+        signature, hashes = signed_record(state, cfg, args.backend, args.reduced, model, meta.get('derived'))
+        if meta.get('polarization_model') != model:
             raise ValueError('polarization differs')
     elif producer == 'tables_from_sources':
         if meta.get('source_sha256') != source.sha256:

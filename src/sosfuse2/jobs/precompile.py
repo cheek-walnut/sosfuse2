@@ -129,7 +129,10 @@ def resolve_inputs(a, settings: SolverSettings) -> tuple[int, int, float, top.Do
     raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
     if isinstance(raw, dict) and 'polarization_model' in raw:
         raise ValueError('E_SETTINGS_KEYS: polarization_model is a run_state option; name AEROSOL_POL in SOSFUSE2_KERNEL_FLAGS')
-    cfg = validate_settings(raw, reduced=False, settings=settings) if a.settings_json else {}
+    # KERNEL_FLAGS may name AEROSOL_POL here; a settings file is checked as run_state does, which selects it from the state.
+    flags = tuple(f for f in settings.transport.flags if f != 'AEROSOL_POL')
+    checked = replace(settings, transport=replace(settings.transport, flags=flags))
+    cfg = validate_settings(raw, reduced=False, settings=checked) if a.settings_json else {}
 
     def choose(name: str, cli: int | None, setting, explicit: bool, default: int) -> int:
         if cli is not None and explicit and cli != setting:

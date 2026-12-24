@@ -214,6 +214,9 @@ def stream_tar(remote, key, dst):
                     p.wait()
         if expired.is_set():
             raise CacheStoreError('E_CACHE_RCLONE_TIMEOUT', 'cat after 7200 s') from failure
+        # A write that failed here (disk full) stopped rclone by closing its pipe, so the local error is the reason.
+        if isinstance(failure, OSError) and failure.errno is not None:
+            raise failure
         # A failed download is reported as such, even when it made the tar unreadable (rclone reason kept).
         if rc:
             err.seek(0)

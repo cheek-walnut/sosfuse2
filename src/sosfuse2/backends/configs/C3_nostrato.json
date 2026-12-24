@@ -8,10 +8,11 @@
   "automatic_flags": [
    "STRATO from enabled nonzero tau",
    "TROPO_MIE and AEROSOL_2L from state",
-   "LAYERED_AIR from layered density state"
+   "LAYERED_AIR from layered density state",
+   "AEROSOL_POL from polarized aerosols"
   ],
   "launch_rule": "Cell-subset launches reset synchronization counters before each chunk. Device launch budgets and SOSFUSE2_LAUNCH_CELLS determine chunking.",
-  "sh_combine": "SH_COMBINE requires an enabled stratosphere. The SH order is jobs/run_state.py SH_L.",
+  "sh_combine": "SH_COMBINE requires an enabled stratosphere. The SH order is solve/configuration.py SH_L.",
   "use": "States with the stratospheric layer disabled."
  }
 }

@@ -15,6 +15,7 @@ copied: it is consumed by the run).  Writes only under the scratch folder argume
 from sosfuse2.solve import endpoint_cells
 import copy
 import json
+import os
 import shutil
 import sys
 import time
@@ -25,6 +26,7 @@ if __name__ == '__main__':
 import numpy as np
 from sosfuse2.atmosphere.components import NCOMP
 from sosfuse2.solve import ray_geometry as G
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.foundation.timers import TIMERS
 
 from sosfuse2.checks.numerical_checks import within_tol
@@ -59,7 +61,8 @@ def main(work, v1_source):
     for H in (1.0, 1.2, 3.0):
         st = copy.deepcopy(G.normal_state())
         st['parameters']['scale_height_km'] = H
-        solvers[H] = G.create(work / f'prepare_H{H}', 'full', [550.0], 'numpy', 128, st)[:2]
+        solvers[H] = G.create(work / f'prepare_H{H}', 'full', [550.0], 'numpy', 128, st,
+                              settings=SolverSettings.from_environment(os.environ))[:2]
     s12 = solvers[1.2][0]
     content, v1sig = G.identity(s12, 1)
     v1 = cache / ('endpoints_' + v1sig)

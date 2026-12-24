@@ -46,6 +46,8 @@ class LaunchSplit(unittest.TestCase):
         for name in ('retired-profile', 'no-such-profile'):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: unknown'):
                 Device.from_environment({'SOSFUSE2_DEVICE_PROFILE': name})
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: unknown'):
+                device_profile.select(None, Device(profile=name))
 
     def test_modes(self):
         k = kernel({'SOSFUSE2_DEVICE_PROFILE': 'split'})

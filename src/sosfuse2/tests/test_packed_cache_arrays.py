@@ -9,6 +9,7 @@ cache. Bundle and ground arrays must match in dtype and shape and pass within_to
 
 from sosfuse2.solve import endpoint_cells
 import json
+import os
 import shutil
 import sys
 import time
@@ -32,6 +33,7 @@ sys.path.append(
 import sosfuse.geometry as old_geometry  # read-only oracle
 assert Path(old_geometry.__file__).resolve().is_relative_to(_ORACLE_DIR.resolve()), old_geometry.__file__
 from sosfuse2.solve import ray_geometry as new_geometry
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.foundation.timers import TIMERS
 
 from sosfuse2.checks.numerical_checks import within_tol
@@ -59,7 +61,8 @@ def same_arrays(a, b):
 def run(grid, root):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=False)
-    s, scope, _ = new_geometry.create(root / 'prepare', grid, [550.0], 'numpy', 128)
+    s, scope, _ = new_geometry.create(root / 'prepare', grid, [550.0], 'numpy', 128,
+                                         settings=SolverSettings.from_environment(os.environ))
     cache = root / 'cache'
     # Oracle: original prepare() with xp shim; v1 folder uses the current identity(s, 1).
     _, legacy = new_geometry.identity(s, 1)

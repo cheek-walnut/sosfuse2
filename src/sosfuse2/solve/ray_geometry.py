@@ -122,7 +122,7 @@ def identity(s, version):
 
 def aerosol_column(arrays, height, chunk=50_000, profile=None, domain=Domain(), *, workers, method, table_cache):
     """end_columns[:,1] from cached endpoints, operation-identical to
-    the total column calculation used by pack() (the integrate(...) call in this module).
+    the total column calculation used by endpoint_cells.pack() (its integrate(...) call).
 
     Same segment endpoints (the CSR keeps every diff>0 interval, and a dropped
     zero-width interval never has diff>1e-8), same per-segment expressions and

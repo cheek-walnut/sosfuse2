@@ -516,7 +516,7 @@ def check_polarization(cfg, backend, state, transport, mlx, *, persistent):
 def resolve_settings(cfg, state):
     """Per-state settings (A′ resolver): a profile_mean spectral block takes
     its q identity from this (effective) state; the shared cfg is never changed (a new copy is returned). Without a
-    profile_mean block the same cfg object comes back. Callers: run, run_extra, geometry_only, plan_queue.probe, reference-run worker."""
+    profile_mean block the same cfg object comes back. Callers: run, run_extra, geometry_only, plan_survey.probe, reference-run worker."""
     from sosfuse2.atmosphere import spectral
 
     domain = execution_domain(cfg, state)

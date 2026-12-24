@@ -111,9 +111,9 @@ def build_parser(*, description):
     )
     p.add_argument(
         '--extra-elevations',
-        help='M3: comma list, e.g. --extra-elevations=-3.5,-4.5,-6.5; table rows from a stored source, no solve',
+        help='comma list, e.g. --extra-elevations=-3.5,-4.5,-6.5; table rows from a stored source, no solve',
     )
-    p.add_argument('--source-out-name', help='M3: out_name whose <work-root>/tmp/<name>/source.npz is reused')
+    p.add_argument('--source-out-name', help='out_name whose <work-root>/tmp/<name>/source.npz is reused')
     p.add_argument('--attempt', type=int, default=1)
     p.add_argument('--group', type=int, default=32)
     p.add_argument('--batch', type=int, default=25)

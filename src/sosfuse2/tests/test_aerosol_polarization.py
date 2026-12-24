@@ -402,6 +402,30 @@ def test_stored_sources():
                                        batch=1, log=print, settings=SolverSettings())
 
 
+def test_batch_accepts_a_finished_polarized_run(tmp_path):
+    """tables_from_sources skips a table that run_state wrote with the option, instead of refusing its identity."""
+    from sosfuse2.atmosphere import components
+    from sosfuse2.jobs import run_metadata, tables_from_sources
+
+    inputs = next(s for s in configuration.read_states(paths.ASSETS / 'states_v2.json', True) if s['id'] == 'clear_34')
+    inputs = dict(inputs, troposphere_phase=dict(MIE))
+    a = options(tmp_path)
+    a.polarization_model = 'preserving'
+    cfg = configuration.settings_for(a, settings=SolverSettings())
+    tol = configuration.effective_tol(cfg)
+    signature, hashes = run_metadata.signed_record(inputs, cfg, 'numpy', True, 'preserving')
+    record = dict(state=components.canonical_state(inputs), backend='numpy', settings=cfg, anderson_tol=tol,
+                  polarization_model='preserving', external_optics_sha256=components.external_optics_manifest(hashes))
+    source = SimpleNamespace(state=inputs, header=SimpleNamespace(record=record, settings=cfg))
+    meta = dict(backend='numpy', mode='reduced-validation', anderson_tol=tol, id=inputs['id'],
+                parameters=inputs['parameters'], physics=components.physics(), optics_state=components.optics_state(inputs),
+                table_method=dict(runner='run_gpu_state_v3'), polarization_model='preserving', signature=signature, settings=cfg)
+    args = SimpleNamespace(backend='numpy', reduced=True)
+    tables_from_sources.check_identity(meta, source, args)
+    with pytest.raises(ValueError, match='polarization differs'):
+        tables_from_sources.check_identity(dict(meta, polarization_model='depolarizing'), source, args)
+
+
 def test_signature_names_the_tables_only_when_used():
     from sosfuse2.jobs import run_metadata
 

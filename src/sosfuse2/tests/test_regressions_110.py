@@ -1222,3 +1222,18 @@ def test_old_source_and_new_key_priority(tmp_path, monkeypatch):
     arrays['source_contract'] = '{}'
     np.savez(path, **arrays, source_record=json.dumps(record))
     assert radiance_table.load_source(path, solver, [550.0], cfg=settings, backend='numpy', solver_settings=SolverSettings()).shape == (1, 571, 1)
+
+
+def test_full_disk_during_a_download_is_not_reported_as_rclone(tmp_path, monkeypatch):
+    """The failed write closes rclone's pipe, so rclone fails too; the disk is still the reason."""
+    writer = [sys.executable, '-c', "import sys\nwhile True: sys.stdout.buffer.write(bytes(1 << 16))"]
+    monkeypatch.setattr(cache_transfer, 'rclone_cmd', lambda args: writer)
+
+    def full(stream, key, dst):
+        stream.read(1)
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    monkeypatch.setattr(cache_transfer, 'extract_tar', full)
+    with pytest.raises(OSError) as caught:
+        cache_transfer.stream_tar('remote', 'key', tmp_path)
+    assert caught.value.errno == errno.ENOSPC

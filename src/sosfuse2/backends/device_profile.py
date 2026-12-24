@@ -81,7 +81,7 @@ def select(device_name, device):
     forced = device.profile
     budget, target, pause, cells = device.budget_seconds, device.target_seconds, device.pause_ms, device.cells
     if forced:
-        name, reason = forced, 'env SOSFUSE2_DEVICE_PROFILE'
+        name, reason = parse_profile(forced, table), 'env SOSFUSE2_DEVICE_PROFILE'
     elif device_name is None:
         name, reason = 'mac', 'no CUDA device'
     else:

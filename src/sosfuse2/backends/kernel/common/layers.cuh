@@ -37,7 +37,7 @@ __device__ __forceinline__ float grazing_square(float e, float fine, float h, fl
 }
 
 // Closed-form air column from height h toward the Sun (z along solar axis).
-// Matches backends/numpy_reference.py::layer_sun_column in FP32 order.
+// Matches backends/numpy_layers.py::layer_sun_column in FP32 order.
 __device__ float layer_sun_column(float h, float z, const AirLayers &layers) {
     float column = 0.f;
     float d_lo = ((layers.edge[0] - h) + layers.fine[0]) * ((12742.f + layers.edge[0]) + h);
