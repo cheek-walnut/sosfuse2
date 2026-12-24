@@ -5,11 +5,12 @@ not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are describe
 
 ## Unreleased
 
-Grids, defaults, output signatures and tables do not change. Cache keys of package code change, so geometry, column and observer caches are rebuilt once.
+Grids, defaults and tables do not change. Cache keys of package code change, so geometry, column and observer caches are rebuilt once.
+Output signatures include the package code: a run into an output folder of 1.20.0 stops with `E_OUTPUT_IDENTITY`, so use a new `--work-root` or `--out-name`.
 
 - **Repeated refusals** are decided in one function per rule: the air above 80 km (`E_SETTINGS_TOP`), refracted beams in a persistent service
   (`E_REFRACTION_BACKEND`), captured and received ray counts (`E_REPLAY_COUNT`), and the assets and bin count of a spectral block
-  (`E_SPECTRAL_MISMATCH`). The same inputs stop with the same codes; some messages now name the counts or the file.
+  (`E_SPECTRAL_MISMATCH`). Every input refused before is still refused; some messages now name the counts or the file.
 
 ## 1.20.0
 

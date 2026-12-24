@@ -518,6 +518,15 @@ def test_source_rejects_different_solar_setting(tmp_path, molecular):
                                            full_settings=full, solver_settings=SolverSettings())
 
 
+def test_restored_source_refuses_other_transports(tmp_path, molecular):
+    from sosfuse2.backends.transport_settings import Mlx
+
+    path, _ = stored_source(tmp_path, molecular, solar_refraction=True)
+    with pytest.raises(ValueError, match='^E_REFRACTION_BACKEND: .*found MLX transport$'):
+        radiance_table.restored_settings(path, molecular.fuse_state, True, 'numpy',
+                                         settings=SolverSettings(mlx=Mlx(enabled=True)))
+
+
 def test_view_override_requeries_one_source(tmp_path, molecular, monkeypatch):
     path, _ = stored_source(tmp_path, molecular, solar_refraction=True)
     states = tmp_path / 'states.json'

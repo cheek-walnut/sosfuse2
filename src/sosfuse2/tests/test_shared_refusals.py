@@ -100,6 +100,16 @@ def longer(result):
     return result[0], [*result[1], result[1][0]]
 
 
+def with_unused_pack(batches, results):
+    """One more captured pack together with its result: only the query can tell that it never asked for it."""
+    packs = batches[0]['captured'][0]
+    if isinstance(results[0], np.ndarray):
+        results[0] = np.concatenate([results[0], results[0][:len(packs[0]['d'])]])
+    else:
+        results[0] = tuple([*order, order[0]] for order in results[0])
+    packs.append(packs[0])
+
+
 COUNTS = dict(
     missing_batch=lambda batches, results: results.pop(),
     extra_batch=lambda batches, results: results.append(results[0]),
@@ -108,6 +118,7 @@ COUNTS = dict(
     unknown_row=lambda batches, results: batches[1].update(part=[2]),
     row_without_packs=lambda batches, results: batches[0]['part'].append(1),
     leftover_result=lambda batches, results: results.append(longer(results.pop())),
+    unused_pack=with_unused_pack,
     uncaptured_pack=lambda batches, results: batches[0]['captured'][0].pop(),
 )
 
