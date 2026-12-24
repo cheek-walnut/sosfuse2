@@ -2,7 +2,7 @@
 
 ## Where the kernels stand
 
-If you want to make a kernel faster, start here. An NVIDIA L4 (24 GB, 72 W) ran the launches of
+If you want to make a kernel faster, start here. A 24 GB NVIDIA GPU ran the launches of
 `tools/try_kernel.py` with `SOSFUSE2_DEVICE_PROFILE=split`, once for the time and once under Nsight Compute for the
 counters. The counters are from the longest launch of each kernel that was measured.
 
