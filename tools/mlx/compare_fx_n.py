@@ -53,7 +53,9 @@ def parallel_evaluation(pool, workers, scratch):
             for n in {g["nq"] for g in cells}:
                 c = s.kernel.setup(s, n)
                 optics = c["density_optics"]
-                compact = SimpleNamespace(geometry_segments=optics["old"].geometry_segments)
+                old = optics["old"]
+                compact = SimpleNamespace(geometry_segments=old.geometry_segments, columns=old.columns,
+                                          table_cache=old.table_cache)
                 constants[n] = dict(c, density_optics=dict(optics, old=compact))
             path = Path(scratch) / str(len(groups))
             with path.open("xb") as stream:
