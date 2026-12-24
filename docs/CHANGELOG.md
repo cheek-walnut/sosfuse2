@@ -3,7 +3,7 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
-## Unreleased
+## 1.19.0
 
 Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full grid: alone, in a persistent queue, and with refraction. Cache keys of package code change, so geometry, column and observer caches are rebuilt once.
 
@@ -34,7 +34,7 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
 - **Settings travel with the solve.** Transport, device, MLX and iteration settings are small
   dataclasses with a `from_environment` constructor, and `Kernel` receives them as arguments; its `flags`
   argument is gone. Variable names and defaults did not change. `create_configured` accepts them as `settings=`.
-  `state_settings`, `validate_settings`, `restored_settings` and `load_source` need theirs and no longer fall back
+  `engine.create`, `ray_geometry.create`, `state_settings`, `validate_settings`, `restored_settings` and `load_source` need theirs and no longer fall back
   to the environment or skip a missing `cfg`; `numerical_environment` needs the environment it records.
 - **Environment variables are read once.** Commands work on a copy of the environment and no longer write their options
   into it. `create_configured` without `settings` reads the environment when it is called, so a variable changed after
@@ -61,6 +61,8 @@ Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full 
 - **Imports.** Names outside the public API moved with their code. `solve/source_solver.py` still exports
   `Solver`, but other names must be imported from the module that defines them. Code that replaces
   `REFERENCE_DATA` or `RECORDS` of the reference checks must do so in `checks/reference_store.py`.
+- **Smaller fixes.** A cache download that fills the disk reports `E_CACHE_DISK_FULL` instead of an `rclone` failure.
+  `stokes` answers an unknown `--config` with a usage error.
 
 ## 1.18.1
 
