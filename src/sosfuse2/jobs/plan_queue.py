@@ -173,6 +173,7 @@ def _inputs(a, ids, files, columns, attach_root, settings):
         attach_cache=str(attach_root.resolve()) if attach_root is not None else 'off',
         **{name: settings.execution_value(name) for name in SURVEY_VALUES},
         options=profile_options(a),
+        polarization_model=run_file.polarization_model(a.run_file),
     )
 
 
@@ -214,8 +215,6 @@ def plan_queue(a, environ: Mapping[str, str] | None = None):
     a = argparse.Namespace(**vars(a))
     a.run_file = getattr(a, 'run_file', None) or run_file.load(a.settings_json)
     a.execution = read_execution(a, environ)
-    if a.column_workers is not None:
-        a.execution.set('column_workers', a.column_workers, 'option')
     settings = SolverSettings.resolve(a.execution.values, environ)
     cfg, ids, states, files = planning_states(a, settings)
     res = resources(a, len(ids), environ, settings)

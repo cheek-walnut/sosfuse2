@@ -248,7 +248,7 @@ def main():
     flags = set(transport.flags)
     if not a.no_strato:
         flags.add('STRATO')
-    if a.run_file.state.get('polarization_model') == 'preserving':
+    if run_file.polarization_model(a.run_file) == 'preserving':
         flags.update(('AEROSOL_POL', 'TROPO_MIE'))
     config = resolve_config(flags, W=W)
     transport = replace(transport, flags=config.flags)

@@ -177,6 +177,14 @@ def load(path):
     return RunFile(parts.settings, parts.state, parts.execution, parts.options, hashlib.sha256(raw).hexdigest())
 
 
+def polarization_model(file):
+    """The aerosol polarization of the file, for a command without the option --polarization-model."""
+    model = file.state.get('polarization_model', 'depolarizing')
+    if model not in ('depolarizing', 'preserving'):
+        raise ValueError(f'E_RUN_FILE: state.polarization_model must be depolarizing or preserving, got {model!r}')
+    return model
+
+
 def settings_sha(settings):
     """Identity of a settings block; spacing and key order do not change it."""
     return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
@@ -230,6 +238,7 @@ class Execution:
     values: dict = field(default_factory=dict)
     sources: dict = field(default_factory=dict)
     retired: tuple = ()  # the retired variables this command read
+    file_sha256: str | None = None
 
     def set(self, name, value, source):
         self.values[name] = check(name, value, name)
@@ -269,6 +278,7 @@ def execution(environ, file=None, options: Mapping[str, Any] | None = None):
     options = options or {}
     result = Execution(dict(file.execution) if file else {})
     result.sources = dict.fromkeys(result.values, 'file')
+    result.file_sha256 = file.sha256 if file else None
     used = []
     for name, variable in VARIABLES.items():
         text = environ.pop(variable, None)
@@ -337,7 +347,7 @@ def inherited(a, execution):
 def record(environ, execution, settings, a=None):
     """The `run_inputs` block of meta.json: the resolved values with their sources, outside the signature."""
     file = getattr(a, 'run_file', None) or RunFile()
-    known = dict(file_sha256=file.sha256, sources=sources(execution, a))
+    known = dict(file_sha256=execution.file_sha256, sources=sources(execution, a))
     if environ.get(SOURCES_ENV):
         known = json.loads(environ[SOURCES_ENV])
 

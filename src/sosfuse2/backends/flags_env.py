@@ -109,6 +109,8 @@ def read_execution(args, environ):
     if typed:
         given = dict(ground_sh=args.ground_sh, device_profile=args.device_profile, block_size=block)
         options.update((name, value) for name, value in given.items() if value is not None)
+    if getattr(args, 'column_workers', None) is not None:  # plan_queue
+        options['column_workers'] = args.column_workers
     file = getattr(args, 'run_file', None)
     if file is None:
         file = run_file.load(getattr(args, 'settings_json', None))

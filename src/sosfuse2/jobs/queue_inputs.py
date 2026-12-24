@@ -98,7 +98,7 @@ def profile_options(args):
 def planning_states(args, settings):
     """Return solver settings, ordered IDs, effective states and the input hashes for a full-grid plan."""
     options = SimpleNamespace(reduced=False, settings_json=args.settings_json, **profile_options(args))
-    options.polarization_model = args.run_file.state.get('polarization_model', 'depolarizing')
+    options.polarization_model = run_file.polarization_model(args.run_file)
     cfg = configuration.settings_for(options, read_json=lambda _: args.run_file.settings, settings=settings)
     runnable, files = _state_files(args.states)
     files['settings_sha256'] = run_file.settings_sha(args.run_file.settings)
@@ -154,6 +154,8 @@ def _check_options(args, inputs):
     if bool(args.reduced) != inputs.get('reduced', False):
         changed.append('reduced')
     changed += [name for name in SURVEY_VALUES if args.solver.execution_value(name) != inputs.get(name)]
+    if args.polarization_model != inputs.get('polarization_model'):
+        changed.append('polarization_model')
     if args.geometry_layers != inputs.get('geometry_layers'):
         changed.append('geometry_layers')
     if changed:

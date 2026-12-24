@@ -42,7 +42,8 @@ def probe_context():
 
 # The fields of a small plan that the pipeline reads beside its inputs and GPU lists.
 PLAN = dict(version=queue_inputs.PLAN_VERSION, resources=dict(workers=1, pools=dict.fromkeys(run_file.POOLS, 1)))
-SURVEY = dict(settings_sha256=run_file.settings_sha({}), column_method='table-v1', sun_method='gl', host_cache=True)
+SURVEY = dict(settings_sha256=run_file.settings_sha({}), column_method='table-v1', sun_method='gl', host_cache=True,
+              polarization_model='depolarizing')
 
 
 # The logged runs used nr20/nphi64; replay that grid with the current geometry identity.

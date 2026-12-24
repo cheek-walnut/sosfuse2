@@ -212,3 +212,37 @@ def test_commands_with_stored_physics_say_that_they_ignore_it(tmp_path, capsys):
     execution = flags_env.read_execution(parser.parse_args(['--settings-json', str(path)]), dict(os.environ))
     assert execution.values['ksplit'] == 0
     assert 'W_RUN_FILE' in capsys.readouterr().err
+
+
+def test_plan_queue_column_workers_replace_a_wrong_variable():
+    args = argparse.Namespace(column_workers=2, settings_json=None)
+    execution = flags_env.read_execution(args, {'SOSFUSE2_COLUMN_WORKERS': 'bad'})
+    assert (execution.values['column_workers'], execution.sources['column_workers']) == (2, 'option')
+
+
+def test_a_changed_polarization_model_makes_a_plan_stale(tmp_path):
+    from sosfuse2.jobs import queue_inputs
+
+    path = write(tmp_path / 'run.json', state=dict(polarization_model='preserving'))
+    a = run_file.parse_args(pipeline_options.parser(), ['--settings-json', str(path)])
+    a = pipeline_options.read_settings(a, {})
+    inputs = dict(
+        options=queue_inputs.profile_options(a), settings_sha256=run_file.settings_sha({}), geometry_layers=2,
+        **{name: a.solver.execution_value(name) for name in queue_inputs.SURVEY_VALUES},
+    )
+    queue_inputs._check_options(a, dict(inputs, polarization_model='preserving'))
+    with pytest.raises(ValueError, match='E_PIPELINE_PLAN_STALE.*polarization_model'):
+        queue_inputs._check_options(a, dict(inputs, polarization_model='depolarizing'))
+
+
+def test_the_record_of_a_table_command_has_the_hash_of_the_file(tmp_path):
+    file = run_file.load(write(tmp_path / 'run.json', execution=dict(ksplit=0)))
+    settings, given = resolve({}, file)
+    assert run_file.record({}, given, settings)['file_sha256'] == file.sha256
+
+
+def test_precompile_refuses_an_unknown_polarization_model(tmp_path, monkeypatch):
+    path = write(tmp_path / 'run.json', state=dict(polarization_model='preservng'))
+    monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path), '--settings-json', str(path)])
+    with pytest.raises(ValueError, match='^E_RUN_FILE: state.polarization_model'):
+        precompile.main()
