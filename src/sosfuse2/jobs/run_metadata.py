@@ -107,6 +107,7 @@ def _record_troposphere(meta, s):
 def _provenance(inputs, a):
     return dict(
         numerical_environment=inputs.numerical_environment,
+        run_inputs=inputs.run_inputs,
         complete=True,
         record_format=RECORD_FORMAT,
         physics=physics(),

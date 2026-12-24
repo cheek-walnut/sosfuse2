@@ -14,8 +14,8 @@ import sys
 import unittest
 
 from sosfuse2.solve.solver_settings import SolverSettings
-from sosfuse2.backends.transport_settings import Device
-from sosfuse2.foundation import paths
+from sosfuse2.foundation import paths, run_file
+from sosfuse2.precompute.preparation_settings import Preparation
 from sosfuse2.jobs import (
     pipeline_options, plan_commands, plan_queue, plan_report, plan_survey, queue_capacity, queue_inputs, queue_schedule,
 )
@@ -38,6 +38,11 @@ def probe_context():
     from sosfuse2.precompute.preparation_settings import Preparation
 
     return SimpleNamespace(columns=ColumnSettings(), preparation=Preparation())
+
+
+# The fields of a small plan that the pipeline reads beside its inputs and GPU lists.
+PLAN = dict(version=queue_inputs.PLAN_VERSION, resources=dict(workers=1, pools=dict.fromkeys(run_file.POOLS, 1)))
+SURVEY = dict(settings_sha256=run_file.settings_sha({}), column_method='table-v1', sun_method='gl', host_cache=True)
 
 
 # The logged runs used nr20/nphi64; replay that grid with the current geometry identity.
@@ -311,7 +316,7 @@ class PlanQueueTests(unittest.TestCase):
             args = pipeline_options.parser().parse_args(
                 ['--states', str(PURPLE), '--plan', str(on), '--settings-json', str(self.root / 'nphi64.json'), *extra]
             )
-            return queue_inputs.resolve_plan(args)
+            return queue_inputs.resolve_plan(pipeline_options.read_settings(args, {}))
 
         self.assertTrue(resolve('--stratosphere', 'on').ids)
         with self.assertRaisesRegex(
@@ -401,7 +406,8 @@ def test_resources_counts_every_gpu_against_the_cpu_budget(monkeypatch):
     monkeypatch.setattr(queue_capacity, 'cpu_budget', lambda: 8)
 
     def resources(gpus, workers, threads):
-        return plan_commands.resources(SimpleNamespace(gpus=gpus, workers_per_gpu=workers, column_workers=threads), 8, {}, Device())
+        settings = SolverSettings(preparation=Preparation(column_workers=threads))
+        return plan_commands.resources(SimpleNamespace(gpus=gpus, workers_per_gpu=workers), 8, {}, settings)
 
     with pytest.raises(ValueError, match=r'E_PLAN_CPU_BUDGET: 2 GPUs x 4 workers x 2 column workers = 16 exceeds .* 8'):
         resources(2, 4, 2)
@@ -409,7 +415,7 @@ def test_resources_counts_every_gpu_against_the_cpu_budget(monkeypatch):
     assert resources(1, 4, 2)['workers'] == 4
     with pytest.raises(ValueError, match='E_PLAN_CPU_BUDGET'):
         resources(1, 5, 2)  # one GPU: the check is the old one
-    auto = plan_commands.resources(SimpleNamespace(gpus=2, workers_per_gpu=None, column_workers=None), 8, {}, Device())
+    auto = plan_commands.resources(SimpleNamespace(gpus=2, workers_per_gpu=None), 8, {}, SolverSettings())
     assert 2 * auto['workers'] * auto['column_workers'] <= 8  # the automatic choice never trips its own check
 
 
@@ -425,7 +431,7 @@ def test_resources_warns_and_uses_the_pipeline_budget_when_the_cpu_probe_fails(m
 
     monkeypatch.setattr(available_cpus, 'cores', failing)
     with pytest.warns(RuntimeWarning, match=r'^W_PLAN_CPU_PROBE: OSError$'):
-        found = plan_commands.resources(SimpleNamespace(gpus=1, workers_per_gpu=None, column_workers=None), 4, {}, Device())
+        found = plan_commands.resources(SimpleNamespace(gpus=1, workers_per_gpu=None), 4, {}, SolverSettings())
     assert found['cores'] == 8  # the pipeline budget itself, not a smaller stand-in
     assert found['workers'] * found['column_workers'] <= 8
 
@@ -438,7 +444,7 @@ def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path, monkey
     a = SimpleNamespace(
         work_root=tmp_path / 'work', states=tmp_path / 'states.json', geometry_cache=tmp_path / 'geometry',
         geometry_layers=1, settings_json=None, stratosphere=None, density_profile=None, ozone_profile=None,
-        rayleigh_column=None,
+        rayleigh_column=None, execution=run_file.Execution(),
     )
     res = dict(workers=2, column_workers=2)
     pair = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
@@ -458,28 +464,23 @@ def test_commands_give_each_gpu_of_a_plan_its_own_per_user_lock(tmp_path, monkey
 
 
 def test_queues_of_a_multi_gpu_plan_share_the_preparation_pools(tmp_path, monkeypatch):
-    """Each GPU's pipeline divides the host by its own states only, so the plan passes the share of all queues."""
-    import shlex
-
+    """Each GPU's pipeline divides the host by its own states only, so the plan holds the share of all queues."""
     monkeypatch.setattr(plan_commands, 'default_workers', lambda: 8)
     a = plan_queue.parser().parse_args(
         ['--states', 'states.json', '--geometry-cache', 'geo', '--out', str(tmp_path / 'plan.json')]
     )
-    res = dict(workers=2, column_workers=1)
 
-    def environment(lists, environ=None):
-        plan_commands.commands(a, lists, None, None, a.out, res, {} if environ is None else environ)
-        words = [shlex.split(g['command']) for g in lists if g['ids']]
-        return [dict(w.split('=', 1) for w in row[:row.index('--states')] if '=' in w) for row in words]
-
-    def pools(env):
-        return [env.get(f'SOSFUSE2_{name}_WORKERS') for name in ('COLUMN', 'SUN', 'GROUND', 'GEOMETRY')]
+    def pools(lists, **values):
+        a.execution = run_file.Execution(values)
+        res = dict(workers=2, column_workers=1)
+        plan_commands.commands(a, lists, None, None, a.out, res, {})
+        assert not any(name in g['command'] for g in lists if g['ids'] for name in run_file.VARIABLES.values())
+        return [res['pools'][name] for name in run_file.POOLS]
 
     pair = [dict(gpu=0, ids=['a', 'b']), dict(gpu=1, ids=['c', 'd'])]
-    assert [pools(env) for env in environment(pair)] == [['1', '2', '2', '2']] * 2  # 2 queues x 2 states x 2 = 8
-    for lists in ([dict(gpu=0, ids=['a'])], [dict(gpu=0, ids=['a']), dict(gpu=1, ids=[])]):
-        assert [pools(env) for env in environment(lists)] == [['1', None, None, None]]  # one queue: the pipeline's own
-    assert [pools(env) for env in environment(pair, {'SOSFUSE2_SUN_WORKERS': '5'})] == [['1', None, '2', '2']] * 2  # inherited from the shell
+    assert pools(pair) == [1, 2, 2, 2]  # 2 queues x 2 states x 2 = 8
+    assert pools([dict(gpu=0, ids=['a']), dict(gpu=1, ids=[])]) == [1, 4, 4, 4]
+    assert pools(pair, sun_workers=5) == [1, 5, 2, 2]
 
 
 def test_visible_device_mapping(tmp_path, monkeypatch):
@@ -489,6 +490,7 @@ def test_visible_device_mapping(tmp_path, monkeypatch):
     a = plan_queue.parser().parse_args(
         ['--states', 'states.json', '--geometry-cache', 'geo', '--out', str(tmp_path / 'plan.json')]
     )
+    a.execution = run_file.Execution()
     res = dict(workers=1, column_workers=1)
     for first, second in [('2', '3'), ('GPU-1234', 'GPU-5678')]:
         environ = {'CUDA_VISIBLE_DEVICES': f'{first},{second}'}
@@ -512,6 +514,7 @@ def test_idle_gpu_and_geometry_retention(tmp_path):
         ['--states', 'states.json', '--geometry-cache', 'geo', '--out', str(tmp_path / 'plan.json'),
          '--geometry-layers', '1']
     )
+    a.execution = run_file.Execution()
     res = dict(workers=1, column_workers=1)
     idle = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=[])]
     plan_commands.commands(a, idle, None, None, a.out, res, {})
@@ -649,13 +652,13 @@ def test_plan_with_two_lists_for_one_gpu_is_refused(tmp_path):
     states.write_text(json.dumps(dict(states=[dict(id=i, runnable=True) for i in 'ab'])))
     args = pipeline_options.parser().parse_args(['--states', str(states), '--plan', str(path), '--plan-gpu', '0'])
     options = ('stratosphere', 'density_profile', 'ozone_profile', 'rayleigh_column')
-    inputs = dict(states_sha256=hashlib.sha256(states.read_bytes()).hexdigest(), geometry_layers=args.geometry_layers,
+    inputs = dict(SURVEY, states_sha256=hashlib.sha256(states.read_bytes()).hexdigest(), geometry_layers=args.geometry_layers,
                   options={k: getattr(args, k) for k in options}, ids=['a', 'b'])
 
     def resolve(second):
-        path.write_text(json.dumps(dict(version=1, inputs=inputs, gpus=[dict(gpu=0, ids=['a']), dict(gpu=second, ids=['b'])])))
+        path.write_text(json.dumps(dict(PLAN, inputs=inputs, gpus=[dict(gpu=0, ids=['a']), dict(gpu=second, ids=['b'])])))
         args.ids = None
-        return queue_inputs.resolve_plan(args).ids
+        return queue_inputs.resolve_plan(pipeline_options.read_settings(args, {})).ids
 
     assert resolve(1) == 'a'
     with pytest.raises(ValueError, match='E_PIPELINE_PLAN: GPU lists'):
@@ -670,13 +673,13 @@ def test_plan_checks_the_complete_assignment_before_returning_one_queue(tmp_path
 
     states, plan = tmp_path / 'states.json', tmp_path / 'plan.json'
     states.write_text(json.dumps(dict(states=[dict(id=name, runnable=True) for name in ('a', 'b')])))
-    inputs = dict(states_sha256=hashlib.sha256(states.read_bytes()).hexdigest(), geometry_layers=2, ids=['a', 'b'])
+    inputs = dict(SURVEY, states_sha256=hashlib.sha256(states.read_bytes()).hexdigest(), geometry_layers=2, ids=['a', 'b'])
     args = pipeline_options.parser().parse_args(['--states', str(states), '--plan', str(plan)])
 
     def resolve(metadata, *rows):
-        plan.write_text(json.dumps(dict(version=1, inputs=metadata, gpus=rows)))
+        plan.write_text(json.dumps(dict(PLAN, inputs=metadata, gpus=rows)))
         args.ids = None
-        return queue_inputs.resolve_plan(args).ids
+        return queue_inputs.resolve_plan(pipeline_options.read_settings(args, {})).ids
 
     full = dict(gpu=0, ids=['b', 'a'])
     first, second = dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])
@@ -817,10 +820,17 @@ def test_plan_binds_the_inputs_used_before_a_probe(tmp_path, monkeypatch):
     assert plan['items']['geometry:missing']['states'] == [state['id'], 'p']
 
     def resolve():
-        return queue_inputs.resolve_plan(pipeline_options.parser().parse_args([*args, '--plan', str(out)]))
+        return queue_inputs.resolve_plan(
+            pipeline_options.read_settings(pipeline_options.parser().parse_args([*args, '--plan', str(out)]), {})
+        )
 
+    assert plan['inputs']['settings_sha256'] == run_file.settings_sha({})
     for name, path in [('states', states), ('parent', parent), ('settings', settings)]:
-        assert plan['inputs'][name + '_sha256'] == hashlib.sha256(original[path]).hexdigest()
+        if name == 'settings':
+            assert resolve().ids  # a new line does not change the settings
+            path.write_text('{"L": 24}')
+        else:
+            assert plan['inputs'][name + '_sha256'] == hashlib.sha256(original[path]).hexdigest()
         with pytest.raises(ValueError, match='^E_PIPELINE_PLAN_STALE: .*' + name):
             resolve()
         path.write_bytes(original[path])
@@ -834,6 +844,7 @@ def test_commands_name_the_settings_file_from_any_folder(tmp_path, monkeypatch):
     a = plan_queue.parser().parse_args(
         ['--states', 'states.json', '--geometry-cache', 'geo', '--out', 'plan.json', '--settings-json', 'grid.json']
     )
+    a.execution = run_file.Execution()
     row = [dict(gpu=0, ids=['a'])]
     plan_commands.commands(a, row, None, None, a.out, dict(workers=1, column_workers=1), {})
     words = shlex.split(row[0]['command'])

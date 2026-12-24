@@ -472,7 +472,7 @@ def test_refraction_backend_and_settings(tmp_path, monkeypatch):
     for name, value in [('SOSFUSE2_KSPLIT', '1'), ('SOSFUSE2_KERNEL_FLAGS', 'WARM_RAYSPLIT'),
                         ('SOS_PERSISTENT_ROOT', str(tmp_path))]:
         with pytest.raises(ValueError, match='E_REFRACTION_BACKEND'):
-            check_refraction_backend(cfg, 'cupy', Transport.from_environment({name: value}), Mlx(),
+            check_refraction_backend(cfg, 'cupy', SolverSettings.from_environment({name: value}).transport, Mlx(),
                                      persistent=name == 'SOS_PERSISTENT_ROOT')
 
 

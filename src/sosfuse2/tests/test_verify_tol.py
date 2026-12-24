@@ -1,9 +1,9 @@
 """CPU negative controls for the KSPLIT numerical tolerance."""
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends import vram_budget
 import numpy as np
 import pytest
-from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.solve.ksplit_tolerance import compare_tol, compare_chunks
 
 
@@ -73,13 +73,13 @@ def test_zero_scale_and_tolerance():
 @pytest.mark.parametrize('key', ['RTOL', 'ATOL'])
 def test_env_invalid(value, key):
     with pytest.raises(ValueError, match='E_KSPLIT_VERIFY'):
-        Transport.from_environment({'SOSFUSE2_KSPLIT_VERIFY_' + key: value})
+        SolverSettings.from_environment({'SOSFUSE2_KSPLIT_VERIFY_' + key: value}).transport
 
 
 def test_env_defaults_and_override():
-    defaults = Transport.from_environment({})
+    defaults = SolverSettings.from_environment({}).transport
     assert (defaults.verify_rtol, defaults.verify_atol) == (1e-5, 1e-7)
-    settings = Transport.from_environment({'SOSFUSE2_KSPLIT_VERIFY_RTOL': '0', 'SOSFUSE2_KSPLIT_VERIFY_ATOL': '.1'})
+    settings = SolverSettings.from_environment({'SOSFUSE2_KSPLIT_VERIFY_RTOL': '0', 'SOSFUSE2_KSPLIT_VERIFY_ATOL': '.1'}).transport
     assert (settings.verify_rtol, settings.verify_atol) == (0.0, 0.1)
 
 

@@ -7,7 +7,7 @@ import json
 import os
 import re
 
-from sosfuse2.foundation import top
+from sosfuse2.foundation import run_file, top
 from sosfuse2.foundation.top import TOP_KM
 
 # Production kernel SH order. 16 = production with SH_COMBINE in backends/configs/C3.json (measured:
@@ -31,30 +31,12 @@ def effective_tol(settings):
 AUTO_FLAGS = ('STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR', 'AEROSOL_POL')
 
 
-def numerical_environment(scope, environ):
-    """Settings of the invocation that generated a table. A query can reuse an older source."""
-    from sosfuse2.atmosphere.column_settings import ColumnSettings
-    from sosfuse2.backends.transport_settings import Mlx
-
-    # Validate MLX options here even though the record keeps the raw strings.
-    Mlx.from_environment(environ)
-    return numerical_record(scope, environ, ColumnSettings.from_environment(environ))
-
-
 def numerical_record(scope, environ, columns):
+    """Settings of the invocation that generated a table. A query can reuse an older source."""
     from sosfuse2.foundation.host_limits import THREAD_ENV
 
-    # Include explicit overrides only. Unset values may depend on the device, geometry or memory.
-    # Preserve whitespace because some switches distinguish an empty value from an unset one.
-    names = (
-        'DETERMINISTIC', 'MLX', 'MLX_TILE_SAMPLES', 'SUN_METHOD', 'COLUMN_METHOD',
-        'COLUMN_WORKERS', 'SUN_WORKERS', 'GROUND_WORKERS', 'GEOMETRY_WORKERS', 'HOST_CACHE',
-        'KERNEL_FLAGS', 'BLOCK_SIZE', 'FMAD', 'FASTMATH', 'DEVICE_PROFILE',
-        'LAUNCH_BUDGET_SECONDS', 'LAUNCH_TARGET_SECONDS', 'LAUNCH_CELLS', 'LAUNCH_PAUSE_MS',
-        'POOL_LIMIT_GIB', 'FIELD_RESERVE', 'FIELD_RESERVE_MIN', 'ANDERSON_HISTORY', 'GROUND_SH_L',
-        'KSPLIT', 'KSPLIT_FALLBACK', 'KSPLIT_AERO_MB', 'KSPLIT_VERIFY', 'FL_PROJECT',
-        'STRATO_HOST_COMPONENT_RADIUS', 'STRATO_HOST_NOPREFIX',
-    )
+    # Diagnostic and thread variables as given. The execution values are in the `run_inputs` block.
+    names = ('KSPLIT_VERIFY', 'FL_PROJECT', 'STRATO_HOST_COMPONENT_RADIUS', 'STRATO_HOST_NOPREFIX')
     keys = ['SOSFUSE2_' + name for name in names]
     keys.extend(THREAD_ENV)
     return dict(scope=scope, sun_method=columns.sun_method, column_method=columns.main_method,
@@ -74,11 +56,11 @@ def kernel_settings(block_size=None, *, settings=None):
     allowed = [f for f in KERNEL_FLAGS if f not in AUTO_FLAGS]
     if set(flags) - set(allowed):
         raise ValueError(
-            'E_KERNEL_FLAGS: SOSFUSE2_KERNEL_FLAGS from ' + ','.join(allowed) + ' (physical selectors are automatic)'
+            'E_KERNEL_FLAGS: kernel_flags from ' + ','.join(allowed) + ' (physical selectors are automatic)'
         )
     requested = settings.block_size
     if requested and block_size is not None and block_size != requested:
-        raise ValueError('E_KERNEL_BLOCK_SIZE: --block-size disagrees with SOSFUSE2_BLOCK_SIZE')
+        raise ValueError('E_KERNEL_BLOCK_SIZE: the requested block size disagrees with settings.block_size')
     block = block_size or requested or 128
     ground_order = settings.transport.ground_sh
     if not flags and block == 128 and not ground_order:
@@ -311,7 +293,7 @@ def _read_json(path):
 
 def settings_for(a, *, read_json=_read_json, settings=None):
     """Grid settings of parsed run options. Without solver settings, kernel_settings reads the environment."""
-    raw = read_json(a.settings_json) if a.settings_json else {}
+    raw = run_file.sections(read_json(a.settings_json)).settings if a.settings_json else {}
     if isinstance(raw, dict) and 'polarization_model' in raw:
         raise ValueError('E_SETTINGS_KEYS: select polarization_model with --polarization-model')
     if getattr(a, 'polarization_model', 'depolarizing') != 'depolarizing' and isinstance(raw, dict):
@@ -473,7 +455,7 @@ def check_layer_backend(cfg, backend, state, transport, mlx, *, persistent):
     if recorded.get('flags') or recorded.get('ground_sh') or transport.flags or transport.ground_sh:
         reasons.append('kernel flags or ground SH')
     if transport.ksplit:
-        reasons.append('SOSFUSE2_KSPLIT')
+        reasons.append('ksplit')
     if transport.verify:
         reasons.append('SOSFUSE2_KSPLIT_VERIFY')
     if transport.fl_project:
@@ -505,7 +487,7 @@ def check_polarization(cfg, backend, state, transport, mlx, *, persistent):
     if recorded.get('flags') or recorded.get('ground_sh') or transport.flags or transport.ground_sh:
         reasons.append('kernel flags or ground SH')
     if transport.ksplit:
-        reasons.append('SOSFUSE2_KSPLIT')
+        reasons.append('ksplit')
     if transport.verify:
         reasons.append('SOSFUSE2_KSPLIT_VERIFY')
     if reasons:

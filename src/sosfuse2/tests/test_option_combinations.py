@@ -20,7 +20,7 @@ import pytest
 from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.atmosphere import density
 from sosfuse2.foundation import available_cpus
-from sosfuse2.jobs import run_options, run_state as rs, solve_worker
+from sosfuse2.jobs import run_state as rs, solve_worker
 from sosfuse2.solve import configuration
 from sosfuse2.outputs.radiance_table import make_table
 from sosfuse2.solve.endpoint_cells import TransientGeometry
@@ -29,7 +29,7 @@ from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.solve.source_iteration import Solver
 from sosfuse2.backends.flags import ksplit_setting
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
-from sosfuse2.tests.solver_fixture import config, serial as serial, small_solver
+from sosfuse2.tests.solver_fixture import POOL_VARIABLES, config, serial as serial, small_solver
 
 
 EXTENDED = dict(top_km=200, h_refine='b2a6', chi_refine_deg=[[88, 104.5], [104, 104.25]])
@@ -203,7 +203,7 @@ def settings_example_table(work):
     command = [sys.executable, '-B', '-m', 'sosfuse2.jobs.run_state']
     # The serial fixture sets the preparation pools to 1 for in-process solves. Without them, --threads sizes the pools
     # of this run to the usable CPUs, the pool default; one worker spends most of the run on the full grid's endpoints.
-    env = {key: value for key, value in os.environ.items() if key not in run_options.POOL_WORKER_ENV}
+    env = {key: value for key, value in os.environ.items() if key not in POOL_VARIABLES}
     log_path = work / 'run.log'
     with log_path.open('w') as log:
         result = subprocess.run([*command, *args], stdout=log, stderr=subprocess.STDOUT, env=env)

@@ -9,9 +9,9 @@ import os
 import subprocess
 import sys
 
-from ..backends.transport_settings import Device
 from ..backends.vram_budget import KSPLIT_STATE_VRAM_GB
-from ..foundation.host_limits import PREP_WORKER_ENV, default_workers, small_host, usable_ram_gb
+from ..foundation.host_limits import default_workers, small_host, usable_ram_gb
+from ..foundation.run_file import POOLS
 
 CORES_LEFT_FREE = 4  # for the resident GPU service, the queue, telemetry and the OS
 WORKER_RSS_GB = 3.0
@@ -70,7 +70,7 @@ def slot_workers(states, persistent, environ, device):
     return max(1, min(states, n))
 
 
-def auto_workers(states, threads, backend='numpy', persistent=False, environ=None, *, device=None):
+def auto_workers(states, threads, backend='numpy', persistent=False, environ=None, *, settings=None):
     """States prepared at once when --workers is not given: as many as the cores read right now allow with
     [CORES_LEFT_FREE] kept back, never more than the states or than [RAM_SHARE] of usable Linux RAM holds (minimum
     one worker). State preparation is single-threaded. Non-Linux hosts and hosts under 48 GB usable RAM
@@ -81,9 +81,11 @@ def auto_workers(states, threads, backend='numpy', persistent=False, environ=Non
         if environ is None:
             # External schedulers can size a queue without running pipeline.
             environ = dict(os.environ)
-        if device is None:
-            device = Device.from_environment(environ)
-        slot = slot_workers(states, persistent, environ, device)
+        if settings is None:
+            from ..solve.solver_settings import SolverSettings
+
+            settings = SolverSettings.from_environment(environ)
+        slot = slot_workers(states, persistent, environ, settings.device)
         if slot is not None:
             return max(1, min(slot, by_ram, cpu_budget() // threads))
     if small_host():  # non-Linux hosts and Linux hosts under 48 GB keep 2
@@ -92,10 +94,10 @@ def auto_workers(states, threads, backend='numpy', persistent=False, environ=Non
     return max(1, min(states, by_cores, by_ram))
 
 
-def auto_gpu_active(workers, backend, environ=None, *, device=None):
+def auto_gpu_active(workers, backend, environ=None, *, settings=None):
     """Persistent-service states resident on the GPU at once when --gpu-active is not given: as many as [VRAM_SHARE]
     of the free GPU memory holds at the device profile's per-state cost, capped by workers. The cost includes
-    [KSPLIT_STATE_VRAM_GB] unless SOSFUSE2_KSPLIT=0. The NumPy path defaults to 2."""
+    [KSPLIT_STATE_VRAM_GB] unless ksplit is 0. The NumPy path defaults to 2."""
     if backend != 'cupy':
         return max(1, min(workers, 2))
     from ..backends.device_profile import select
@@ -103,29 +105,28 @@ def auto_gpu_active(workers, backend, environ=None, *, device=None):
     if environ is None:
         # External schedulers can size the service without running pipeline.
         environ = dict(os.environ)
-    if device is None:
-        device = Device.from_environment(environ)
+    if settings is None:
+        from ..solve.solver_settings import SolverSettings
+
+        settings = SolverSettings.from_environment(environ)
     name, free = gpu_memory(environ)
-    _, profile, _ = select(name, device)
+    _, profile, _ = select(name, settings.device)
     per = profile.get('state_vram_gb') or 3.7
-    if environ.get('SOSFUSE2_KSPLIT', '').strip() != '0':
+    if settings.transport.ksplit != 0:
         per += KSPLIT_STATE_VRAM_GB
     if free is None:
         return 1
     return max(1, min(workers, int(free * VRAM_SHARE // per)))
 
 
-def prep_workers(workers, threads, host_cores, environ, column_budget=None):
-    """Per-state pool sizes for the PREP_WORKER_ENV names the caller left unset: max(1, host_cores // workers), and
-    the column builds max(--threads, column_budget // workers) (its help; column_budget = cpu_budget(), which keeps
-    macOS at 4: the RSS guard counts the state process only, not these pool children).
-    A name with a nonempty value is kept as given (each module's workers() treats empty as unset the same way).
+def prep_workers(workers, threads, host_cores, given, column_budget=None):
+    """Per-state sizes of the preparation pools that the execution values `given` leave unset: max(1, host_cores //
+    workers), and the column builds max(--threads, column_budget // workers) (its help; column_budget = cpu_budget(),
+    which keeps macOS at 4: the RSS guard counts the state process only, not these pool children).
     Pool sizes preserve prepared values within rtol 1e-6 (parallel module tests).
-    Returns (per_state, explicit names, {name: value} to export)."""
+    Returns (per_state, given pool names, {name: size} for the others)."""
     per_state = max(1, host_cores // max(1, workers))
     column = max(threads, (host_cores if column_budget is None else column_budget) // max(1, workers))
-    explicit = [k for k in PREP_WORKER_ENV if environ.get(k, '').strip()]
-    updates = {
-        k: str(column if k == 'SOSFUSE2_COLUMN_WORKERS' else per_state) for k in PREP_WORKER_ENV if k not in explicit
-    }
-    return per_state, explicit, updates
+    explicit = [name for name in POOLS if name in given]
+    sizes = {name: column if name == 'column_workers' else per_state for name in POOLS if name not in explicit}
+    return per_state, explicit, sizes

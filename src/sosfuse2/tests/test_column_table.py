@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.atmosphere.column_settings import ColumnSettings
 
 import numpy as np
@@ -239,7 +240,7 @@ class ColumnTableTests(unittest.TestCase):
         self.assertEqual(device.strato_columns['x'][0], 2.0)
 
     def test_default_method(self):
-        self.assertEqual(ColumnSettings.from_environment({}).main_method, 'table-v1')
+        self.assertEqual(SolverSettings.from_environment({}).columns.main_method, 'table-v1')
 
     def test_exact_reference_matches_independent_integral(self):
         # Check B reference path vs the check A reference (closed form / GL64 on XYZ radius), boundary rays plus random rays.
@@ -263,7 +264,7 @@ class ColumnTableTests(unittest.TestCase):
 
     def test_invalid_method_is_visible(self):
         with self.assertRaisesRegex(ValueError, 'E_COLUMN_METHOD'):
-            ColumnSettings.from_environment({'SOSFUSE2_COLUMN_METHOD': 'typo'})
+            SolverSettings.from_environment({'SOSFUSE2_COLUMN_METHOD': 'typo'}).columns
 
 
 if __name__ == '__main__':

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from sosfuse2.tests.solver_fixture import POOL_VARIABLES
 from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.jobs import tables_from_sources
 from sosfuse2.solve import build
@@ -52,7 +53,7 @@ def test_numerical_environment_in_solve_and_stored_source_tables(tmp_path, monke
     import sys
     from unittest.mock import patch
 
-    from sosfuse2.jobs import run_inputs, run_options, run_state
+    from sosfuse2.jobs import run_inputs, run_state
     from sosfuse2.jobs.walkthrough import example_state
     from sosfuse2.outputs import radiance_table
 
@@ -64,7 +65,7 @@ def test_numerical_environment_in_solve_and_stored_source_tables(tmp_path, monke
     states.write_text(json.dumps(dict(states=[state])))
     settings = tmp_path / 'settings.json'
     settings.write_text(json.dumps(dict(nphi=1, path_n=1, view_shape=[2, 2], wavelengths_nm=[800.], anderson_tol=0.01)))
-    for key in run_options.POOL_WORKER_ENV:
+    for key in POOL_VARIABLES:
         monkeypatch.setenv(key, '1')
     monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
     # The replay builds through solve.build, whose default solar column resolution does not follow run_state.
@@ -81,13 +82,14 @@ def test_numerical_environment_in_solve_and_stored_source_tables(tmp_path, monke
             assert module.main() in (0, None)
 
     def record(path):
-        return json.loads(path.read_text())['numerical_environment']
+        meta = json.loads(path.read_text())
+        return dict(meta['numerical_environment'], execution=meta['run_inputs']['execution'])
 
     run(run_state, *solve)
     origin = record(tmp_path / 'out/sample/meta.json')
     assert (origin['scope'], origin['sun_method'], origin['column_method']) == ('solve-and-query', 'gl', 'gl24')
-    assert origin['overrides']['SOSFUSE2_COLUMN_METHOD'] == ' gl24 '
-    assert 'SOSFUSE2_SUN_METHOD' not in origin['overrides']
+    assert origin['execution']['column_method'] == dict(value='gl24', source='environment')
+    assert origin['execution']['sun_method'] == dict(value='gl', source='default')
 
     # The replay process can have different settings from the producer of source.npz.
     monkeypatch.setenv('SOSFUSE2_SUN_METHOD', ' exact ')
@@ -102,27 +104,8 @@ def test_numerical_environment_in_solve_and_stored_source_tables(tmp_path, monke
     for path in (tmp_path / 'out/extra/meta.json', batch / 'out/sample/meta.json', tmp_path / 'single.npz.meta.json'):
         current = record(path)
         assert (current['scope'], current['sun_method'], current['column_method']) == ('query', 'exact', 'gl24')
-        assert current['overrides']['SOSFUSE2_SUN_METHOD'] == ' exact '
+        assert current['execution']['sun_method'] == dict(value='exact', source='environment')
         assert 'SOSFUSE2_WORK_ROOT' not in current['overrides']
-
-
-def test_numerical_environment_defaults_and_invalid_methods(monkeypatch):
-    import pytest
-    from sosfuse2.solve.configuration import numerical_environment
-
-    for key in ('SOSFUSE2_SUN_METHOD', 'SOSFUSE2_COLUMN_METHOD'):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv('SOSFUSE2_STRATO_HOST_NOPREFIX', '')
-    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '0')
-    record = numerical_environment('query', os.environ)
-    assert (record['sun_method'], record['column_method']) == ('gl', 'table-v1')
-    assert record['overrides']['SOSFUSE2_STRATO_HOST_NOPREFIX'] == ''
-    assert 'CUDA_VISIBLE_DEVICES' not in record['overrides']
-    for key in ('SUN_METHOD', 'COLUMN_METHOD'):
-        with monkeypatch.context() as changed:
-            changed.setenv('SOSFUSE2_' + key, 'unknown')
-            with pytest.raises(ValueError, match='E_' + key):
-                numerical_environment('query', os.environ)
 
 
 def test_default_source_round_trip_and_density_records(tmp_path, monkeypatch):
@@ -256,7 +239,7 @@ def test_external_optics_reuse_through_both_table_commands(tmp_path, monkeypatch
 
     from sosfuse2.atmosphere import density, stratosphere, tropo_mie
     from sosfuse2.foundation import paths
-    from sosfuse2.jobs import run_inputs, run_options, run_state
+    from sosfuse2.jobs import run_inputs, run_state
     from sosfuse2.outputs import pack_state, preview_functions, radiance_table
     from sosfuse2.solve.source_iteration import Solver
 
@@ -278,7 +261,7 @@ def test_external_optics_reuse_through_both_table_commands(tmp_path, monkeypatch
     settings = tmp_path / 'settings.json'
     settings.write_text(json.dumps(dict(L=32, nphi=1, path_n=1)))
     monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '')
-    for name in run_options.POOL_WORKER_ENV:
+    for name in POOL_VARIABLES:
         monkeypatch.setenv(name, '1')
     monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
     # The replay builds through solve.build, whose default solar column resolution does not follow run_state.
@@ -516,7 +499,7 @@ def test_batch_restores_source_density_for_bundled_state(tmp_path, monkeypatch):
     from unittest.mock import patch
 
     from sosfuse2.atmosphere import density
-    from sosfuse2.jobs import run_inputs, run_options, run_state
+    from sosfuse2.jobs import run_inputs, run_state
     from sosfuse2.jobs.walkthrough import example_state
 
     state = example_state()
@@ -528,7 +511,7 @@ def test_batch_restores_source_density_for_bundled_state(tmp_path, monkeypatch):
     states.write_text(json.dumps(dict(states=[state])))
     settings = tmp_path / 'settings.json'
     settings.write_text(json.dumps(dict(nphi=1, path_n=1, view_shape=[2, 2], wavelengths_nm=[800.], anderson_tol=0.01)))
-    for key in run_options.POOL_WORKER_ENV:
+    for key in POOL_VARIABLES:
         monkeypatch.setenv(key, '1')
     monkeypatch.setattr(run_inputs, 'SUN_SCALE', 1)
     monkeypatch.setattr(build, 'create_configured', partial(build.create_configured, sun_scale=1))

@@ -2,20 +2,20 @@
 
 import numpy as np
 import pytest
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.checks import reference_checks
 from sosfuse2.backends import compile_cache
-from sosfuse2.backends.transport_settings import Transport
 
 
 def test_mode_and_cache_key():
-    default = Transport.from_environment({})
+    default = SolverSettings.from_environment({}).transport
     assert default.deterministic is False
     off = compile_cache.cache_key('test', {}, 128, transport=default)
-    enabled = Transport.from_environment({'SOSFUSE2_DETERMINISTIC': '1'})
+    enabled = SolverSettings.from_environment({'SOSFUSE2_DETERMINISTIC': '1'}).transport
     assert enabled.deterministic is True
     assert compile_cache.cache_key('test', {}, 128, transport=enabled) != off
     with pytest.raises(ValueError, match='E_DETERMINISTIC'):
-        Transport.from_environment({'SOSFUSE2_DETERMINISTIC': 'true'})
+        SolverSettings.from_environment({'SOSFUSE2_DETERMINISTIC': 'true'}).transport
 
 
 def test_repeat_modes():

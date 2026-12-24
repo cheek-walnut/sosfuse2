@@ -114,7 +114,7 @@ class Kernel(KernelContext):
         if ks:
             if W != 15 or 'strato_ext' not in c:
                 raise ValueError(
-                    'E_KSPLIT_STATE: SOSFUSE2_KSPLIT=1 needs 15 wavelengths and an enabled stratosphere '
+                    'E_KSPLIT_STATE: ksplit 1 needs 15 wavelengths and an enabled stratosphere '
                     '(five separable columns plus the strato profile, kernel.cu SINV)'
                 )
             kb = (

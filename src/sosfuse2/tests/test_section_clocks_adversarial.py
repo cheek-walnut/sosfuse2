@@ -4,6 +4,7 @@ Set TMPDIR to a scratch folder, then run python -B -m sosfuse2.tests.test_sectio
 The fake CUDA seam exercises real launch plumbing, not device arithmetic.
 """
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.solve import transport_launch
 import contextlib
 import hashlib
@@ -267,7 +268,7 @@ class SummaryAdversarial(unittest.TestCase):
 
 class FlagAdversarial(unittest.TestCase):
     def test_explicit_environment_token_existing_grammar(self):
-        transport = Transport.from_environment({'SOSFUSE2_KERNEL_FLAGS': ' SH_AUX, EXP_SECTION_CLOCKS,, '})
+        transport = SolverSettings.from_environment({'SOSFUSE2_KERNEL_FLAGS': ' SH_AUX, EXP_SECTION_CLOCKS,, '}).transport
         kernel = source_solver.Kernel(transport=transport, device=Device(), mlx=Mlx(), diagnostics=Diagnostics())
         self.assertEqual(kernel.flags, (FLAG,))
 

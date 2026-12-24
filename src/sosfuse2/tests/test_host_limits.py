@@ -20,7 +20,6 @@ RIG_RAM_GB = 64.0
 def linux_rig(tmp_path, monkeypatch):
     """A Linux host with 64 GB RAM and an empty HOME; returns that HOME."""
     monkeypatch.setenv('HOME', str(tmp_path))
-    monkeypatch.delenv(hl.RSS_ENV, raising=False)
     monkeypatch.setattr(hl.sys, 'platform', 'linux')
     monkeypatch.setattr(hl, 'physical_ram_gb', lambda: RIG_RAM_GB)
     monkeypatch.setattr(hl, '_PROC_CGROUP', tmp_path / 'cgroup')
@@ -119,22 +118,14 @@ def test_tiny_host_gets_ram_share_and_unknown_keeps_six(linux_rig, monkeypatch):
     assert hl.rss_cap_gb() == hl.default_rss_gb(1) == 6.0
 
 
-def test_environment_replaces_the_host_rule(linux_rig, monkeypatch):
-    """SOSFUSE2_RSS_GB is the ceiling and the per-process default on every host; worker rules do not follow it."""
+def test_run_file_limit_replaces_the_host_rule(linux_rig, monkeypatch):
+    """The execution key rss_gb is the ceiling and the per-process default on every host; worker rules do not follow it."""
     monkeypatch.setattr(hl, 'physical_ram_gb', lambda: 16.0)
-    monkeypatch.setenv(hl.RSS_ENV, '12')
-    assert hl.rss_cap_gb() == hl.default_rss_gb(1) == hl.default_rss_gb(8) == 12.0
-    assert hl.small_host()
+    assert hl.rss_cap_gb(12) == hl.default_rss_gb(1, 12) == hl.default_rss_gb(8, 12) == 12
     monkeypatch.setattr(hl.sys, 'platform', 'darwin')
-    monkeypatch.setenv(hl.RSS_ENV, '64')
-    assert hl.rss_cap_gb() == hl.default_rss_gb(2) == 64.0
+    assert hl.rss_cap_gb(64) == hl.default_rss_gb(2, 64) == 64
+    assert hl.rss_cap_gb(None) == 6.0
     assert hl.small_host()
-    monkeypatch.setenv(hl.RSS_ENV, ' ')
-    assert hl.rss_cap_gb() == 6.0
-    for bad in ('0', '-1', 'nan', 'inf', '1e300', 'six'):
-        monkeypatch.setenv(hl.RSS_ENV, bad)
-        with pytest.raises(ValueError, match='E_RSS_ENV'):
-            hl.rss_cap_gb()
 
 
 def test_over_budget_text_never_raises():
@@ -177,9 +168,6 @@ def test_cgroup_v2_uses_lowest_visible_ancestor_limit(cgroup, monkeypatch):
     assert hl.rss_cap_gb() == hl.default_rss_gb(1) == pytest.approx(9.6)
     assert hl.default_rss_gb(2) == 6.0
     assert hl.small_host()
-    monkeypatch.setenv(hl.RSS_ENV, '20')
-    assert hl.rss_cap_gb() == hl.default_rss_gb(2) == 20.0
-    assert hl.small_host()
 
 
 @pytest.mark.parametrize('value', [None, 'max\n', 'invalid', '96000000000'])
@@ -220,8 +208,6 @@ def test_auto_workers_respects_cgroup_ram(cgroup, monkeypatch, ram, expected):
     mount = cgroup()
     (mount / 'memory.max').write_text(str(ram * 10**9))
     monkeypatch.setattr(queue_capacity, 'cpu_budget', lambda: 64)
-    assert queue_capacity.auto_workers(64, 1) == expected
-    monkeypatch.setenv(hl.RSS_ENV, '24')
     assert queue_capacity.auto_workers(64, 1) == expected
     if ram == 6:
         monkeypatch.setattr(queue_capacity, 'slot_workers', lambda states, persistent, environ, device: 2)

@@ -15,9 +15,9 @@ STRATO is added for stratospheric states; density tables are a runtime pointer/m
 (--profile-step-km selects the grid definitions). --W 1 warms the monochromatic
 specializations without the FW15-only KSPLIT kernels. Use --no-strato
 for C3_nostrato. Ray-range first light (LAUNCH_RAY_LIMIT + fl_project) is added when the device profile splits
-launches (split profile), or with SOSFUSE2_LAUNCH_CELLS or SOSFUSE2_FL_PROJECT=1. Fast first light has two programs, with
+launches (split profile), or with launch_cells or SOSFUSE2_FL_PROJECT=1. Fast first light has two programs, with
 the angular table of ground light and without it; both are compiled, because the table needs memory at run time.
-SOSFUSE2_GROUND_SH_L adds the first-light
+ground_sh adds the first-light
 kernels of that ground order.
 """
 
@@ -33,8 +33,9 @@ from typing import NamedTuple
 
 from sosfuse2.backends.transport_settings import Transport
 from sosfuse2.backends.flags import GROUND_FLUX, MOMENTS, QUERY, ksplit_request, resolve_config
+from sosfuse2.backends.flags_env import read_execution
 from sosfuse2.backends.sh_layout import FastTransport
-from sosfuse2.foundation import top
+from sosfuse2.foundation import run_file, top
 from sosfuse2.solve.solver_settings import SolverSettings
 
 # (first, phase, boundary) launched by a state: first light, ground, warm with boundary, observer/table queries.
@@ -126,10 +127,10 @@ def resolve_inputs(a, settings: SolverSettings) -> tuple[int, int, float, top.Do
     from sosfuse2.atmosphere import spectral
     from sosfuse2.solve.configuration import SH_L, validate_settings
 
-    raw = json.loads(a.settings_json.read_text()) if a.settings_json else {}
+    raw = a.run_file.settings
     if isinstance(raw, dict) and 'polarization_model' in raw:
-        raise ValueError('E_SETTINGS_KEYS: polarization_model is a run_state option; name AEROSOL_POL in SOSFUSE2_KERNEL_FLAGS')
-    # KERNEL_FLAGS may name AEROSOL_POL here; a settings file is checked as run_state does, which selects it from the state.
+        raise ValueError('E_SETTINGS_KEYS: polarization_model belongs in the "state" section of the run file')
+    # kernel_flags may name AEROSOL_POL here; a settings file is checked as run_state does, which selects it from the state.
     flags = tuple(f for f in settings.transport.flags if f != 'AEROSOL_POL')
     checked = replace(settings, transport=replace(settings.transport, flags=flags))
     cfg = validate_settings(raw, reduced=False, settings=checked) if a.settings_json else {}
@@ -160,15 +161,15 @@ def parser():
     p.add_argument(
         '--no-strato',
         action='store_true',
-        help='leave out the STRATO kernels unless SOSFUSE2_KERNEL_FLAGS names STRATO (config C3_nostrato)',
+        help='leave out the STRATO kernels unless kernel_flags names STRATO (config C3_nostrato)',
     )
-    p.add_argument('--settings-json', type=Path, help='run_state settings JSON; omitted selects the default boundary')
+    p.add_argument('--settings-json', type=Path, help='run file or settings JSON of the run; its execution values choose the kernels. Omitted: the default boundary')
     p.add_argument(
         '--ray-limit',
         choices=('auto', 'on', 'off'),
         default='auto',
         help='ray-range first-light kernels; auto (default): when the device profile splits launches, '
-        'or with SOSFUSE2_LAUNCH_CELLS or SOSFUSE2_FL_PROJECT=1',
+        'or with launch_cells or SOSFUSE2_FL_PROJECT=1',
     )
     p.add_argument(
         '--L', type=int, choices=(16, 24, 32), default=None, help='SH order (default: solve.configuration.SH_L)'
@@ -220,10 +221,10 @@ def compile_specs(config, L: int, ray_limit, transport: Transport) -> list[str |
     # VPROD has an order limit even before setup. FW1 always runs unsplit.
     mode, _ = ksplit_request('cupy', config, L, transport)
     if mode != '0' and config.general_only:
-        raise ValueError(f'E_POL_BACKEND: polarized aerosols use the general transport only; unset SOSFUSE2_KSPLIT (got {mode})')
+        raise ValueError(f'E_POL_BACKEND: polarized aerosols use the general transport only; remove ksplit (got {mode})')
     if (mode in ('2', '3') and L > 16) or (mode != '0' and config.W == 15 and not config.ksplit_supported):
         raise ValueError(
-            f'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT={mode} needs STRATO, no WARM_RAYSPLIT and, for 2 and 3, L<=16'
+            f'E_KSPLIT_FLAGS: ksplit {mode} needs STRATO, no WARM_RAYSPLIT and, for 2 and 3, L<=16'
         )
     if config.W == 15 and mode != '0':
         names.extend(('ksplit', mode, phase, boundary) for phase, boundary in ((MOMENTS, 0), (MOMENTS, 1), (GROUND_FLUX, 0)))
@@ -240,12 +241,15 @@ def main():
         a.cache = environ.get('SOSFUSE2_COMPILE_CACHE', '').strip()
     if not a.cache:
         p.error('E_PRECOMPILE: --cache or SOSFUSE2_COMPILE_CACHE required')
-    settings = SolverSettings.from_environment(environ)
+    a.run_file = run_file.load(a.settings_json)
+    settings = SolverSettings.resolve(read_execution(a, environ).values, environ)
     transport = settings.transport
     L, W, step, domain = resolve_inputs(a, settings)
     flags = set(transport.flags)
     if not a.no_strato:
         flags.add('STRATO')
+    if a.run_file.state.get('polarization_model') == 'preserving':
+        flags.update(('AEROSOL_POL', 'TROPO_MIE'))
     config = resolve_config(flags, W=W)
     transport = replace(transport, flags=config.flags)
     block_size = settings.block_size or 128

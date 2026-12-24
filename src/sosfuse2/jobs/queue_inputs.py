@@ -12,13 +12,15 @@ import re
 from types import SimpleNamespace
 
 from ..atmosphere import density_options
-from ..foundation.content_identity import raw_sha
+from ..foundation import run_file
 from ..solve import configuration
 
-PLAN_VERSION = 1
+PLAN_VERSION = 2
 # State overrides recorded in plans and forwarded to every process in a queue.
 QUEUE_OPTIONS = ('stratosphere', *density_options.DEFAULTS)
 # State IDs become work directories and log names. The service has a separate log.
+# Execution values that the cache survey of a plan depends on.
+SURVEY_VALUES = ('column_method', 'sun_method', 'host_cache')
 _SAFE_ID = re.compile(r'(?!(?i:GPU_SERVICE)\Z)[A-Za-z0-9_-]+\Z')
 _BAD_LISTS = 'E_PIPELINE_PLAN: GPU lists must hold every planned runnable state exactly once, one list per GPU'
 
@@ -96,17 +98,10 @@ def profile_options(args):
 def planning_states(args, settings):
     """Return solver settings, ordered IDs, effective states and the input hashes for a full-grid plan."""
     options = SimpleNamespace(reduced=False, settings_json=args.settings_json, **profile_options(args))
-    settings_sha = None
-
-    def read_settings(path):
-        nonlocal settings_sha
-        raw = path.read_bytes()
-        settings_sha = hashlib.sha256(raw).hexdigest()
-        return json.loads(raw)
-
-    cfg = configuration.settings_for(options, read_json=read_settings, settings=settings)
+    options.polarization_model = args.run_file.state.get('polarization_model', 'depolarizing')
+    cfg = configuration.settings_for(options, read_json=lambda _: args.run_file.settings, settings=settings)
     runnable, files = _state_files(args.states)
-    files['settings_sha256'] = settings_sha
+    files['settings_sha256'] = run_file.settings_sha(args.run_file.settings)
     ids = args.ids.split(',') if args.ids else list(runnable)
     if not ids or not _valid_ids(ids) or any(len(runnable.get(i, ())) != 1 for i in ids):
         raise ValueError('E_PLAN_IDS: unique ids of exactly one runnable state each required')
@@ -142,22 +137,23 @@ def _read_plan(path):
     every = [name for ids in by_gpu.values() for name in ids]
     if len(every) != len(inputs['ids']) or set(every) != set(inputs['ids']):
         raise ValueError(_BAD_LISTS)
-    return inputs, by_gpu
+    resources = plan.get('resources')
+    pools = resources.get('pools') if isinstance(resources, dict) else None
+    if not isinstance(pools, dict) or any(
+        type(n) is not int or n < 1 for n in (resources.get('workers'), *(pools.get(name) for name in run_file.POOLS))
+    ):
+        raise ValueError('E_PIPELINE_PLAN: positive worker counts required in resources')
+    return inputs, by_gpu, dict(workers=resources['workers'], pools={name: pools[name] for name in run_file.POOLS})
 
 
 def _check_options(args, inputs):
     """Reject changes to the grid and to the optical overrides which determine cache groups."""
-    settings = None
-    if args.settings_json is not None:
-        try:
-            settings = raw_sha(args.settings_json)
-        except OSError as exc:
-            raise ValueError('E_PIPELINE_PLAN_STALE: cannot verify settings_sha256') from exc
     changed = [key for key, value in profile_options(args).items() if value != inputs.get('options', {}).get(key)]
-    if settings != inputs.get('settings_sha256'):
+    if run_file.settings_sha(args.run_file.settings) != inputs.get('settings_sha256'):
         changed.append('settings_sha256')
     if bool(args.reduced) != inputs.get('reduced', False):
         changed.append('reduced')
+    changed += [name for name in SURVEY_VALUES if args.solver.execution_value(name) != inputs.get(name)]
     if args.geometry_layers != inputs.get('geometry_layers'):
         changed.append('geometry_layers')
     if changed:
@@ -172,7 +168,7 @@ def resolve_plan(args):
         return args
     if args.ids:
         raise ValueError('E_PIPELINE_PLAN: --ids and --plan are exclusive')
-    inputs, by_gpu = _read_plan(args.plan)
+    inputs, by_gpu, resources = _read_plan(args.plan)
     ids = by_gpu.get(args.plan_gpu)
     if not ids:
         raise ValueError('E_PIPELINE_PLAN: nonempty list for --plan-gpu required')
@@ -183,4 +179,4 @@ def resolve_plan(args):
         raise ValueError(_BAD_LISTS)
     if not inputs.get('ids_explicit') and set(planned) != set(runnable):
         raise ValueError(_BAD_LISTS)
-    return argparse.Namespace(**{**vars(args), 'ids': ','.join(ids)})
+    return argparse.Namespace(**{**vars(args), 'ids': ','.join(ids), 'plan_resources': resources})

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.arithmetic import basis
 from sosfuse2.backends.sh_layout import count, padded
 from sosfuse2.solve import launch_budget, sh_sidecar, source_solver
@@ -140,8 +141,7 @@ def test_launch_fields_list_what_the_solve_package_assigns_and_reads():
 
 def test_launch_budget_zero_is_off_in_every_spelling():
     from sosfuse2.backends import device_profile
-    from sosfuse2.backends.transport_settings import Device
 
     for text in ('0', '0.0', '0e0', 'off'):
-        device = Device.from_environment({'SOSFUSE2_DEVICE_PROFILE': 'split', 'SOSFUSE2_LAUNCH_BUDGET_SECONDS': text})
+        device = SolverSettings.from_environment({'SOSFUSE2_DEVICE_PROFILE': 'split', 'SOSFUSE2_LAUNCH_BUDGET_SECONDS': text}).device
         assert device_profile.select(None, device)[1]['launch_budget_seconds'] is None

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sosfuse2.tests.solver_fixture import POOL_VARIABLES, prepared
 from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.backends import device_profile
@@ -237,7 +238,7 @@ def test_rss_units(monkeypatch, platform, scale):
     [(3, 0, 1, '5', None), (4, 0, 0, '5', 3), (8, 0, 0, '5', 5), (2, 2, 1, '', 4)],
 )
 def test_apply_pool_limit(monkeypatch, driver_gib, cached_gib, used_gib, cap_gib, limit_gib):
-    device = Device.from_environment({'SOSFUSE2_POOL_LIMIT_GIB': cap_gib})
+    device = SolverSettings.from_environment({'SOSFUSE2_POOL_LIMIT_GIB': cap_gib}).device
     gib = 1024**3
     limits = []
     driver_free = driver_gib * gib
@@ -377,7 +378,7 @@ def test_interleaved_runner_kernels(tmp_path, monkeypatch):
     states.write_text(json.dumps(dict(states=[a, b])))
     config = tmp_path / 'settings.json'
     config.write_text(json.dumps(dict(nphi=1, path_n=1, view_shape=[2, 2], wavelengths_nm=[800.], anderson_tol=0.01)))
-    for key in run_options.POOL_WORKER_ENV:
+    for key in POOL_VARIABLES:
         monkeypatch.setenv(key, '1')
     monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
     monkeypatch.setenv('SOSFUSE2_MLX', '0')
@@ -555,7 +556,7 @@ def test_run_frees_chunk_device_memory_before_next_admission(run_args, monkeypat
     monkeypatch.setattr(run_chunks, 'chunk_summary', lambda *_: {})
     monkeypatch.setattr(radiance_table, 'make_table', lambda *_: (np.zeros((1, 1, 1, 15)), None))
     with pytest.raises(SecondChunkStarted):
-        runner.run(run_args, {'SOSFUSE2_DEVICE_PROFILE': 'split', 'SOSFUSE2_POOL_LIMIT_GIB': ''})
+        runner.run(prepared(run_args, device_profile='split'), {})
     assert events == ['admit', 'table_done', 'free', 'admit']
 
 
@@ -574,7 +575,7 @@ def test_old_output_rejected_before_work(run_args, state, version, entry, monkey
     assert old != current  # Only the format version differs in these signed inputs.
     (out / 'meta.json').write_text(json.dumps(dict(contract=version, signature=old, optics_state=optics_state(state))))
     with pytest.raises(RuntimeError, match='E_OUTPUT_IDENTITY') as caught:
-        entry(run_args, {})
+        entry(prepared(run_args), {})
     assert f"E_OUTPUT_IDENTITY: {out}: signature differs (stored format='{version}')." in str(caught.value)
     assert 'rerun with a new --work-root or --out-name.' in str(caught.value)
     assert not (out / 'table.npz').exists()
@@ -597,7 +598,7 @@ def test_old_extra_source_rejected_with_reason(run_args, state, monkeypatch, ver
                 mode='reduced-validation', code_hashes={'module': 'old'}, density=density.build(state)['meta'])
     (out / 'meta.json').write_text(json.dumps(meta))
     with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: source meta differs: record_format,code_hashes'):
-        runner.run_extra(run_args, {})
+        runner.run_extra(prepared(run_args), {})
 
 
 def stale_source(run_args, state, monkeypatch):
@@ -630,7 +631,7 @@ def test_extra_elevations_stop_while_a_worker_writes_the_source(run_args, state,
     with lock.open('a') as writer:  # run() holds this lock while it rewrites source.npz, table.npz and meta.json
         fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(RuntimeError, match=r'E_EXTRA_SOURCE: source job is owned by a running worker'):
-            runner.run_extra(run_args, {})
+            runner.run_extra(prepared(run_args), {})
     opened = []
     real_open = type(lock).open
 
@@ -644,7 +645,7 @@ def test_extra_elevations_stop_while_a_worker_writes_the_source(run_args, state,
         fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         monkeypatch.setattr(type(lock), 'open', refuse_append)
         with pytest.raises(RuntimeError, match=r'E_EXTRA_SOURCE: source job is owned by a running worker'):
-            runner.run_extra(run_args, {})
+            runner.run_extra(prepared(run_args), {})
     assert ('.worker.lock', 'r') in opened  # the shared hold was taken on a file opened for reading
 
 
@@ -652,7 +653,7 @@ def test_extra_elevations_output_must_differ_from_the_source(run_args, state, mo
     stale_source(run_args, state, monkeypatch)
     run_args.out_name = run_args.source_out_name
     with pytest.raises(ValueError, match='E_EXTRA_SOURCE: output must differ from source'):
-        runner.run_extra(run_args, {})
+        runner.run_extra(prepared(run_args), {})
     assert sorted(p.name for p in (run_args.work_root / 'out' / 'source').iterdir()) == ['meta.json']  # left as it was
 
 
@@ -660,7 +661,7 @@ def test_extra_elevations_need_the_source_arrays_beside_the_record(run_args, sta
     stale_source(run_args, state, monkeypatch)
     (run_args.work_root / 'tmp' / 'source' / 'source.npz').unlink()
     with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: source.npz missing'):
-        runner.run_extra(run_args, {})
+        runner.run_extra(prepared(run_args), {})
 
 
 def test_extra_elevations_hold_the_source_against_a_rerun(run_args, state, monkeypatch):
@@ -685,11 +686,11 @@ def test_extra_elevations_hold_the_source_against_a_rerun(run_args, state, monke
     with lock.open('a') as reader:  # another derived job already holds the source
         fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
         with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: density profile missing'):  # the first stop after the read
-            runner.run_extra(run_args, {})
+            runner.run_extra(prepared(run_args), {})
         assert seen == {'rerun': 'refused'}
     seen.clear()
     with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: density profile missing'):
-        runner.run_extra(run_args, {})  # alone: only this job's own hold can refuse the rerun
+        runner.run_extra(prepared(run_args), {})  # alone: only this job's own hold can refuse the rerun
     assert seen == {'rerun': 'refused'}
     with lock.open('a') as rerun:  # released when the derived job ends, also when it ends with an error
         fcntl.flock(rerun, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -781,7 +782,7 @@ def test_extra_source_without_density_is_rejected(run_args, state, monkeypatch):
                 mode='reduced-validation', code_hashes={'module': 'current'})
     (out / 'meta.json').write_text(json.dumps(meta))
     with pytest.raises(RuntimeError, match='E_EXTRA_SOURCE: density profile missing'):
-        runner.run_extra(run_args, {})
+        runner.run_extra(prepared(run_args), {})
 
 
 def test_reduced_legacy_view_shape(tmp_path, state):

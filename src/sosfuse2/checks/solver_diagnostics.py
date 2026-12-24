@@ -54,7 +54,10 @@ def parser():
     )
     from sosfuse2.atmosphere.density import add_arguments
 
+    from sosfuse2.backends.flags_env import add_execution_file
+
     add_arguments(p)
+    add_execution_file(p)
     p.add_argument('--work', type=Path, default=None, help='run folder (default: <work root>/run, SOSFUSE2_WORK_ROOT)')
     return p
 
@@ -234,12 +237,20 @@ def main(argv=None):
     roots = [paths.work_root()]
     if not any(output == r or r in output.parents for r in roots):
         raise ValueError(f'E_OUTPUT_ROOT: work must be inside the work root {roots[0]}')
+    from sosfuse2.backends.flags_env import read_execution
     from sosfuse2.foundation.host_limits import default_rss_gb, rss_cap_gb
+    from sosfuse2.solve.solver_settings import SolverSettings
 
+    environ = dict(os.environ)
+    execution = read_execution(args, environ).values
+    if args.benchmark:
+        execution.setdefault('ksplit_fallback', False)
+    solver_settings = SolverSettings.resolve(execution, environ)
     if args.rss_gb is None:
-        args.rss_gb = default_rss_gb(1)
-    if not 0 < args.rss_gb <= rss_cap_gb():
-        raise ValueError('E_RSS_BUDGET: require 0<RSS<=%g GB on this host' % rss_cap_gb())
+        args.rss_gb = default_rss_gb(1, solver_settings.rss_gb)
+    cap = rss_cap_gb(solver_settings.rss_gb)
+    if not 0 < args.rss_gb <= cap:
+        raise ValueError('E_RSS_BUDGET: require 0<RSS<=%g GB on this host' % cap)
     if args.repeats < 1 or args.max_eval < 2:
         raise ValueError('E_ITERATIONS: repeats>=1 and max-eval>=2')
     if args.tolerance != 0.005:
@@ -247,15 +258,10 @@ def main(argv=None):
     output.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault('CUPY_CACHE_DIR', str(output / 'nvrtc_cache'))
     os.environ['CUDA_CACHE_PATH'] = str(output / 'cuda_driver_cache')
-    environ = dict(os.environ)
-    if args.benchmark:
-        environ.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
     stop = threading.Event()
     threading.Thread(target=monitor, args=(stop, args.rss_gb * 1e9), daemon=True).start()
     tt = time.perf_counter()
     try:
-        from sosfuse2.solve.solver_settings import SolverSettings
-
         if args.selftest or args.validate_mac:
             from sosfuse2.atmosphere.density import LEGACY, with_options
 
@@ -270,7 +276,6 @@ def main(argv=None):
 
             if args.validate_mac and args.backend != 'numpy':
                 raise ValueError('E_MAC_BACKEND: Mac final checkpoint uses numpy')
-            solver_settings = SolverSettings.from_environment(environ)
             report = validate(
                 output,
                 args.backend,
@@ -296,7 +301,6 @@ def main(argv=None):
             raise ValueError(
                 'E_GEOMETRY_SELECTION: choose --geometry-mode endpoints only after reviewing the ~0.87 GB geometry budget'
             )
-        solver_settings = SolverSettings.from_environment(environ)
         if args.states:
             if args.grid != 'full' or args.wavelengths != '15':
                 raise ValueError('E_STATES_GRID: 40 states require full grid and 15 wavelengths')

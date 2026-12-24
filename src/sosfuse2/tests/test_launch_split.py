@@ -3,6 +3,7 @@
 Run with python -B -m pytest -q --pyargs sosfuse2.tests.test_launch_split
 """
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.foundation import paths
 from types import SimpleNamespace
 import unittest
@@ -26,7 +27,7 @@ class FakeXP:
 
 
 def kernel(profile_env, seconds=()):
-    k = LaunchBudget(FakeXP(seconds), Device.from_environment(profile_env))
+    k = LaunchBudget(FakeXP(seconds), SolverSettings.from_environment(profile_env).device)
     k.device_profile()
     return k
 
@@ -39,13 +40,13 @@ class LaunchSplit(unittest.TestCase):
         name, p, _ = device_profile.select('NVIDIA GeForce RTX 4090', Device(profile='split'))
         self.assertEqual((name, p['launch_budget_seconds']), ('split', 30.0))
         with self.assertRaises(ValueError):
-            Device.from_environment({'SOSFUSE2_DEVICE_PROFILE': 'nope'})
+            SolverSettings.from_environment({'SOSFUSE2_DEVICE_PROFILE': 'nope'}).device
         self.assertEqual(device_profile.select('NVIDIA GeForce RTX 3080', Device(cells=408))[1]['launch_cells_fixed'], 408)
 
     def test_unknown_profile_names_are_rejected(self):
         for name in ('retired-profile', 'no-such-profile'):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: unknown'):
-                Device.from_environment({'SOSFUSE2_DEVICE_PROFILE': name})
+                SolverSettings.from_environment({'SOSFUSE2_DEVICE_PROFILE': name}).device
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: unknown'):
                 device_profile.select(None, Device(profile=name))
 
@@ -217,7 +218,7 @@ def test_launch_cells_non_ascii_digit_is_coded():
     import pytest
 
     with pytest.raises(ValueError, match='^E_LAUNCH_CELLS'):
-        Device.from_environment({'SOSFUSE2_LAUNCH_CELLS': '\u00b2'})
+        SolverSettings.from_environment({'SOSFUSE2_LAUNCH_CELLS': '\u00b2'}).device
 
 
 def test_layered_ray_split_caps_each_launch():

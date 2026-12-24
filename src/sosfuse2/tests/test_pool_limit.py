@@ -6,6 +6,7 @@ Run: python -B -m sosfuse2.tests.test_pool_limit
 
 import unittest
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends import device_profile
 from sosfuse2.backends.transport_settings import Device
 from sosfuse2.foundation import paths
@@ -15,7 +16,7 @@ GIB = 1024**3
 
 
 def cap(free, value=None):
-    device = Device.from_environment({'SOSFUSE2_POOL_LIMIT_GIB': value or ''})
+    device = SolverSettings.from_environment({'SOSFUSE2_POOL_LIMIT_GIB': value or ''}).device
     return device_profile.pool_limit_bytes(free, device)
 
 
@@ -42,7 +43,7 @@ class PoolLimit(unittest.TestCase):
 
     def test_field_reserve(self):
         def reserved(field, value=None):
-            device = Device.from_environment({'SOSFUSE2_FIELD_RESERVE': value or ''})
+            device = SolverSettings.from_environment({'SOSFUSE2_FIELD_RESERVE': value or ''}).device
             return device_profile.reserved_field_bytes(field, device.field_reserve)
 
         for field in (1_790_000_000, 3_426_000_000_034_260):  # default: the 1.3.x integer arithmetic exactly
@@ -61,14 +62,14 @@ class PoolLimit(unittest.TestCase):
             ({'SOSFUSE2_FIELD_RESERVE': '12.5', 'SOSFUSE2_FIELD_RESERVE_MIN': ' 1.5 '}, (12.5, 1.5)),
         ]:
             with self.subTest(raw=raw):
-                self.assertEqual(device_profile.field_reserve_factors(Device.from_environment(raw)), expected)
+                self.assertEqual(device_profile.field_reserve_factors(SolverSettings.from_environment(raw).device), expected)
         for value in ('0', '-1', 'abc', 'inf', 'nan', '18.01'):
             env = {'SOSFUSE2_FIELD_RESERVE': '18', 'SOSFUSE2_FIELD_RESERVE_MIN': value}
             with (
                 self.subTest(value=value),
                 self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: .*SOSFUSE2_FIELD_RESERVE_MIN'),
             ):
-                device_profile.field_reserve_factors(Device.from_environment(env))
+                device_profile.field_reserve_factors(SolverSettings.from_environment(env).device)
 
     def test_fixed_admission(self):
         # Payload 100 + 18 fields at 8 bytes = 244. A lone state can defer the KSPLIT floor to preflight.

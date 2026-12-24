@@ -10,6 +10,7 @@ from sosfuse2.atmosphere.components import physics
 from sosfuse2.foundation import paths
 from sosfuse2.jobs import geometry_lease, geometry_prefetch, run_options, run_session, run_state
 from sosfuse2.solve.solver_settings import SolverSettings
+from sosfuse2.tests.solver_fixture import prepared
 
 
 def test_extra_anchor_repeat_tolerance(tmp_path):
@@ -114,7 +115,7 @@ def test_modes_use_configuration_before_output(entry, monkeypatch):
     for key in run_options.THREAD_ENV:
         monkeypatch.setenv(key, '1')
     with pytest.raises(Selected):
-        getattr(run_state, entry)(a, {})
+        getattr(run_state, entry)(prepared(a), {})
 
 
 def test_prefetch_lock_is_released_while_exception_is_retained(tmp_path, monkeypatch):
@@ -122,7 +123,7 @@ def test_prefetch_lock_is_released_while_exception_is_retained(tmp_path, monkeyp
 
     from sosfuse2.solve import configuration
 
-    args = run_state.build_parser().parse_args(['--geometry-only', '--work-root', str(tmp_path)])
+    args = prepared(run_state.build_parser().parse_args(['--geometry-only', '--work-root', str(tmp_path)]))
     monkeypatch.setattr(run_options, 'set_thread_env', lambda *_: None)
     monkeypatch.setattr(configuration, 'state_settings', lambda *a, **kw: ({}, {}))
 
@@ -210,7 +211,7 @@ def test_state_and_settings_error_priority(entry, expected, tmp_path, monkeypatc
     for key in run_options.THREAD_ENV:
         monkeypatch.setenv(key, '1')
     with pytest.raises(ValueError, match=expected):
-        getattr(run_state, entry)(a, {})
+        getattr(run_state, entry)(prepared(a), {})
 
 
 def test_each_assembly_looks_up_the_engine_loader(tmp_path, monkeypatch):

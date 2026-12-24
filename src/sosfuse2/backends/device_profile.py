@@ -3,16 +3,15 @@
 Each profile sets a kernel launch budget and optional launch splitting.
 The budgets live in backends/configs/devices.json.
 
-Selection order: SOSFUSE2_DEVICE_PROFILE, else the CUDA device name against each profile's gpu_names,
+Selection order: the execution key device_profile, else the CUDA device name against each profile's gpu_names,
 else 'cuda' for an unmatched CUDA device and 'mac' without CUDA. The 'split' profile divides work across launches
 to fit a short launch time limit.
-Single fields can be overridden by SOSFUSE2_LAUNCH_BUDGET_SECONDS, SOSFUSE2_LAUNCH_TARGET_SECONDS ('0' or '' = off),
-SOSFUSE2_LAUNCH_CELLS (fixed cells per launch, disables the adaptive split) and SOSFUSE2_LAUNCH_PAUSE_MS.
+Single fields can be overridden by launch_budget_seconds, launch_target_seconds (0 = off), launch_cells (fixed cells
+per launch, disables the adaptive split) and launch_pause_ms.
 """
 
 import json
 import math
-from collections.abc import Collection
 
 from ..foundation import paths
 
@@ -32,22 +31,6 @@ def _number(name, value, allow_none=True):
     return None if allow_none and out == 0 else out
 
 
-def launch_seconds(name: str, value: str | None) -> float | None:
-    # A blank, 'none' or 'off' also turns the limit off.
-    return None if value is None else _number(name, value) or 0.0
-
-
-def launch_pause(value: str | None) -> float | None:
-    if value is None:
-        return None
-    return _number('SOSFUSE2_LAUNCH_PAUSE_MS', value, allow_none=False)
-
-
-def pool_limit_gib(text: str) -> float | None:
-    value = text.strip()
-    return _number('SOSFUSE2_POOL_LIMIT_GIB', value, allow_none=False) if value else None
-
-
 def profiles():
     data = json.loads(CONFIG.read_text())
     if data.get('schema') != 1 or not isinstance(data.get('profiles'), dict):
@@ -55,24 +38,10 @@ def profiles():
     return data['profiles']
 
 
-def parse_profile(text: str, table: Collection[str] | None = None) -> str | None:
-    forced = text.strip()
-    if not forced:
-        return None
-    if table is None:
-        table = profiles()
-    if forced not in table:
-        raise ValueError(f'E_DEVICE_PROFILE: unknown SOSFUSE2_DEVICE_PROFILE={forced!r}; choose {sorted(table)}')
-    return forced
-
-
-def parse_cells(text: str) -> int | None:
-    cells = text.strip()
-    if not cells:
-        return None
-    if not (cells.isascii() and cells.isdigit()):  # isdigit() alone also accepts superscript digits
-        raise ValueError('E_LAUNCH_CELLS: SOSFUSE2_LAUNCH_CELLS must be a non-negative integer')
-    return int(cells)
+def check_profile(name: str) -> None:
+    table = profiles()
+    if name not in table:
+        raise ValueError(f'E_DEVICE_PROFILE: unknown device_profile {name!r}; choose {sorted(table)}')
 
 
 def select(device_name, device):
@@ -81,7 +50,8 @@ def select(device_name, device):
     forced = device.profile
     budget, target, pause, cells = device.budget_seconds, device.target_seconds, device.pause_ms, device.cells
     if forced:
-        name, reason = parse_profile(forced, table), 'env SOSFUSE2_DEVICE_PROFILE'
+        check_profile(forced)
+        name, reason = forced, 'the device_profile setting'
     elif device_name is None:
         name, reason = 'mac', 'no CUDA device'
     else:
@@ -118,7 +88,7 @@ def cuda_device_name(xp):
 
 
 def pool_limit_bytes(free, device):
-    """Cap for the CuPy default memory pool, in bytes: the free device memory minus 1 GiB, or SOSFUSE2_POOL_LIMIT_GIB
+    """Cap for the CuPy default memory pool, in bytes: the free device memory minus 1 GiB, or pool_limit_gib
     (GiB, a positive number) when that is smaller. Up to 1.3.4 the cap was min(20 GiB, free - 1 GiB) at every site, which
     refused a state that needed more than 20 GiB on any card (E_PERSISTENT_VRAM_ADMISSION, for example, a 24 GB state despite sufficient free memory)."""
     room = int(free) - 1024**3
@@ -129,18 +99,8 @@ def pool_limit_bytes(free, device):
         return room
     limit = int(gib * 1024**3)
     if limit < 1:  # set_limit(size=0) removes the limit in CuPy, the opposite of what was asked
-        raise ValueError(f'E_DEVICE_PROFILE: SOSFUSE2_POOL_LIMIT_GIB={gib:g} is below one byte')
+        raise ValueError(f'E_DEVICE_PROFILE: pool_limit_gib {gib:g} is below one byte')
     return limit
-
-
-def parse_reserve(name: str, text: str) -> float | None:
-    value = text.strip()
-    if not value:
-        return None
-    factor = _number(name, value, allow_none=False)
-    if factor <= 0:
-        raise ValueError(f'E_DEVICE_PROFILE: invalid {name}={value!r}')
-    return factor
 
 
 def field_reserve_factors(device):
@@ -148,7 +108,7 @@ def field_reserve_factors(device):
     requested = device.field_reserve
     minimum = device.field_reserve_min
     if minimum is not None and minimum > requested:
-        raise ValueError('E_DEVICE_PROFILE: SOSFUSE2_FIELD_RESERVE_MIN exceeds SOSFUSE2_FIELD_RESERVE')
+        raise ValueError('E_DEVICE_PROFILE: field_reserve_min exceeds field_reserve')
     return requested, minimum
 
 
@@ -156,7 +116,7 @@ def reserved_field_bytes(field_bytes, factor):
     """Reserve whole bytes for a state's source fields, using integer arithmetic for the default."""
     size = factor * int(field_bytes)
     if isinstance(size, float) and not math.isfinite(size):
-        raise ValueError(f'E_DEVICE_PROFILE: invalid SOSFUSE2_FIELD_RESERVE={factor!r}')
+        raise ValueError(f'E_DEVICE_PROFILE: invalid field_reserve={factor!r}')
     return int(size)
 
 

@@ -82,10 +82,10 @@ class SunParallelTests(unittest.TestCase):
 
     def test_worker_setting(self):
         with mock.patch('sosfuse2.precompute.column_parallel.default_workers', return_value=3):
-            self.assertEqual(sp.workers(Preparation.from_environment({sp.ENV: ''}).sun_workers), 3)
+            self.assertEqual(sp.workers(SolverSettings.from_environment({sp.ENV: ''}).preparation.sun_workers), 3)
         for value in ('0', '-1', 'wrong'):
             with self.assertRaisesRegex(ValueError, 'E_SUN_WORKERS'):
-                Preparation.from_environment({sp.ENV: value})
+                SolverSettings.from_environment({sp.ENV: value}).preparation
 
     def test_corrected_cache_entry(self):
         base, _ = self.run_rows(1)

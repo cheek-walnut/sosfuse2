@@ -2,14 +2,13 @@
 
 The RSS ceiling is 6 GB on a non-Linux host and on a host of unknown size. A Linux host uses a RAM-dependent
 ceiling: 0.8 x usable RAM below 24 GB, 0.75 x usable RAM from 24 GB, and at most 128 GB from 48 GB. Usable RAM
-is bounded by physical RAM and visible cgroup memory limits. SOSFUSE2_RSS_GB replaces the
+is bounded by physical RAM and visible cgroup memory limits. The execution key rss_gb replaces the
 host rule: it is both the ceiling and the per-process default.
 
 The pipeline controller and its workers use the same affinity and cgroup
 limits. The available_cpus command reports these limits individually.
 """
 
-import math
 import os
 import sys
 import time
@@ -26,14 +25,6 @@ THREAD_ENV = (
     'BLIS_NUM_THREADS',
 )
 
-# CPU preparation pools share the same names in the queue and standalone runner.
-PREP_WORKER_ENV = (
-    'SOSFUSE2_COLUMN_WORKERS',
-    'SOSFUSE2_SUN_WORKERS',
-    'SOSFUSE2_GROUND_WORKERS',
-    'SOSFUSE2_GEOMETRY_WORKERS',
-)
-
 PROTECTED_RSS_GB = 6.0
 RIG_RSS_GB = 128.0
 RIG_MIN_RAM_GB = 48.0
@@ -41,7 +32,6 @@ MID_MIN_RAM_GB = 24.0
 MID_RAM_SHARE = 0.75  # mid-size host: the OS and the controller keep a quarter
 SMALL_RAM_SHARE = 0.8  # small host (under 24 GB): one state process at a time, the rest stays with the OS
 DEFAULT_RAM_SHARE = 0.8  # all per-process defaults together stay within this share of the RAM
-RSS_ENV = 'SOSFUSE2_RSS_GB'  # explicit per-process RSS limit in GB; replaces the host rule
 _PROC_CGROUP = Path('/proc/self/cgroup')
 _PROC_MOUNTINFO = Path('/proc/self/mountinfo')
 _V1_UNLIMITED_MIN = 0x7fffffffffff0000  # LONG_MAX rounded down to a page, allowing pages up to 64 KiB
@@ -69,31 +59,16 @@ def usable_ram_gb():
     return min(ram, default=None)
 
 
-def rss_override_gb():
-    """The SOSFUSE2_RSS_GB value, or None when it is unset or empty."""
-    text = os.environ.get(RSS_ENV, '').strip()
-    if not text:
-        return None
-    try:
-        value = float(text)
-    except ValueError:
-        value = math.nan
-    if not (math.isfinite(value * 1e9) and value > 0):
-        raise ValueError(f'E_RSS_ENV: {RSS_ENV} must be a positive number of GB, got {text!r}')
-    return value
-
-
 def small_host():
     """A non-Linux host or one with unknown or less than 48 GB of usable RAM."""
     return sys.platform != 'linux' or (usable_ram_gb() or 0.0) < RIG_MIN_RAM_GB
 
 
-def rss_cap_gb():
-    """SOSFUSE2_RSS_GB when set. Otherwise 6 on a non-Linux host (macOS) and on a host of unknown size; on Linux
-    min(128, usable RAM) with at least 48 GB, 0.75 x usable RAM with 24-48 GB, and 0.8 x usable RAM below that."""
-    override = rss_override_gb()
-    if override is not None:
-        return override
+def rss_cap_gb(limit=None):
+    """`limit` (the execution key rss_gb) when given. Otherwise 6 on a non-Linux host (macOS) and on a host of
+    unknown size; on Linux min(128, usable RAM) with at least 48 GB, 0.75 x usable RAM with 24-48 GB, and 0.8 x usable RAM below that."""
+    if limit is not None:
+        return limit
     if sys.platform != 'linux':
         return PROTECTED_RSS_GB
     return _rss_cap_for_ram(usable_ram_gb())
@@ -109,14 +84,13 @@ def _rss_cap_for_ram(ram):
     return SMALL_RAM_SHARE * ram
 
 
-def default_rss_gb(processes):
-    """Per-process --rss-gb when none is given: SOSFUSE2_RSS_GB when set (the caller then owns the sum over the
-    processes); 6 when RAM is unknown or on non-Linux; elsewhere [DEFAULT_RAM_SHARE] of usable RAM split over the
+def default_rss_gb(processes, limit=None):
+    """Per-process --rss-gb when none is given: `limit` (the execution key rss_gb) when given (the caller then
+    owns the sum over the processes); 6 when RAM is unknown or on non-Linux; elsewhere [DEFAULT_RAM_SHARE] of usable RAM split over the
     concurrent [processes] (workers plus the persistent service). Apply the 6 GB floor first, then the host cap.
     The floor can make the sum of the per-process limits exceed the shared RAM budget."""
-    override = rss_override_gb()
-    if override is not None:
-        return override
+    if limit is not None:
+        return limit
     if sys.platform != 'linux':
         return PROTECTED_RSS_GB
     ram = usable_ram_gb()

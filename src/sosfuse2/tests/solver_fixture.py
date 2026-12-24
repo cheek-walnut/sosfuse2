@@ -9,8 +9,21 @@ import numpy as np
 import pytest
 
 from sosfuse2.atmosphere import density, tropo_profile
-from sosfuse2.foundation import top
+from sosfuse2.foundation import run_file, top
 from sosfuse2.solve import configuration, engine, ray_geometry, source_solver
+
+
+POOL_VARIABLES = tuple(run_file.VARIABLES[name] for name in run_file.POOLS)
+
+
+def prepared(a, environ=None, **values):
+    """Options of a run_state mode as run_options.prepare leaves them, without its file and path steps."""
+    from sosfuse2.solve.solver_settings import SolverSettings
+
+    environ = dict(environ or {})
+    a.execution = run_file.execution(environ, options=values)
+    a.solver = SolverSettings.resolve(a.execution.values, environ)
+    return a
 
 
 def state(step=.5):

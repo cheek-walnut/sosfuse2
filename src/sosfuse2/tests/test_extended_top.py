@@ -1,6 +1,7 @@
 """Per-execution upper boundary: CPU settings and independent support integrals."""
 
 from sosfuse2.solve.solver_settings import SolverSettings
+from sosfuse2.foundation import run_file
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve import ray_bundle
@@ -222,13 +223,14 @@ def test_precompile_settings_conflict(tmp_path):
 
     p = tmp_path / 'settings.json'
     p.write_text(json.dumps(dict(top_km=120, upper_air='vacuum', L=24, wavelengths=1, spectral_mode='legacy')))
-    args = NS(settings_json=p, L=None, W=None, profile_step_km=.25)
+    args = NS(settings_json=p, L=None, W=None, profile_step_km=.25, run_file=run_file.load(p))
     L, W, step, dom = resolve_inputs(args, SolverSettings())
     assert (L, W, step, dom.top_km) == (24, 1, .25, 120)
     args.L = 16
     with pytest.raises(ValueError, match='E_PRECOMPILE_CONFLICT: L'):
         resolve_inputs(args, SolverSettings())
     p.write_text(json.dumps(dict(top_km=80.125, upper_heights_km=[80.125])))
+    args.run_file = run_file.load(p)
     args.L = args.profile_step_km = None
     with pytest.raises(ValueError, match='E_SETTINGS_TOP'):
         resolve_inputs(args, SolverSettings())

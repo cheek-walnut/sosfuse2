@@ -3,25 +3,22 @@
 
 usage: flags=$(python -m sosfuse2.backends.flags_env C3) && eval "$flags"
 Checks: active flags are validated by flags, none is automatic or diagnostic; retired names warn and disappear,
-block size 128/256, and the config's launch rule (single_launch) agrees with SOSFUSE2_LAUNCH_CELLS.
-Physical dependency checks run when source_solver.Kernel attaches the state.
+block size 128/256. Physical dependency checks run when source_solver.Kernel attaches the state.
+The exports set retired variables; a run file or --config NAME replaces them.
 
-The same settings can be typed as options of run_state, pipeline and stokes: add_run_options adds --config,
---ground-sh, --device-profile, --compile-cache and --attach-cache, and apply_run_options writes each given option
-into the command's copy of the environment, so an option takes precedence over the variable. The command parses its
-settings from that copy and starts its children with it.
+read_execution combines the run file with the options --config, --ground-sh, --device-profile and --block-size.
+apply_cache_options writes the two cache options into the command's copy of the environment.
 
 resolve_backend fills in what was not typed: --backend auto (the default) is cupy when nvidia-smi names a visible
 device and numpy on a machine without CUDA (cuda_device_present), and numpy selects the reduced grid, the only one it solves."""
 
 import importlib.util
 import json
-import os
 import shutil
 import sys
 from pathlib import Path
 
-from sosfuse2.foundation import paths
+from sosfuse2.foundation import paths, run_file
 
 HERE = paths.CONFIGS
 AUTOMATIC = {'STRATO', 'TROPO_MIE', 'AEROSOL_2L', 'LAYERED_AIR', 'AEROSOL_POL'}
@@ -37,7 +34,7 @@ def _kernel_config(path):
     return data if isinstance(data, dict) and 'kernel_flags' in data and 'block_size' in data else None
 
 
-def load(name, environ):
+def load(name):
     from sosfuse2.backends.flags import RETIRED_FLAGS, resolve_config
 
     if '/' in name or '\\' in name:
@@ -59,26 +56,19 @@ def load(name, environ):
         raise SystemExit(f'E_CONFIG_FLAGS: {name}: {bad or "duplicates"}')
     if bs not in (128, 256):
         raise SystemExit(f'E_CONFIG_BLOCK: {name}: {bs}')
-    if c.get('single_launch') and environ.get('SOSFUSE2_LAUNCH_CELLS', '').strip() not in ('', '0'):
-        raise SystemExit(f'E_CONFIG_LAUNCH_CELLS: {name} needs one launch per cell grid; unset SOSFUSE2_LAUNCH_CELLS')
     c['kernel_flags'] = list(resolved.flags)
     return c
 
 
 def add_run_options(parser):
-    """Options for the settings a full run usually changes; each one sets an environment variable (apply_run_options)."""
+    """Options for the settings a full run usually changes. read_execution and apply_cache_options read them."""
     parser.add_argument(
         '--config',
         metavar='NAME',
-        help='kernel config backends/configs/NAME.json (for instance C3): sets SOSFUSE2_KERNEL_FLAGS and '
-        'SOSFUSE2_BLOCK_SIZE',
+        help='kernel config backends/configs/NAME.json (for instance C3): sets kernel_flags and block_size',
     )
-    parser.add_argument(
-        '--ground-sh', type=int, choices=(0, 16, 24, 32), help='ground convolution order; sets SOSFUSE2_GROUND_SH_L'
-    )
-    parser.add_argument(
-        '--device-profile', metavar='NAME', help='profile of backends/configs/devices.json; sets SOSFUSE2_DEVICE_PROFILE'
-    )
+    parser.add_argument('--ground-sh', type=int, choices=(0, 16, 24, 32), help='ground convolution order')
+    parser.add_argument('--device-profile', metavar='NAME', help='profile of backends/configs/devices.json')
     parser.add_argument(
         '--compile-cache', metavar='DIR', help='CUDA runtime compilation cache; sets SOSFUSE2_COMPILE_CACHE'
     )
@@ -87,27 +77,54 @@ def add_run_options(parser):
     )
 
 
-def apply_run_options(args, environ):
-    """Write the given options of add_run_options into `environ`; an option that was not given leaves its variable as
-    it is. A blank --compile-cache or --attach-cache writes an empty value, which selects the default like an empty
-    variable. Raises ValueError for an unknown config and for a --block-size that differs from the config's."""
-    if args.config is not None:
+def add_execution_file(parser):
+    """--settings-json for a command whose physics comes from a stored source or a fixed case."""
+    parser.add_argument(
+        '--settings-json', type=Path,
+        help='run file; this command reads its execution values and ignores the other sections',
+    )
+    parser.set_defaults(execution_only=True)
+
+
+def read_execution(args, environ):
+    """The execution values of a command: its run file, the retired variables of `environ`, then the typed options.
+
+    Takes the retired variables out of `environ` and reports them. Raises ValueError for an unknown config, for a
+    --block-size that differs from the config's and for a value out of range."""
+    options = {}
+    config = None
+    typed = hasattr(args, 'config')  # the command has the options of add_run_options
+    block = getattr(args, 'block_size', None) if typed else None
+    if typed and args.config is not None:
         try:
-            config = load(args.config, environ)
+            config = load(args.config)
         except SystemExit as e:
             raise ValueError(str(e)) from None
-        block = getattr(args, 'block_size', None)
         if block is not None and block != config['block_size']:
             raise ValueError(
                 f"E_KERNEL_BLOCK_SIZE: --block-size {block} differs from block_size {config['block_size']} "
                 f'of --config {args.config}'
             )
-        environ['SOSFUSE2_KERNEL_FLAGS'] = ','.join(sorted(config['kernel_flags']))
-        environ['SOSFUSE2_BLOCK_SIZE'] = str(config['block_size'])
-    if args.ground_sh is not None:
-        environ['SOSFUSE2_GROUND_SH_L'] = str(args.ground_sh)
-    if args.device_profile is not None:
-        environ['SOSFUSE2_DEVICE_PROFILE'] = args.device_profile
+        options.update(kernel_flags=tuple(sorted(config['kernel_flags'])), block_size=config['block_size'])
+    if typed:
+        given = dict(ground_sh=args.ground_sh, device_profile=args.device_profile, block_size=block)
+        options.update((name, value) for name, value in given.items() if value is not None)
+    file = getattr(args, 'run_file', None)
+    if file is None:
+        file = run_file.load(getattr(args, 'settings_json', None))
+    if getattr(args, 'execution_only', False) and (file.settings or file.state):
+        print('W_RUN_FILE: this command reads only the execution section', file=sys.stderr, flush=True)
+    result = run_file.execution(environ, file, options)
+    if config and config.get('single_launch') and result.values.get('launch_cells'):
+        raise ValueError(f'E_CONFIG_LAUNCH_CELLS: {args.config} needs one launch per cell grid; remove launch_cells')
+    if result.retired:
+        print(run_file.retired_message(result.retired), file=sys.stderr, flush=True)
+    return result
+
+
+def apply_cache_options(args, environ):
+    """Write --compile-cache and --attach-cache into `environ`. An option that was not given leaves its variable as
+    it is; a blank one writes an empty value, which selects the default like an empty variable."""
     if args.compile_cache is not None:
         text = args.compile_cache.strip()
         environ['SOSFUSE2_COMPILE_CACHE'] = str(Path(text).resolve()) if text else ''
@@ -166,5 +183,6 @@ def resolve_backend(backend, reduced, environ, *, full_numpy=False, cuda=None):
 
 
 if __name__ == '__main__':
-    c = load(sys.argv[1] if len(sys.argv) > 1 else 'C3', dict(os.environ))
+    c = load(sys.argv[1] if len(sys.argv) > 1 else 'C3')
+    print(run_file.retired_message(('SOSFUSE2_KERNEL_FLAGS', 'SOSFUSE2_BLOCK_SIZE')), file=sys.stderr)
     print(f"export SOSFUSE2_BLOCK_SIZE={c['block_size']} SOSFUSE2_KERNEL_FLAGS={','.join(sorted(c['kernel_flags']))}")

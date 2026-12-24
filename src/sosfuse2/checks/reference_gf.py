@@ -4,7 +4,6 @@ import copy, hashlib, importlib.util, json, shutil
 from pathlib import Path
 from types import SimpleNamespace as NS
 import numpy as np
-from ..backends.flags import parse_deterministic
 from ..foundation import paths, content_identity
 from .reference_compare import differing_axes, elevation_stats, repeat_arrays, table_axes, tolerance
 from .reference_runs import child, child_reason, log_launch, numeric, solve_evaluations
@@ -12,6 +11,8 @@ from .reference_store import (
     CheckError,
     commit,
     fixture_env,
+    fixture_execution,
+    write_run_file,
     jdump,
     load_fixtures,
     log_line,
@@ -59,7 +60,7 @@ def gf(args, F, report, *, environ):
     st = copy.deepcopy(F['state'])
     sid = st['id']
     (P.plan / 'states.json').write_text(json.dumps(dict(states=[st])))
-    (P.plan / 'settings.json').write_text('{}')
+    write_run_file(P.plan / 'settings.json', fixture_execution(F, 'FX-C3', args.execution), {})
     env = fixture_env(F, 'FX-C3', environ)
     env.update(STRATO_ATTACH_CACHE=str(P.work / 'cache/attach'), SOSFUSE2_COMPILE_CACHE=str(root / 'cache_compile'))
     with np.load(reference) as z:
@@ -120,7 +121,7 @@ def gf(args, F, report, *, environ):
                 host_cache=sorted({f"{e.get('kind')}|{e.get('result')}" for e in ev if e.get('phase') == 'host_cache'}),
             )
     c, w = rows['cold'], rows['warm']
-    mode = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
+    mode = args.execution.get('deterministic', False)
     comparisons = {}
     for filename, key in (('table.npz', 'radiance'), ('source.npz', 'source')):
         with np.load(root / 'cold' / filename) as a, np.load(root / 'warm' / filename) as b:

@@ -69,7 +69,7 @@ def test_example_gives_the_environment_back(tmp_path, monkeypatch, fails):
     changed = []
 
     def run(command, *, env, check):
-        assert env['SOSFUSE2_GROUND_WORKERS'] == '1' and 'SOSFUSE2_STATE_ID' not in env
+        assert 'SOSFUSE2_GROUND_WORKERS' not in env and 'SOSFUSE2_STATE_ID' not in env
         env.update(SOSFUSE2_STATE_ID='example', SOSFUSE2_COLUMN_CACHE_JOB=str(tmp_path))
         changed.append(env != before)
         if fails:

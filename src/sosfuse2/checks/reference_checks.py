@@ -9,7 +9,7 @@ Run the CUDA checks with <python> -B -m sosfuse2.checks.reference_checks --all -
 import argparse, hashlib, json, os, sys, traceback
 from pathlib import Path
 import numpy as np
-from ..backends.flags import parse_deterministic
+from ..backends.flags_env import add_execution_file, read_execution
 from ..foundation import paths, content_identity, dependencies
 from . import reference_store
 
@@ -65,6 +65,7 @@ from .reference_store import (
     commit,
     file_sha as file_sha,
     fixture_env as fixture_env,
+    fixture_execution as fixture_execution,
     fixture_reduced as fixture_reduced,
     fixture_settings as fixture_settings,
     fixture_state as fixture_state,
@@ -143,16 +144,16 @@ def dispatch(args, report, *, environ):
         return gf(args, F, report, environ=environ)
     golden = golden_set(M, goldens(F, names))
     anchors = load_anchors()
-    runs = run_all(F, names, args.out, 'cupy', True, environ, reuse=args.reuse)
+    runs = run_all(F, names, args.out, 'cupy', True, environ, args.execution, reuse=args.reuse)
     if args.inject:
         inject(args.inject, runs, golden, F, anchors)
     ok = evaluate(F, runs, golden, M, anchors, args.atol, report)
     if args.all and not args.reuse:
         if not args.no_historical:
-            report['checks']['H'] = historical(args.out, environ=environ)
+            report['checks']['H'] = historical(args.out, environ, args.execution)
             ok &= report['checks']['H']['pass_']
         if not args.no_persistent:
-            report['checks']['PS'] = persistent(args.out, environ=environ)
+            report['checks']['PS'] = persistent(args.out, environ, args.execution)
             ok &= report['checks']['PS']['pass_']
     elif args.all:
         # H and PS run a solve of their own, so a reused output has nothing for them; the report says so.
@@ -199,19 +200,24 @@ def main(argv=None):
         action='store_true',
         help='write manifest/anchors/log updates into the package (maintenance in a writable checkout); default: <out>/records',
     )
+    add_execution_file(p)
     args = p.parse_args(argv)
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
     environ = dict(os.environ)
-    environ.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
     with recording(None if (args.bless or args.bless_numpy or args.record_baselines) else args.out / 'records'):
         return run_main(args, argv, environ)
+
+
+def read_values(args, environ):
+    """The execution values of the checks. A split that does not fit is an error here unless the caller allows it."""
+    return dict(dict(ksplit_fallback=False), **read_execution(args, environ).values)
 
 
 def run_main(args, argv, environ):
     valid_atol = np.isfinite(args.atol) and args.atol >= 0
     if args.worker and valid_atol:
-        return worker(args.worker, args.fixture, args.out, args.backend, environ=environ)
+        return worker(args.worker, args.fixture, args.out, args.backend, environ=environ, execution=read_values(args, environ))
     report = dict(
         schema=2,
         utc=utc(),
@@ -240,9 +246,11 @@ def run_main(args, argv, environ):
         if not valid_atol:
             raise CheckError('E_CHECK_CONFIG', '--atol must be finite and nonnegative')
         try:
-            report['deterministic'] = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
-        except ValueError as e:
-            raise CheckError('E_DETERMINISTIC', str(e)) from e
+            args.execution = report['execution'] = read_values(args, environ)
+        except (OSError, ValueError) as e:
+            code, _, detail = str(e).partition(': ')
+            raise CheckError(*((code, detail) if code.startswith('E_') else ('E_RUN_FILE', str(e)))) from e
+        report['deterministic'] = args.execution.get('deterministic', False)
         if reference_store.RECORDS is None and not source_checkout():
             raise CheckError('E_CHECK_CONFIG', 'baseline updates require a source checkout')
         if (

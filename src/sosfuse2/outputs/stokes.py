@@ -493,6 +493,7 @@ def main():
         help='archive compression (default: none for lossless, zlib for quantized)',
     )
     flags_env.add_run_options(parser)
+    flags_env.add_execution_file(parser)
     args = parser.parse_args()
     if args.batch < 1:
         parser.error('E_STOKES_BATCH: batch must be positive')
@@ -509,13 +510,14 @@ def main():
     from ..solve.solver_settings import SolverSettings
 
     environ = dict(os.environ)
+    flags_env.apply_cache_options(args, environ)
     try:
-        flags_env.apply_run_options(args, environ)
-    except ValueError as e:
+        execution = flags_env.read_execution(args, environ)
+    except (OSError, ValueError) as e:
         parser.error(str(e))
     if environ.get('STRATO_ATTACH_CACHE', '').strip().lower() == 'off':
         environ.pop('STRATO_ATTACH_CACHE')
-    settings = SolverSettings.from_environment(environ)
+    settings = SolverSettings.resolve(execution.values, environ)
     try:
         export_stokes(
             args.source,

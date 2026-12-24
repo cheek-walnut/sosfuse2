@@ -5,13 +5,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import numpy as np
-from ..foundation import paths
+from ..foundation import paths, run_file
 
 REFERENCE_DATA = paths.REFERENCE_DATA  # fixtures.json, anchors.json, baselines/{manifest.json,numpy/,<toolkey>/}
 STAGE1 = ('FMAD', 'FASTMATH')
-CONTROLS = ('SOSFUSE2_KERNEL_FLAGS', 'SOSFUSE2_BLOCK_SIZE', 'SOSFUSE2_STRATO_ASYNC') + tuple(
-    'SOSFUSE2_' + f for f in STAGE1
-)
+CONTROLS = ('kernel_flags', 'block_size', 'fmad', 'fastmath')  # execution values every fixture fixes
 
 
 class CheckError(Exception):
@@ -112,20 +110,29 @@ def fixture_reduced(settings):
     return settings.get('top_km', default_top) == default_top
 
 
-def fixture_env(F, fx, base):
-    """The caller's env (profile, LAUNCH_CELLS, caches) with every kernel control written explicitly."""
+def fixture_execution(F, fx, execution):
+    """The caller's execution values (profile, launch_cells) with every kernel control of the fixture."""
     spec = F['fixtures'][fx]
     c = config(spec['config'])
-    e = {k: v for k, v in base.items() if k not in CONTROLS}
-    e.update(
-        SOSFUSE2_KERNEL_FLAGS=','.join(c['kernel_flags']),
-        SOSFUSE2_BLOCK_SIZE=str(c['block_size']),
-        SOSFUSE2_STRATO_ASYNC=str(spec['async']),
-        PYTHONDONTWRITEBYTECODE='1',
-        PYTHONUNBUFFERED='1',
-        **{'SOSFUSE2_' + f: str(spec['stage1'][f]) for f in STAGE1},
+    return dict(
+        execution,
+        kernel_flags=list(c['kernel_flags']),
+        block_size=c['block_size'],
+        **{name.lower(): bool(spec['stage1'][name]) for name in STAGE1},
     )
-    return e
+
+
+def fixture_env(F, fx, base):
+    """The caller's environment (caches) of a fixture process."""
+    return dict(base, SOSFUSE2_STRATO_ASYNC=str(F['fixtures'][fx]['async']), PYTHONDONTWRITEBYTECODE='1',
+                PYTHONUNBUFFERED='1')
+
+
+def write_run_file(path, execution, settings=None):
+    document = dict(run_file=run_file.VERSION, execution=execution)
+    if settings is not None:
+        document['settings'] = settings
+    path.write_text(json.dumps(document))
 
 
 # ---------------------------------------------------------------- baselines

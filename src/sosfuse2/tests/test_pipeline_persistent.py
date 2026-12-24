@@ -3,11 +3,10 @@ Run with a NumPy/Pillow Python: python -B -m sosfuse2.tests.test_pipeline_persis
 """
 
 from sosfuse2.solve.solver_settings import SolverSettings
-from sosfuse2.foundation import paths
+from sosfuse2.foundation import paths, run_file
 import copy
 import json
 import os
-from pathlib import Path
 import signal
 import shutil
 import subprocess
@@ -35,38 +34,37 @@ def child_environment():
     env = paths.child_env()  # child pipelines import sosfuse2 in-tree too
     for key in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS'):
         env[key] = '1'
+    return env
+
+
+def execution_values(**extra):
+    """The values of the caller (PERSISTENT_TEST_EXECUTION, a run file) with the kernels of C3 on CUDA."""
+    values = dict(run_file.load(os.environ.get('PERSISTENT_TEST_EXECUTION')).execution)
     if BACKEND == 'cupy':
         config = json.loads((HERE / 'backends/configs/C3.json').read_text())
-        env.update(
-            SOSFUSE2_KERNEL_FLAGS=','.join(config['kernel_flags']), SOSFUSE2_BLOCK_SIZE=str(config['block_size'])
-        )
-    return env
+        values.update(kernel_flags=config['kernel_flags'], block_size=config['block_size'])
+    return dict(values, **extra)
 
 
 def interleave_env():
     """Allow multiple states to run for the scheduler interleaving check when GPU memory is limited."""
     from sosfuse2.backends import device_profile
 
-    from sosfuse2.backends.transport_settings import Device
 
     device = device_profile.smi_device_name(os.environ.get('CUDA_VISIBLE_DEVICES')) if BACKEND == 'cupy' else None
     if device is None and BACKEND == 'cupy':
         import cupy
 
         device = device_profile.cuda_device_name(cupy)
-    name = device_profile.select(device, Device.from_environment(os.environ))[0]
-    return {'SOSFUSE2_KSPLIT': '0'} if name == 'split' else {}
+    name = device_profile.select(device, SolverSettings.resolve(execution_values(), os.environ).device)[0]
+    return {'ksplit': 0} if name == 'split' else {}
 
 
-def settings_args(root):
+def settings_args(path, extra):
     """C3 kernels are specialized for 15 wavelengths; the reduced default has one."""
-    if BACKEND != 'cupy':
-        return []
-    path = Path(root) / 'settings_fw15.json'
-    if not path.exists():
-        path.write_text(
-            json.dumps(dict(wavelengths=15, wavelengths_nm=(360 + (np.arange(15) + 0.5) * 470 / 15).tolist()))
-        )
+    grid = dict(wavelengths=15, wavelengths_nm=(360 + (np.arange(15) + 0.5) * 470 / 15).tolist())
+    document = dict(run_file=1, settings=grid if BACKEND == 'cupy' else {}, execution=execution_values(**extra))
+    path.write_text(json.dumps(document))
     return ['--settings-json', str(path)]
 
 
@@ -180,7 +178,7 @@ class PersistentTests(unittest.TestCase):
         cls.run_queue('pair', 2)
 
     @classmethod
-    def command(cls, label, count, persistent=True):
+    def command(cls, label, count, persistent=True, extra=None):
         return [
             *paths.module_command('jobs.pipeline'),
             '--states',
@@ -201,7 +199,7 @@ class PersistentTests(unittest.TestCase):
             str(cls.root / 'geometry'),
             '--gpu-lock',
             str(cls.root / 'gpu.lock'),
-            *settings_args(cls.root),
+            *settings_args(cls.root / f'{label}.run.json', extra or {}),
             *(['--group', '1', '--batch', '1'] if BACKEND == 'cupy' and not persistent else []),
             *(['--persistent', '--gpu-active', '2'] if persistent else []),
         ]
@@ -214,7 +212,7 @@ class PersistentTests(unittest.TestCase):
     @classmethod
     def run_queue(cls, label, count, persistent=True, extra=None, *, kill=False, expect_failure=False,
                   delay=0, fail=None):
-        command = cls.command(label, count, persistent)
+        command = cls.command(label, count, persistent, extra)
         if delay or fail:
             runner = cls.root / f'{label}.py'
             runner.write_text(f'''import time
@@ -236,7 +234,7 @@ if __name__ == '__main__':
     run_state.main()
 ''')
             command.extend(['--runner', str(runner)])
-        env = dict(child_environment(), **(extra or {}))
+        env = child_environment()
         start = time.monotonic()
         with (cls.root / (label + '.log')).open('w') as log:
             proc = subprocess.Popen(

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..atmosphere.components import external_optics_manifest, optics_state
+from ..foundation import run_file
 from ..solve import build, configuration
 from ..solve.build import SUN_SCALE
 from ..solve.solver_settings import SolverSettings
@@ -52,6 +53,7 @@ class RunInputs:
     optics: dict
     derived: dict | None  # the record of a table at extra elevations, None for a solve
     numerical_environment: dict
+    run_inputs: dict
     signature: str
     hashes: dict
     external_optics: dict
@@ -79,7 +81,7 @@ def _preflight_device(state, device, flags, gpu):
 
 def resolve_inputs(a, environ, *, reuse_source=False):
     """Resolve and sign a job once, before taking the output lock or starting any work."""
-    settings = SolverSettings.from_environment(environ)
+    settings = a.solver
     root = environ.get('SOS_PERSISTENT_ROOT')
     queued = root and getattr(a, 'gpu_lock', None) and not reuse_source
     if queued and settings.diagnostics.export_moment:
@@ -105,6 +107,7 @@ def resolve_inputs(a, environ, *, reuse_source=False):
         optics=optics_state(state),
         derived=derived,
         numerical_environment=numerical_environment,
+        run_inputs=run_file.record(environ, a.execution, settings, a),
         signature=signature,
         hashes=hashes,
         external_optics=external_optics_manifest(hashes),

@@ -154,11 +154,11 @@ class SunMethodTests(unittest.TestCase):
 
     def test_1_switch_values(self):
         for value, want in ((None, 'gl'), ('', 'gl'), (' gl ', 'gl'), ('exact', 'exact')):
-            environ = {} if value is None else {density.SUN_METHOD_ENV: value}
-            self.assertEqual(ColumnSettings.from_environment(environ).sun_method, want)
+            environ = {} if value is None else {'SOSFUSE2_SUN_METHOD': value}
+            self.assertEqual(SolverSettings.from_environment(environ).columns.sun_method, want)
         for value in ('GL', 'gl32', 'exact ' + 'x'):
             with self.assertRaisesRegex(ValueError, 'E_SUN_METHOD'):
-                ColumnSettings.from_environment({density.SUN_METHOD_ENV: value})
+                SolverSettings.from_environment({'SOSFUSE2_SUN_METHOD': value}).columns
         with self.assertRaisesRegex(ValueError, 'E_SUN_METHOD'):
             self.rows(self.optics[3], 'exact32')
         with self.assertRaisesRegex(ValueError, 'E_SUN_METHOD'):
@@ -213,7 +213,7 @@ class SunMethodTests(unittest.TestCase):
         self.assertEqual(events[0]['result'], 'fallback')
         self.assertEqual(events[0]['reason'], 'E_TEST_SUN_WORKER')
         assert_equivalent(actual, expected)
-        settings = ColumnSettings.from_environment({density.SUN_METHOD_ENV: 'exact'})
+        settings = SolverSettings.from_environment({'SOSFUSE2_SUN_METHOD': 'exact'}).columns
         assert_equivalent(self.rows(self.external, settings.sun_method)[0], expected)
 
     def test_5_ground_cells_host_and_strato(self):
@@ -262,7 +262,7 @@ class SunMethodTests(unittest.TestCase):
             return original(folder, key, build, compressed)
 
         def create(state, method, cache, name, forbid=False):
-            env = dict(SERIAL, SOSFUSE2_HOST_CACHE=cache, **{density.SUN_METHOD_ENV: method})
+            env = dict(SERIAL, SOSFUSE2_HOST_CACHE=cache, **{'SOSFUSE2_SUN_METHOD': method})
             patches = [
                 mock.patch.object(host_cache, 'ROOT', self.root / 'keys'),
                 mock.patch.object(host_cache, 'cached', record),

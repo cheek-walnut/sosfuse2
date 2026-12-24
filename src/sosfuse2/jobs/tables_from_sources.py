@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
-from sosfuse2.foundation import paths
+from sosfuse2.foundation import paths, run_file
 from sosfuse2.foundation.atomic_io import write_json
 from sosfuse2.foundation.content_identity import raw_sha
 from sosfuse2.foundation.host_limits import THREAD_ENV as THREAD_KEYS
@@ -404,11 +404,10 @@ def process_source(root, ident, source, stream, state, a, log, *, settings, envi
     from .run_storage import output_identity_message, pack_output, verify_pack
     from sosfuse2.atmosphere.components import production_only
     from ..outputs.source_records import SourceArchiveError
-    from sosfuse2.solve.configuration import numerical_environment
+    from sosfuse2.solve.configuration import numerical_record
 
     production_only()
-    # Read the switches first: the pack recovery below may replay a table before the new-table branch.
-    query_environment = numerical_environment('query', environ)
+    query_environment = numerical_record('query', environ, settings.columns)
     out = root / 'out' / ident
     out.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -453,6 +452,7 @@ def process_source(root, ident, source, stream, state, a, log, *, settings, envi
         started=started,
         gpu=environ.get('CUDA_VISIBLE_DEVICES'),
     )
+    meta['run_inputs'] = a.run_inputs
     write_json(meta_path, meta)
     pack_output(out, root / 'pack', started, signature, verify=verify_pack)
     return (
@@ -491,6 +491,9 @@ def parser():
         action='store_true',
         help='print the states that would be processed, without checking for other batches, and change nothing',
     )
+    from ..backends.flags_env import add_execution_file
+
+    add_execution_file(p)
     return p
 
 
@@ -513,10 +516,13 @@ def main():
     before = {key: os.environ.get(key) for key in values}
     os.environ.update(values)
     try:
+        from ..backends.flags_env import read_execution
         from ..solve.solver_settings import SolverSettings
 
         environ = dict(os.environ)
-        settings = SolverSettings.from_environment(environ)
+        execution = read_execution(a, environ)
+        settings = SolverSettings.resolve(execution.values, environ)
+        a.run_inputs = run_file.record(environ, execution, settings)
         return _run(a, settings, environ)
     finally:
         for key, value in before.items():

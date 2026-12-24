@@ -453,7 +453,7 @@ def test_planner_cache_paths(tmp_path, monkeypatch, br, planner):
     ] == str(mirror.resolve() / 'attach')
     assert (
         warm.envs['C3']['SOSFUSE2_KERNEL_FLAGS']
-        == reference_checks.fixture_env(reference_checks.load_fixtures(), 'FX-C3', base)['SOSFUSE2_KERNEL_FLAGS']
+        == ','.join(reference_checks.fixture_execution(reference_checks.load_fixtures(), 'FX-C3', {})['kernel_flags'])
     )
     # A push that reports any code makes the run exit with status 12.
     assert [

@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 from ..backends.flags import MOMENTS, QUERY, STAGE1_FLAGS
 from ..backends import numpy_reference
+from ..backends.flags_env import add_execution_file, read_execution
 from ..foundation import paths, content_identity
 from ..solve.source_iteration import Solver
 from ..solve.ray_bundle import Bundle
@@ -97,6 +98,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--display-atol', type=float)
+    add_execution_file(p)
     args = p.parse_args(argv)
     if args.display_atol is not None and (not np.isfinite(args.display_atol) or args.display_atol < 0):
         p.error('--display-atol must be finite and nonnegative')
@@ -122,7 +124,7 @@ def main(argv=None):
         approximate={},
     )
     try:
-        settings = SolverSettings.from_environment(environ)
+        settings = SolverSettings.resolve(read_execution(args, environ).values, environ)
         return finish(out, report, args, settings)
     except Exception as exc:  # noqa: BLE001 - the reason is kept in reference_checks.json
         report.update(code='E_CHECK_EXCEPTION', error=f'{type(exc).__name__}: {exc}', **{'pass': False})

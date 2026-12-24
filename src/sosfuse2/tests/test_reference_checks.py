@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+from sosfuse2.foundation import run_file  # noqa: E402
 from sosfuse2.checks import reference_bless, reference_checks, reference_gf, reference_runs, reference_store, testkit  # noqa: E402
 
 REAL = reference_store.REFERENCE_DATA
@@ -253,6 +254,7 @@ def test_anchor_above_stop_is_refused(home, monkeypatch):
     F = reference_checks.load_fixtures()
     monkeypatch.setattr(reference_bless, 'run_all', lambda F_, names, *a, **k: {fx: reference_checks.load_run(bad, fx) for fx in names})
     args = reference_checks.argparse.Namespace(
+        execution={},
         out=home / 'b',
         staged=None,
         measure_anchors=True,
@@ -440,9 +442,8 @@ def test_log_blend_removes_one_ulp_sensitivity(tmp_path, monkeypatch, perturbati
 
     F = reference_checks.load_fixtures()
     env = reference_checks.fixture_env(F, 'FX-N', os.environ)
-    for k in ('COLUMN', 'SUN', 'GROUND', 'GEOMETRY'):
-        env[f'SOSFUSE2_{k}_WORKERS'] = '2'
-    reference_checks.worker('fixed', 'FX-N', tmp_path / 'base', 'numpy', environ=env)
+    execution = reference_checks.fixture_execution(F, 'FX-N', dict.fromkeys(run_file.POOLS, 2) | {'ksplit_fallback': False})
+    reference_checks.worker('fixed', 'FX-N', tmp_path / 'base', 'numpy', environ=env, execution=execution)
 
     class Ulp:
         def __init__(self, mask=None):
@@ -475,7 +476,7 @@ def test_log_blend_removes_one_ulp_sensitivity(tmp_path, monkeypatch, perturbati
             return q
 
         monkeypatch.setattr(ref, 'sample', on_grid)
-    reference_checks.worker('fixed', 'FX-N', tmp_path / 'ulp', 'numpy', environ=env)
+    reference_checks.worker('fixed', 'FX-N', tmp_path / 'ulp', 'numpy', environ=env, execution=execution)
     if perturbation == 'on-grid':
         assert changed > 0, 'no valid on-grid sample was perturbed'
     a, b = (np.load(tmp_path / d / 'fixed.npz')['radiance'] for d in ('ulp', 'base'))
@@ -514,6 +515,7 @@ def test_automatic_bless_cannot_move_fixed_baseline(home, monkeypatch, cc):
     original = loaded['FX-A']['radiance'].copy()
     monkeypatch.setattr(reference_bless, 'run_all', lambda *a, **k: loaded)
     args = NS(
+        execution={},
         out=home / 'b',
         staged=None,
         measure_anchors=False,
@@ -585,7 +587,7 @@ def test_gf_fixed_tolerance_and_decision_no_bypass(home, monkeypatch, delta, dec
 
     monkeypatch.setattr(reference_gf, 'child', fake_child)
     report = dict(checks={})
-    args = NS(out=out, reference=ref, decision=decision, reason='test')
+    args = NS(execution={}, out=out, reference=ref, decision=decision, reason='test')
     assert reference_checks.gf(args, F, report, environ=os.environ) == expected
     assert report['checks']['F']['pass_'] == expected
     assert report['checks']['F']['change']['pass_'] == expected
@@ -653,14 +655,14 @@ def test_gf_template_import_error_is_coded(home, monkeypatch, tmp_path):
     monkeypatch.setenv('SOSFUSE2_SKY_SOS_ROOT', str(sky))
     ref = home / 'reference.npz'
     np.savez(ref, radiance=np.ones((2, 3)))
-    args = NS(out=home / 'gf_test', reference=ref, decision=None, reason='test')
+    args = NS(execution={}, out=home / 'gf_test', reference=ref, decision=None, reason='test')
     with pytest.raises(reference_checks.CheckError, match='ImportError') as caught:
         reference_checks.gf(args, reference_checks.load_fixtures(), dict(checks={}), environ=os.environ)
     assert caught.value.code == 'E_CHECK_TEMPLATE'
 
 
 def bless_arguments(home):
-    return NS(out=home / 'b', staged=home / 'staged', measure_anchors=False, decision=None, atol=0.0,
+    return NS(execution={}, out=home / 'b', staged=home / 'staged', measure_anchors=False, decision=None, atol=0.0,
                    canonical=False, reason='staged input test')
 
 
@@ -815,11 +817,11 @@ def test_complete_anchor_measurement(home, monkeypatch, selection):
 @pytest.mark.parametrize('state', ['selected', 'missing', 'corrupt', 'mlx'])
 def test_selected_numpy_files(home, monkeypatch, state):
     F = reference_checks.load_fixtures()
-    environ = {'SOSFUSE2_MLX': '1'}
+    environ = {}
     seen = []
 
     def child(cmd, log, env):
-        seen.append((cmd[cmd.index('--fixture') + 1], env.get('SOSFUSE2_MLX')))
+        seen.append((cmd[cmd.index('--fixture') + 1], run_file.load(cmd[cmd.index('--settings-json') + 1]).execution['mlx']))
         fx = seen[-1][0]
         r = reference_checks.load_run(home / 'base', fx)
         reference_checks.jdump(log.parent / 'fixed.json', dict(r['meta'], backend='numpy'))
@@ -835,7 +837,7 @@ def test_selected_numpy_files(home, monkeypatch, state):
         entry['outputs'] = {k: reference_checks.sha(v) for k, v in reference_checks.baseline_npz(entry['file'], entry['sha256']).items()}
     reference_checks.jdump(reference_store.REFERENCE_DATA / 'baselines/manifest.json', M)
     path = reference_store.REFERENCE_DATA / 'baselines/numpy/FX-N.npz'
-    args = NS(out=home, e6=e6, decision=None)
+    args = NS(execution={'mlx': True}, out=home, e6=e6, decision=None)
     report = dict(selected=['FX-N'])
     if state in ('missing', 'corrupt'):
         if state == 'missing':
@@ -848,7 +850,7 @@ def test_selected_numpy_files(home, monkeypatch, state):
     else:
         assert reference_checks.bless_numpy(F, args, report, environ=environ)
         if state == 'mlx':
-            assert all(value == '0' for _, value in seen)
+            assert all(value is False for _, value in seen)
         assert [fx for fx, _ in seen] == ['FX-N']
         assert list(report['golden']) == ['FX-N']
 
@@ -900,9 +902,9 @@ def test_child_log_reason(home, monkeypatch, mode, tail, code, want):
     np.savez(ref, radiance=np.ones((1,) * 4), **{k: [1] for k in reference_checks.TABLE_AXES})
     with pytest.raises(reference_checks.CheckError, match=want) as error:
         if mode == 'gf':
-            reference_checks.gf(NS(out=home, reference=ref, decision='initial'), reference_checks.load_fixtures(), {}, environ=os.environ)
+            reference_checks.gf(NS(execution={}, out=home, reference=ref, decision='initial'), reference_checks.load_fixtures(), {}, environ=os.environ)
         else:
-            reference_checks.historical(home, environ=os.environ)
+            reference_checks.historical(home, os.environ, {})
     assert error.value.code == 'E_CHECK_WORKER'
 
 

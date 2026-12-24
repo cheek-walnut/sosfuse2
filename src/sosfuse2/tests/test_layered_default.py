@@ -125,7 +125,7 @@ def test_layered_flag_rejected_in_kernel_config(tmp_path, monkeypatch):
     (tmp_path / 'custom.json').write_text(json.dumps(dict(kernel_flags=['LAYERED_AIR'], block_size=256)))
     monkeypatch.setattr(flags_env, 'HERE', tmp_path)
     with pytest.raises(SystemExit, match='E_CONFIG_FLAGS.*LAYERED_AIR'):
-        flags_env.load('custom', {})
+        flags_env.load('custom')
 
 
 def test_queue_modes_rejected_before_preparation(tmp_path, monkeypatch):

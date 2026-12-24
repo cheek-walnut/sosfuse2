@@ -149,7 +149,7 @@ class VisitorBudget:
             if minimum:
                 return dict(error='no whole cell fits the requested aerosol cap')
             return dict(
-                error=f'cell with {self.largest_cell} points > aerosol chunk {self.limit} (SOSFUSE2_KSPLIT_AERO_MB)'
+                error=f'cell with {self.largest_cell} points > aerosol chunk {self.limit} (ksplit_aero_mb)'
             )
 
         trials = []

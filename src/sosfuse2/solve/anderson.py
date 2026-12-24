@@ -97,7 +97,7 @@ class _Ring:
 class AndersonHistory:
     """The last RING sources and residuals of each wavelength, and the next iterate mixed from them.
 
-    SOSFUSE2_ANDERSON_HISTORY=device (host=False) keeps both as lists of backend arrays and forms the whole Gram
+    anderson_history "device" (host=False) keeps both as lists of backend arrays and forms the whole Gram
     matrix on the backend at every update. =host keeps a ring per wavelength whose FP64 Gram matrix grows by one
     row per update on the host. Its arrays are host memory, except that on non-deterministic CUDA solves place()
     may put the sources (or both sources and residuals) in free device memory on the first update, and selects

@@ -2,7 +2,6 @@ asset_tools/prepare_minor_absorbers.py prepare
 atmosphere/iprt.py fetch
 atmosphere/native_columns.py _compile
 backends/compile_cache.py configure
-backends/flags_env.py (module)
 checks/kernel_diagnostics.py main
 checks/reference_checks.py main
 checks/reference_runs.py worker
@@ -15,7 +14,6 @@ foundation/available_cpus.py cores
 foundation/available_cpus.py omp_threads
 foundation/content_identity.py package_info
 foundation/events.py worker_phase
-foundation/host_limits.py rss_override_gb
 foundation/paths.py child_env
 foundation/paths.py sky_sos_root
 foundation/paths.py work_root

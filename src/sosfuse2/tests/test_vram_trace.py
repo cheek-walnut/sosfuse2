@@ -2,7 +2,7 @@
 
 import json
 import os
-from sosfuse2.backends.transport_settings import Device
+from sosfuse2.solve.solver_settings import SolverSettings
 from types import SimpleNamespace
 
 import numpy as np
@@ -184,7 +184,7 @@ def test_late_free_is_charged_to_original_state():
     ('backend', 'flag', 'active'), [('numpy', '1', False), ('cupy', '0', False), ('cupy', '1', True)]
 )
 def test_runner_opt_in(monkeypatch, backend, flag, active):
-    settings = SimpleNamespace(device=Device.from_environment({'SOSFUSE2_VRAM_TRACE': flag}))
+    settings = SimpleNamespace(device=SolverSettings.from_environment({'SOSFUSE2_VRAM_TRACE': flag}).device)
     inputs = SimpleNamespace(name='sky', settings=settings)
     with pytest.raises(ValueError, match='original'), run_session.trace_state(SimpleNamespace(backend=backend), inputs):
         assert (vt.current.get() is not None) == active
@@ -194,7 +194,7 @@ def test_runner_opt_in(monkeypatch, backend, flag, active):
 
 
 def test_installed_cupy_pool():
-    if not vt.enabled('cupy', Device.from_environment(os.environ)):
+    if not vt.enabled('cupy', SolverSettings.from_environment(os.environ).device):
         pytest.skip('enable tracing to run the installed CUDA pool probe')
     cp = pytest.importorskip('cupy')
     rows, emit = events()

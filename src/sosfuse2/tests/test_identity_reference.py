@@ -82,7 +82,7 @@ def test_reference_required_even_when_manifest_file_exists(inputs):
         'gf': {'reference': str(ref), 'radiance_sha256': 'a' * 64},
     })
     with pytest.raises(reference_checks.CheckError, match='E_CHECK_BASELINE_MISSING') as exc:
-        reference_checks.gf(NS(reference=None), reference_checks.load_fixtures(), {}, environ=os.environ)
+        reference_checks.gf(NS(execution={}, reference=None), reference_checks.load_fixtures(), {}, environ=os.environ)
     assert 'fixed.npz' in str(exc.value) and 'a' * 16 in str(exc.value)
     assert str(ref.parent) not in str(exc.value)
 
@@ -137,7 +137,7 @@ def test_stage_toolkey_fields_and_old_staged_rejection(tmp_path, monkeypatch):
         'radiance': sample, 'source': sample, 'table': sample, 'solve_source': sample,
     }
     monkeypatch.setattr(reference_bless, 'run_all', lambda *a, **k: {'FX-C3': row})
-    args = NS(flagsets=None, fixtures='FX-C3', inject=None, bless_numpy=False, bless=False,
+    args = NS(execution={}, flagsets=None, fixtures='FX-C3', inject=None, bless_numpy=False, bless=False,
               stage=True, runs=2, out=tmp_path, no_historical=True, no_persistent=True)
     report = dict(checks={})
     assert reference_checks.dispatch(args, report, environ=os.environ)
@@ -149,7 +149,7 @@ def test_stage_toolkey_fields_and_old_staged_rejection(tmp_path, monkeypatch):
     for old in (None, 'raw-byte-identity'):
         meta['code_identity'] = old
         with pytest.raises(reference_checks.CheckError, match='E_CHECK_CONFIG: .*code_identity.*stage again'):
-            reference_checks.bless(F, ['FX-C3'], NS(staged=tmp_path, out=tmp_path), {}, environ=os.environ)
+            reference_checks.bless(F, ['FX-C3'], NS(execution={}, staged=tmp_path, out=tmp_path), {}, environ=os.environ)
 
 
 def test_density_asset_keeps_raw_hash(inputs):

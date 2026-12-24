@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run a queue of states: one process per state, bounded by the host, with one summary at the end."""
 
+import argparse
 import contextlib
 import json
 import os
@@ -12,11 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from sosfuse2.atmosphere import strato_options
+from sosfuse2.foundation import run_file
 from sosfuse2.foundation.atomic_io import write_text as write_whole
 from sosfuse2.foundation.events import clocks
 from sosfuse2.jobs.pipeline_children import Children, ServiceProcess, queue_environment
 from sosfuse2.jobs.pipeline_logs import record_events
-from sosfuse2.jobs.pipeline_options import fill_backend, parser, validate
+from sosfuse2.jobs.pipeline_options import fill_backend, parser, read_settings, validate
 from sosfuse2.jobs.queue_inputs import queue_ids, queue_states, resolve_plan
 
 # Kept here for callers that size a queue before they start one.
@@ -154,7 +156,11 @@ def run_queue(a, environ) -> int:
     production_only()
     logs = a.work_root / 'logs' / str(time.time_ns())
     logs.mkdir(parents=True, exist_ok=False)
-    env, prep = queue_environment(a, environ)
+    env, execution, prep = queue_environment(a, environ)
+    # The children and the GPU service read this copy, so a change of the original file cannot split the queue.
+    resolved = logs / 'run_file.json'
+    run_file.write(resolved, a, execution)
+    a = argparse.Namespace(**{**vars(a), 'settings_json': resolved})
     queue = _QueueRun(a, logs)
     queue.execute(env)
     summary = queue.summary(prep)
@@ -196,14 +202,12 @@ def column_cache_plan(a):
 def main(argv=None):
     p = parser()
     try:
-        a = p.parse_args(argv)
+        a = run_file.parse_args(p, sys.argv[1:] if argv is None else argv)
     except (ValueError, OSError, KeyError, TypeError) as e:
         p.error(str(e))
-    from sosfuse2.backends.flags_env import apply_run_options
-
     environ = dict(os.environ)
     try:
-        apply_run_options(a, environ)
+        a = read_settings(a, environ)
         if a.plan is None and not a.ids:
             raise ValueError('E_PIPELINE_ARGUMENTS: --ids or --plan required')
         if a.column_cache_plan:

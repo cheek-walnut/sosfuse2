@@ -1,5 +1,6 @@
 """Ground SH normalization/mirroring and actual-LUT quadrature tests (CPU only)."""
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.foundation import paths
 import numpy as np
 import pytest
@@ -92,11 +93,11 @@ def test_empty_ground_and_poles():
 
 
 def test_setting_is_opt_in_and_rejects_bad_order():
-    assert Transport.from_environment({}).ground_sh == 0
+    assert SolverSettings.from_environment({}).transport.ground_sh == 0
     for order in (16, 24, 32):
-        assert Transport.from_environment({'SOSFUSE2_GROUND_SH_L': str(order)}).ground_sh == order
+        assert SolverSettings.from_environment({'SOSFUSE2_GROUND_SH_L': str(order)}).transport.ground_sh == order
     with pytest.raises(ValueError, match='E_GROUND_SH_L'):
-        Transport.from_environment({'SOSFUSE2_GROUND_SH_L': '17'})
+        SolverSettings.from_environment({'SOSFUSE2_GROUND_SH_L': '17'}).transport
 
 
 def test_synthesized_grid_and_ghosts_against_direct_legendre():

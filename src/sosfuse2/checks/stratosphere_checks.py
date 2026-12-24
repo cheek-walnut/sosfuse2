@@ -488,11 +488,14 @@ def main(argv=None):
     p.add_argument('--regenerate-zero', action='store_true',
                    help='compute the val_zero/ measurements again even when this code recorded them')
     p.add_argument('--skip-timing', action='store_true')
-    a = p.parse_args(argv)
+    from ..backends.flags_env import add_execution_file, read_execution
     from ..solve.solver_settings import SolverSettings
 
+    add_execution_file(p)
+    a = p.parse_args(argv)
+
     environ = dict(os.environ)
-    settings = SolverSettings.from_environment(environ)
+    settings = SolverSettings.resolve(read_execution(a, environ).values, environ)
     a.out.mkdir(parents=True, exist_ok=True)
     current = a.out / 'val_zero'
     report = dict(

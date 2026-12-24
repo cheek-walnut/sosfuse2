@@ -11,6 +11,8 @@ from .reference_store import (
     CheckError,
     file_sha,
     fixture_env,
+    fixture_execution,
+    write_run_file,
     fixture_reduced,
     fixture_settings,
     fixture_state,
@@ -78,18 +80,17 @@ def code_identity():
 # ---------------------------------------------------------------- worker (subprocess; only it imports sosfuse2.*)
 
 
-def worker(kind, fx, out, backend, environ):
+def worker(kind, fx, out, backend, environ, execution):
     from sosfuse2.jobs import run_state as v3
     from sosfuse2.backends.compile_cache import configure
     from sosfuse2.solve.solver_settings import SolverSettings
 
     env = dict(environ)
-    env.setdefault('SOSFUSE2_KSPLIT_FALLBACK', '0')
     env.pop('STRATO_ATTACH_CACHE', None)  # cold attach inside every fixture run
-    solver_settings = SolverSettings.from_environment(env)
+    solver_settings = SolverSettings.resolve(execution, env)
     F = load_fixtures()
     out.mkdir(parents=True, exist_ok=True)
-    block = int(env['SOSFUSE2_BLOCK_SIZE'])
+    block = solver_settings.block_size
     if backend == 'cupy':
         configure(out / 'nvrtc_cache', 'cupy', block, device=solver_settings.device, transport=solver_settings.transport)
         os.environ['CUDA_CACHE_PATH'] = str(out / 'cuda_driver_cache')
@@ -210,6 +211,7 @@ def worker(kind, fx, out, backend, environ):
         host_inputs_sha256=digest(host_inputs[0] if len(chunks) == 1 else host_inputs),
         launch=dict(max_seconds=launch_max, launches=launches[0] if len(chunks) == 1 else launches),
         env={n: v for n, v in env.items() if n.startswith('SOSFUSE2_')},
+        execution=execution,
     )
     np.savez(out / 'fixed.npz', radiance=np.stack(radiance), source=np.stack(sources))
     jdump(out / 'fixed.json', meta)
@@ -253,12 +255,14 @@ def log_launch(paths):
     return m
 
 
-def run_fixture(F, fx, d, backend, solve, base):
+def run_fixture(F, fx, d, backend, solve, base, execution):
     """Run fixed applies, then a CuPy solve on the reduced or extended fixture grid."""
     d.mkdir(parents=True, exist_ok=True)
     env = fixture_env(F, fx, base)
+    values = fixture_execution(F, fx, execution)
     if backend == 'numpy':
-        env['SOSFUSE2_MLX'] = '0'
+        values['mlx'] = False
+    write_run_file(d / 'execution.json', values)
     rc, tail, code = child(
         [
             sys.executable,
@@ -273,6 +277,8 @@ def run_fixture(F, fx, d, backend, solve, base):
             backend,
             '--out',
             str(d),
+            '--settings-json',
+            str(d / 'execution.json'),
         ],
         d / 'fixed.log',
         env,
@@ -285,7 +291,7 @@ def run_fixture(F, fx, d, backend, solve, base):
     w = d / 'solve'
     (d / 'states.json').write_text(json.dumps(dict(states=[fixture_state(F, fx, solve=True)])))
     settings = fixture_settings(F, fx)
-    (d / 'settings.json').write_text(json.dumps(settings))
+    write_run_file(d / 'settings.json', values, settings)
     cmd = [
         *paths.module_command('jobs.pipeline'),
         '--states',
@@ -356,19 +362,22 @@ def load_run(d, fx):
     return r
 
 
-def run_all(F, names, out, backend, solve, base, reuse=None):
+def run_all(F, names, out, backend, solve, base, execution, reuse=None):
     if reuse is None:
         for fx in names:
-            run_fixture(F, fx, out / fx, backend, solve, base)
+            run_fixture(F, fx, out / fx, backend, solve, base, execution)
     return {fx: load_run(reuse or out, fx) for fx in names}
 
 
-def historical(out, environ):
+def historical(out, environ, execution):
     """G-H: cupy reduced selftest vs the record checks/fixtures/selftest_ref_simpson.npz (1e-5);
     the old CPU-engine fixture is only the informational historical_delta (validate.reduced)."""
     if not (paths.FIXTURES / 'selftest_ref_simpson.npz').is_file():
         raise CheckError('E_CHECK_CONFIG', 'checks/fixtures/selftest_ref_simpson.npz (G-H record) missing')
     # the old CPU-engine fixture (outside git) is optional: without it the informational historical_delta is omitted
+    F = load_fixtures()
+    out.mkdir(parents=True, exist_ok=True)
+    write_run_file(out / 'historical.execution.json', fixture_execution(F, 'FX-N', execution))
     rc, tail, code = child(
         [
             sys.executable,
@@ -383,9 +392,11 @@ def historical(out, environ):
             'cupy',
             '--out',
             str(out / 'historical'),
+            '--settings-json',
+            str(out / 'historical.execution.json'),
         ],
         out / 'historical.log',
-        fixture_env(load_fixtures(), 'FX-N', environ),
+        fixture_env(F, 'FX-N', environ),
     )
     if rc:
         raise CheckError('E_CHECK_WORKER', f'historical rc={rc} last={child_reason(rc, code, tail)}')
@@ -400,9 +411,13 @@ def historical(out, environ):
     )
 
 
-def persistent(out, environ):
-    env = {k: v for k, v in environ.items() if k not in CONTROLS}
-    env.update(PERSISTENT_TEST_BACKEND='cupy', PERSISTENT_TEST_DEADLINE='900', PYTHONDONTWRITEBYTECODE='1')
+def persistent(out, environ, execution):
+    out.mkdir(parents=True, exist_ok=True)
+    values = out / 'persistent.execution.json'
+    write_run_file(values, {name: value for name, value in execution.items() if name not in CONTROLS})
+    env = dict(environ)
+    env.pop('SOSFUSE2_STRATO_ASYNC', None)
+    env.update(PERSISTENT_TEST_EXECUTION=str(values), PERSISTENT_TEST_BACKEND='cupy', PERSISTENT_TEST_DEADLINE='900', PYTHONDONTWRITEBYTECODE='1')
     runner = '''
 import sys
 import unittest

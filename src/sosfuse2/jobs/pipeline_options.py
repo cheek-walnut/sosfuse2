@@ -1,7 +1,6 @@
 """Command line of a queue: options, values filled in from the host, and the checks before any process starts."""
 
 import argparse
-import json
 import math
 import os
 import sys
@@ -10,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..atmosphere import strato_options
-from ..foundation import paths
+from ..foundation import paths, run_file
 from ..foundation.host_limits import default_rss_gb, rss_cap_gb
 from . import queue_capacity
 from .queue_inputs import add_queue_profiles, queue_ids, queue_states
@@ -60,8 +59,8 @@ def parser():
         type=int,
         default=1,
         help='BLAS/OpenMP threads per state (default 1) and the least number of its column build processes. The '
-        "preparation pools share the host's cores among --workers; a nonempty SOSFUSE2_COLUMN_WORKERS, "
-        'SOSFUSE2_SUN_WORKERS, SOSFUSE2_GROUND_WORKERS or SOSFUSE2_GEOMETRY_WORKERS is kept',
+        "preparation pools share the host's cores among --workers; column_workers, sun_workers, "
+        'ground_workers and geometry_workers of the run file are kept',
     )
     p.add_argument(
         '--rss-gb', type=float, help='Per state process; default from the host RAM and --workers ([default_rss_gb])'
@@ -72,13 +71,13 @@ def parser():
         help='GPU lock file (default: per user and first visible device in the temporary folder). '
         'A device number and its UUID select different lock files.',
     )
-    p.add_argument('--persistent', action='store_true', help='Resident service with interleaved state solves')
+    p.add_argument('--persistent', action=argparse.BooleanOptionalAction, default=False, help='Resident service with interleaved state solves')
     p.add_argument(
         '--gpu-active',
         default='auto',
         help="Device-resident states; 'auto' from free VRAM and the device profile ([auto_gpu_active])",
     )
-    p.add_argument('--legacy', action='store_true', help='Sequential baseline without GPU token; requires workers=1')
+    p.add_argument('--legacy', action=argparse.BooleanOptionalAction, default=False, help='Sequential baseline without GPU token; requires workers=1')
     p.add_argument(
         '--runner',
         type=Path,
@@ -94,15 +93,15 @@ def parser():
     p.add_argument('--reduced', action='store_true', help='reduced grid; always on with the numpy backend')
     # From here to --rayleigh-column the options are passed on to every state (run_state has the same ones).
     p.add_argument(
-        '--block-size', type=int, choices=(128, 256), help='CUDA block size; default SOSFUSE2_BLOCK_SIZE or 128'
+        '--block-size', type=int, choices=(128, 256), help='CUDA block size; default block_size of the run file, or 128'
     )
     p.add_argument('--max-eval', type=int, default=64, help='evaluation limit of the source iteration (default 64)')
     p.add_argument('--group', type=int, default=32, help='table query: rays per CUDA block (default 32)')
     p.add_argument('--batch', type=int, default=25, help='table query: solar elevations per launch (default 25)')
     p.add_argument(
-        '--fixed-boxes', action='store_true', help='observer boxes from one fixed Bundle on the device source'
+        '--fixed-boxes', action=argparse.BooleanOptionalAction, default=False, help='observer boxes from one fixed Bundle on the device source'
     )
-    p.add_argument('--settings-json', type=Path, help='settings JSON given to every state')
+    p.add_argument('--settings-json', type=Path, help='run file, or a JSON object with grid settings alone, for every state')
     p.add_argument(
         '--geometry-layers',
         type=int,
@@ -111,7 +110,8 @@ def parser():
         help='2 (default): common endpoint layer + per-height aerosol column; a state never removes the common layer',
     )
     p.add_argument(
-        '--keep-geometry', action='store_true', help='leave the geometry cache of a state in place when the state ends'
+        '--keep-geometry', action=argparse.BooleanOptionalAction, default=False,
+        help='leave the geometry cache of a state in place when the state ends'
     )
     p.add_argument('--attempt', type=int, default=1, help='attempt number written to the run records (default 1)')
     p.add_argument(
@@ -127,6 +127,29 @@ def parser():
     return p
 
 
+def read_settings(a, environ):
+    """Attach the run file, its execution values and the solver settings (`run_file`, `execution`, `solver`), and take
+    the retired variables out of `environ`. Options that already went through here come back as they are."""
+    from ..backends.flags_env import apply_cache_options, read_execution
+    from ..solve.solver_settings import SolverSettings
+
+    if hasattr(a, 'solver'):
+        return a
+    a = argparse.Namespace(**vars(a))
+    if getattr(a, 'run_file', None) is None:
+        try:
+            a.run_file = run_file.load(a.settings_json)
+        except OSError as exc:
+            raise ValueError('E_PIPELINE_SETTINGS: cannot read --settings-json') from exc
+        except ValueError as exc:
+            detail = str(exc) if str(exc).startswith('E_') else 'E_PIPELINE_SETTINGS: invalid settings-json'
+            raise ValueError(detail) from exc
+    apply_cache_options(a, environ)
+    a.execution = read_execution(a, environ)
+    a.solver = SolverSettings.resolve(a.execution.values, environ)
+    return a
+
+
 def fill_backend(a, environ):
     """Resolve --backend auto and the reduced grid of the numpy backend (flags_env.resolve_backend), with a line for
     each value that was filled in. The returned options also hold `requested_reduced`, the typed --reduced. Options
@@ -138,7 +161,8 @@ def fill_backend(a, environ):
     backend, reduced, notes = resolve_backend(a.backend, a.reduced, environ)
     for note in notes:
         print('pipeline: ' + note, file=sys.stderr, flush=True)
-    return argparse.Namespace(**{**vars(a), 'backend': backend, 'reduced': reduced, 'requested_reduced': a.reduced})
+    return argparse.Namespace(**{**vars(a), 'backend': backend, 'reduced': reduced, 'requested_reduced': a.reduced,
+                                 'backend_auto': a.backend == 'auto'})
 
 
 def default_gpu_lock(gpu):
@@ -161,25 +185,26 @@ class Budgets:
     gpu_active: int
 
 
-def _budgets(a, n_states, environ, device):
+def _budgets(a, n_states, environ, settings):
     if not 1 <= a.threads <= (os.cpu_count() or 1):
         raise ValueError('E_PIPELINE_CPU_BUDGET: invalid per-child threads')
     workers = (
-        queue_capacity.auto_workers(n_states, a.threads, a.backend, a.persistent, environ, device=device)
+        queue_capacity.auto_workers(n_states, a.threads, a.backend, a.persistent, environ, settings=settings)
         if a.workers == 'auto' else int(a.workers)
     )
     if workers < 1 or workers * a.threads > queue_capacity.cpu_budget():
         raise ValueError(
             'E_PIPELINE_CPU_BUDGET: workers*threads exceeds available CPU budget or invalid per-child threads'
         )
-    cap = rss_cap_gb()
-    rss_gb = default_rss_gb(workers + a.persistent) if a.rss_gb is None else a.rss_gb  # the service is one more process
+    cap = rss_cap_gb(settings.rss_gb)
+    # The service is one more process.
+    rss_gb = default_rss_gb(workers + a.persistent, settings.rss_gb) if a.rss_gb is None else a.rss_gb
     if not math.isfinite(rss_gb) or not 0 < rss_gb <= cap:
         raise ValueError('E_PIPELINE_RSS_BUDGET: finite 0 < rss-gb <= %g required on this host' % cap)
     if a.max_eval < 2 or a.group < 1 or a.batch < 1 or a.attempt < 1:
         raise ValueError('E_PIPELINE_BUDGET: invalid runner budget')
     gpu_active = (
-        queue_capacity.auto_gpu_active(workers, a.backend, environ, device=device)
+        queue_capacity.auto_gpu_active(workers, a.backend, environ, settings=settings)
         if a.gpu_active == 'auto' else int(a.gpu_active)
     )
     return Budgets(workers, rss_gb, gpu_active)
@@ -213,17 +238,12 @@ def _validate_first_light(a, states, settings, visible):
 def _validate_queue_inputs(a, states):
     if a.runner is not None and not a.runner.is_file():
         raise ValueError('E_PIPELINE_RUNNER: runner must be a Python file')
-    if a.settings_json is not None and not a.settings_json.is_file():
-        raise ValueError('E_PIPELINE_SETTINGS: settings-json file does not exist')
     if not a.legacy or a.persistent:
         from ..solve.configuration import check_queue_transport
 
-        try:
-            queue_settings = json.loads(a.settings_json.read_text()) if a.settings_json else {}
-            if not isinstance(queue_settings, dict):
-                raise ValueError('settings must be an object')
-        except (OSError, ValueError) as exc:
-            raise ValueError('E_PIPELINE_SETTINGS: invalid settings-json') from exc
+        queue_settings = a.run_file.settings
+        if not isinstance(queue_settings, dict):
+            raise ValueError('E_PIPELINE_SETTINGS: settings must be an object')
         if a.polarization_model != 'depolarizing':
             queue_settings = dict(queue_settings, polarization_model=a.polarization_model)
         check_queue_transport(queue_settings, states, persistent=a.persistent, gpu_lock=not a.legacy)
@@ -272,17 +292,14 @@ def validate(a, environ):
     Returns new options for run_queue: `ids` is the list of states, and the fields of Budgets and QueuePaths replace
     the typed ones.
     """
-    from ..solve.solver_settings import SolverSettings
-
-    a = fill_backend(a, environ)
+    a = fill_backend(read_settings(a, environ), environ)
     if a.work_root is None:
         raise ValueError('E_PIPELINE_ARGUMENTS: --work-root required')
     ids = queue_ids(a.ids)
-    settings = SolverSettings.from_environment(environ)
-    budgets = _budgets(a, len(ids), environ, settings.device)
+    budgets = _budgets(a, len(ids), environ, a.solver)
     _check_mode(a, budgets)
     states = queue_states(a.states, ids)
     if a.backend == 'cupy':
-        _validate_first_light(a, states, settings, environ.get('CUDA_VISIBLE_DEVICES'))
+        _validate_first_light(a, states, a.solver, environ.get('CUDA_VISIBLE_DEVICES'))
     _validate_queue_inputs(a, states)
     return argparse.Namespace(**{**vars(a), 'ids': ids, **vars(budgets), **vars(_queue_paths(a, environ))})

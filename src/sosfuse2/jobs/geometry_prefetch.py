@@ -7,7 +7,6 @@ import threading
 import time
 from functools import partial
 
-from ..solve.solver_settings import SolverSettings
 from ..solve import configuration
 from . import run_options
 from .geometry_lease import alive, lease_lock, register_geometry, release_geometry
@@ -22,7 +21,7 @@ def geometry_only(a, environ):
 
     if a.lease_pid is not None and (a.lease_pid < 1 or a.lease_pid == os.getpid() or not alive(str(a.lease_pid))):
         raise RuntimeError('E_PREFETCH_LEASE_PID')
-    settings = SolverSettings.from_environment(environ)
+    settings = a.solver
     state, cfg = configuration.state_settings(a, geometry_only=True, settings=settings)
     name = a.out_name or a.id
     output = a.work_root / 'prefetch' / name

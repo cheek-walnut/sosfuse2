@@ -135,7 +135,7 @@ class SplitExecutor(SplitDiagnostics):
                 peak, budget = decision['peak'], decision['budget']
                 message = f'E_KSPLIT_MEMORY: state minimum peak {peak} exceeds solo budget {budget}'
                 if previous is None:
-                    message += '; set SOSFUSE2_KSPLIT_FALLBACK=1 to allow mode 0'
+                    message += '; set ksplit_fallback to allow mode 0'
                 raise MemoryError(message)
             self.context.ksplit_mode = 0
             self.context.ksplit = False
@@ -200,7 +200,7 @@ class SplitExecutor(SplitDiagnostics):
         if need > 0.9 * free:
             raise MemoryError(
                 f'E_KSPLIT_MEMORY: KSPLIT needs {need / 1e9:.2f} GB of device memory for {points} points '
-                f'({bundle.cells} cells, phase {phase}), {free / 1e9:.2f} GB free; lower SOSFUSE2_KSPLIT_AERO_MB or unset SOSFUSE2_KSPLIT'
+                f'({bundle.cells} cells, phase {phase}), {free / 1e9:.2f} GB free; lower ksplit_aero_mb or remove ksplit'
             )
         if resize:
             self.ksplit_aero = aero = None
@@ -254,7 +254,7 @@ class SplitExecutor(SplitDiagnostics):
                 raise MemoryError(
                     f'E_KSPLIT_MEMORY: KSPLIT=2 for {points} points ({bundle.cells} cells, phase {phase}): '
                     f'{budget["error"]}; {free / 1e9:.2f} GB available; '
-                    'lower SOSFUSE2_KSPLIT_AERO_MB or unset SOSFUSE2_KSPLIT'
+                    'lower ksplit_aero_mb or remove ksplit'
                 )
 
     def _store_plans(self, kb, bundle, nh, nc, allowed):
@@ -395,7 +395,7 @@ class SplitExecutor(SplitDiagnostics):
         if hi <= c0:
             raise MemoryError(
                 f'E_KSPLIT_MEMORY: cell {c0} has {int(pc[c0 + 1] - pc[c0])} points > aerosol chunk {kb["cap_points"]}; '
-                'raise SOSFUSE2_KSPLIT_AERO_MB'
+                'raise ksplit_aero_mb'
             )
         kb['hdr64'][2:3].fill(int(pc[c0]))
         return min(c1, hi)

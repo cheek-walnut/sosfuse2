@@ -99,19 +99,19 @@ class KernelContext:
         self.ground_sh_l = transport.ground_sh
         # Production default:
         # unset means KSPLIT=3 (VPROD + warm ray consumer + projection) where it applies (CuPy, STRATO/FW15, L<=16)
-        # and the unsplit kernel elsewhere; SOSFUSE2_KSPLIT=0 forces the unsplit kernel, and an
+        # and the unsplit kernel elsewhere; ksplit 0 forces the unsplit kernel, and an
         # explicit 1-3 still fails loudly on an unsupported configuration.
         ks_text, self._ksplit_zero_reason = _ksplit_request(backend, config, L, transport)
         self.ksplit_mode = int(ks_text)
         self.ksplit = self.ksplit_mode > 0
         if self.ksplit_mode >= 2 and self.L > 16:
             raise ValueError(
-                'E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT=2 or 3 (VPROD) is compiled for SH order L<=16 only (sos_vprod in ksplit_producer.cu)'
+                'E_KSPLIT_FLAGS: ksplit 2 or 3 (VPROD) is compiled for SH order L<=16 only (sos_vprod in ksplit_producer.cu)'
             )
         self.ksplit_verify = transport.verify
         if self.ksplit_verify and self.ksplit_mode not in (2, 3) and transport.ksplit is not None:
             raise ValueError(
-                'E_KSPLIT_VERIFY: SOSFUSE2_KSPLIT_VERIFY=1 compares PROD and VPROD and needs SOSFUSE2_KSPLIT=2 or 3'
+                'E_KSPLIT_VERIFY: SOSFUSE2_KSPLIT_VERIFY=1 compares PROD and VPROD and needs ksplit 2 or 3'
             )
         self.xp = np
         if backend == 'cupy':

@@ -12,12 +12,13 @@ import os
 import shutil
 import sys
 
+from ..foundation import run_file
 from . import run_options
 
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
-    run_options.thread_env_before_numpy(sys.argv[1:], os.environ)
+    run_options.thread_env_before_numpy(sys.argv[1:], os.environ, description=__doc__)
 
 
 # Keep imports that can load NumPy below the BLAS preflight.
@@ -137,12 +138,10 @@ def build_parser():
 def main():
     parser = build_parser()
     environ = dict(os.environ)
-    a = run_options.prepare(parser.parse_args(), parser, environ)
+    a = run_options.prepare(run_file.parse_args(parser, sys.argv[1:]), parser, environ)
     os.environ['SOSFUSE2_STATE_ID'] = environ['SOSFUSE2_STATE_ID']
     a = run_options.validate(a, parser, environ)
     run_options.set_thread_env(a.threads, environ)
-    if a.threads_explicit:
-        run_options.bound_pool_workers(a.threads, environ)
     if a.geometry_only:
         geometry_only(a, environ)
     elif a.extra_elevations:

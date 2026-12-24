@@ -1,6 +1,6 @@
 """Optional MLX (Apple Metal) execution of the transport operator.
 
-SOSFUSE2_MLX=1 routes TransientGeometry.evaluate (the host-side NumPy path of the solver) here. A configuration the MLX
+The execution key mlx routes TransientGeometry.evaluate (the host-side NumPy path of the solver) here. A configuration the MLX
 code does not cover yet returns None and the NumPy reference runs instead, so every call path stays complete while
 modules move over one at a time. `coverage` counts which path served each call; the bench harness reports it.
 
@@ -19,7 +19,6 @@ from typing import Any
 from .flags import GROUND_FLUX, MOMENTS
 from .transport_settings import Mlx
 
-ENV = 'SOSFUSE2_MLX'
 coverage = {}
 
 
@@ -28,12 +27,12 @@ def mode_name(first, phase, ground_only):
 
 
 def require_mlx():
-    """SOSFUSE2_MLX=1 asks for the MLX transport explicitly, so a missing package is an error, not a silent fallback."""
+    """The execution key mlx asks for the MLX transport explicitly, so a missing package is an error, not a silent fallback."""
     try:
         import mlx.core  # noqa: F401
     except ImportError as exc:
         raise RuntimeError(
-            f'E_MLX_UNAVAILABLE: {ENV}=1 needs the mlx package (Apple silicon); install it or unset {ENV}'
+            'E_MLX_UNAVAILABLE: the execution key mlx needs the mlx package (Apple silicon); install it or remove the key'
         ) from exc
 
 

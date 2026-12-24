@@ -13,6 +13,7 @@ import json
 import pytest
 
 from sosfuse2.backends import flags_env
+from sosfuse2.foundation import run_file
 
 NAMES = (
     'SOSFUSE2_KERNEL_FLAGS',
@@ -31,29 +32,21 @@ def parse(*argv):
     return parser.parse_args(argv)
 
 
-def test_no_option_leaves_the_environment_unchanged():
-    environ = {'SOSFUSE2_KERNEL_FLAGS': 'X', 'OTHER': '1'}
-    flags_env.apply_run_options(parse(), environ)
-    assert environ == {'SOSFUSE2_KERNEL_FLAGS': 'X', 'OTHER': '1'}
-
-
-@pytest.mark.parametrize('name', ['C3', 'C3_nostrato'])
-def test_config_sets_flags_and_block_size_like_the_export_line(name):
-    config = flags_env.load(name, {})
-    environ = {'SOSFUSE2_KERNEL_FLAGS': 'OLD', 'SOSFUSE2_BLOCK_SIZE': '128'}
-    flags_env.apply_run_options(parse('--config', name), environ)
-    assert environ['SOSFUSE2_KERNEL_FLAGS'] == ','.join(sorted(config['kernel_flags']))
-    assert environ['SOSFUSE2_BLOCK_SIZE'] == str(config['block_size'])
+def test_config_sets_flags_and_block_size_and_replaces_a_bad_variable():
+    for name in ('C3', 'C3_nostrato'):
+        config = flags_env.load(name)
+        environ = {'SOSFUSE2_KERNEL_FLAGS': 'OLD', 'SOSFUSE2_BLOCK_SIZE': '64', 'OTHER': '1'}
+        execution = flags_env.read_execution(parse('--config', name), environ)
+        assert execution.values == dict(kernel_flags=tuple(sorted(config['kernel_flags'])), block_size=config['block_size'])
+        assert environ == {'OTHER': '1'}
 
 
 def test_unknown_config_and_block_size_conflict_are_errors():
     with pytest.raises(ValueError, match='E_CONFIG_UNKNOWN'):
-        flags_env.apply_run_options(parse('--config', 'no_such_config'), {})
-    other = 128 if flags_env.load('C3', {})['block_size'] == 256 else 256
-    environ = {}
+        flags_env.read_execution(parse('--config', 'no_such_config'), {})
+    other = 128 if flags_env.load('C3')['block_size'] == 256 else 256
     with pytest.raises(ValueError, match='E_KERNEL_BLOCK_SIZE'):
-        flags_env.apply_run_options(parse('--config', 'C3', '--block-size', str(other)), environ)
-    assert environ == {}
+        flags_env.read_execution(parse('--config', 'C3', '--block-size', str(other)), {})
 
 
 @pytest.mark.parametrize('value', ['64', '0', 'abc', '128.0'])
@@ -65,45 +58,27 @@ def test_block_size_variable_is_128_or_256(monkeypatch, value):
         kernel_settings()
 
 
-def test_each_option_overrides_its_variable(tmp_path):
+def test_each_option_overrides_its_variable(tmp_path, capsys):
     environ = dict.fromkeys(NAMES, 'before')
+    del environ['SOSFUSE2_KERNEL_FLAGS']
     args = parse(
-        '--ground-sh', '24', '--device-profile', 'cuda', '--compile-cache', str(tmp_path / 'nvrtc'),
-        '--attach-cache', str(tmp_path / 'attach'),
+        '--ground-sh', '24', '--device-profile', 'cuda', '--block-size', '256',
+        '--compile-cache', str(tmp_path / 'nvrtc'), '--attach-cache', str(tmp_path / 'attach'),
     )
-    flags_env.apply_run_options(args, environ)
-    assert environ['SOSFUSE2_GROUND_SH_L'] == '24'
-    assert environ['SOSFUSE2_DEVICE_PROFILE'] == 'cuda'
-    assert environ['SOSFUSE2_COMPILE_CACHE'] == str((tmp_path / 'nvrtc').resolve())
-    assert environ['STRATO_ATTACH_CACHE'] == str((tmp_path / 'attach').resolve())
-    assert environ['SOSFUSE2_KERNEL_FLAGS'] == environ['SOSFUSE2_BLOCK_SIZE'] == 'before'
+    flags_env.apply_cache_options(args, environ)
+    execution = flags_env.read_execution(args, environ)
+    assert execution.values == dict(ground_sh=24, device_profile='cuda', block_size=256)
+    assert set(execution.sources.values()) == {'option'}
+    assert environ == {'SOSFUSE2_COMPILE_CACHE': str((tmp_path / 'nvrtc').resolve()),
+                       'STRATO_ATTACH_CACHE': str((tmp_path / 'attach').resolve())}
+    assert 'W_SETTING_RETIRED: SOSFUSE2_' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('text', ['off', 'OFF', ' Off '])
 def test_attach_cache_off(text):
     environ = {}
-    flags_env.apply_run_options(parse('--attach-cache', text), environ)
+    flags_env.apply_cache_options(parse('--attach-cache', text), environ)
     assert environ == {'STRATO_ATTACH_CACHE': 'off'}
-
-
-def test_kernel_settings_from_options_equal_those_from_variables(monkeypatch):
-    from sosfuse2.jobs import run_state
-
-    for name in NAMES:
-        monkeypatch.delenv(name, raising=False)
-    config = flags_env.load('C3', {})
-    monkeypatch.setenv('SOSFUSE2_KERNEL_FLAGS', ','.join(config['kernel_flags']))
-    monkeypatch.setenv('SOSFUSE2_BLOCK_SIZE', str(config['block_size']))
-    monkeypatch.setenv('SOSFUSE2_GROUND_SH_L', '24')
-    typed = run_state.kernel_settings()
-    for name in NAMES:
-        monkeypatch.delenv(name, raising=False)
-    environ = {}
-    flags_env.apply_run_options(parse('--config', 'C3', '--ground-sh', '24'), environ)
-    for name, value in environ.items():
-        monkeypatch.setenv(name, value)
-    assert run_state.kernel_settings() == typed
-    assert typed['ground_sh']['order'] == 24
 
 
 def test_profile_overrides_reach_the_runner_queue_and_planner():
@@ -141,7 +116,7 @@ def test_both_parsers_accept_the_options(tmp_path):
 @pytest.mark.parametrize('text', ['', '  '])
 def test_blank_cache_options_select_the_default_like_an_empty_variable(text):
     environ = {'SOSFUSE2_COMPILE_CACHE': '/before', 'STRATO_ATTACH_CACHE': '/before'}
-    flags_env.apply_run_options(parse('--compile-cache', text, '--attach-cache', text), environ)
+    flags_env.apply_cache_options(parse('--compile-cache', text, '--attach-cache', text), environ)
     assert environ == {'SOSFUSE2_COMPILE_CACHE': '', 'STRATO_ATTACH_CACHE': ''}
 
 
@@ -306,6 +281,7 @@ def test_plan_queue_commands_name_the_backend(tmp_path):
         density_profile=None,
         ozone_profile=None,
         rayleigh_column=None,
+        execution=run_file.Execution(),
     )
     lists = [dict(gpu=0, ids=['a']), dict(gpu=1, ids=['b'])]
     plan_commands.commands(a, lists, None, None, tmp_path / 'plan.json', dict(workers=1, column_workers=1), {})
@@ -339,6 +315,8 @@ def test_run_state_without_arguments_is_the_quick_start_command(monkeypatch, tmp
     bare = resolved_run_state(monkeypatch, tmp_path)
     assert bare.pop('reduced_by_backend') is True
     assert full.pop('reduced_by_backend') is False
+    assert bare.pop('typed') == set() and full.pop('typed') == {'id', 'work_root', 'backend', 'reduced'}
+    assert bare.pop('backend_auto') is True and full.pop('backend_auto') is False
     assert bare == full
     assert (bare['id'], bare['backend'], bare['reduced']) == ('clear_34', 'numpy', True)
     assert bare['work_root'] == (tmp_path / 'work').resolve()
@@ -359,7 +337,8 @@ def test_run_state_without_arguments_is_the_quick_start_command(monkeypatch, tmp
 def test_run_state_with_some_arguments_equals_the_full_command(monkeypatch, tmp_path, argv):
     args = resolved_run_state(monkeypatch, tmp_path, *argv)
     full = resolved_run_state(monkeypatch, tmp_path, *FULL)
-    assert args == dict(full, reduced_by_backend='--reduced' not in argv)
+    assert args == dict(full, reduced_by_backend='--reduced' not in argv, typed=args['typed'],
+                        backend_auto='--backend' not in argv)
 
 
 def test_run_state_typed_values_are_kept(monkeypatch, tmp_path):
@@ -434,7 +413,7 @@ def test_config_name_cannot_contain_path_separators(tmp_path, monkeypatch, separ
     file.write_text('{"kernel_flags": [], "block_size": 128}')
     monkeypatch.setattr(flags_env, 'HERE', folder)
     with pytest.raises(ValueError, match='E_CONFIG_UNKNOWN'):
-        flags_env.apply_run_options(parse('--config', name), {})
+        flags_env.read_execution(parse('--config', name), {})
 
 
 def test_pipeline_reduced_origin(monkeypatch, tmp_path):

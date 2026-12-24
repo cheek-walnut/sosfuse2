@@ -190,10 +190,10 @@ class GroundTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.check_close([[np.ones(2), np.ones(2)]], [[np.ones(2)]])
         with mock.patch('sosfuse2.precompute.column_parallel.default_workers', return_value=3):
-            self.assertEqual(gp.workers(Preparation.from_environment({gp.ENV: ''}).ground_workers), 3)
+            self.assertEqual(gp.workers(SolverSettings.from_environment({gp.ENV: ''}).preparation.ground_workers), 3)
         for value in ('0', '-1', 'invalid'):
             with self.assertRaisesRegex(ValueError, 'E_GROUND_WORKERS'):
-                Preparation.from_environment({gp.ENV: value})
+                SolverSettings.from_environment({gp.ENV: value}).preparation
 
 
 def test_ground_values_keep_dark_cells_and_spectral_underflow():

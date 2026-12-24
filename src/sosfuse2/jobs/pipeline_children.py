@@ -13,9 +13,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from ..foundation import paths
+from ..foundation import paths, run_file
 from ..foundation.events import clocks
-from ..foundation.host_limits import PREP_WORKER_ENV, THREAD_ENV, default_workers
+from ..foundation.host_limits import THREAD_ENV, default_workers
 from . import queue_capacity
 from .pipeline_logs import failure_reason, log_code
 from .queue_inputs import QUEUE_OPTIONS
@@ -85,22 +85,28 @@ def kill_group(pid, signum):
 
 
 def queue_environment(a, environ):
-    """Return the environment shared by the queue's children and the record of its preparation workers."""
+    """Return the environment and the execution values shared by the queue's children, and the record of its
+    preparation workers."""
     env = paths.child_env(dict(environ, PYTHONDONTWRITEBYTECODE='1'))  # children import sosfuse2 in-tree too
     env.update({key: str(a.threads) for key in THREAD_ENV})
     # Each state's preparation pools share the host's usable CPUs with the other states prepared at once (bytes
     # unchanged by construction); --workers 1 gives every pool all of them, the children's own default.
     host_cores = default_workers()
-    per_state, explicit, updates = queue_capacity.prep_workers(
-        a.workers, a.threads, host_cores, env, queue_capacity.cpu_budget()
+    execution = run_file.Execution(dict(a.execution.values), dict(a.execution.sources))
+    per_state, explicit, sizes = queue_capacity.prep_workers(
+        a.workers, a.threads, host_cores, execution.values, queue_capacity.cpu_budget()
     )
-    env.update(updates)
+    planned = getattr(a, 'plan_resources', None)
+    if planned and planned['workers'] == a.workers:
+        sizes = planned['pools']  # sized for all the queues of the plan, which share this host
+    for name, size in sizes.items():
+        execution.set(name, size, 'derived')
     prep = dict(
         host_cores=host_cores,
         states_at_once=a.workers,
         per_state=per_state,
         explicit=explicit,
-        env={k: env.get(k) for k in PREP_WORKER_ENV},
+        pools={name: execution.values[name] for name in run_file.POOLS},
     )
     if a.column_cache is not None:
         env['SOSFUSE2_COLUMN_CACHE'] = str(a.column_cache.resolve())
@@ -108,7 +114,8 @@ def queue_environment(a, environ):
         env.pop(
             'SOSFUSE2_COLUMN_CACHE', None
         )  # off (incl. the literal 'off' of the environment) must not reach a child as a folder name
-    return env, prep
+    env[run_file.SOURCES_ENV] = run_file.inherited(a, execution)
+    return env, execution, prep
 
 
 class ServiceProcess:
@@ -144,6 +151,7 @@ class ServiceProcess:
                 str(a.gpu_lock),
                 str(a.gpu_active),
                 str(a.rss_gb),
+                str(a.settings_json),
             ],
             env=env,
             stdout=self.log,

@@ -423,7 +423,7 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
         assert k.split.ksplit_preflight(s, bundles)['effective'] == 0 and len(events) == 1  # unset allows the recorded fallback
         events.clear()
         with pytest.raises(ValueError, match='E_KSPLIT_FALLBACK'):
-            Transport.from_environment({'SOSFUSE2_KSPLIT_FALLBACK': 'yes'})
+            SolverSettings.from_environment({'SOSFUSE2_KSPLIT_FALLBACK': 'yes'}).transport
         k, s, bundles = objects(1024, transport=Transport(ksplit_fallback=True))
         d = k.split.ksplit_preflight(s, bundles)
         assert d['effective'] == 0 and len(events) == 1 and d['peak'] > d['budget']

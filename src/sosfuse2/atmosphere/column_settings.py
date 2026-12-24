@@ -2,7 +2,9 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, Self
+from typing import Any, Literal, Self
+
+from ..foundation.run_file import fields
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -14,17 +16,10 @@ class ColumnSettings:
     strato_component_radius: bool = True
 
     @classmethod
-    def from_environment(cls, environ: Mapping[str, str]) -> Self:
-        main = environ.get('SOSFUSE2_COLUMN_METHOD', 'table-v1').strip()
-        if main not in ('gl24', 'table-v1', 'exact'):
-            raise ValueError('E_COLUMN_METHOD: expected gl24, table-v1 or exact')
-        sun = environ.get('SOSFUSE2_SUN_METHOD', '').strip() or 'gl'
-        if sun not in ('gl', 'exact'):
-            raise ValueError('E_SUN_METHOD: expected gl or exact')
+    def resolve(cls, execution: Mapping[str, Any], environ: Mapping[str, str]) -> Self:
         mode = environ.get('SOSFUSE2_STRATO_HOST_NOPREFIX')
         return cls(
-            main_method=main,
-            sun_method=sun,
+            **fields(execution, 'columns'),
             strato_walk='native' if mode is None else 'nodes' if mode == '1' else 'segments',
             strato_component_radius=environ.get('SOSFUSE2_STRATO_HOST_COMPONENT_RADIUS', '1') != '0',
         )

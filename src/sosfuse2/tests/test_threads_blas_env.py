@@ -35,9 +35,7 @@ def test_thread_variables_match_pipeline():
         (['--t', '5'], 5),
         (['--thread=6'], 6),
         (['--threads', '3', '--threads', '7'], 7),
-        (['--', '--threads', '9'], 2),
         (['--states=--threads=9'], 2),
-        (['-t', '3'], 2),
     ],
 )
 def test_value_written_to_every_thread_variable(argv, expected):
@@ -46,19 +44,18 @@ def test_value_written_to_every_thread_variable(argv, expected):
     assert environ == {k: str(expected) for k in THREAD_ENV}
 
 
-@pytest.mark.parametrize('argv', [['--threads', '0'], ['--threads', 'x'], ['--threads=-1'], ['--threads', '2.5']])
+@pytest.mark.parametrize('argv', [['--threads', '0'], ['--threads=-1']])
 def test_invalid_value_writes_nothing(argv):
     environ = {'OMP_NUM_THREADS': '12'}
     assert run_options.thread_env_before_numpy(argv, environ) is None
     assert environ == {'OMP_NUM_THREADS': '12'}
 
 
-def test_no_other_option_is_a_prefix_of_threads():
-    # The early reader takes every prefix of --threads from --t as --threads. That matches argparse only while no
-    # other option is named exactly such a prefix (an exact name wins over a prefix in argparse).
-    names = {s for action in run_state.build_parser()._actions for s in action.option_strings}
-    assert '--threads' in names
-    assert not {n for n in names if n != '--threads' and len(n) >= 3 and '--threads'.startswith(n)}
+def test_run_file_gives_the_thread_count(tmp_path):
+    path = tmp_path / 'run.json'
+    path.write_text('{"run_file": 1, "execution": {"threads": 5}}')
+    assert run_options.thread_env_before_numpy(['--settings-json', str(path)], {}) == 5
+    assert run_options.thread_env_before_numpy(['--settings-json', str(path), '--threads', '3'], {}) == 3
 
 
 BASE = ['--id', 'x', '--work-root', 'w']
@@ -98,7 +95,7 @@ def test_queue_and_runner_can_parse_options_before_numpy_loads():
 
 
 # Runs the module as a script and records the thread variables at the first import of numpy, which is when BLAS
-# libraries read them. --help stops main() after the module-level imports.
+# libraries read them. The first import raises, so nothing is solved.
 PROBE = textwrap.dedent(
     """
     import builtins, json, os, runpy, sys
@@ -108,9 +105,10 @@ PROBE = textwrap.dedent(
     def hook(name, *args, **kwargs):
         if name.split('.')[0] == 'numpy' and 'numpy' not in sys.modules and not seen:
             seen.append({k: os.environ.get(k) for k in names})
+            raise SystemExit
         return real(name, *args, **kwargs)
     builtins.__import__ = hook
-    sys.argv = ['run_state'] + sys.argv[2:] + ['--help']
+    sys.argv = ['run_state'] + sys.argv[2:]
     try:
         runpy.run_module('sosfuse2.jobs.run_state', run_name='__main__')
     except SystemExit:

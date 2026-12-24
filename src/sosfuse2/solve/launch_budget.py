@@ -251,18 +251,18 @@ class LaunchBudget:
         return self._device
 
     def launch_mode(self, ncell):
-        """('single', ncell) | ('fixed', cells) | ('adaptive', None). SOSFUSE2_LAUNCH_CELLS keeps the old fixed split."""
+        """('single', ncell) | ('fixed', cells) | ('adaptive', None). launch_cells keeps the old fixed split."""
         name, p, _ = self.device_profile()
         fixed = p['launch_cells_fixed']
         if p.get('requires_split') and ncell > 1:
-            # split profile: never a whole-grid launch; SOSFUSE2_LAUNCH_CELLS is only an upper bound under the predictive cap.
+            # split profile: never a whole-grid launch; launch_cells is only an upper bound under the predictive cap.
             if fixed:
                 return 'fixed', min(fixed, ncell)
             if p['launch_target_seconds']:
                 return 'adaptive', None
             raise RuntimeError(
                 f'E_LAUNCH_BUDGET_CONFIG: the {name} profile requires split launches; set '
-                'SOSFUSE2_LAUNCH_TARGET_SECONDS > 0 (or unset it) or SOSFUSE2_LAUNCH_CELLS. Not launched.'
+                'launch_target_seconds > 0 (or remove it) or launch_cells. Not launched.'
             )
         if fixed is not None:
             return ('fixed', fixed) if 0 < fixed < ncell else ('single', ncell)

@@ -141,7 +141,7 @@ def test_upper_reference_default_split(monkeypatch, request):
     monkeypatch.setenv('SOSFUSE2_KSPLIT', '0')
     request.getfixturevalue('default_transport')
     import os
-    transport = Transport.from_environment(os.environ)
+    transport = SolverSettings.from_environment(os.environ).transport
     assert ksplit_setting('cupy', (*transport.flags, 'STRATO'), L=16, W=15, transport=transport) == '3'
 
 

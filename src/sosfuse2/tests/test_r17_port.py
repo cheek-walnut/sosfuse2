@@ -11,6 +11,7 @@ Run: python -B -m sosfuse2.tests.test_r17_port
 7 stage1 wiring: cuda S2 NVRTC options/keys, env 0 override, separate memo, fl_project options.
 """
 
+from sosfuse2.solve.solver_settings import SolverSettings
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 from sosfuse2.solve import endpoint_cells
 from sosfuse2.solve.bundle_columns import end_columns
@@ -404,7 +405,7 @@ class Stage1Wiring(unittest.TestCase):
             self.assertEqual(first.options[1:4], s2 if stage1 else exact)
 
         with self.assertRaisesRegex(ValueError, 'E_STAGE1_FLAG'):
-            Transport.from_environment({'SOSFUSE2_FASTMATH': 'on'})
+            SolverSettings.from_environment({'SOSFUSE2_FASTMATH': 'on'}).transport
 
 
 RECORDER = '''import json, os, sys
@@ -416,6 +417,8 @@ def record(a, environ):
             'SOSFUSE2_STRATO_HOST_COMPONENT_RADIUS', 'SOSFUSE2_STRATO_ASYNC', 'SOSFUSE2_COLUMN_WORKERS')
     doc = dict(argv=sys.argv[1:], work_root=str(a.work_root), geometry_cache=str(a.geometry_cache),
                keep_geometry=a.keep_geometry, column_cache=str(a.column_cache), env={{k: environ.get(k) for k in keys}},
+               fmad=a.solver.transport.fmad, column_workers=a.solver.preparation.column_workers,
+               sources=json.loads(os.environ['SOS_RUN_SOURCES'])['sources'],
                persistent=bool(os.environ.get('SOS_PERSISTENT_ROOT')), persistent_key=bool(os.environ.get('SOS_PERSISTENT_KEY')))
     (Path(os.environ['R17_SEAM_OUT'])/(a.id+'.json')).write_text(json.dumps(doc))
 rv.run = record
@@ -487,7 +490,7 @@ class PipelineRunnerSeam(unittest.TestCase):
             # pipeline.py: --threads 1, the column pool keeps cpu_budget() // states prepared at once (pipeline.prep_workers).
             from sosfuse2.jobs.queue_capacity import cpu_budget
 
-            columns_expected = str(max(1, cpu_budget() // summary['workers']))
+            columns_expected = max(1, cpu_budget() // summary['workers'])
             for flag, value in (('--work-root', work), ('--geometry-cache', geometry), ('--column-cache', columns)):
                 self.assertEqual(argv[argv.index(flag) + 1], str(value.resolve()), flag)
             self.assertIn('--keep-geometry', argv)
@@ -501,12 +504,15 @@ class PipelineRunnerSeam(unittest.TestCase):
                     SOSFUSE2_COLUMN_CACHE=str(columns.resolve()),
                     SOSFUSE2_COLUMN_CACHE_JOB=str(work.resolve()),
                     SOSFUSE2_STATE_ID=f'R{i}',
-                    SOSFUSE2_FMAD='1',
+                    SOSFUSE2_FMAD=None,
                     SOSFUSE2_STRATO_HOST_COMPONENT_RADIUS='0',
                     SOSFUSE2_STRATO_ASYNC=None,
-                    SOSFUSE2_COLUMN_WORKERS=columns_expected,
+                    SOSFUSE2_COLUMN_WORKERS=None,
                 ),
             )
+            self.assertEqual((doc['fmad'], doc['column_workers']), (True, columns_expected))
+            self.assertEqual([doc['sources'][k] for k in ('fmad', 'column_workers', 'threads', 'group')],
+                             ['environment', 'derived', 'default', 'default'])
             self.assertTrue(doc['persistent'] and doc['persistent_key'])
 
 

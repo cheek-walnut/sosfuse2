@@ -623,7 +623,7 @@ class _ResidentChunk:
                 service.compute_lock.notify_all()
 
 
-def persistent_service(root, backend, lock, active_limit, rss_gb):
+def persistent_service(root, backend, lock, active_limit, rss_gb, run_file_path):
     """One process/context; threads yield the compute lock only for CPU replay.
 
     GPU arithmetic is serialized between callbacks, avoiding concurrent scratch
@@ -643,7 +643,12 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
     from ..backends.compile_cache import configure
     from .solve_worker import solve_chunk
 
-    if not 0 < rss_gb <= rss_cap_gb():
+    from ..foundation import run_file
+    from ..solve.solver_settings import SolverSettings
+
+    environ = dict(os.environ)
+    settings = SolverSettings.resolve(run_file.load(run_file_path).execution, environ)
+    if not 0 < rss_gb <= rss_cap_gb(settings.rss_gb):
         raise RuntimeError('E_PIPELINE_RSS_BUDGET')
     stop = threading.Event()
     threading.Thread(target=monitor, args=(stop, rss_gb * 1e9), daemon=True).start()
@@ -665,8 +670,7 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
         configure=configure,
         solve_chunk=solve_chunk,
     )
-    environ = dict(os.environ)
-    service = ResidentService(root, backend, lock, active_limit, lib, Device.from_environment(environ))
+    service = ResidentService(root, backend, lock, active_limit, lib, settings.device)
     listener = Listener(str(root / 'socket'), backlog=64, authkey=bytes.fromhex(environ['SOS_PERSISTENT_KEY']))
     (root / 'ready').write_text(str(os.getpid()))
     service.emit('GPU_SERVICE', 'gpu_service_ready')
@@ -685,4 +689,4 @@ def persistent_service(root, backend, lock, active_limit, rss_gb):
 if __name__ == '__main__':
     import sys
 
-    persistent_service(sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5]))
+    persistent_service(sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5]), sys.argv[6])

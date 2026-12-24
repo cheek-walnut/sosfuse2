@@ -145,7 +145,7 @@ def test_reference_checks_historical_reports_delta_and_old_engine_fixture_unchan
         return 0, [], None
 
     monkeypatch.setattr(reference_runs, 'child', child)
-    g = reference_checks.historical(tmp_path, environ=os.environ)
+    g = reference_checks.historical(tmp_path, os.environ, {})
     assert g['pass_'] and g['code'] is None and g['historical_delta'] == dict(blocking=False, max_relative=5.39e-2)
     # The historical selftest keeps the old fixture.
     assert (

@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from ..foundation import dependencies, paths
+from ..foundation import dependencies, paths, run_file
 from .transport_settings import Device, Transport
 
 
@@ -43,12 +43,13 @@ def configure(root, backend='cupy', block_size=None, *, honor_env=True, device=N
     if (honor_env and device is None) or transport is None or not block_size:
         # Python callers may give only a cache root.
         environ = dict(os.environ)
+        given = run_file.execution(environ).values
         if honor_env and device is None:
-            device = Device.from_environment(environ)
+            device = Device.resolve(given, environ)
         if transport is None:
-            transport = Transport.from_environment(environ)
+            transport = Transport.resolve(given, environ)
         if not block_size:
-            block_size = int(environ.get('SOSFUSE2_BLOCK_SIZE', '').strip() or 128)
+            block_size = given.get('block_size', 128)
     if honor_env and device is not None:
         root = device.compile_cache or root
     import cupy

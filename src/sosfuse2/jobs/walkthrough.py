@@ -19,7 +19,7 @@ from pathlib import Path
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
-from sosfuse2.foundation import paths
+from sosfuse2.foundation import paths, run_file
 from sosfuse2.foundation.atomic_io import atomic_output, write_text as write_document
 from sosfuse2.jobs import run_options
 from sosfuse2.foundation.host_limits import THREAD_ENV as THREAD_VARIABLES
@@ -34,11 +34,8 @@ EXAMPLE_SCOPE = (
 EXAMPLE_ENVIRONMENT = dict(
     {name: str(run_options.DEFAULT_THREADS) for name in THREAD_VARIABLES},
     SOSFUSE2_OFFLINE='1',
-    SOSFUSE2_COLUMN_WORKERS='1',
-    SOSFUSE2_SUN_WORKERS='1',
-    SOSFUSE2_GROUND_WORKERS='1',
-    SOSFUSE2_GEOMETRY_WORKERS='1',
 )
+EXAMPLE_EXECUTION = dict.fromkeys(run_file.POOLS, 1)
 
 # Static map: read from the code, not traced. (step, what happens, 'file:function' pointers, boundary shown above or None)
 STEPS = (
@@ -224,8 +221,13 @@ def _example_options(root, environ):
     from sosfuse2.jobs import run_state
 
     parser = run_state.build_parser()
-    args = parser.parse_args(
+    settings = root / 'run_file.json'
+    settings.write_text(json.dumps(dict(run_file=run_file.VERSION, execution=EXAMPLE_EXECUTION)))
+    args = run_file.parse_args(
+        parser,
         [
+            '--settings-json',
+            str(settings),
             '--work-root',
             str(root),
             '--id',
@@ -253,7 +255,6 @@ def _check_example_path(s):
 
 
 def _run_example(root):
-    from sosfuse2.solve.solver_settings import SolverSettings
     from sosfuse2.atmosphere.components import production_only
     from sosfuse2.jobs.geometry_lease import register_geometry, release_geometry
     from sosfuse2.jobs.run_inputs import create_configured
@@ -266,7 +267,7 @@ def _run_example(root):
     production_only()
     environ = dict(os.environ)
     args = _example_options(root, environ)
-    settings = SolverSettings.from_environment(environ)
+    settings = args.solver
     os.environ['SOSFUSE2_STATE_ID'] = STATE_ID
     state = configuration.effective_state(example_state(), args)
     cfg = configuration.resolve_settings(configuration.settings_for(args, settings=settings), state)
@@ -367,7 +368,7 @@ def _pointer(ref):
 
 def _input_lines(record):
     amounts = record['amounts']
-    workers = '`, `'.join(k for k in EXAMPLE_ENVIRONMENT if k.endswith('_WORKERS'))
+    workers = '`, `'.join(EXAMPLE_EXECUTION)
     return [
         '## Input (observed)',
         '',

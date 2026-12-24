@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 
 from ..atmosphere import density_options
-from ..foundation import paths
-from ..foundation.host_limits import PREP_WORKER_ENV as POOL_WORKER_ENV, THREAD_ENV
+from ..foundation import paths, run_file
+from ..foundation.host_limits import THREAD_ENV
 
 DEFAULT_THREADS = 2
 DEFAULT_ID = 'clear_34'  # the state of the README quick start
@@ -24,42 +24,27 @@ def set_thread_env(threads, environ):
         environ[k] = str(threads)
 
 
-def thread_env_before_numpy(argv, environ):
-    """Write the --threads value of argv (default 2) to the thread variables, as every mode of main() does.
+def thread_env_before_numpy(argv, environ, *, description=None):
+    """Write the thread count of a direct run to the thread variables: --threads, else the run file's, else 2.
 
-    BLAS libraries read these variables once, when NumPy is first imported, and run_state can load NumPy
-    during initialization, so a direct run has to set them before that import. The last --threads N or --threads=N before a bare
-    '--' wins, as in argparse, and so do its prefixes from --t: argparse reads a prefix as --threads or, when another
-    option shares it, rejects the command line, so no mode runs with a value other than the one written here
-    (test_threads_blas_env pins that no other option name is itself such a prefix). A value that is not a positive
-    integer writes nothing; main() then rejects it. Returns the value written, or None.
+    BLAS libraries read these variables once, when NumPy is first imported, and run_state can load NumPy during
+    initialization, so a direct run has to set them before that import. A count below 1 writes nothing; main() then
+    rejects it. Returns the value written, or None.
     """
-    value = str(DEFAULT_THREADS)
-    for i, arg in enumerate(argv):
-        if arg == '--':
-            break
-        name, eq, rest = arg.partition('=')
-        if not (len(name) >= 3 and '--threads'.startswith(name)):
-            continue
-        if eq:
-            value = rest
-        elif i + 1 < len(argv):
-            value = argv[i + 1]
-    try:
-        n = int(value)
-    except ValueError:
+    threads = run_file.parse_args(build_parser(description=description), argv).threads
+    if threads is None:
+        threads = DEFAULT_THREADS
+    if threads < 1:
         return None
-    if n < 1:
-        return None
-    set_thread_env(n, environ)
-    return n
+    set_thread_env(threads, environ)
+    return threads
 
 
-def bound_pool_workers(threads, environ):
-    """An explicit --threads also sizes each preparation pool whose variable is unset or blank; nonblank values are kept."""
-    for name in POOL_WORKER_ENV:
-        if not environ.get(name, '').strip():
-            environ[name] = str(threads)
+def bound_pool_workers(threads, execution):
+    """An explicit --threads also sizes each preparation pool that has no value of its own."""
+    for name in run_file.POOLS:
+        if name not in execution.values:
+            execution.set(name, threads, 'derived')
 
 
 def build_parser(*, description):
@@ -87,8 +72,8 @@ def build_parser(*, description):
         '--threads',
         type=int,
         help='value for OMP_NUM_THREADS and the related thread variables, default 2; given explicitly, it also sets each '
-        'unset or blank preparation-pool variable (POOL_WORKER_ENV) to N for the run in every mode, and nonblank values '
-        'take precedence. Omitted: the pool variables are left unchanged',
+        'preparation pool (column_workers, sun_workers, ground_workers, geometry_workers) that the run file does not '
+        'set to N. Omitted: the pools use all available CPUs',
     )
     p.add_argument('--max-eval', type=int, default=64)
     p.add_argument('--rss-gb', type=float)
@@ -97,10 +82,10 @@ def build_parser(*, description):
         type=int,
         choices=(128, 256),
         default=None,
-        help='CUDA threads per block. Shared memory depends on the kernel variant. Default SOSFUSE2_BLOCK_SIZE or 128',
+        help='CUDA threads per block. Shared memory depends on the kernel variant. Default block_size of the run file, or 128',
     )
     p.add_argument(
-        '--fixed-boxes', action='store_true', help='observer boxes from one fixed Bundle on the device source'
+        '--fixed-boxes', action=argparse.BooleanOptionalAction, default=False, help='observer boxes from one fixed Bundle on the device source'
     )
     p.add_argument(
         '--geometry-layers',
@@ -121,8 +106,8 @@ def build_parser(*, description):
     p.add_argument('--lease-pid', type=int)
     p.add_argument('--column-cache', type=Path)
     p.add_argument('--gpu-lock', type=Path, help='CPU prepare first, exclusive GPU token, CPU finalize after release')
-    p.add_argument('--keep-geometry', action='store_true')
-    p.add_argument('--settings-json', type=Path)
+    p.add_argument('--keep-geometry', action=argparse.BooleanOptionalAction, default=False)
+    p.add_argument('--settings-json', type=Path, help='run file, or a JSON object with grid settings alone')
     p.add_argument(
         '--polarization-model',
         choices=['depolarizing', 'preserving'],
@@ -159,11 +144,13 @@ def _cache_environment(a, environ):
 
 
 def prepare(a: argparse.Namespace, parser: argparse.ArgumentParser, environ: dict[str, str]) -> argparse.Namespace:
-    """Resolve a state command, writing its options into environ, and return them."""
-    from ..backends.flags_env import apply_run_options
-    from ..backends.transport_settings import Transport
+    """Resolve a state command and return its options, with `execution` and the solver settings as `solver`.
+
+    Paths and the state id go into environ; the retired variables are taken out of it.
+    """
+    from ..backends.flags_env import apply_cache_options, read_execution
     from ..solve.configuration import kernel_settings
-    from ..solve.solver_settings import SolverSettings, requested_block_size
+    from ..solve.solver_settings import SolverSettings
 
     threads = DEFAULT_THREADS if a.threads is None else a.threads
     if threads < 1:
@@ -175,16 +162,16 @@ def prepare(a: argparse.Namespace, parser: argparse.ArgumentParser, environ: dic
     )
     a = argparse.Namespace(**{**vars(a), **resolved})
 
-    try:
-        apply_run_options(a, environ)
-    except ValueError as e:
-        parser.error(str(e))
+    apply_cache_options(a, environ)
     _cache_environment(a, environ)
     if any(not re.fullmatch('[A-Za-z0-9_-]+', s) for s in (a.id, a.out_name or a.id)):
         parser.error('unsafe state/output id')
     try:
-        kernel = kernel_settings(a.block_size, settings=SolverSettings(
-            transport=Transport.from_environment(environ), block_size=requested_block_size(environ)))
+        a.execution = read_execution(a, environ)
+        if a.threads_explicit:
+            bound_pool_workers(threads, a.execution)
+        a.solver = SolverSettings.resolve(a.execution.values, environ)
+        kernel = kernel_settings(a.block_size, settings=a.solver)
     except ValueError as e:
         parser.error(str(e))
     if a.block_size is None:
@@ -212,7 +199,8 @@ def _resolve_backend(
         parser.error('numpy requires --reduced unless geometry-only')
     if sys.platform == 'darwin' and (backend != 'numpy' or not reduced):
         parser.error('Mac requires numpy + reduced')
-    return dict(backend=backend, reduced=reduced, reduced_by_backend=reduced and not a.reduced)
+    return dict(backend=backend, reduced=reduced, reduced_by_backend=reduced and not a.reduced,
+                backend_auto=a.backend == 'auto')
 
 
 def validate(a, parser, environ):
@@ -224,9 +212,10 @@ def validate(a, parser, environ):
     a = argparse.Namespace(**{**vars(a), **_resolve_backend(a, parser, environ)})
     from sosfuse2.foundation.host_limits import default_rss_gb, rss_cap_gb
 
-    rss_gb = default_rss_gb(1) if a.rss_gb is None else a.rss_gb  # one state process
-    if not 0 < rss_gb <= rss_cap_gb():
-        parser.error('E_RSS_BUDGET: 0 < rss-gb <= %g required on this host' % rss_cap_gb())
+    limit = a.solver.rss_gb
+    rss_gb = default_rss_gb(1, limit) if a.rss_gb is None else a.rss_gb  # one state process
+    if not 0 < rss_gb <= rss_cap_gb(limit):
+        parser.error('E_RSS_BUDGET: 0 < rss-gb <= %g required on this host' % rss_cap_gb(limit))
     if not 1 <= a.threads <= (os.cpu_count() or 1) or a.max_eval < 2 or a.group < 1 or a.batch < 1:
         parser.error('invalid budgets')
     if a.lease_pid is not None and not a.geometry_only:

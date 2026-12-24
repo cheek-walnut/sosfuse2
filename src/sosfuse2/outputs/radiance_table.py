@@ -17,7 +17,7 @@ from pathlib import Path
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
-from sosfuse2.foundation import paths, content_identity
+from sosfuse2.foundation import paths, content_identity, run_file
 from sosfuse2.foundation.atomic_io import write_json
 from sosfuse2.foundation.harmonics import source_shape
 from sosfuse2.backends import vram_trace
@@ -492,6 +492,9 @@ def parser():
         help='rays per CUDA block',
     )
     p.add_argument('--batch', type=int, default=25, help='solar elevations per launch (default 25)')
+    from ..backends.flags_env import add_execution_file
+
+    add_execution_file(p)
     return p
 
 
@@ -537,11 +540,16 @@ def main():
     meta_path = table_meta_path(a.out)
     if _same_file(a.out, a.source) or _same_file(meta_path, a.source):
         p.error('E_TABLE_OUTPUT_IS_SOURCE: output path is the --source file; choose a different --out')
-    from ..solve.configuration import numerical_environment, read_states
+    from ..backends.flags_env import read_execution
+    from ..solve.configuration import numerical_record, read_states
     from ..solve.solver_settings import SolverSettings
 
     environ = dict(os.environ)
-    solver_settings = SolverSettings.from_environment(environ)
+    try:
+        execution = read_execution(a, environ)
+    except (OSError, ValueError) as exc:
+        p.error(str(exc))
+    solver_settings = SolverSettings.resolve(execution.values, environ)
     # This command can replay an archived state even if it is no longer runnable.
     matches = [s for s in read_states(a.states, True) if s['id'] == a.id]
     if not matches:
@@ -555,7 +563,7 @@ def main():
         state = with_source_density(header, matches[0])
         cfg = restored_settings(header, state, a.reduced, a.backend, settings=solver_settings)
         cfg = _observer_settings(cfg, a.observer_refraction)
-        query_environment = numerical_environment('query', environ)
+        query_environment = numerical_record('query', environ, solver_settings.columns)
         first_order_name = _first_order_target(a, cfg, meta_path, p)
         snapshot.seek(0)
         result = evaluate_source(
@@ -574,6 +582,7 @@ def main():
         )
     result.save(a.out)
     meta = result.metadata(state, a.backend, query_environment)
+    meta['run_inputs'] = run_file.record(environ, execution, solver_settings)
     if result.settings.get('solar_refraction'):
         wl, hs, el, az = result.coordinates
         hashes = content_identity.package_hashes()

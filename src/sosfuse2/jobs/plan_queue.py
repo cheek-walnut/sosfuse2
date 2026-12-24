@@ -37,11 +37,12 @@ import sys
 import time
 from pathlib import Path
 
+from sosfuse2.foundation import run_file
 from sosfuse2.foundation.atomic_io import write_json, write_text
 from sosfuse2.jobs.plan_commands import commands, resources
 from sosfuse2.jobs.plan_report import summary
 from sosfuse2.jobs.plan_survey import collect
-from sosfuse2.jobs.queue_inputs import PLAN_VERSION, add_queue_profiles, planning_states, profile_options
+from sosfuse2.jobs.queue_inputs import PLAN_VERSION, SURVEY_VALUES, add_queue_profiles, planning_states, profile_options
 from sosfuse2.jobs.queue_schedule import COST_PROFILES, cold_costs, order
 
 
@@ -69,7 +70,7 @@ def parser():
         help='default <cache-root>/attach_cache, else STRATO_ATTACH_CACHE, else <geometry-cache>/attach_cache',
     )
     # The next six are the queue's own options (pipeline has the same ones): give the planner what the queue will get.
-    p.add_argument('--settings-json', type=Path, help='settings JSON the queue gives to every state')
+    p.add_argument('--settings-json', type=Path, help='run file or settings JSON the queue gives to every state')
     p.add_argument(
         '--geometry-layers',
         type=int,
@@ -155,7 +156,7 @@ def _groups(rows, items):
     return groups
 
 
-def _inputs(a, ids, files, columns, attach_root, host_cache_enabled):
+def _inputs(a, ids, files, columns, attach_root, settings):
     return dict(
         states=str(a.states.resolve()),
         states_sha256=files['states_sha256'],
@@ -170,7 +171,7 @@ def _inputs(a, ids, files, columns, attach_root, host_cache_enabled):
         geometry_layers=a.geometry_layers,
         column_cache=str(Path(columns).resolve()),
         attach_cache=str(attach_root.resolve()) if attach_root is not None else 'off',
-        host_cache_enabled=host_cache_enabled,
+        **{name: settings.execution_value(name) for name in SURVEY_VALUES},
         options=profile_options(a),
     )
 
@@ -198,6 +199,7 @@ def _state_record(row):
 def plan_queue(a, environ: Mapping[str, str] | None = None):
     import numpy as np
 
+    from ..backends.flags_env import read_execution
     from ..solve.solver_settings import SolverSettings
 
     environ = dict(os.environ if environ is None else environ)
@@ -206,17 +208,21 @@ def plan_queue(a, environ: Mapping[str, str] | None = None):
     if a.column_workers is not None:
         if a.column_workers < 1:
             raise ValueError('E_PLAN_ARGUMENTS: positive --column-workers required')
-        environ['SOSFUSE2_COLUMN_WORKERS'] = str(a.column_workers)
     columns, attach_root = _cache_roots(a, environ)
     environ['SOSFUSE2_COLUMN_CACHE'] = str(columns)
     environ['STRATO_ATTACH_CACHE'] = str(attach_root) if attach_root is not None else ''
-    settings = SolverSettings.from_environment(environ)
+    a = argparse.Namespace(**vars(a))
+    a.run_file = getattr(a, 'run_file', None) or run_file.load(a.settings_json)
+    a.execution = read_execution(a, environ)
+    if a.column_workers is not None:
+        a.execution.set('column_workers', a.column_workers, 'option')
+    settings = SolverSettings.resolve(a.execution.values, environ)
     cfg, ids, states, files = planning_states(a, settings)
-    res = resources(a, len(ids), environ, settings.device)
+    res = resources(a, len(ids), environ, settings)
     workers = res['workers']
     started = time.monotonic()
     rows, items, probes, geometry, costs = collect(a, cfg, states, columns, attach_root, settings)
-    inputs = _inputs(a, ids, files, columns, attach_root, settings.preparation.host_cache)
+    inputs = _inputs(a, ids, files, columns, attach_root, settings)
     lists = order(rows, items, costs, a.gpus, workers, res['column_speedup'])
     groups = _groups(rows, items)
     cold = cold_costs(items, res['column_speedup'])
@@ -265,7 +271,7 @@ def plan_queue(a, environ: Mapping[str, str] | None = None):
 
 def main(argv=None):
     command = parser()
-    args = command.parse_args(argv)
+    args = run_file.parse_args(command, sys.argv[1:] if argv is None else argv)
     try:
         plan_queue(args)
     except ValueError as exc:

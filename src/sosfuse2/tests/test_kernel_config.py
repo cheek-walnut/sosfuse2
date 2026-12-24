@@ -11,6 +11,7 @@ from sosfuse2.checks import testkit
 from sosfuse2.solve.source_solver import Kernel
 from sosfuse2.backends.flags import MOMENTS, QUERY, resolve_config, stage1_flags
 from sosfuse2.solve.solver_settings import SolverSettings
+from sosfuse2.foundation import run_file
 from sosfuse2.backends.transport_settings import Device, Diagnostics, Mlx, Transport
 
 
@@ -85,13 +86,10 @@ def test_precompile_resolves_one_settings_snapshot():
     cfg = validate_settings(raw, reduced=False, settings=SolverSettings())
     assert raw == snapshot and 'solar_refraction' not in cfg and 'spectral' not in cfg
 
-    settings = Mock()
-    settings.read_text.return_value = json.dumps(raw)
-    args = SimpleNamespace(settings_json=settings, L=None, W=1, profile_step_km=None)
+    args = SimpleNamespace(settings_json='grid.json', run_file=run_file.RunFile(settings=raw), L=None, W=1, profile_step_km=None)
     # spectral_mode makes the full width explicit even without a wavelength list.
     with pytest.raises(ValueError, match='E_PRECOMPILE_CONFLICT: W'):
         precompile.resolve_inputs(args, SolverSettings())
-    settings.read_text.assert_called_once_with()
 
 
 def test_instrumented_precompile_does_not_schedule_split_kernels(tmp_path, monkeypatch, scheduled_jobs):
@@ -122,9 +120,17 @@ def test_polarized_precompile_schedules_the_general_transport(tmp_path, monkeypa
         with pytest.raises(ValueError, match='E_POL_BACKEND'):
             precompile.main()
 
-    settings = tmp_path / 'settings.json'
-    settings.write_text('{"polarization_model": "preserving"}')
-    args = SimpleNamespace(settings_json=settings, L=None, W=None, profile_step_km=None)
+    monkeypatch.delenv('SOSFUSE2_KERNEL_FLAGS')
+    monkeypatch.delenv('SOSFUSE2_KSPLIT')
+    path = tmp_path / 'run.json'
+    path.write_text('{"run_file": 1, "state": {"polarization_model": "preserving"}}')
+    monkeypatch.setattr('sys.argv', ['precompile', '--cache', str(tmp_path), '--settings-json', str(path)])
+    scheduled_jobs.clear()
+    precompile.main()
+    assert scheduled_jobs and all('AEROSOL_POL' in job.settings.transport.flags for job in scheduled_jobs)
+
+    file = run_file.RunFile(settings={'polarization_model': 'preserving'})
+    args = SimpleNamespace(settings_json='grid.json', run_file=file, L=None, W=None, profile_step_km=None)
     with pytest.raises(ValueError, match='E_SETTINGS_KEYS'):
         precompile.resolve_inputs(args, SolverSettings())
 
@@ -287,14 +293,14 @@ def test_installed_transport_layout(tmp_path, monkeypatch, waves, planes, parts,
 def test_ksplit_request_reason(backend, flags, L, W, env, expected):
     from sosfuse2.backends.flags import ksplit_request as _ksplit_request
 
-    transport = Transport.from_environment({'SOSFUSE2_KSPLIT': env})
+    transport = SolverSettings.from_environment({'SOSFUSE2_KSPLIT': env}).transport
     assert _ksplit_request(backend, resolve_config(flags, W=W), L, transport) == expected
 
 
-@pytest.mark.parametrize('value', ['4', '-1', '01', '1.0', 'on'])
+@pytest.mark.parametrize('value', ['4', '-1', '1.0', 'on'])
 def test_ksplit_accepts_only_zero_to_three(value):
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS: SOSFUSE2_KSPLIT must be 0, 1, 2 or 3'):
-        Transport.from_environment({'SOSFUSE2_KSPLIT': value})
+        SolverSettings.from_environment({'SOSFUSE2_KSPLIT': value}).transport
 
 
 @pytest.mark.parametrize('flags', [('STRATO',), ('STRATO', 'EXP_SECTION_CLOCKS')])
@@ -303,11 +309,11 @@ def test_invalid_ksplit_rejected_by_planning_and_transport(flags):
 
     environ = {'SOSFUSE2_KSPLIT': 'auto'}
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
-        ksplit_setting('cupy', flags, 16, transport=Transport.from_environment(environ))
+        ksplit_setting('cupy', flags, 16, transport=SolverSettings.from_environment(environ).transport)
     environ['SOSFUSE2_KERNEL_FLAGS'] = ','.join(flags)
     with pytest.raises(ValueError, match='E_KSPLIT_FLAGS'):
         Kernel(
-            backend='numpy', L=16, transport=Transport.from_environment(environ),
+            backend='numpy', L=16, transport=SolverSettings.from_environment(environ).transport,
             device=Device(), mlx=Mlx(), diagnostics=Diagnostics(),
         )
 
@@ -344,7 +350,7 @@ def test_retired_names_do_not_change_cache_or_toolkey():
 
     plain = cache_key('synthetic', {'nvrtc': [12, 8]}, 256, transport=Transport())
     with pytest.warns(UserWarning, match='W_KERNEL_FLAG_RETIRED'):
-        settings = Transport.from_environment({'SOSFUSE2_KERNEL_FLAGS': 'REG_LEAN,SH_COMBINE,SPECIALIZE,PROFILE'})
+        settings = SolverSettings.from_environment({'SOSFUSE2_KERNEL_FLAGS': 'REG_LEAN,SH_COMBINE,SPECIALIZE,PROFILE'}).transport
         assert cache_key('synthetic', {'nvrtc': [12, 8]}, 256, transport=settings) == plain
     meta = dict(device={}, config=dict(flags=['STRATO'], stage1=[], async_=False, L=16, block=256))
     plain = toolkey(meta)

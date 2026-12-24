@@ -4,7 +4,6 @@ import json, os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import numpy as np
-from ..backends.flags import parse_deterministic
 from . import reference_store
 from .reference_compare import (
     ANCHOR_STOP,
@@ -36,11 +35,11 @@ from .reference_store import (
 
 def stage(F, names, args, report, *, environ):
     """Fresh runs for a later --bless --staged (no golden needed): complete solves, repeated at rtol 1e-5."""
-    det = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
+    det = args.execution.get('deterministic', False)
     rs = []
     for i in range(1, args.runs + 1):
         label = f'run{i}'
-        group = run_all(F, names, args.out / label, 'cupy', True, environ)
+        group = run_all(F, names, args.out / label, 'cupy', True, environ, args.execution)
         for fx, r in group.items():
             solve = r.get('solve')
             if solve is None:
@@ -75,20 +74,20 @@ def stage(F, names, args, report, *, environ):
     if not ok:
         report['code'] = 'E_CHECK_DETERMINISM'
     if not args.no_historical:
-        report['checks']['H'] = historical(args.out, environ=environ)
+        report['checks']['H'] = historical(args.out, environ, args.execution)
         ok &= report['checks']['H']['pass_']
     if not args.no_persistent:
-        report['checks']['PS'] = persistent(args.out, environ=environ)
+        report['checks']['PS'] = persistent(args.out, environ, args.execution)
         ok &= report['checks']['PS']['pass_']
     return ok
 
 
 def bless(F, names, args, report, *, environ):
     """Two repeat runs passing fixed numerical checks update execution records only."""
-    det = parse_deterministic(environ.get('SOSFUSE2_DETERMINISTIC', '0'))
+    det = args.execution.get('deterministic', False)
     base = args.staged or args.out
-    runs = run_all(F, names, base / 'run1', 'cupy', True, environ, reuse=args.staged and base / 'run1')
-    again = run_all(F, names, base / 'run2', 'cupy', True, environ, reuse=args.staged and base / 'run2')
+    runs = run_all(F, names, base / 'run1', 'cupy', True, environ, args.execution, reuse=args.staged and base / 'run1')
+    again = run_all(F, names, base / 'run2', 'cupy', True, environ, args.execution, reuse=args.staged and base / 'run2')
     if args.staged and any(
         r['meta'].get('code_identity') != code_identity() for r in (*runs.values(), *again.values())
     ):
@@ -188,7 +187,7 @@ def bless_numpy(F, args, report, *, environ):
         if not isinstance(e6.get(key), dict) or e6[key].get('pass_') is not True:
             raise CheckError('E_CHECK_CONFIG', f'E6 {key}.pass_ must be true')
     names = goldens(F, report['selected'])
-    runs = run_all(F, names, args.out / 'numpy', 'numpy', False, environ)
+    runs = run_all(F, names, args.out / 'numpy', 'numpy', False, environ, args.execution)
     M = manifest()
     (reference_store.REFERENCE_DATA / 'baselines/numpy').mkdir(parents=True, exist_ok=True)
     report['golden'] = {}

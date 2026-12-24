@@ -20,7 +20,6 @@ Exit 0 when every row passes, 1 otherwise. Without the O4 asset the engine stops
 """
 
 import argparse
-import contextlib
 import json
 import os
 import tempfile
@@ -30,26 +29,10 @@ from types import SimpleNamespace as NS
 import numpy as np
 
 from sosfuse2.checks import reference_checks, testkit
+from sosfuse2.foundation import run_file
+from sosfuse2.solve.solver_settings import SolverSettings
 
 FW = 15  # wavelengths per kernel chunk
-
-
-@contextlib.contextmanager
-def controls(env):
-    """The kernel controls of a fixture in os.environ (and no attach cache), restored on exit, errors included."""
-    names = (*reference_checks.CONTROLS, 'STRATO_ATTACH_CACHE')
-    saved = {n: os.environ.get(n) for n in names}
-    try:
-        for n in reference_checks.CONTROLS:
-            os.environ[n] = env[n]
-        os.environ.pop('STRATO_ATTACH_CACHE', None)  # cold attach, as in the reference worker
-        yield
-    finally:
-        for n, value in saved.items():
-            if value is None:
-                os.environ.pop(n, None)
-            else:
-                os.environ[n] = value
 
 
 CHUNKS = (0, 1, 2)
@@ -81,36 +64,40 @@ def replay(fx, chunk, applies, out, cache):
     chunk = _check_chunk(chunk)
     F = reference_checks.load_fixtures()
     out = Path(out)
-    with controls(reference_checks.fixture_env(F, fx, os.environ)):
-        block = int(os.environ['SOSFUSE2_BLOCK_SIZE'])
-        out.mkdir(parents=True, exist_ok=True)
-        settings = reference_checks.fixture_settings(F, fx)
-        (out / 'settings.json').write_text(json.dumps(settings))
-        cfg = v3.settings_for(NS(reduced=reference_checks.fixture_reduced(settings), settings_json=out / 'settings.json'))
-        state = v3.effective_state(reference_checks.fixture_state(F, fx), NS())
-        cfg = v3.resolve_settings(cfg, state)
-        wl = np.asarray(cfg['wavelengths_nm'])[FW * chunk : FW * chunk + FW]
-        if len(wl) != FW:
-            raise ValueError(f'E_TEST_CONFIG: chunk {chunk} of {fx} holds {len(wl)} wavelengths, expected {FW}')
-        el, az = (np.asarray(F['directions'][n], float) for n in ('elevation_deg', 'azimuth_deg'))
-        s, scope = v3.create_configured(out / 'prepare', cfg, wl, 'numpy', state, block, geometry_cache=Path(cache))
-        solver = Solver(s, TransientGeometry(s, scope))
-        k = s.kernel
-        field = k.xp.zeros((s.geo.ns, source_size(s), s.W), 'f4')
-        radiance = []
-        for _ in range(applies):
-            field = solver.apply(field)
-            host = k.host(field)
-            full = np.zeros((*host.shape[:2], 2 * s.W), 'f4')
-            full[..., ::2] = host
-            radiance.append(
-                np.stack(
-                    [
-                        (s.query(h, el, az, full, True) + s.query(h, el, az, full, False))[..., ::2]
-                        for h in F['observer_solar_deg']
-                    ]
-                )
+    environ = {k: v for k, v in os.environ.items() if k != 'STRATO_ATTACH_CACHE'}  # cold attach, as in the reference worker
+    execution = run_file.execution(environ).values
+    solver_settings = SolverSettings.resolve(reference_checks.fixture_execution(F, fx, execution), environ)
+    block = solver_settings.block_size
+    out.mkdir(parents=True, exist_ok=True)
+    settings = reference_checks.fixture_settings(F, fx)
+    (out / 'settings.json').write_text(json.dumps(settings))
+    cfg = v3.settings_for(NS(reduced=reference_checks.fixture_reduced(settings), settings_json=out / 'settings.json'),
+                          settings=solver_settings)
+    state = v3.effective_state(reference_checks.fixture_state(F, fx), NS())
+    cfg = v3.resolve_settings(cfg, state)
+    wl = np.asarray(cfg['wavelengths_nm'])[FW * chunk : FW * chunk + FW]
+    if len(wl) != FW:
+        raise ValueError(f'E_TEST_CONFIG: chunk {chunk} of {fx} holds {len(wl)} wavelengths, expected {FW}')
+    el, az = (np.asarray(F['directions'][n], float) for n in ('elevation_deg', 'azimuth_deg'))
+    s, scope = v3.create_configured(out / 'prepare', cfg, wl, 'numpy', state, block, geometry_cache=Path(cache),
+                                    settings=solver_settings)
+    solver = Solver(s, TransientGeometry(s, scope))
+    k = s.kernel
+    field = k.xp.zeros((s.geo.ns, source_size(s), s.W), 'f4')
+    radiance = []
+    for _ in range(applies):
+        field = solver.apply(field)
+        host = k.host(field)
+        full = np.zeros((*host.shape[:2], 2 * s.W), 'f4')
+        full[..., ::2] = host
+        radiance.append(
+            np.stack(
+                [
+                    (s.query(h, el, az, full, True) + s.query(h, el, az, full, False))[..., ::2]
+                    for h in F['observer_solar_deg']
+                ]
             )
+        )
     return np.stack(radiance)
 
 

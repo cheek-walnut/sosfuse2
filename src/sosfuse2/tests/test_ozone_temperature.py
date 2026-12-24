@@ -566,7 +566,8 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
     monkeypatch.delenv('STRATO_ATTACH_CACHE', raising=False)
     for fx in ('FX-AP', 'FX-C3'):
         with pytest.raises(Stop):
-            reference_checks.worker('fixed', fx, tmp_path / f'check_{fx}', 'numpy', environ=os.environ)
+            reference_checks.worker('fixed', fx, tmp_path / f'check_{fx}', 'numpy', environ=os.environ,
+                                    execution=reference_checks.fixture_execution(F, fx, {}))
         cfg, s = captured.pop()
         assert json.loads((tmp_path / f'check_{fx}/settings.json').read_text()) == reference_checks.fixture_settings(F, fx)
         if fx == 'FX-AP':
@@ -590,8 +591,10 @@ def test_04b_resolver_call_sites(tmp_path, monkeypatch):
     monkeypatch.setattr(reference_runs, 'child', fake_child)
     for fx in ('FX-AP', 'FX-N'):
         with pytest.raises(OSError):
-            reference_checks.run_fixture(F, fx, tmp_path / f'solve_{fx}', 'numpy', True, os.environ)  # no pipeline output: stops after the call
-    assert calls == [reference_checks.fixture_settings(F, 'FX-AP'), shared]
+            reference_checks.run_fixture(F, fx, tmp_path / f'solve_{fx}', 'numpy', True, os.environ, {})  # no pipeline output: stops after the call
+    solves = [call['settings'] for call in calls if 'settings' in call]
+    assert solves == [reference_checks.fixture_settings(F, 'FX-AP'), shared]
+    assert all(call['execution']['mlx'] is False for call in calls) and len(calls) == 4
     # check_config / evaluate refuse a run whose recorded block is not the fixture's ozone treatment (D for FX-AP, A′ for FX-C3).
     mean, fixed = block('usstd76'), settings(FIXED)['spectral']
     assert reference_checks.ozone_mismatch(F, 'FX-AP', mean) == '' and reference_checks.ozone_mismatch(F, 'FX-C3', fixed) == ''

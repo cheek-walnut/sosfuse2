@@ -236,6 +236,7 @@ FILES = {
     'checks/numerical_checks.py': {},
     'atmosphere/ozone_temperature.py': {},
     'foundation/paths.py': {},
+    'foundation/run_file.py': {},
     'asset_tools/prepare_minor_absorbers.py': {},
     'rays/shell_segments.py': dict(
         engine_source=1,
