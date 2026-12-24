@@ -3,6 +3,28 @@
 Release changes from 1.2.0 on, newest first. Versions 1.0.0 to 1.2.3 were published together, and earlier entries are
 not reconstructed here. The 1.1.0 absorber changes (NO₂ and O₄) are described in `docs/VALIDATION.md`. From 1.6.0, full-grid runs can extend above the default 80 km boundary. The main change to default output came in 1.5.0: a state without a `density` block, run without density options, now uses `usstd76`/`usstd76`/`usstd` instead of `exp8`/`triangle`/`keep` (README, *Limitations*). In 1.2.3 the bundled `states_v2.json` states began including the stratospheric sulfate layer, and the CLI has no `--stratosphere off` option.
 
+## Unreleased
+
+Grids, defaults, output signatures and tables do not change. Cache keys of package code change, so the endpoint cache is rebuilt once.
+
+- **One run file.** `--settings-json` now also takes a document with `"run_file": 1` and the sections `settings`, `state`, `execution`
+  and `queue`, so a run needs one file instead of a settings file, options and variables. Files with grid settings alone
+  work as before. `docs/ENVIRONMENT.md` lists the keys. Options win over the file.
+- **28 tuning variables are retired.** Each has a key in the `execution` section, for example `ksplit` for `SOSFUSE2_KSPLIT`. They still work in this
+  release, with a `W_SETTING_RETIRED` notice, and win over the file. The next release stops when one is set. Variables for folders,
+  diagnostics and provenance stay.
+- **Variable values** are read more evenly: spaces around them are ignored, so `SOSFUSE2_HOST_CACHE=' 0 '` now turns the cache off.
+- **More commands take the file.** `stokes`, `radiance_table`, `tables_from_sources`, `reference_checks`, `solver_diagnostics`, `kernel_diagnostics` and
+  `stratosphere_checks` read its execution values. `precompile` builds the kernels the file asks for.
+- **`meta.json`** has a `run_inputs` block with each execution value and where it came from. `numerical_environment.overrides` keeps only diagnostic
+  and thread variables.
+- **Queues** write their resolved values to `logs/<run>/run_file.json`, which every state and the GPU service read. `plan_queue` puts the pool sizes in the
+  plan instead of the printed command. Plans of earlier releases stop with `E_PIPELINE_PLAN`; make them again.
+- **Options.** `--block-size` wins over the variable instead of stopping. `--persistent`, `--legacy`, `--keep-geometry` and `--fixed-boxes`
+  have `--no-` forms.
+- **Python.** Only `SolverSettings` keeps `from_environment`; its parts have `resolve`. `configuration.numerical_environment` is gone, and
+  `queue_capacity.auto_workers` and `auto_gpu_active` take `settings` instead of `device`.
+
 ## 1.19.0
 
 Radiance tables equal those of 1.18.1 for `clear_33` and `clear_34` on the full grid: alone, in a persistent queue, and with refraction. Cache keys of package code change, so geometry, column and observer caches are rebuilt once.

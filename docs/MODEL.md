@@ -283,7 +283,7 @@ command use the model the source was solved with.
 | Supported | Refused, with the error code |
 |---|---|
 | Packaged Mie troposphere, with or without the stratosphere; one or two aerosol layers; tops up to 200 km | Henyey–Greenstein troposphere that scatters (`E_POL_PHASE`), other optics tables (`E_POL_ASSET`) |
-| NumPy and the general CUDA kernel; a queue without `--persistent` | `--persistent`, MLX, `SOSFUSE2_KSPLIT` 1–3, its verification, kernel flags, ground convolution and moment export (`E_POL_BACKEND`); homogeneous shells (`E_POL_LAYERS`) |
+| NumPy and the general CUDA kernel; a queue without `--persistent` | `--persistent`, MLX, `ksplit` 1–3, its verification, kernel flags, ground convolution and moment export (`E_POL_BACKEND`); homogeneous shells (`E_POL_LAYERS`) |
 | `L` 16, 24 or 32 with `nmu ≥ 6` and `2 nphi > L + 4` | Coarser direction sets (`E_POL_QUADRATURE`), including the reduced grid's default |
 | Straight solar and viewing paths | Refraction (`E_POL_REFRACTION`) |
 | `stokes` from a stored source | New tables from a stored source (`E_POL_SOURCE_REUSE`) |
@@ -457,7 +457,7 @@ and minor-gas coefficients.
 | solar-column table | resolution scale 4: `80 × 4 + 1 = 321` height nodes (spaced quadratically in `√h`) by `400 × 4 + 1 = 1601` cosine nodes |
 | Anderson relative tolerance (`anderson_tol`), depth | `1e-3` by default, 4 |
 
-Optional `--settings-json` keys:
+Optional keys of the `settings` section of a `--settings-json` file (or of the whole file when it has no `"run_file"`):
 
 | key | effect |
 |---|---|
@@ -477,12 +477,11 @@ nodes with `85 ≤ lo < hi ≤ 110` (e.g., `[88, 100]` on the 0.5° grid gives 9
 derived automatically and validated when supplied. The reduced grid is fixed.
 On the full grid, optional `chi_day_step_deg` (5, 2.5, 1.25, 0.625 or 0.3125) adds nodes at that spacing in [0°, 85°),
 keeping existing nodes; the reduced grid refuses it (`E_SETTINGS_GRID`). Omission or `null` gives the original grid.
-An unknown key in `--settings-json` stops
-with `E_SETTINGS_KEYS`.
+An unknown key in this section stops with `E_SETTINGS_KEYS`.
 
 The spectral treatment (*Spectral treatment and colour*) is selected by `spectral_mode` (`band`, `point` or `legacy`),
 `bin_edges_nm`, `wavelengths` or `wavelengths_nm`, `ozone_temperature` (`profile_mean` or `233K`) and
-`ozone_temperature_K` (213, 233 or 253). On the full grid, a settings file that changes the wavelengths or bins must name
+`ozone_temperature_K` (213, 233 or 253). On the full grid, settings that change the wavelengths or bins must name
 `spectral_mode` (`E_SPECTRAL_MODE`); on the reduced grid, other wavelengths without it keep the `legacy` mode. On the full grid, naming `ozone_temperature_K` alone keeps the default 45-band grid and uses that fixed ozone
 column; the reduced grid's default `legacy` mode accepts only its own 233 K (`E_SPECTRAL_MODE` otherwise).
 
@@ -494,11 +493,20 @@ The `--reduced` grid (4 heights, 10 angles, one 550 nm wavelength) is a software
 
 ### Finer and taller grids together
 
-The `settings.json` below raises all resolution controls together: 200 km top, 59 height nodes up to 80 km, two `χ`
-refinement windows, Legendre degree 24 and Anderson tolerance `2e-4`:
+The run file `run.json` below ([its sections](ENVIRONMENT.md#the-run-file)) raises all resolution controls together: 200 km top, 59 height nodes up to 80 km, two `χ`
+refinement windows, Legendre degree 24 and Anderson tolerance `2e-4`. Its `state` section gives the state the `density` block that a 200 km top needs:
 
 ```json
-{"top_km": 200, "h_refine": "b2a6", "chi_refine_deg": [[88, 104.5], [104, 104.25]], "L": 24, "anderson_tol": 0.0002}
+{
+  "run_file": 1,
+  "settings": {"top_km": 200, "h_refine": "b2a6", "chi_refine_deg": [[88, 104.5], [104, 104.25]], "L": 24, "anderson_tol": 0.0002},
+  "state": {"density_profile": "usstd76", "ozone_profile": "usstd76", "rayleigh_column": "usstd"},
+  "execution": {"backend": "cupy", "anderson_history": "host", "ground_sh": 24}
+}
+```
+
+```sh
+python -B -m sosfuse2.jobs.run_state --id clear_80 --settings-json run.json --work-root ./work
 ```
 
 This resolves to 71 height nodes (59 up to 80 km plus 12 every 10 km from 90 to 200 km) and 109 `χ` nodes (halving the
@@ -506,29 +514,11 @@ step to 0.25° on 88°–104.5° and inserting 104.125°), with `upper_air` defa
 resolved grid; as under *Calculation boundary*, the extended top adds −15° to stopping/acceleration monitors and records
 −18°.
 
-`states_v2.json` has no `density` block. The script below writes a standalone copy of its 64 states with `density`
-added (dropping `parent`, which referenced `states_v1.json`) and solves `clear_80`; passing `--density-profile usstd76
---ozone-profile usstd76 --rayleigh-column usstd` to `run_state` with the bundled states supplies the same block
-without the copy:
-
-```sh
-python - <<'EOF'
-import json, pathlib, sosfuse2
-doc = json.loads((pathlib.Path(sosfuse2.__file__).parent / 'assets' / 'states_v2.json').read_text())
-doc.pop('parent')
-for state in doc['states']:
-    state['density'] = {'density_profile': 'usstd76', 'ozone_profile': 'usstd76', 'rayleigh_column': 'usstd'}
-pathlib.Path('states.json').write_text(json.dumps(doc, indent=1))
-EOF
-SOSFUSE2_ANDERSON_HISTORY=host SOSFUSE2_GROUND_SH_L=24 python -B -m sosfuse2.jobs.run_state --id clear_80 \
-  --states states.json --settings-json settings.json --backend cupy --work-root ./work
-```
-
-Both environment variables are separate from `settings.json` (`docs/ENVIRONMENT.md`). `SOSFUSE2_ANDERSON_HISTORY=host`
-stores Anderson history on the host unless, outside `SOSFUSE2_DETERMINISTIC=1`, the first evaluation of a CUDA solve
+`"anderson_history": "host"`
+stores Anderson history on the host unless, outside deterministic mode, the first evaluation of a CUDA solve
 finds sufficient free device memory beyond the warm transport reserve, in which case rings remain on the device
 (`timings[i].anderson_ring` records `device-sources` or `device`). Admission estimates are unchanged; eligible CUDA
-solves copy one wavelength's history at a time to the device for inner products and mixing. `SOSFUSE2_GROUND_SH_L=24`
+solves copy one wavelength's history at a time to the device for inner products and mixing. `"ground_sh": 24`
 sets the ground-convolution spherical-harmonic order (off by default; affects only states with nonzero albedo).
 
 Invalid combinations stop with these errors:
@@ -539,15 +529,15 @@ Invalid combinations stop with these errors:
 | homogeneous shells whose last boundary is not `top_km`, or, with a valid extended top (`top_km` above 80), `upper_air` set to `vacuum` | `E_LAYERS_TOP` |
 | `top_km` above 80 with the reduced grid (`--reduced`) | `E_SETTINGS_TOP` |
 | `nr` or `nchi` given with a value other than the counts above | `E_SETTINGS_GRID` |
-| `SOSFUSE2_KSPLIT=2` or `3` with `L` above 16 | `E_KSPLIT_FLAGS` |
-| `SOSFUSE2_GROUND_SH_L` set to a nonzero order for a state with an enabled `troposphere_phase` block or without an enabled stratospheric layer of nonzero optical depth | `E_GROUND_SH_PHASE` |
+| `ksplit` 2 or 3 with `L` above 16 | `E_KSPLIT_FLAGS` |
+| a nonzero `ground_sh` for a state with an enabled `troposphere_phase` block or without an enabled stratospheric layer of nonzero optical depth | `E_GROUND_SH_PHASE` |
 | a wavelength that has not converged within the evaluation limit | `E_NOT_CONVERGED` |
 | a NaN or infinite value in a stopping box of the convergence monitor, before or after an evaluation (recorded boxes of the extended top, at −18°, are not checked) | `E_NONFINITE_OBSERVER` |
 
-With `L > 16` and `SOSFUSE2_KSPLIT` unset, the solver uses the unsplit kernel (`ksplit_effective` = 0 in `meta.json`).
-The grid settings in `settings.json` can also be used alone (`top_km > 80` still requires the `density` block or the
+With `L > 16` and no `ksplit`, the solver uses the unsplit kernel (`ksplit_effective` = 0 in `meta.json`).
+The `settings` section can also be used alone (`top_km > 80` still requires the `density` block or the
 three density options, or shells that end at `top_km`). The queue runner
-`python -B -m sosfuse2.jobs.pipeline` accepts `--settings-json`, and its workers inherit both environment variables.
+`python -B -m sosfuse2.jobs.pipeline` accepts the same file.
 
 Verify that a run applied the requested configuration by checking `meta.json`:
 
@@ -556,9 +546,10 @@ Verify that a run applied the requested configuration by checking `meta.json`:
 | `top_km`, upper air, height and `χ` grids | `settings.nr`, `settings.nchi`, `grid`, and for `top_km > 80` `settings.top_km` and `settings.upper_air` |
 | `L` | `settings.L` and `solve_grid.L` |
 | `anderson_tol` | `settings.anderson_tol` and `anderson_tol` |
-| `SOSFUSE2_ANDERSON_HISTORY=host` | `timings[i].anderson_history` and `timings[i].anderson_ring` per chunk |
-| `SOSFUSE2_GROUND_SH_L` | `settings.kernel.ground_sh.order` and `timings[i].ground_sh_order` per chunk (0 when unused or on NumPy, which convolves the ground exactly) |
+| `anderson_history` | `timings[i].anderson_history` and `timings[i].anderson_ring` per chunk |
+| `ground_sh` | `settings.kernel.ground_sh.order` and `timings[i].ground_sh_order` per chunk (0 when unused or on NumPy, which convolves the ground exactly) |
 | density block | `density` |
+| `execution` values | `run_inputs.execution`, each with its source |
 
 Any mismatch means the requested configuration was not executed. Because non-convergence stops with `E_NOT_CONVERGED`,
 every written table converged at the recorded tolerance. Two kernel-path adaptations leave the fields above unchanged

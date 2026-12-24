@@ -31,7 +31,7 @@ A timing row can combine several passes. For [fused_transport.cu](fused_transpor
 [KSPLIT_VARIANTS](../flags.py) to [TransportPolicy](common/policy.cuh).
 They all set `SINV` (`column_records`). The host also sets `LAUNCH_RAY_LIMIT` for `slimray`.
 A default run uses `record`, then `slimray` for multiple scattering and `slim` for ground light.
-`prod` runs only with `SOSFUSE2_KSPLIT=1` or `SOSFUSE2_KSPLIT_VERIFY=1`.
+`prod` runs only with `ksplit` 1 or `SOSFUSE2_KSPLIT_VERIFY=1`.
 
 | Variant | Additional defines | Branch |
 |---|---|---|

@@ -107,7 +107,7 @@ All `run_state` arguments are optional. The last command expands to `python -B -
 --reduced --backend numpy --work-root ./work`. The NumPy backend always solves the reduced grid; selecting NumPy
 (directly or via `--backend auto`) without `--reduced` prints `W_REDUCED_GRID` to stderr. Both the final `pack_done`
 record and `meta.json` mark the run `mode="reduced-validation"` and record whether the runner enabled it. Passing
-`--threads 2` sets each preparation pool whose environment variable is unset or blank. Because O₄ data are neither
+`--threads 2` also sets each preparation pool to two processes unless the run file gives its size. Because O₄ data are neither
 bundled (`THIRD_PARTY.md`) nor downloaded during a solve, a missing or stale cache stops with `E_O4_ASSET_MISSING` or
 `E_O4_ASSET_STALE`.
 
@@ -250,7 +250,7 @@ against fixed references across refactors and hardware, not physical accuracy.
   ([Optics tables outside the package](docs/PROVENANCE_V3.md#optics-tables-outside-the-package)).
 - **Experimental MLX:** [Accuracy checks](docs/TESTED.md) compare MLX against the NumPy reference.
 - **CUDA fallback:** A warm CUDA launch unable to use the angular direction table (e.g., under
-  `SOSFUSE2_DETERMINISTIC=1`) contracts coefficients directly or falls back to the fused kernel, which can run many times
+  deterministic mode) contracts coefficients directly or falls back to the fused kernel, which can run many times
   slower ([docs/ENVIRONMENT.md](docs/ENVIRONMENT.md#production-queues-and-checks)).
 
 ## Tests and checks

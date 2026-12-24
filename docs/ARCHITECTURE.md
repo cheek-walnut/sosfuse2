@@ -359,15 +359,20 @@ example, `python -m sosfuse2 run_state ...` executes `python -B -m sosfuse2.jobs
 `python -B -m sosfuse2.<layer>.<module>` form also works). The table includes `walkthrough` and marks
 `pipeline_execution` (the child process of `pipeline`) as internal.
 
-Inputs arrive from three sources: module command-line interface (CLI) flags (`--help`), signed state and settings files,
-and environment variables for devices, caches and worker counts (`docs/ENVIRONMENT.md` documents layer, default and
-precedence). A command reads the environment once: options are written over a copy, `solve/solver_settings.py::SolverSettings`
-parses the copy, and each part of the solver receives the settings it uses (`atmosphere/column_settings.py`,
-`precompute/preparation_settings.py`, `backends/transport_settings.py`). `tests/environment_access.txt` lists the functions
+Inputs arrive from command-line options (`--help`), a state file, a run file (`--settings-json`), and environment variables
+for folders and diagnostics ([ENVIRONMENT](ENVIRONMENT.md#the-run-file) has the keys and the order of precedence).
+`foundation/run_file.py` reads the file. Its `EXECUTION` table holds the type, range and error code of each execution key
+and the `SolverSettings` field it sets. `parse_args` puts the option values of the file in front of the typed ones,
+`backends/flags_env.py::read_execution` combines the rest, and `solve/solver_settings.py::SolverSettings.resolve`
+makes the settings once per command. Each part of the solver receives the settings it uses (`atmosphere/column_settings.py`,
+`precompute/preparation_settings.py`, `backends/transport_settings.py`). A new field of `SolverSettings` needs a row in
+`EXECUTION` or a place in the list of `tests/test_run_file.py::test_settings_fields_are_keys_paths_or_diagnostics`.
+A queue writes its resolved values to one run file, which its states and the GPU service read.
+`tests/environment_access.txt` lists the functions
 that may read `os.environ`. `atmosphere/density_options.py` defines the three density selections for both single states and queues.
 `atmosphere/strato_options.py` checks optical depth and Gaussian parameters before the solver
 normalizes a profile. The queue's `--column-cache-plan` uses those checks without importing NumPy.
-`solve/configuration.py::kernel_settings` copies kernel variables into signed settings so queue, prefetch
+`solve/configuration.py::kernel_settings` copies the kernel choices into signed settings so queue, prefetch
 and runner agree.
 
 For a queue, `jobs/plan_survey.py::collect` records one probe per optical class and the cache items
@@ -383,8 +388,8 @@ Use finite nonnegative seconds (seconds per ray for fields ending in `_per_ray`)
 a stratospheric state, keeps the selected profile's `off` time, and marks attachment cost
 as unmeasured. Invalid times stop the planner with `E_PLAN_COSTS` before the first probe.
 
-The plan records the hashes of the state, parent and settings files it parsed.
-`jobs/queue_inputs.py::resolve_plan` checks the hashes, optical options and the assignment of
+The plan records the hashes of the state and parent files, the hash of the `settings` section, and the execution values its cache survey depends on.
+`jobs/queue_inputs.py::resolve_plan` checks them, the optical options and the assignment of
 every state across GPU lists before selecting one GPU. Child IDs shadow parent IDs even for
 inactive children.
 

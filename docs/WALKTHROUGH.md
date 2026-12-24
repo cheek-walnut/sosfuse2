@@ -67,7 +67,7 @@ The runner selects the settings with `solve/configuration.py: settings_for` and 
 }
 ```
 
-The command starts in an empty work root with `SOSFUSE2_OFFLINE=1`, one worker for each preparation pool (`SOSFUSE2_COLUMN_WORKERS`, `SOSFUSE2_SUN_WORKERS`, `SOSFUSE2_GROUND_WORKERS`, `SOSFUSE2_GEOMETRY_WORKERS`) and the BLAS/OpenMP thread variables pinned. Other `SOSFUSE2_*` variables are removed.
+The command starts in an empty work root with `SOSFUSE2_OFFLINE=1`, one worker for each preparation pool (`column_workers`, `sun_workers`, `ground_workers`, `geometry_workers`) and the BLAS/OpenMP thread variables pinned. Other `SOSFUSE2_*` variables are removed.
 
 ## Three boundaries (observed)
 

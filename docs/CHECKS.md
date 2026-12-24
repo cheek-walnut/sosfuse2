@@ -2,7 +2,7 @@
 
 For the required offline central processing unit (CPU) check (`tests/test_offline_cpu.py`) and change-specific commands, see [Your first change](../CONTRIBUTING.md).
 
-The numerical checks fall into three tiers by host capability. `G-P` compares reduced-fixture radiance and final source fields after a fixed number of transport applications against NumPy references; `G-T` checks recorded anchors; and `G-F` checks a converged full-grid solve against a fixed radiance table and compares cold and warm radiance and source arrays in the accumulation mode that `SOSFUSE2_DETERMINISTIC` selects for the run (one mode per run; run it once per mode to check both).
+The numerical checks fall into three tiers by host capability. `G-P` compares reduced-fixture radiance and final source fields after a fixed number of transport applications against NumPy references; `G-T` checks recorded anchors; and `G-F` checks a converged full-grid solve against a fixed radiance table and compares cold and warm radiance and source arrays in the accumulation mode that `deterministic` selects for the run (one mode per run; run it once per mode to check both).
 
 ## Tolerances of the numeric checks
 
@@ -22,7 +22,7 @@ The numerical checks fall into three tiers by host capability. `G-P` compares re
 
 Accumulation order, lane mapping, record layout, and transport path may evolve between releases and are evaluated against these references and tolerances. `src/sosfuse2/checks/reference_data/baselines/` stores the baseline log and reference manifest.
 
-Set `SOSFUSE2_DETERMINISTIC=1` to disable dynamic per-launch path selection on the same CUDA graphics processing unit (GPU). It disables the angular direction table and tabulated first-light ground phase and keeps host-staged Anderson history off the GPU, forcing transport to evaluate coefficients directly or use the fused kernel (current kernel accumulations already use a fixed order). Repeat runs pass by the numerical tolerance above; output hash differences are recorded but do not block. Experimental Apple silicon MLX transport ignores this variable and makes no determinism guarantee.
+Set `"deterministic": true` in the `execution` section of the run file ([keys](ENVIRONMENT.md#execution-keys)) to disable dynamic per-launch path selection on the same CUDA graphics processing unit (GPU). It disables the angular direction table and tabulated first-light ground phase and keeps host-staged Anderson history off the GPU, forcing transport to evaluate coefficients directly or use the fused kernel (current kernel accumulations already use a fixed order). Repeat runs pass by the numerical tolerance above; output hash differences are recorded but do not block. Experimental Apple silicon MLX transport ignores this key and makes no determinism guarantee.
 
 ## 1. Any machine, no GPU, no upstream research checkout (public CI)
 
@@ -111,7 +111,7 @@ Alternatively, supply the pipeline template from an upstream research checkout:
 SOSFUSE2_SKY_SOS_ROOT=/path/to/research-checkout python -B -m sosfuse2.checks.reference_checks --gf --reference <table.npz> --out <dir>
 ```
 
-One run checks one accumulation mode, the one set by `SOSFUSE2_DETERMINISTIC` (default `0`), and records it in `checks.F.deterministic` of `reference_checks.json`. To check the deterministic mode as well, run again with `SOSFUSE2_DETERMINISTIC=1` and a new `--out` directory, as the bundle guide does.
+One run checks one accumulation mode, the one set by `deterministic` (default `false`), and records it in `checks.F.deterministic` of `reference_checks.json`. To check the deterministic mode as well, run again with `--settings-json` naming a file with `{"run_file": 1, "execution": {"deterministic": true}}` and a new `--out` directory, as the bundle guide does.
 
 Error codes: `E_CHECK_BASELINE_MISSING` (missing table), `E_CHECK_CONFIG` (missing template), `E_CHECK_TEMPLATE` (template import failure), and `E_CHECK_MANIFEST_SHA` (radiance hash mismatch).
 
