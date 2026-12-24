@@ -129,7 +129,7 @@ def test_extra_source_file_is_work_root_relative(tmp_path, monkeypatch, absolute
     kernel = SimpleNamespace(deterministic=True, flags=(), block_size=128, profile_n=161)
     inputs = SimpleNamespace(
         name='extra', state=dict(parameters={}), cfg=dict(anderson_tol=0.001), optics={}, hashes={},
-        derived={}, numerical_environment={}, signature='derived-id', gpu=None,
+        derived={}, numerical_environment={}, run_inputs={}, signature='derived-id', gpu=None,
     )
     source = CheckedSource(
         work / 'tmp' / 'job' / 'source.npz', meta=dict(signature='source-id'), sha256='file-hash', optical_meta={}
@@ -653,7 +653,7 @@ def test_multispectral_sources_replay_and_batch_preview(tmp_path, monkeypatch, c
         pm, 'pack_state', lambda out, pack, compression, started=None: real_pack(out, pack, 'gzip', started=started)
     )
 
-    args = SimpleNamespace(reduced=False, backend='cupy', group=1, batch=2, threads=1)
+    args = SimpleNamespace(reduced=False, backend='cupy', group=1, batch=2, threads=1, run_inputs={})
     assert batch.process(tmp_path, 'state', source, state, args, lambda message: None, SolverSettings(), {}).startswith(
         'done '
     )
@@ -1086,7 +1086,7 @@ def test_legacy_batch_records_computed_stratosphere(tmp_path, monkeypatch, compu
     monkeypatch.setattr(tf, 'make_table', lambda *args: (np.zeros((len(hs), len(el), len(az), len(wl)), 'f4'), 0.0))
     monkeypatch.setattr(tf, 'save_table', lambda *args: None)
     monkeypatch.setattr(run_storage, 'pack_output', lambda *args, **kw: None)  # no table file to pack and compare
-    args = SimpleNamespace(reduced=True, backend='numpy', group=1, batch=1, threads=1)
+    args = SimpleNamespace(reduced=True, backend='numpy', group=1, batch=1, threads=1, run_inputs={})
     assert batch.process(tmp_path, 'legacy', source, state, args, lambda message: None, SolverSettings(), {}).startswith(
         'done '
     )

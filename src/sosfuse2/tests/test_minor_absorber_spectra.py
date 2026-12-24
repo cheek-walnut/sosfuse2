@@ -416,7 +416,7 @@ def test_ksplit_fallback_strict_and_wait(monkeypatch, capsys):
 
         events = []
         k, s, bundles = objects(1024, transport=Transport(ksplit_fallback=False))
-        with pytest.raises(MemoryError, match='E_KSPLIT_MEMORY: .*SOSFUSE2_KSPLIT_FALLBACK=1'):
+        with pytest.raises(MemoryError, match='E_KSPLIT_MEMORY: .*set ksplit_fallback'):
             k.split.ksplit_preflight(s, bundles)
         assert k.ksplit_mode == mode and not events
         k, s, bundles = objects(1024)
@@ -574,6 +574,7 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
         root = Path(directory)
         key = os.urandom(32).hex()
         env = dict(paths.child_env(), SOS_PERSISTENT_ROOT=str(root), SOS_PERSISTENT_KEY=key)
+        (tmp_path / 'run.json').write_text('{"run_file": 1}')
         proc = subprocess.Popen(
             [
                 sys.executable,
@@ -585,6 +586,7 @@ def test_a_b_a_geometry_columns_and_optics(asset, tmp_path, monkeypatch):
                 str(tmp_path / 'gpu.lock'),
                 '1',
                 '6',
+                str(tmp_path / 'run.json'),
             ],
             env=env,
             stdout=log,

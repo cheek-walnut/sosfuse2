@@ -64,7 +64,7 @@ class ColumnCacheTests(unittest.TestCase):
             str(cls.root / 'gpu.lock'),
             '--geometry-cache',
             str(cls.root / 'geometry'),
-            *base.settings_args(cls.root),
+            *base.settings_args(cls.root / f'{name}.run.json', {}),
         ]
         if cached:
             cmd += ['--column-cache', str(cls.root / 'columns')]

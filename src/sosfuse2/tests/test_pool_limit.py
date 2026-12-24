@@ -67,7 +67,7 @@ class PoolLimit(unittest.TestCase):
             env = {'SOSFUSE2_FIELD_RESERVE': '18', 'SOSFUSE2_FIELD_RESERVE_MIN': value}
             with (
                 self.subTest(value=value),
-                self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: .*SOSFUSE2_FIELD_RESERVE_MIN'),
+                self.assertRaisesRegex(ValueError, 'E_DEVICE_PROFILE: (SOSFUSE2_FIELD_RESERVE_MIN|field_reserve_min)'),
             ):
                 device_profile.field_reserve_factors(SolverSettings.from_environment(env).device)
 

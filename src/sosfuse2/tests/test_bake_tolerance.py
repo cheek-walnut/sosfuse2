@@ -89,7 +89,8 @@ def test_solve_arguments_cross_process(tmp_path, persistent):
         service = None
         if persistent:
             env.update(SOS_PERSISTENT_ROOT=d, SOS_PERSISTENT_KEY=os.urandom(32).hex())
-            service = subprocess.Popen([*cmd, 'sosfuse2.jobs.pipeline_execution', d, 'numpy', str(root/'lock'), '1', '4'],
+            (tmp_path/'run.json').write_text('{"run_file": 1}')
+            service = subprocess.Popen([*cmd, 'sosfuse2.jobs.pipeline_execution', d, 'numpy', str(root/'lock'), '1', '4', str(tmp_path/'run.json')],
                                        env=env, stdout=log, stderr=log)
         try:
             if service:
