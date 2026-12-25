@@ -637,7 +637,7 @@ def test_extra_elevations_stop_while_a_worker_writes_the_source(run_args, state,
 
     def refuse_append(path, mode='r', *args, **kwargs):  # a lock file of another user, or a read-only mount
         opened.append((path.name, mode))
-        if path == lock and mode == 'a':
+        if path == lock and mode.startswith('a'):
             raise OSError(errno.EROFS, 'read-only file system')
         return real_open(path, mode, *args, **kwargs)
 
