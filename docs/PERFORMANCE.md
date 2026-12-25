@@ -229,7 +229,7 @@ With two overlapped states, the pre-1.1.0 research kernel averaged 76 s wall tim
 | 3 blocks/SM on ground batch (`GROUND_BATCH_SHFL` + bounds) | Slower | Rejected |
 | Coefficient-sorted plan, non-scattering `vp_scatter`, double-single `sos_vprod_y` | Output unchanged; `sos_vprod` shared-memory limit (30 KB, 3 blocks/SM) remains | Kept; double-single replaced in 1.9.0 |
 | Host: repeated per-launch pinned allocation (~11 s/state) | Removed | Fixed |
-| Host: plan-kernel issue gaps (pre-1.1.0 plan rebuild: 12,612 small launches/eval; gaps were 73 % of a 21 % host gap) | Storing the plan reduced launches to 828/eval and gaps of that class to 1.3 %; CUDA graphs / persistent kernels unnecessary | Not pursued |
+| Host: plan-kernel issue gaps (pre-1.1.0 plan rebuild: 12,612 small launches/eval; gaps were 73 % of a 21 % host gap) | With the plan stored, a run on another GPU issued 828 launches/eval and gaps of that class were 1.3 %; CUDA graphs / persistent kernels unnecessary | Not pursued |
 | Host: recomputing stratospheric attach geometry per chunk (23.6–29.1 s; client CPU 103 s > GPU 55 s; GPU B utilisation 66 %) | Attach cache + process memo: 15.7 → 1.1 s/chunk on GPU A (GPU B utilisation not re-measured) | Fixed |
 | Apple silicon port (MLX) | Experimental subset backend since 1.9.0 (`docs/ENVIRONMENT.md`) | Experimental |
 
