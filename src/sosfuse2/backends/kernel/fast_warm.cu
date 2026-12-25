@@ -184,7 +184,7 @@ struct SplitLog {
     }
 };
 #else
-// FP32 natural log for normal positive inputs (peak host error 1.38 ULP).
+// FP32 natural log for normal positive inputs (largest sampled host error 1.38 ULP).
 __device__ __forceinline__ float slim_logf(float x) {
     const int bits = __float_as_int(x);
     const int adj = bits + 0x004afb0d;
@@ -200,7 +200,7 @@ __device__ __forceinline__ float slim_logf(float x) {
     return fmaf((float)e, 0.6931471805599453f, fmaf(f * f, p, f));
 }
 
-// FP32 exponential for x in (-85, 0] (peak host error 1.28 ULP).
+// FP32 exponential for x in (-85, 0] (largest sampled host error 1.28 ULP).
 __device__ __forceinline__ float slim_expf_neg(float x) {
     const int k = (int)fmaf(x, 1.4426950408889634f, -0.5f);
     const float kf = (float)k;

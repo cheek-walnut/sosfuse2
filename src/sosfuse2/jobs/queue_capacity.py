@@ -31,7 +31,7 @@ def cpu_budget():
 
 
 def gpu_memory(environ):
-    """(name, free GB) of the visible GPU from nvidia-smi; the controller never initializes CUDA itself."""
+    """(name, free GiB) of the visible GPU from nvidia-smi; the controller never initializes CUDA itself."""
     dev = (environ.get('CUDA_VISIBLE_DEVICES') or '0').split(',')[0]
     try:
         out = (
@@ -113,7 +113,7 @@ def auto_gpu_active(workers, backend, environ=None, *, settings=None):
     _, profile, _ = select(name, settings.device)
     per = profile.get('state_vram_gb') or 3.7
     if settings.transport.ksplit != 0:
-        per += KSPLIT_STATE_VRAM_GB
+        per += KSPLIT_STATE_VRAM_GB * 1e9 / 2**30  # the floor is decimal GB, as in vram_budget; free memory is GiB
     if free is None:
         return 1
     return max(1, min(workers, int(free * VRAM_SHARE // per)))

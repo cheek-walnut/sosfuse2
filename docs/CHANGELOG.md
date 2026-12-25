@@ -11,6 +11,8 @@ Output signatures include the package code: a run into an output folder of 1.20.
 - **Repeated refusals** are decided in one function per rule: the air above 80 km (`E_SETTINGS_TOP`), refracted beams in a persistent service
   (`E_REFRACTION_BACKEND`), captured and received ray counts (`E_REPLAY_COUNT`), and the assets and bin count of a spectral block
   (`E_SPECTRAL_MISMATCH`). Every input refused before is still refused; some messages now name the counts or the file.
+- **`--gpu-active auto`** counts the 5.1 GB split-launch floor in the unit of the free memory it divides. For a few free-memory sizes, such as
+  20,400 to 21,200 MiB on the default profile, one more state is planned. Admission still reserves bytes per state as before.
 
 ## 1.20.0
 

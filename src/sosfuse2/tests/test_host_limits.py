@@ -212,3 +212,15 @@ def test_auto_workers_respects_cgroup_ram(cgroup, monkeypatch, ram, expected):
     if ram == 6:
         monkeypatch.setattr(queue_capacity, 'slot_workers', lambda states, persistent, environ, device: 2)
         assert queue_capacity.auto_workers(64, 1, backend='cupy') == 1
+
+
+@pytest.mark.parametrize(('free_mib', 'expected'), [(20000, 1), (20800, 2)])
+def test_resident_states_count_the_split_floor_in_the_unit_of_free_memory(monkeypatch, free_mib, expected):
+    """Catches the split floor (decimal GB) being added to a per-state cost that divides free memory in GiB."""
+    from sosfuse2.solve.solver_settings import SolverSettings
+
+    monkeypatch.setattr(queue_capacity, 'gpu_memory', lambda environ: ('GPU', free_mib / 1024))
+    environ = {}
+    settings = SolverSettings.from_environment(environ)
+    assert settings.transport.ksplit != 0
+    assert queue_capacity.auto_gpu_active(4, 'cupy', environ, settings=settings) == expected
