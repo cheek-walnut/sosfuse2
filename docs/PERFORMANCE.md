@@ -4,7 +4,8 @@
 
 If you want to make a kernel faster, start here. A 24 GB NVIDIA GPU ran the launches of
 `tools/try_kernel.py` with `SOSFUSE2_DEVICE_PROFILE=split`, once for the time and once under Nsight Compute for the
-counters. The counters are from the longest launch of each kernel that was measured.
+counters. The counters are from the longest launch of each kernel that was measured. The state was solved at the default
+order `L = 16`, so the table does not describe `L = 24` runs, and the clock during the counter run was not recorded.
 
 | Kernel | Time in one run | FP32, % of peak | DRAM, % of peak | L1, % of peak | L2, % of peak | Active threads per warp | Registers |
 |---|---:|---:|---:|---:|---:|---:|---:|

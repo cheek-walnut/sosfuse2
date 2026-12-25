@@ -293,3 +293,30 @@ def test_table_commands_refuse_an_ambiguous_state_before_replay(tmp_path, monkey
     assert lines[1:] == [f'WOULD {tmp_path.name}/b']
     assert source.read_bytes() == b'untouched'
     assert not (tmp_path / 'table.npz').exists() and not (tmp_path / 'out').exists()
+
+
+def test_locks_open_files_in_the_mode_nfsv4_needs(tmp_path, monkeypatch):
+    """An NFSv4 client refuses LOCK_SH without read access and LOCK_EX without write access (EBADF)."""
+    import errno
+    import os
+
+    from sosfuse2.foundation import array_cache
+    from sosfuse2.jobs import run_storage
+
+    real = array_cache.fcntl.flock
+
+    def nfs4(file, operation):
+        if operation & array_cache.fcntl.LOCK_SH and not file.readable():
+            raise OSError(errno.EBADF, 'shared lock on a write-only file')
+        if operation & array_cache.fcntl.LOCK_EX and not file.writable():
+            raise OSError(errno.EBADF, 'exclusive lock on a read-only file')
+        return real(file, operation)
+
+    monkeypatch.setattr(array_cache.fcntl, 'flock', nfs4)
+    with run_storage.source_lock(tmp_path):
+        pass
+    abandoned = tmp_path / 'left.tmp'
+    abandoned.touch()
+    os.utime(abandoned, (0, 0))
+    array_cache.housekeeping(tmp_path, 'token')
+    assert not abandoned.exists()

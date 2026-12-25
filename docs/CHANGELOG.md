@@ -13,6 +13,8 @@ Output signatures include the package code: a run into an output folder of 1.20.
   (`E_SPECTRAL_MISMATCH`). Every input refused before is still refused; some messages now name the counts or the file.
 - **`--gpu-active auto`** counts the 5.1 GB split-launch floor in the unit of the free memory it divides. For a few free-memory sizes, such as
   20,400 to 21,200 MiB on the default profile, one more state is planned. Admission still reserves bytes per state as before.
+- **File locks** on a source folder and on abandoned host-cache files are taken on files opened for both reading and writing, as an NFSv4
+  client requires. Run folders and caches are still meant for a local disk.
 
 ## 1.20.0
 

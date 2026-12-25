@@ -106,7 +106,7 @@ def source_lock(src_out):
     """Pin the source arrays, metadata and anchor table together for one derived run."""
     path = src_out / '.worker.lock'
     try:
-        lock = path.open('a')
+        lock = path.open('a+')  # NFSv4 grants a shared lock only on a file open for reading
     except FileNotFoundError:
         raise RuntimeError('E_EXTRA_SOURCE: source job meta missing')
     except OSError as exc:

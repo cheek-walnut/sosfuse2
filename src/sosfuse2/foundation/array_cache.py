@@ -41,7 +41,7 @@ def housekeeping(folder, token):
         try:
             if path.is_symlink() or path.stat().st_mtime > cutoff:
                 continue
-            with path.open('rb') as f:
+            with path.open('r+b') as f:  # NFSv4 grants an exclusive lock only on a file open for writing
                 try:
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
